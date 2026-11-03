@@ -23,6 +23,7 @@ import {
   headRefIdOf,
   mergeGateFor,
   pullRequestIdOf,
+  updateBranchOfferedFor,
 } from "../src/mergeBox.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
@@ -817,7 +818,7 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     },
     writeAccess: true,
     viewerCanMergeAsAdmin: false,
-    viewerCanUpdateBranch: false,
+    updateBranchOffered: false,
     baseRefName: "main",
     effectiveTarget: "main",
     headRefName: "feature",
@@ -1125,4 +1126,82 @@ void test("PR 2: a stacked PR enqueues only with a complete picture and every la
   assert.deepEqual(stack({ complete: false }), []);
   assert.deepEqual(stack({ lowerStatus: "BLOCKED" }), []);
   assert.deepEqual(stack({ status: "BLOCKED" }), []);
+});
+
+/* ------------------------------------------------- updateBranchOffered (design §2) */
+
+void test("updateBranchOffered offer rule matrix", () => {
+  const base = {
+    mergeDisabled: false,
+    prState: "OPEN" as const,
+    viewerCanUpdateBranch: true,
+    mergeableState: "MERGEABLE" as const,
+    mergeStateStatus: "BEHIND" as const,
+    queued: false,
+    stacked: false,
+  };
+
+  // 1. Offered on typical behind PR
+  assert.equal(updateBranchOfferedFor(base), true);
+
+  // 2. Offered on clean PR (when repo setting allows)
+  assert.equal(updateBranchOfferedFor({ ...base, mergeStateStatus: "CLEAN" }), true);
+
+  // 4. Not offered when viewerCanUpdateBranch is false
+  assert.equal(updateBranchOfferedFor({ ...base, viewerCanUpdateBranch: false }), false);
+
+  // 5. Not offered when CONFLICTING
+  assert.equal(updateBranchOfferedFor({ ...base, mergeableState: "CONFLICTING" }), false);
+
+  // 6. Not offered when DIRTY
+  assert.equal(updateBranchOfferedFor({ ...base, mergeStateStatus: "DIRTY" }), false);
+
+  // 7. Not offered when UNKNOWN
+  assert.equal(updateBranchOfferedFor({ ...base, mergeStateStatus: "UNKNOWN" }), false);
+
+  // 8. Not offered when not OPEN
+  assert.equal(updateBranchOfferedFor({ ...base, prState: "CLOSED" }), false);
+  assert.equal(updateBranchOfferedFor({ ...base, prState: "MERGED" }), false);
+
+  // 9. Not offered when in queue
+  assert.equal(updateBranchOfferedFor({ ...base, queued: true }), false);
+
+  // 10. Not offered when stack
+  assert.equal(updateBranchOfferedFor({ ...base, stacked: true }), false);
+
+  // 11. Not offered when mergeDisabled
+  assert.equal(updateBranchOfferedFor({ ...base, mergeDisabled: true }), false);
+});
+
+void test("deriveMergeBox computes updateBranchOffered for draft, clean, and blocked", () => {
+  // Clean PR with viewerCanUpdateBranch true
+  const clean = deriveWith({ mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true });
+  assert.equal(clean.updateBranchOffered, true);
+
+  // Draft PR with viewerCanUpdateBranch true
+  const draft = deriveWith({
+    mergeStateStatus: "CLEAN",
+    isDraft: true,
+    viewerCanUpdateBranch: true,
+  });
+  assert.equal(draft.updateBranchOffered, true);
+
+  // Conflicting PR
+  const dirty = deriveWith({ mergeStateStatus: "DIRTY", viewerCanUpdateBranch: true });
+  assert.equal(dirty.updateBranchOffered, false);
+
+  // Queued PR
+  const queued = deriveWith(
+    { mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true, ...ENTRY },
+    QUEUED,
+  );
+  assert.equal(queued.updateBranchOffered, false);
+
+  // mergeDisabled
+  const disabled = deriveMergeBox(
+    wireFor({ pr: { mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true } }),
+    checksPayload({}),
+    { mergeDisabled: true },
+  );
+  assert.equal(disabled.updateBranchOffered, false);
 });

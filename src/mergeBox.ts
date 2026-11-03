@@ -314,6 +314,28 @@ export const deriveMergeStack = (
 };
 
 /**
+ * Pure decision on offering "Update branch" (design §2): brings the latest
+ * changes from base into the head branch via merge or rebase.
+ */
+export const updateBranchOfferedFor = (input: {
+  mergeDisabled: boolean;
+  prState: PrGithubState;
+  viewerCanUpdateBranch: boolean;
+  mergeableState: MergeableState | null;
+  mergeStateStatus: MergeStateStatus | null;
+  queued: boolean;
+  stacked: boolean;
+}): boolean =>
+  !input.mergeDisabled &&
+  input.prState === "OPEN" &&
+  input.viewerCanUpdateBranch &&
+  input.mergeableState !== "CONFLICTING" &&
+  input.mergeStateStatus !== "DIRTY" &&
+  input.mergeStateStatus !== "UNKNOWN" &&
+  !input.queued &&
+  !input.stacked;
+
+/**
  * Everything the merge box renders, from one GraphQL read plus the poller's
  * last checks/review observation. Pure: no `gh`, no clock, no env read except
  * the caller-supplied `mergeDisabled` (the route passes `PURR_NO_MERGE`'s value
@@ -404,7 +426,15 @@ export const deriveMergeBox = (
     },
     writeAccess,
     viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin,
-    viewerCanUpdateBranch: pr.viewerCanUpdateBranch,
+    updateBranchOffered: updateBranchOfferedFor({
+      mergeDisabled: options.mergeDisabled,
+      prState: state,
+      viewerCanUpdateBranch: pr.viewerCanUpdateBranch,
+      mergeableState: asMergeableState(pr.mergeable),
+      mergeStateStatus,
+      queued: pr.mergeQueueEntry !== null,
+      stacked: stack !== null,
+    }),
     baseRefName: pr.baseRefName,
     effectiveTarget: facts.effectiveTarget,
     headRefName: pr.headRef?.name ?? null,

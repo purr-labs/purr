@@ -36,10 +36,12 @@ import {
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
+  OUT_OF_DATE_HEADLINE,
   bypassScopeLine,
   checkCountsText,
   mergeFailed,
   mergeStripCopy,
+  outOfDateDetail,
   outcomeUnknown,
   queueBehindDetail,
   queuedDetail,
@@ -1233,5 +1235,42 @@ describe("queue confirms carry no text (async-merge §4.7)", () => {
     );
     expect(v.canConfirm).toBe(true);
     expect(v.disabledReason).toBeNull();
+  });
+
+  describe("updateBranch row view", () => {
+    it("is null when updateBranchOffered is false", () => {
+      const v = view(makeMergeBox({ updateBranchOffered: false }));
+      expect(v.updateBranch).toBeNull();
+    });
+
+    it("is null when offline even if updateBranchOffered is true", () => {
+      const v = view(makeMergeBox({ updateBranchOffered: true }), { online: false });
+      expect(v.updateBranch).toBeNull();
+    });
+
+    it("is null on a box the poller already saw merged, before the box re-reads", () => {
+      // MergeBox overrides prState from the poller; the stale offer must not show.
+      const v = view(
+        makeMergeBox({ updateBranchOffered: true, prState: "MERGED", gate: "merged" }),
+      );
+      expect(v.updateBranch).toBeNull();
+    });
+
+    it("has headline and detail null when gate is behind", () => {
+      const v = view(
+        makeMergeBox({ updateBranchOffered: true, gate: "behind", baseRefName: "main" }),
+      );
+      expect(v.updateBranch).toEqual({ headline: null, detail: null });
+    });
+
+    it("has headline and detail populated when gate is not behind", () => {
+      const v = view(
+        makeMergeBox({ updateBranchOffered: true, gate: "clean", baseRefName: "main" }),
+      );
+      expect(v.updateBranch).toEqual({
+        headline: OUT_OF_DATE_HEADLINE,
+        detail: outOfDateDetail("main"),
+      });
+    });
   });
 });

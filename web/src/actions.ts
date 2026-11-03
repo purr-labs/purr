@@ -20,6 +20,7 @@ import type {
   NotePayload,
   NotesPayload,
   MergeOperationView,
+  MergeBoxPayload,
   MergeRequestBody,
   MergeResultPayload,
   MoveLocation,
@@ -44,6 +45,8 @@ import type {
   UndoLocation,
   UndoResult,
   UndoTop,
+  UpdateBranchMethod,
+  UpdateBranchResultPayload,
   ChangedSinceReviewEntry,
   DiffHunk,
   DiffLine,
@@ -94,6 +97,7 @@ import {
   reviewerKey,
   runExclusive,
   submitKey,
+  updateBranchKey,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
 import {
@@ -103,6 +107,8 @@ import {
   autoMergeEnabledToast,
   mergeWhenReadyToast,
   mergeFailed,
+  updateBranchConflictMessage,
+  updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, lastTouchingCommit, pathAtScope } from "./lib/threadPlacement.ts";
@@ -3034,6 +3040,44 @@ const dequeueOn = async (pr: PrRefPayload): Promise<DequeueResultPayload> => {
 export const dequeueFromMergeQueue = (): Promise<DequeueResultPayload> => {
   const pr = activePr();
   return runExclusive(dequeueKey(pr), () => dequeueOn(pr));
+};
+
+const updateBranchOn = async (
+  pr: PrRefPayload,
+  method: UpdateBranchMethod,
+  box: Pick<MergeBoxPayload, "headRefOid" | "headRefName" | "baseRefName">,
+): Promise<UpdateBranchResultPayload> => {
+  const { baseRefName, headRefName } = box;
+  try {
+    const result = await post<UpdateBranchResultPayload>(prUrl(pr, "/merge/update-branch"), {
+      expectedHeadOid: box.headRefOid,
+      method,
+    });
+    toast(updateBranchSuccessToast(headRefName, baseRefName));
+    // Awaited, so the button stays busy until the box has re-read: until then
+    // it still offers an update GitHub would now refuse.
+    await queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    return result;
+  } catch (error) {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    if (error instanceof ApiError && error.code === "update_conflict") {
+      failureToast("Update branch failed", updateBranchConflictMessage(baseRefName));
+    } else {
+      failureToast("Update branch failed", error);
+    }
+    throw error;
+  }
+};
+
+/**
+ * Updates the active PR's head branch from its base branch (update-branch design §4).
+ */
+export const updateBranch = (
+  method: UpdateBranchMethod,
+  box: Pick<MergeBoxPayload, "headRefOid" | "headRefName" | "baseRefName">,
+): Promise<UpdateBranchResultPayload> => {
+  const pr = activePr();
+  return runExclusive(updateBranchKey(pr), () => updateBranchOn(pr, method, box));
 };
 
 /**

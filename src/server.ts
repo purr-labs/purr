@@ -125,8 +125,8 @@ import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 import {
-  asMergeBody,
   asEnableAutoMergeBody,
+  asMergeBody,
   createMergeService,
   MERGE_ACK_TIMEOUT_MS,
   MergeDisabledError,
@@ -175,6 +175,7 @@ import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
+import type { ObservationHandle } from "./poller/types.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
 import { createMergeOpReconciler, type MergeOpReconciler } from "./mergeOpReconciler.ts";
 import type { StorageJanitor, GcOptions } from "./storage.ts";
@@ -232,6 +233,7 @@ import type {
   DeviceCodeResponsePayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeResultPayload,
+  UpdateBranchResultPayload,
   GcResult,
   HighlightPayload,
   HistoryPayload,
@@ -2308,6 +2310,7 @@ const MUTATION_ROUTES = new Set([
   "POST merge/enable-auto",
   "POST merge/disable-auto",
   "POST merge/dequeue",
+  "POST merge/update-branch",
   "POST review/reviewers/request",
   "POST review/reviewers",
   "DELETE review/reviewers",
@@ -3266,7 +3269,7 @@ const rejectStaleRevision = (acct: Account, req?: IncomingMessage): void => {
 export const routeScopeOf = (req: { method?: string }, url: URL): RouteScope => {
   const isWrite = req.method !== "GET" && req.method !== "HEAD";
   if (isWrite) {
-    if (url.pathname.endsWith("/merge")) {
+    if (url.pathname.endsWith("/merge") || url.pathname.endsWith("/merge/update-branch")) {
       return "write:contents";
     }
     return "write:prs";
@@ -4222,6 +4225,26 @@ export const startServer = async ({
   };
 
   /**
+   * Commits one status read as purr's own update. The read already carries
+   * fresh checks/review/lifecycle/mergeability fields (see `PullRequestStatus`)
+   * — piggybacking their recompute here means the header's chip/pill update
+   * immediately after any of purr's own mutations (a merge included: this is
+   * what flips the status chip to "merged" inside the own-mutation window,
+   * with no self-toast), not just on the next 60s poll tick.
+   * `pollObservationFrom` is the SAME mapping the poll loop uses, so the two
+   * can never drift.
+   */
+  const commitAcknowledgeObservation = async (
+    handle: ObservationHandle,
+    status: PullRequestStatus,
+    options?: { applyIf?: () => boolean },
+  ): Promise<void> => {
+    if (options?.applyIf && !options.applyIf()) return;
+    const fullValue = pollObservationFrom(status);
+    await poller.acknowledgeOwnUpdate(handle, fullValue, options);
+  };
+
+  /**
    * Purr's own published-review mutations (a reply posted outside a pending
    * review, resolve/unresolve, a conversation comment, a submitted review)
    * bump the PR's `updatedAt` without moving `headRefOid`. Left alone, the
@@ -4245,16 +4268,7 @@ export const startServer = async ({
         ref.number,
         session ? { expectedPrId: session.pr.id } : undefined,
       );
-      if (options?.applyIf && !options.applyIf()) return;
-      // The same refetch already carries fresh checks/review/lifecycle/
-      // mergeability fields (see `PullRequestStatus`) — piggybacking their
-      // recompute here means the header's chip/pill update immediately after any
-      // of purr's own mutations (a merge included: this is what flips the status
-      // chip to "merged" inside the own-mutation window, with no self-toast),
-      // not just on the next 60s poll tick. `pollObservationFrom` is the SAME
-      // mapping the poll loop uses, so the two can never drift.
-      const fullValue = pollObservationFrom(status);
-      await poller.acknowledgeOwnUpdate(handle, fullValue, options);
+      await commitAcknowledgeObservation(handle, status, options);
     } catch {
       // best-effort; see the comment above.
     }
@@ -4281,6 +4295,34 @@ export const startServer = async ({
     });
     const applyIf = (): boolean => !timedOut && boundedAckTokens.get(key) === token;
     await Promise.race([acknowledgeOwnUpdate(ref, { applyIf }), timeout]);
+  };
+
+  /**
+   * Waits for the new head to land after an update-branch mutation, bounded by
+   * `mergeAckTimeoutMs` (design §3). Reads PR status about once a second until
+   * `headRefOid !== fromOid`, then commits the observation through the same
+   * path `acknowledgeOwnUpdate` uses.
+   */
+  const acknowledgeHeadMove = async (ref: PrRef, fromOid: string): Promise<void> => {
+    const handle = poller.beginObservation(ref);
+    try {
+      const session = sessions.peek(ref);
+      const target = `${ref.owner}/${ref.repo}`;
+      const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
+      const started = now();
+      let lastStatus: PullRequestStatus | null = null;
+      while (true) {
+        lastStatus = await unadmittedRootGithub.pullRequestStatusFor(target, ref.number, prOpts);
+        if (lastStatus.headRefOid !== fromOid) break;
+        if (now() - started >= mergeAckTimeoutMs) break;
+        await sleep(1000);
+      }
+      if (lastStatus !== null) {
+        await commitAcknowledgeObservation(handle, lastStatus);
+      }
+    } catch {
+      // best-effort; see acknowledgeOwnUpdate
+    }
   };
 
   /**
@@ -4324,6 +4366,7 @@ export const startServer = async ({
     withOwnMutation,
     acknowledgeOwnUpdate,
     acknowledgeOwnUpdateBounded,
+    acknowledgeHeadMove,
     now,
     sleep,
     mergeDisabled,
@@ -6564,6 +6607,23 @@ export const startServer = async ({
       gh,
     ): Promise<DequeueResultPayload> => {
       return mergeService.cancel(session, ref, "dequeue", { gh: gh! });
+    },
+
+    /**
+     * Updates the PR's head branch from its base branch (update-branch design §3).
+     * Bounded wait for the new head inside the own-mutation window.
+     */
+    "POST merge/update-branch": async (
+      { session },
+      ref,
+      _url,
+      body,
+      _scopes,
+      _op,
+      req,
+      gh,
+    ): Promise<UpdateBranchResultPayload> => {
+      return mergeService.updateBranch(session, ref, body, { gh: gh! });
     },
 
     /**

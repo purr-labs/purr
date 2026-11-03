@@ -46,6 +46,9 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
     "This pull request is part of a stack and must be merged using the asynchronous merge REST API.",
     "stack_requires_async",
   ],
+  ["head sha didn't match the current head ref.", "head_moved"],
+  ["merge conflict between base and head", "update_conflict"],
+  ["PullRequest::RebaseConflictError", "update_conflict"],
   ["Auto-merge is not supported for stacked pull requests.", "not_mergeable"],
 ];
 

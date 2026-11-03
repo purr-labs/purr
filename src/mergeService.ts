@@ -21,6 +21,8 @@ import type {
   MergeStackInfo,
   MergeStartAction,
   PrChecksPayload,
+  UpdateBranchRequestBody,
+  UpdateBranchResultPayload,
 } from "@purr/api-types";
 
 import type { GitHub } from "./github.ts";
@@ -220,6 +222,19 @@ export const asMergeBody = (body: unknown): MergeRequestBody => {
   };
 };
 
+export const asUpdateBranchBody = (body: unknown): UpdateBranchRequestBody => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  const expectedHeadOid = requireString(body.expectedHeadOid, "expectedHeadOid");
+  if (!GIT_COMMIT_OID.test(expectedHeadOid)) {
+    throw new BadRequest("expectedHeadOid must be a 40-character hex sha");
+  }
+  const method = body.method;
+  if (method !== "MERGE" && method !== "REBASE") {
+    throw new BadRequest("method must be MERGE or REBASE");
+  }
+  return { expectedHeadOid, method };
+};
+
 export const asEnableAutoMergeBody = (body: unknown): EnableAutoMergeRequestBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const action = body.action;
@@ -349,6 +364,10 @@ export interface MergeServiceDeps {
   withOwnMutation: <T>(ref: PrRef, mutate: () => Promise<T>) => Promise<T>;
   acknowledgeOwnUpdate: (ref: PrRef) => Promise<void>;
   /**
+   * Waits for the new head to land after an update-branch mutation, bounded by timeout (design §3).
+   */
+  acknowledgeHeadMove: (ref: PrRef, fromOid: string) => Promise<void>;
+  /**
    * `acknowledgeOwnUpdate`, but never longer than `mergeAckTimeoutMs`: a merge's
    * own refresh must not hold its request (or its record) behind a status read
    * that hangs — the poller catches up on its next tick (async-merge §3.6).
@@ -383,6 +402,12 @@ export interface MergeService {
     options?: { gh?: GitHub },
   ) => Promise<CancelResultOf<K>>;
   ack: (ref: PrRef, body: unknown) => Promise<void>;
+  updateBranch: (
+    session: Session,
+    ref: PrRef,
+    body: unknown,
+    options?: { gh?: GitHub },
+  ) => Promise<UpdateBranchResultPayload>;
   ownMergeState: (ref: PrRef) => Promise<OwnMergeState | null>;
 }
 
@@ -830,6 +855,27 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     };
   };
 
+  /**
+   * One write to a PR's branch at a time — a merge, an auto-merge, or an
+   * update-branch: holds the PR's `mergesInFlight` key for `run`'s whole span
+   * and admits it past persisted merge operations first.
+   */
+  const withMergeLock = async <T>(
+    ref: PrRef,
+    inFlightMessage: string,
+    run: () => Promise<T>,
+  ): Promise<T> => {
+    const inFlightKey = refKey(ref);
+    if (mergesInFlight.has(inFlightKey)) throw new MergeRefused("in_flight", inFlightMessage);
+    mergesInFlight.add(inFlightKey);
+    try {
+      await admitStart(prKeyOf(ref));
+      return await run();
+    } finally {
+      mergesInFlight.delete(inFlightKey);
+    }
+  };
+
   const runStart = async <T, B extends MergeRequestBody | EnableAutoMergeRequestBody>(
     session: Session,
     ref: PrRef,
@@ -842,20 +888,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
   ): Promise<T> => {
     if (deps.mergeDisabled()) throw new MergeDisabledError();
     deps.requireOnline();
-
-    const inFlightKey = refKey(ref);
-    if (mergesInFlight.has(inFlightKey)) {
-      throw new MergeRefused("in_flight", "a merge of this pull request is already running");
-    }
-    mergesInFlight.add(inFlightKey);
-    try {
-      const opsKey = prKeyOf(ref);
-      await admitStart(opsKey);
+    return await withMergeLock(ref, "a merge of this pull request is already running", async () => {
       const gate = await readStartGate(session, ref, input, gh);
       return await mutate(gate, input);
-    } finally {
-      mergesInFlight.delete(inFlightKey);
-    }
+    });
   };
 
   return {
@@ -895,6 +931,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             canMerge: false,
             startActions: [],
             cancelActions: [],
+            updateBranchOffered: false,
           };
         }
       } catch (error) {
@@ -902,7 +939,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         boxError = { error: classified.message, code: classified.code };
       }
       if (box !== null && operations.some((view) => isBlockingForAdmission(view) !== null)) {
-        box = { ...box, startActions: [] };
+        box = { ...box, startActions: [], updateBranchOffered: false };
       }
       return { box, boxError, operations };
     },
@@ -1003,6 +1040,67 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         await deps.acknowledgeOwnUpdate(ref);
         return result;
       });
+    },
+
+    updateBranch: async (
+      session: Session,
+      ref: PrRef,
+      body: unknown,
+      options?: { gh?: GitHub },
+    ): Promise<UpdateBranchResultPayload> => {
+      const input = asUpdateBranchBody(body);
+      if (deps.mergeDisabled()) throw new MergeDisabledError();
+      deps.requireOnline();
+
+      return await withMergeLock(
+        ref,
+        "an update or merge of this pull request is already running",
+        async () => {
+          const gh = options?.gh ?? deps.github;
+          const wire = await readBox(
+            ref,
+            session.repo,
+            session.pr.number,
+            session.pr.baseRefName,
+            gh,
+            session.pr.id,
+          );
+          const box = deriveMergeBox(wire, deps.poller.checks(ref), {
+            mergeDisabled: false,
+          });
+          const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
+
+          if (!box.updateBranchOffered) {
+            throw new MergeRefused(
+              "action_not_offered",
+              "this branch can't be updated right now",
+              gate,
+            );
+          }
+
+          if (box.headRefOid !== input.expectedHeadOid) {
+            throw new MergeRefused(
+              "head_moved",
+              "new commits landed on this pull request — review them, then update",
+              gate,
+            );
+          }
+
+          const pullRequestId = pullRequestIdOf(wire) ?? session.pr.id;
+          await deps.withOwnMutation(ref, async () => {
+            await gh
+              .updatePullRequestBranch({
+                pullRequestId,
+                expectedHeadOid: input.expectedHeadOid,
+                updateMethod: input.method,
+              })
+              .catch(rethrowAsMergeRefusal);
+            await deps.acknowledgeHeadMove(ref, input.expectedHeadOid);
+          });
+
+          return { requested: true };
+        },
+      );
     },
 
     ack: async (ref: PrRef, body: unknown): Promise<void> => {

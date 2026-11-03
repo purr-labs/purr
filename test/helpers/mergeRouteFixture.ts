@@ -344,6 +344,7 @@ export const noSubmission = (gh: FakeGh): void => {
         "enablePullRequestAutoMerge",
         "enqueuePullRequest",
         "deleteRef",
+        "updatePullRequestBranch",
       ]) {
         assert.ok(!q.includes(name), `${name} reached gh — it must not have`);
       }

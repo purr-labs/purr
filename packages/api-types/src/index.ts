@@ -2922,8 +2922,12 @@ export interface MergeBoxPayload {
   writeAccess: boolean;
   /** Displayed only; purr offers no bypass in v1 (§3.7). */
   viewerCanMergeAsAdmin: boolean;
-  /** Displayed only; "Update branch" is the deferred follow-up (§1.5). */
-  viewerCanUpdateBranch: boolean;
+  /**
+   * The server's decision on offering "Update branch"
+   * (`2026-11-03-update-branch-design.md` §2): true when the
+   * branch can be brought up to date from base via merge or rebase.
+   */
+  updateBranchOffered: boolean;
   baseRefName: string;
   /**
    * Where a merge of this PR lands, resolved by the server (async-merge spec
@@ -3115,6 +3119,20 @@ export interface DequeueResultPayload {
   dequeued: boolean;
 }
 
+/** How to bring the branch up to date: merge commit or rebase (design §1). */
+export type UpdateBranchMethod = "MERGE" | "REBASE";
+
+/** The POST /api/pr/.../merge/update-branch request body (design §3). */
+export interface UpdateBranchRequestBody {
+  expectedHeadOid: string;
+  method: UpdateBranchMethod;
+}
+
+/** The POST /api/pr/.../merge/update-branch response (design §3). */
+export interface UpdateBranchResultPayload {
+  requested: true;
+}
+
 /** purr's own codes for a refused or failed merge — see `src/mergeErrors.ts`. */
 export type MergeErrorCode =
   | "head_moved"
@@ -3123,6 +3141,8 @@ export type MergeErrorCode =
   | "blocked"
   | "method_not_allowed"
   | "rebase_conflict"
+  /** Updating the branch from the base branch produced a merge or rebase conflict (design §3). */
+  | "update_conflict"
   | "forbidden"
   | "offline"
   | "merge_disabled"

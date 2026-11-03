@@ -99,6 +99,15 @@ const MUTATIONS: Array<{ name: string; call: () => unknown; keys?: number }> = [
   },
   { name: "disableAutoMerge", call: () => actions.disableAutoMerge() },
   { name: "dequeueFromMergeQueue", call: () => actions.dequeueFromMergeQueue() },
+  {
+    name: "updateBranch",
+    call: () =>
+      actions.updateBranch("MERGE", {
+        headRefOid: "a".repeat(40),
+        headRefName: "feature",
+        baseRefName: "main",
+      }),
+  },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
   { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
   { name: "undoLastReview", call: () => actions.undoLastReview() },
@@ -185,6 +194,7 @@ describe("every exported server write registers an in-flight key", () => {
         "reviewerAddKey",
         "reviewerKey",
         "submitKey",
+        "updateBranchKey",
       ].toSorted(),
     );
     // `uploadAttachment` is the one exported write with no key, deliberately: one

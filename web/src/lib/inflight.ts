@@ -325,6 +325,9 @@ export const autoMergeKey = (ref: PrRefPayload): string => `autoMerge:${prTabKey
 /** Removing the PR from its merge queue (async-merge spec §4.7): a cancellation with its own key. */
 export const dequeueKey = (ref: PrRefPayload): string => `dequeue:${prTabKey(ref)}`;
 
+/** Bringing the branch up to date from base via merge or rebase (update-branch design §4). */
+export const updateBranchKey = (ref: PrRefPayload): string => `updateBranch:${prTabKey(ref)}`;
+
 /**
  * Deleting the head branch after a merge — its own key, not `mergeKey`'s. The
  * post-merge **Delete branch** button can be clicked while nothing else is in

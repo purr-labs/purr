@@ -48,6 +48,7 @@ import {
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
+  OUT_OF_DATE_HEADLINE,
   TARGET_CHANGED_NOTICE,
   adoptedInProgress,
   autoDeleteNotice,
@@ -60,6 +61,7 @@ import {
   mergeStripCopy,
   mergeTargetLine,
   mergingInBackgroundSince,
+  outOfDateDetail,
   outcomeUnknown,
   queueBehindDetail,
   queuedDetail,
@@ -321,6 +323,8 @@ export interface MergeBoxView {
   disableAutoMergeLabel: string;
   /** Remove from queue: immediate, no confirm step, as on GitHub (§4.7). */
   canDequeue: boolean;
+  /** Update branch row: headline and detail null when gate is behind (design §4). */
+  updateBranch: null | { headline: string | null; detail: string | null };
   operationNotice: MergeOperationNotice | null;
   /** A running op or an undismissed unknown outcome replaces the start surface (§4.4). */
   startHidden: boolean;
@@ -760,6 +764,13 @@ export const mergeBoxView = (
     selectedAction,
     disableAutoMergeLabel: payload.queueTarget ? CANCEL : DISABLE_AUTO_MERGE_BUTTON,
     canDequeue: payload.cancelActions.includes("dequeue") && ui.online,
+    updateBranch:
+      payload.updateBranchOffered && payload.prState === "OPEN" && ui.online
+        ? {
+            headline: payload.gate === "behind" ? null : OUT_OF_DATE_HEADLINE,
+            detail: payload.gate === "behind" ? null : outOfDateDetail(payload.baseRefName),
+          }
+        : null,
     bypass: {
       offered: bypassOffered,
       checked: selectedAction === "bypass_merge",

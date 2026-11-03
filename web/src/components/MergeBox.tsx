@@ -22,7 +22,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "
 import { Menu } from "@base-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 
-import type { MergeOperationView } from "@purr/api-types";
+import type { MergeOperationView, UpdateBranchMethod } from "@purr/api-types";
 
 import {
   acknowledgeMergeOperation,
@@ -31,6 +31,7 @@ import {
   disableAutoMerge,
   enableAutoMerge,
   mergePullRequest,
+  updateBranch,
 } from "../actions.ts";
 import { ApiError } from "../api.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
@@ -40,6 +41,7 @@ import {
   deleteBranchKey,
   dequeueKey,
   mergeKey,
+  updateBranchKey,
   useInflight,
 } from "../lib/inflight.ts";
 import {
@@ -65,6 +67,7 @@ import {
   DISMISS,
   MERGE_METHOD_COPY,
   RESET_TO_DEFAULT,
+  UPDATE_BRANCH_METHOD_COPY,
 } from "../lib/mergeCopy.ts";
 import {
   mergeBoxKey,
@@ -95,14 +98,25 @@ export const MERGE_ARMING_MS = 300;
  * through the shared dismiss stack — so Escape peels this menu off before it
  * reaches the box's own collapse (the safe direction: one layer at a time).
  */
-const MethodMenu = ({
-  view,
+interface MethodMenuOption<T extends string> {
+  key: T;
+  title: string;
+  explainer: string;
+  selected: boolean;
+}
+
+const MethodMenu = <T extends string>({
+  options,
   onPick,
   disabled,
+  triggerAriaLabel = "Choose a merge method",
+  menuAriaLabel = "Merge method",
 }: {
-  view: MergeBoxView;
-  onPick: (method: MergeBoxView["selected"]) => void;
+  options: readonly MethodMenuOption<T>[];
+  onPick: (key: T) => void;
   disabled: boolean;
+  triggerAriaLabel?: string;
+  menuAriaLabel?: string;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
 
@@ -111,13 +125,12 @@ const MethodMenu = ({
     return pushDismissible(() => setOpen(false));
   }, [open]);
 
-  // A repo with one allowed method has nothing to choose between — GitHub hides
-  // the caret entirely rather than opening a one-row menu.
-  if (view.methods.length < 2) return null;
+  // If there's only one option, GitHub hides the caret entirely rather than opening a one-row menu.
+  if (options.length < 2) return null;
 
-  const pick = (method: MergeBoxView["selected"]): void => {
+  const pick = (key: T): void => {
     setOpen(false);
-    onPick(method);
+    onPick(key);
   };
 
   return (
@@ -127,7 +140,7 @@ const MethodMenu = ({
           type="button"
           className={`btn ${styles["merge-caret"]}`}
           aria-haspopup="menu"
-          aria-label="Choose a merge method"
+          aria-label={triggerAriaLabel}
           disabled={disabled}
         >
           ▾
@@ -137,15 +150,15 @@ const MethodMenu = ({
             <Menu.Popup
               className={styles["merge-method-list"]}
               role="menu"
-              aria-label="Merge method"
+              aria-label={menuAriaLabel}
             >
-              {view.methods.map((row) => (
+              {options.map((row) => (
                 <Menu.Item
-                  key={row.method}
+                  key={row.key}
                   className={styles["merge-method-option"]}
                   role="menuitem"
                   aria-checked={row.selected}
-                  onClick={() => pick(row.method)}
+                  onClick={() => pick(row.key)}
                 >
                   <span className={styles["merge-method-title"]}>{row.title}</span>
                   <span className={styles["merge-method-explainer"]}>{row.explainer}</span>
@@ -366,6 +379,8 @@ export const MergeBox = (): ReactNode => {
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
   const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
+  const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
+  const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
   // already open must not steal the keyboard (see `mergeFocusNonce` in store.ts).
@@ -657,6 +672,55 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
 
+      {view.updateBranch !== null && (
+        <div className="merge-update-branch">
+          {view.updateBranch.headline !== null && (
+            // The status strip's anatomy, neutral: a second fact about the
+            // branch, beside the gate's own strip (as GitHub shows both).
+            <div className="merge-strip merge-strip-neutral">
+              <strong className="merge-strip-headline">{view.updateBranch.headline}</strong>
+              {view.updateBranch.detail !== null && (
+                <span className="merge-strip-detail">{view.updateBranch.detail}</span>
+              )}
+            </div>
+          )}
+          <div className="merge-actions">
+            <button
+              type="button"
+              className="btn merge-start"
+              disabled={updateBusy || ui.busy}
+              onClick={() => void updateBranch(updateMethod, payload)}
+            >
+              <ButtonProgress
+                busy={updateBusy}
+                idleLabel={UPDATE_BRANCH_METHOD_COPY[updateMethod].button}
+                busyLabel="Updating…"
+              />
+            </button>
+            <MethodMenu
+              options={[
+                {
+                  key: "MERGE",
+                  title: UPDATE_BRANCH_METHOD_COPY.MERGE.title,
+                  explainer: UPDATE_BRANCH_METHOD_COPY.MERGE.explainer,
+                  selected: updateMethod === "MERGE",
+                },
+                {
+                  key: "REBASE",
+                  title: UPDATE_BRANCH_METHOD_COPY.REBASE.title,
+                  explainer: UPDATE_BRANCH_METHOD_COPY.REBASE.explainer,
+                  selected: updateMethod === "REBASE",
+                },
+              ]}
+              disabled={updateBusy || ui.busy}
+              onPick={(method) => setUpdateMethod(method)}
+              triggerAriaLabel="Choose an update method"
+              menuAriaLabel="Update method"
+            />
+          </div>
+        </div>
+      )}
+
       {bypassShown && (
         <label className="merge-bypass">
           <input
@@ -685,7 +749,9 @@ export const MergeBox = (): ReactNode => {
                   presentation?.caret ? " merge-start" : ""
                 }`}
                 ref={startRef}
-                disabled={!view.canStart}
+                // One write to the branch at a time: an update in flight
+                // holds the server's merge lock too (update-branch design §3).
+                disabled={!view.canStart || updateBusy}
                 onClick={() => {
                   if (view.selectedAction === null) return;
                   // Step 1 captures the offer; Confirm sends its pin (§4.1).
@@ -704,7 +770,16 @@ export const MergeBox = (): ReactNode => {
               </button>
             </Tooltip>
             {(presentation?.caret ?? true) && (
-              <MethodMenu view={view} disabled={ui.busy} onPick={(method) => set({ method })} />
+              <MethodMenu
+                options={view.methods.map((row) => ({
+                  key: row.method,
+                  title: row.title,
+                  explainer: row.explainer,
+                  selected: row.selected,
+                }))}
+                disabled={ui.busy}
+                onPick={(method) => set({ method })}
+              />
             )}
           </div>
           <div className="merge-explainer">{view.explainer}</div>
@@ -763,9 +838,9 @@ export const MergeBox = (): ReactNode => {
                   // the button must not visibly flicker between disabled and
                   // enabled states 300ms apart, and the click is refused by the
                   // handler regardless.
-                  aria-disabled={!view.canConfirm}
+                  aria-disabled={!view.canConfirm || updateBusy}
                   onClick={() => {
-                    if (!view.canConfirm) return;
+                    if (!view.canConfirm || updateBusy) return;
                     void confirm();
                   }}
                 >

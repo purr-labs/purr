@@ -16,6 +16,7 @@ import type {
   MergeMethod,
   MergeStackBlocker,
   MergeStackInfo,
+  UpdateBranchMethod,
 } from "@purr/api-types";
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -109,8 +110,8 @@ export const mergeStripCopy = (
       return { ...blockedCopy(input.blocked, input.stack ?? null), tone: "blocked" };
     case "behind":
       return {
-        headline: "This branch is out-of-date with the base branch",
-        detail: `Merge the latest changes from ${input.baseRefName} into this branch.`,
+        headline: OUT_OF_DATE_HEADLINE,
+        detail: outOfDateDetail(input.baseRefName),
         tone: "blocked",
       };
     case "dirty":
@@ -280,6 +281,44 @@ const blockedCopy = (
 };
 
 /* ------------------------------------------------------------ fixed strings */
+
+/** GitHub's headline for an out-of-date branch (design §4). Reused by the update branch row. */
+export const OUT_OF_DATE_HEADLINE = "This branch is out-of-date with the base branch";
+
+/** GitHub's detail for an out-of-date branch (design §4). Reused by the update branch row. */
+export const outOfDateDetail = (baseRefName: string): string =>
+  `Merge the latest changes from ${baseRefName} into this branch.`;
+
+/** One update method's strings: button label, menu title, explainer (design §4). */
+export interface UpdateBranchMethodCopy {
+  button: string;
+  title: string;
+  explainer: string;
+}
+
+export const UPDATE_BRANCH_METHOD_COPY: Readonly<
+  Record<UpdateBranchMethod, UpdateBranchMethodCopy>
+> = {
+  MERGE: {
+    button: "Update branch",
+    title: "Update with merge commit",
+    explainer: "The latest changes will be merged into this branch with a merge commit.",
+  },
+  REBASE: {
+    button: "Update with rebase",
+    title: "Update with rebase",
+    explainer:
+      "This pull request will be rebased on top of the latest changes and then force pushed.",
+  },
+};
+
+/** Success toast after an update branch mutation (design §4, review ruling 4). */
+export const updateBranchSuccessToast = (headRefName: string | null, baseRefName: string): string =>
+  `Updated ${headRefName ?? "branch"} with ${baseRefName}`;
+
+/** Failure message when an update produces conflicts (design §4). */
+export const updateBranchConflictMessage = (baseRefName: string): string =>
+  `This branch has conflicts with ${baseRefName} — resolve them on GitHub or locally`;
 
 /** GitHub's line for a viewer who cannot merge. */
 export const NO_WRITE_ACCESS =

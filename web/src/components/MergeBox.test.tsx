@@ -1286,4 +1286,142 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
     );
     expect(screen.queryByRole("button", { name: "Remove from queue" })).toBeNull();
   });
+
+  describe("update branch in the box (design §4)", () => {
+    it("row is hidden when updateBranchOffered is false", () => {
+      renderBox(makeMergeBox({ updateBranchOffered: false }));
+      expect(screen.queryByRole("button", { name: /Update branch/i })).toBeNull();
+    });
+
+    it("row is shown with headline and detail when gate is clean", () => {
+      renderBox(makeMergeBox({ updateBranchOffered: true, gate: "clean", baseRefName: "main" }));
+      expect(screen.getByRole("button", { name: "Update branch" })).toBeTruthy();
+      expect(screen.getByText("This branch is out-of-date with the base branch")).toBeTruthy();
+      expect(screen.getByText("Merge the latest changes from main into this branch.")).toBeTruthy();
+    });
+
+    it("headline is omitted when gate is behind", () => {
+      renderBox(makeMergeBox({ updateBranchOffered: true, gate: "behind", baseRefName: "main" }));
+      expect(screen.getByRole("button", { name: "Update branch" })).toBeTruthy();
+      // "This branch is out-of-date with the base branch" should only appear once in the document (in the strip)
+      const matches = screen.getAllByText("This branch is out-of-date with the base branch");
+      expect(matches).toHaveLength(1);
+    });
+
+    it("menu switches label from Update branch to Update with rebase", () => {
+      renderBox(makeMergeBox({ updateBranchOffered: true, gate: "clean" }));
+      expect(screen.getByRole("button", { name: "Update branch" })).toBeTruthy();
+
+      const caret = screen.getByRole("button", { name: "Choose an update method" });
+      fireEvent.click(caret);
+
+      const rebaseOption = screen.getByText("Update with rebase");
+      fireEvent.click(rebaseOption);
+
+      expect(screen.getByRole("button", { name: "Update with rebase" })).toBeTruthy();
+    });
+
+    it("clicking update branch posts method and head, and enters busy state", async () => {
+      let resolveFetch!: (res: unknown) => void;
+      fetchSpy = vi.fn<StubbedFetch>(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const updateBox = makeMergeBox({
+        updateBranchOffered: true,
+        headRefOid: "1".repeat(40),
+        baseRefName: "main",
+      });
+      renderBox(updateBox);
+
+      const updateBtn = screen.getByRole("button", { name: "Update branch" });
+      fireEvent.click(updateBtn);
+
+      await waitFor(() => {
+        const updateCall = fetchSpy.mock.calls.find(([url]) =>
+          url.endsWith("/merge/update-branch"),
+        );
+        expect(updateCall).toBeTruthy();
+      });
+
+      const updateCall = fetchSpy.mock.calls.find(([url]) => url.endsWith("/merge/update-branch"))!;
+      const bodyStr = typeof updateCall[1]?.body === "string" ? updateCall[1].body : "";
+      expect(JSON.parse(bodyStr)).toEqual({
+        expectedHeadOid: "1".repeat(40),
+        method: "MERGE",
+      });
+
+      // Busy state: label is "Updating…" and disabled
+      expect(screen.getByRole("button", { name: "Updating…" }).hasAttribute("disabled")).toBe(true);
+
+      // Resolve the fetch
+      act(() => {
+        resolveFetch({ ok: true, json: () => Promise.resolve({ requested: true }) });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Updating…" })).toBeNull();
+      });
+    });
+
+    it("keeps Merge shut while an update is in flight", async () => {
+      fetchSpy = vi.fn<StubbedFetch>(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", fetchSpy);
+      renderBox(makeMergeBox({ updateBranchOffered: true }));
+      expect(startButton().hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+
+      // The server holds one lock for both; a click here would only be refused.
+      await waitFor(() => {
+        expect(startButton().hasAttribute("disabled")).toBe(true);
+      });
+    });
+
+    it("stays busy until the box has re-read after a successful update", async () => {
+      const updateBox = makeMergeBox({ updateBranchOffered: true, headRefOid: "1".repeat(40) });
+      let resolveRead!: (res: unknown) => void;
+      fetchSpy = vi.fn<StubbedFetch>((url) =>
+        url.endsWith("/merge/update-branch")
+          ? Promise.resolve({ ok: true, json: () => Promise.resolve({ requested: true }) })
+          : new Promise((resolve) => {
+              resolveRead = resolve;
+            }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+      // The app's own client, with the pane open so the box query is live:
+      // the action re-reads the box through it.
+      useUi.setState({ conversationOpen: true });
+      renderBox(updateBox, { client: queryClient });
+
+      fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+
+      // The update answered and the box re-read is in flight: GitHub would now
+      // refuse a second update, so the button must not be live yet.
+      await waitFor(() => {
+        expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/merge"))).toBe(true);
+      });
+      expect(screen.getByRole("button", { name: "Updating…" }).hasAttribute("disabled")).toBe(true);
+
+      act(() => {
+        resolveRead({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              box: { ...updateBox, updateBranchOffered: false },
+              boxError: null,
+              operations: [],
+            }),
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Updating…" })).toBeNull();
+      });
+      expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
+    });
+  });
 });

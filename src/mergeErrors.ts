@@ -39,7 +39,10 @@ const errorTextOf = (error: unknown): string => {
  */
 const MESSAGE_CODES: readonly [pattern: string, code: MergeErrorCode][] = [
   ["head branch was modified", "head_moved"],
+  ["head sha didn't match", "head_moved"],
   ["base branch was modified", "base_moved"],
+  ["merge conflict between base and head", "update_conflict"],
+  ["rebaseconflicterror", "update_conflict"],
   // Covers all three of GitHub's phrasings — "Squash merges are not allowed…",
   // "Rebase merges are not allowed…" and "Merge commits are not allowed…", which
   // says COMMITS rather than merges and would slip a narrower pattern.

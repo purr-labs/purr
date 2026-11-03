@@ -34,6 +34,7 @@ const MUST_WRAP: readonly string[] = [
   "POST merge/enable-auto",
   "POST merge/disable-auto",
   "POST merge/dequeue",
+  "POST merge/update-branch",
   "POST review/comments",
   "PATCH review/comments",
   "DELETE review/comments",
@@ -108,6 +109,7 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
   ["POST merge/delete-branch", { helper: "mergeService.cancel" }],
   ["POST merge/disable-auto", { helper: "mergeService.cancel" }],
   ["POST merge/dequeue", { helper: "mergeService.cancel" }],
+  ["POST merge/update-branch", { helper: "mergeService.updateBranch" }],
 ]);
 /** Every route key in `server.ts`, with the source between it and the next key. */
 const routeBodies = (): Map<string, string> => {
@@ -299,6 +301,10 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
       name: "deleteMergedHeadRef",
       node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("deleteMergedHeadRef")),
     },
+    {
+      name: "updatePullRequestBranch",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("updatePullRequestBranch")),
+    },
   ];
 
   for (const mc of mutatingCalls) {
@@ -311,7 +317,10 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
 
     let ackCall: AstNode | null = null;
     walk(scope.fn.body, scope.fn, (n) => {
-      if (n.type === "CallExpression" && /acknowledgeOwnUpdate/.test(getCalleeSrc(n, source))) {
+      if (
+        n.type === "CallExpression" &&
+        /acknowledge(?:OwnUpdate|HeadMove)/.test(getCalleeSrc(n, source))
+      ) {
         const checkPos = scope.direct ? mc.node!.start : scope.fn.start;
         if (n.start > checkPos) {
           ackCall = n;

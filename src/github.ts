@@ -97,6 +97,7 @@ import type {
   SubmitEvent,
   TimelineCommitEntry,
   TimelineEventPayload,
+  UpdateBranchMethod,
   UserProfilePayload,
 } from "@purr/api-types";
 
@@ -5043,6 +5044,29 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     };
 
     /**
+     * Updates the pull request's head branch from its base branch (update-branch design §1).
+     */
+    const updatePullRequestBranch = async (input: {
+      pullRequestId: string;
+      expectedHeadOid?: string;
+      updateMethod?: UpdateBranchMethod;
+    }): Promise<void> => {
+      const lease = await getLease();
+      await graphql(
+        lease,
+        `
+          mutation ($input: UpdatePullRequestBranchInput!) {
+            updatePullRequestBranch(input: $input) {
+              clientMutationId
+            }
+          }
+        `,
+        { input },
+        { write: true },
+      );
+    };
+
+    /**
      * Disables auto-merge for the PR.
      */
     const disablePullRequestAutoMerge = async (input: { pullRequestId: string }): Promise<void> => {
@@ -5427,6 +5451,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       headRefOidFor,
       deleteRef,
       enablePullRequestAutoMerge,
+      updatePullRequestBranch,
       disablePullRequestAutoMerge,
       mergeAsync,
       mergeAsyncResult,
