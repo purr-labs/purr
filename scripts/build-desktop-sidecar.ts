@@ -11,7 +11,7 @@
 //   the CURRENT directory, and the CLI runs with the user's repo as cwd, so
 //   the launcher passes `--no-env-file --config=<server>/bunfig.toml` and
 //   this file is what `--config` finds.
-// - dist/desktop/sidecar/purr-bun-<target triple>: the official Bun binary for
+// - dist/desktop/sidecar/purr-helper-<target triple>: the official Bun binary for
 //   the target, in the version package.json's `packageManager` names, checked
 //   against the release's SHASUMS256.txt. Tauri's `externalBin` wants the
 //   triple suffix and strips it when bundling.
@@ -160,7 +160,7 @@ const bundleServer = async (): Promise<void> => {
   ]);
   await writeFile(
     join(OUT, "server", "bunfig.toml"),
-    "# Intentionally empty: `purr-bun --config=<this file>` keeps Bun from loading the bunfig.toml\n# (and its preload scripts) of whatever repo the CLI runs in.\n",
+    "# Intentionally empty: `purr-helper --config=<this file>` keeps Bun from loading the bunfig.toml\n# (and its preload scripts) of whatever repo the CLI runs in.\n",
   );
 };
 
@@ -204,7 +204,7 @@ const fetchBun = async (triple: string): Promise<void> => {
   // Windows' own tar (bsdtar) reads zip; elsewhere `unzip` is the dependable tool.
   if (process.platform === "win32") await run("tar", ["-xf", archive, "-C", cache, member]);
   else await run("unzip", ["-oq", archive, member, "-d", cache]);
-  const out = join(OUT, "sidecar", `purr-bun-${triple}${windows ? ".exe" : ""}`);
+  const out = join(OUT, "sidecar", `purr-helper-${triple}${windows ? ".exe" : ""}`);
   await mkdir(join(OUT, "sidecar"), { recursive: true });
   await copyFile(join(cache, member), out);
   await chmod(out, 0o755);

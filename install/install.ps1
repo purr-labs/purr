@@ -237,7 +237,8 @@ function Confirm-Sha256([string]$dir, [string]$asset) {
 function Get-PurrProcesses([string]$dir) {
   # With the separator, so a sibling such as `purr-something` does not match.
   $prefix = $dir.TrimEnd('\') + '\'
-  @(Get-Process -Name purr, purr-bun -ErrorAction SilentlyContinue |
+  # purr-bun: the helper's earlier name, still running while an older purr is upgraded.
+  @(Get-Process -Name purr, purr-helper, purr-bun -ErrorAction SilentlyContinue |
       Where-Object { $_.Path -and $_.Path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
 }
 
@@ -246,7 +247,7 @@ function Stop-Purr([string]$dir) {
   if ($procs.Count -eq 0) { return }
   Say 'quitting the running purr'
   foreach ($p in $procs) { if ($p.ProcessName -eq 'purr') { [void]$p.CloseMainWindow() } }
-  # purr-bun stops by itself when the shell exits.
+  # purr-helper stops by itself when the shell exits.
   $deadline = (Get-Date).AddSeconds(10)
   while ((Get-PurrProcesses $dir).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
   foreach ($p in (Get-PurrProcesses $dir)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
@@ -308,7 +309,7 @@ function Write-Shim([string]$dir) {
   $lines = @(
     '@echo off',
     "rem $Marker; runs the CLI on the app's own Bun.",
-    '"%~dp0..\purr-bun.exe" --no-env-file "--config=%~dp0..\server\bunfig.toml" --use-system-ca "%~dp0..\server\cli.mjs" %*'
+    '"%~dp0..\purr-helper.exe" --no-env-file "--config=%~dp0..\server\bunfig.toml" --use-system-ca "%~dp0..\server\cli.mjs" %*'
   )
   # ASCII keeps cmd.exe from choking on a BOM.
   [IO.File]::WriteAllText($shim, (($lines -join "`r`n") + "`r`n"), [Text.Encoding]::ASCII)
@@ -358,7 +359,7 @@ function Install-Purr {
     else { Say "upgrading $prev -> $ver" }
 
     # The installer would also close a running purr, but quitting it ourselves
-    # is gentler (and purr-bun, which holds files open, goes with it).
+    # is gentler (and purr-helper, which holds files open, goes with it).
     Stop-Purr $dir
     Invoke-Nsis $setup @('/S')
   } finally {

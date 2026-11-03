@@ -2,15 +2,17 @@
 //
 // The server is the official Bun binary (`externalBin`, placed next to this
 // executable) running the bundled `server/desktopMain.mjs` resource. Named
-// `purr-bun`, not `bun`: on Linux the .deb installs it as `/usr/bin/<name>`,
-// where `bun` would clash with a system-wide Bun. It talks to this process over
-// its stdio, one `purr-desktop {json}` line per message on stdout; every other
-// stdout line, and all of stderr, is the server's own log and goes to the log
-// file. Its stdin is a pipe nobody writes to: when this process exits, however
-// it exits, the OS closes the pipe and the server shuts down on the EOF, so it
-// is never orphaned. On Windows a Job Object backs that up: the OS kills the
-// server, and the git processes it spawned, if this process dies without the
-// EOF reaching it in time.
+// `purr-helper`, the usual "<app> Helper" name for an app's background
+// process, because macOS shows it by that name (in the keychain's access
+// prompt, for one). Not `bun`: on Linux the .deb installs it as
+// `/usr/bin/<name>`, where `bun` would clash with a system-wide Bun. It talks
+// to this process over its stdio, one `purr-desktop {json}` line per message
+// on stdout; every other stdout line, and all of stderr, is the server's own
+// log and goes to the log file. Its stdin is a pipe nobody writes to: when
+// this process exits, however it exits, the OS closes the pipe and the server
+// shuts down on the EOF, so it is never orphaned. On Windows a Job Object
+// backs that up: the OS kills the server, and the git processes it spawned, if
+// this process dies without the EOF reaching it in time.
 //
 // A server that exits on its own mid-session is reaped and reported in a dialog
 // that offers to start it again in the same window, or to quit.
@@ -255,9 +257,9 @@ fn spawn(app: &AppHandle) -> Result<Child, String> {
         .parent()
         .ok_or("the app's executable has no directory")?
         .join(if cfg!(windows) {
-            "purr-bun.exe"
+            "purr-helper.exe"
         } else {
-            "purr-bun"
+            "purr-helper"
         });
     let server_dir = app
         .path()
@@ -736,7 +738,7 @@ mod tests {
 
     #[test]
     fn the_server_is_spawned_without_the_environment_that_injects_code() {
-        let command = server_command(Path::new("/app/purr-bun"), Path::new("/app/server"));
+        let command = server_command(Path::new("/app/purr-helper"), Path::new("/app/server"));
         let envs: Vec<_> = command.get_envs().collect();
         for name in [
             "BUN_OPTIONS",
@@ -764,7 +766,7 @@ mod tests {
 
     #[test]
     fn the_server_command_includes_use_system_ca_before_script() {
-        let command = server_command(Path::new("/app/purr-bun"), Path::new("/app/server"));
+        let command = server_command(Path::new("/app/purr-helper"), Path::new("/app/server"));
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         let ca_pos = args.iter().position(|&a| a == "--use-system-ca");
         let script_pos = args.iter().position(|&a| a == "/app/server/desktopMain.mjs");

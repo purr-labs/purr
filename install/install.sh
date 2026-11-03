@@ -121,13 +121,13 @@ OS=$(uname -s)
 case "$OS" in
   Darwin)
     APP=$HOME/Applications/purr.app
-    RUNTIME_BIN=$APP/Contents/MacOS/purr-bun
+    RUNTIME_BIN=$APP/Contents/MacOS/purr-helper
     SERVER_DIR=$APP/Contents/Resources/server
     ;;
   Linux)
     DATA=$XDG_DATA/purr
     APPIMAGE=$DATA/purr.AppImage
-    RUNTIME_BIN=$DATA/runtime/usr/bin/purr-bun
+    RUNTIME_BIN=$DATA/runtime/usr/bin/purr-helper
     SERVER_DIR=$DATA/runtime/usr/lib/purr/server
     ;;
   *) die "unsupported OS: $OS (this script supports macOS and Linux; on Windows use install.ps1)" ;;
@@ -250,7 +250,7 @@ wait_gone() {
   return 0
 }
 
-# Anchored, so the app's Bun (`…/MacOS/purr-bun`, which the CLI also runs on)
+# Anchored, so the app's Bun (`…/MacOS/purr-helper`, which the CLI also runs on)
 # never matches: only the shell itself, whose command line is just its path.
 mac_running() { pgrep -f "^$APP/Contents/MacOS/purr\$" >/dev/null 2>&1; }
 
@@ -330,11 +330,11 @@ install_linux() { # install_linux <tmp> <appimage>
   mkdir -p "$1/rt"
   (
     cd "$1/rt"
-    "$2" --appimage-extract 'usr/bin/purr-bun' >/dev/null
+    "$2" --appimage-extract 'usr/bin/purr-helper' >/dev/null
     "$2" --appimage-extract 'usr/lib/purr/*' >/dev/null
     "$2" --appimage-extract 'usr/share/icons/hicolor/128x128/apps/purr.png' >/dev/null
   ) || die "could not extract the CLI runtime from the AppImage (is $1 mounted noexec? Set TMPDIR to a directory you can run programs from, and re-run)"
-  [ -x "$1/rt/squashfs-root/usr/bin/purr-bun" ] || die "the AppImage does not contain usr/bin/purr-bun"
+  [ -x "$1/rt/squashfs-root/usr/bin/purr-helper" ] || die "the AppImage does not contain usr/bin/purr-helper"
 
   quit_running
 
@@ -405,9 +405,9 @@ refresh() {
   tmp=$d/.runtime.new.$$
   rm -rf "$tmp"
   mkdir "$tmp" || return 1
-  if ! { (cd "$tmp" && "$app" --appimage-extract 'usr/bin/purr-bun' >/dev/null &&
+  if ! { (cd "$tmp" && "$app" --appimage-extract 'usr/bin/purr-helper' >/dev/null &&
     "$app" --appimage-extract 'usr/lib/purr/*' >/dev/null) &&
-    [ -x "$tmp/squashfs-root/usr/bin/purr-bun" ]; }; then
+    [ -x "$tmp/squashfs-root/usr/bin/purr-helper" ]; }; then
     rm -rf "$tmp"
     return 1
   fi

@@ -26,7 +26,7 @@
       "icons/purr.icns",
       "icons/purr.ico"
     ],
-    "externalBin": ["../dist/desktop/sidecar/purr-bun"],
+    "externalBin": ["../dist/desktop/sidecar/purr-helper"],
     "resources": {
       "../dist/desktop/server/": "server/",
       "../web/dist/": "web/dist/"
