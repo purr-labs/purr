@@ -174,7 +174,7 @@
   color: var(--text-muted);
 }
 
-.merge-update-branch {
+.merge-branch-write {
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -1360,11 +1360,40 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
 
       // Resolve the fetch
       act(() => {
-        resolveFetch({ ok: true, json: () => Promise.resolve({ requested: true }) });
+        resolveFetch({ ok: true, json: () => Promise.resolve({ landed: true }) });
       });
 
       await waitFor(() => {
         expect(screen.queryByRole("button", { name: "Updating…" })).toBeNull();
+      });
+      expect(useUi.getState().toast?.message).toBe("Updated widgets with main");
+    });
+
+    it("shows pending toast when update branch has not landed yet", async () => {
+      fetchSpy = vi.fn<StubbedFetch>((url) =>
+        url.endsWith("/merge/update-branch")
+          ? Promise.resolve({ ok: true, json: () => Promise.resolve({ landed: false }) })
+          : Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve({ box: makeMergeBox(), boxError: null, operations: [] }),
+            }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+
+      renderBox(
+        makeMergeBox({
+          updateBranchOffered: true,
+          headRefName: "feature-branch",
+          baseRefName: "main",
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+
+      await waitFor(() => {
+        expect(useUi.getState().toast?.message).toBe(
+          "GitHub is still updating feature-branch — the new commits will appear shortly",
+        );
       });
     });
 
@@ -1387,7 +1416,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       let resolveRead!: (res: unknown) => void;
       fetchSpy = vi.fn<StubbedFetch>((url) =>
         url.endsWith("/merge/update-branch")
-          ? Promise.resolve({ ok: true, json: () => Promise.resolve({ requested: true }) })
+          ? Promise.resolve({ ok: true, json: () => Promise.resolve({ landed: true }) })
           : new Promise((resolve) => {
               resolveRead = resolve;
             }),
@@ -1422,6 +1451,151 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         expect(screen.queryByRole("button", { name: "Updating…" })).toBeNull();
       });
       expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
+    });
+  });
+
+  describe("rebase stack in the box (design §5)", () => {
+    it("row is hidden when stackRebase is null", () => {
+      renderBox(makeMergeBox({ stackRebase: null }));
+      expect(screen.queryByRole("button", { name: /Rebase stack/i })).toBeNull();
+    });
+
+    it("row is shown with headline and lines when stackRebase is non-null", () => {
+      renderBox(
+        makeMergeBox({
+          stackRebase: {
+            behind: [
+              { number: 1, baseRefName: "main" },
+              { number: 2, baseRefName: "b1" },
+            ],
+            pin: "pin-1",
+          },
+        }),
+      );
+      expect(screen.getByRole("button", { name: "Rebase stack" })).toBeTruthy();
+      expect(screen.getByText("This stack is not linear")).toBeTruthy();
+      expect(screen.getByText("#1 is behind main.")).toBeTruthy();
+      expect(screen.getByText("#2 is behind b1.")).toBeTruthy();
+    });
+
+    it("clicking rebase stack posts the pin, and enters busy state", async () => {
+      let resolveFetch!: (res: unknown) => void;
+      fetchSpy = vi.fn<StubbedFetch>(
+        () =>
+          new Promise((resolve) => {
+            resolveFetch = resolve;
+          }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const stackBox = makeMergeBox({
+        stackRebase: {
+          behind: [{ number: 1, baseRefName: "main" }],
+          pin: "pin-123",
+        },
+      });
+      renderBox(stackBox);
+
+      const rebaseBtn = screen.getByRole("button", { name: "Rebase stack" });
+      fireEvent.click(rebaseBtn);
+
+      await waitFor(() => {
+        const call = fetchSpy.mock.calls.find(([url]) => url.endsWith("/merge/rebase-stack"));
+        expect(call).toBeTruthy();
+      });
+
+      const call = fetchSpy.mock.calls.find(([url]) => url.endsWith("/merge/rebase-stack"))!;
+      const bodyStr = typeof call[1]?.body === "string" ? call[1].body : "";
+      expect(JSON.parse(bodyStr)).toEqual({
+        pin: "pin-123",
+      });
+
+      // Busy state: label is "Rebasing…" and disabled
+      expect(screen.getByRole("button", { name: "Rebasing…" }).hasAttribute("disabled")).toBe(true);
+
+      act(() => {
+        resolveFetch({ ok: true, json: () => Promise.resolve({ rebased: [1] }) });
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Rebasing…" })).toBeNull();
+      });
+    });
+
+    it("keeps merge start disabled while rebase runs", async () => {
+      fetchSpy = vi.fn<StubbedFetch>(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", fetchSpy);
+      renderBox(
+        makeMergeBox({
+          stackRebase: { behind: [{ number: 1, baseRefName: "main" }], pin: "pin-1" },
+        }),
+      );
+      expect(startButton().hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: "Rebase stack" }));
+
+      await waitFor(() => {
+        expect(startButton().hasAttribute("disabled")).toBe(true);
+      });
+    });
+
+    it("rebase is disabled while an update runs", async () => {
+      fetchSpy = vi.fn<StubbedFetch>(() => new Promise(() => {}));
+      vi.stubGlobal("fetch", fetchSpy);
+      renderBox(
+        makeMergeBox({
+          updateBranchOffered: true,
+          stackRebase: { behind: [{ number: 1, baseRefName: "main" }], pin: "pin-1" },
+        }),
+      );
+
+      expect(screen.getByRole("button", { name: "Rebase stack" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Rebase stack" }).hasAttribute("disabled")).toBe(
+          true,
+        );
+      });
+    });
+
+    it("failure toast names the layer", async () => {
+      fetchSpy = vi.fn<StubbedFetch>(() =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () =>
+            Promise.resolve({
+              code: "update_conflict",
+              error: "merge conflict between base and head",
+              failedAt: 2,
+              rebased: [1],
+            }),
+        }),
+      );
+      vi.stubGlobal("fetch", fetchSpy);
+
+      renderBox(
+        makeMergeBox({
+          stackRebase: {
+            behind: [
+              { number: 1, baseRefName: "main" },
+              { number: 2, baseRefName: "b1" },
+            ],
+            pin: "pin-1",
+          },
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Rebase stack" }));
+
+      await waitFor(() => {
+        const toast = useUi.getState().toast;
+        expect(toast).toBeTruthy();
+        expect(toast?.message).toContain("#2");
+      });
     });
   });
 });

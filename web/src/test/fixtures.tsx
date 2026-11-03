@@ -614,6 +614,7 @@ export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBox
     writeAccess: true,
     viewerCanMergeAsAdmin: false,
     updateBranchOffered: false,
+    stackRebase: null,
     baseRefName: "main",
     effectiveTarget: "main",
     headRefName: "widgets",

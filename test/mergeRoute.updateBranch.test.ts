@@ -202,7 +202,7 @@ void test("a merge started while an update holds the key is refused in_flight", 
 
 /* ------------------------------------------- success & mutation payload */
 
-void test("POST .../merge/update-branch success posts mutation and answers requested: true", async (t) => {
+void test("POST .../merge/update-branch success posts mutation and answers landed: true", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   const newHead = "2".repeat(40);
   gh.respondWhen(
@@ -218,7 +218,7 @@ void test("POST .../merge/update-branch success posts mutation and answers reque
   const res = await postJson(`${pr}/merge/update-branch`, updateBody(headOid, "REBASE"));
   assert.equal(res.status, 200);
   const body = await json<UpdateBranchResultPayload>(res);
-  assert.deepEqual(body, { requested: true });
+  assert.deepEqual(body, { landed: true });
 
   const input = mutationInput(gh, "updatePullRequestBranch");
   assert.deepEqual(input, {
@@ -226,6 +226,31 @@ void test("POST .../merge/update-branch success posts mutation and answers reque
     expectedHeadOid: headOid,
     updateMethod: "REBASE",
   });
+});
+
+void test("POST .../merge/update-branch 409s already_up_to_date on 'There are no new commits on the base branch.'", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { pr: { viewerCanUpdateBranch: true } }),
+  );
+  gh.respondWhen(
+    "updatePullRequestBranch",
+    JSON.stringify({
+      errors: [
+        {
+          type: "UNPROCESSABLE",
+          message: "There are no new commits on the base branch.",
+        },
+      ],
+    }),
+  );
+
+  const res = await postJson(`${pr}/merge/update-branch`, updateBody(headOid));
+  assert.equal(res.status, 409);
+  const body = await json<{ code: string; error: string }>(res);
+  assert.equal(body.code, "already_up_to_date");
+  assert.equal(body.error, "this branch is already up to date");
 });
 
 /* ------------------------------------------- ruling 3: acknowledgeHeadMove */
@@ -302,6 +327,8 @@ void test("acknowledgeHeadMove: never moves -> gives up at timeout and acknowled
 
   const res = await postJson(`${pr}/merge/update-branch`, updateBody(headOid));
   assert.equal(res.status, 200);
+  const body = await json<UpdateBranchResultPayload>(res);
+  assert.deepEqual(body, { landed: false });
 
   const statusRequests = gh
     .requests()

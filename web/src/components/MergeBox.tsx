@@ -31,6 +31,7 @@ import {
   disableAutoMerge,
   enableAutoMerge,
   mergePullRequest,
+  rebaseStack,
   updateBranch,
 } from "../actions.ts";
 import { ApiError } from "../api.ts";
@@ -41,6 +42,7 @@ import {
   deleteBranchKey,
   dequeueKey,
   mergeKey,
+  rebaseStackKey,
   updateBranchKey,
   useInflight,
 } from "../lib/inflight.ts";
@@ -66,6 +68,9 @@ import {
   REMOVE_FROM_QUEUE,
   DISMISS,
   MERGE_METHOD_COPY,
+  REBASE_STACK_BUTTON,
+  REBASE_STACK_BUSY,
+  UPDATE_BRANCH_BUSY,
   RESET_TO_DEFAULT,
   UPDATE_BRANCH_METHOD_COPY,
 } from "../lib/mergeCopy.ts";
@@ -211,6 +216,45 @@ const CommitMessageEditor = ({
         {RESET_TO_DEFAULT}
       </button>
     )}
+  </div>
+);
+
+interface BranchWriteRowProps {
+  notice: { headline: string | null; lines: string[] };
+  disabled: boolean;
+  busy: boolean;
+  idleLabel: string;
+  busyLabel: string;
+  onClick: () => void;
+  caretMenu?: React.ReactNode;
+}
+
+const BranchWriteRow = ({
+  notice,
+  disabled,
+  busy,
+  idleLabel,
+  busyLabel,
+  onClick,
+  caretMenu,
+}: BranchWriteRowProps) => (
+  <div className="merge-branch-write">
+    {notice.headline !== null && (
+      <div className="merge-strip merge-strip-neutral">
+        <strong className="merge-strip-headline">{notice.headline}</strong>
+        {notice.lines.map((line) => (
+          <span key={line} className="merge-strip-detail">
+            {line}
+          </span>
+        ))}
+      </div>
+    )}
+    <div className="merge-actions">
+      <button type="button" className="btn merge-start" disabled={disabled} onClick={onClick}>
+        <ButtonProgress busy={busy} idleLabel={idleLabel} busyLabel={busyLabel} />
+      </button>
+      {caretMenu}
+    </div>
   </div>
 );
 
@@ -377,9 +421,12 @@ export const MergeBox = (): ReactNode => {
   const status = useStatus().data;
   const checks = useChecks().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
+  const mergeBusy = useInflight(pr ? mergeKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
   const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
   const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
+  const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
+  const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
@@ -673,30 +720,14 @@ export const MergeBox = (): ReactNode => {
       )}
 
       {view.updateBranch !== null && (
-        <div className="merge-update-branch">
-          {view.updateBranch.headline !== null && (
-            // The status strip's anatomy, neutral: a second fact about the
-            // branch, beside the gate's own strip (as GitHub shows both).
-            <div className="merge-strip merge-strip-neutral">
-              <strong className="merge-strip-headline">{view.updateBranch.headline}</strong>
-              {view.updateBranch.detail !== null && (
-                <span className="merge-strip-detail">{view.updateBranch.detail}</span>
-              )}
-            </div>
-          )}
-          <div className="merge-actions">
-            <button
-              type="button"
-              className="btn merge-start"
-              disabled={updateBusy || ui.busy}
-              onClick={() => void updateBranch(updateMethod, payload)}
-            >
-              <ButtonProgress
-                busy={updateBusy}
-                idleLabel={UPDATE_BRANCH_METHOD_COPY[updateMethod].button}
-                busyLabel="Updating…"
-              />
-            </button>
+        <BranchWriteRow
+          notice={view.updateBranch}
+          disabled={branchWriteBusy}
+          busy={updateBusy}
+          idleLabel={UPDATE_BRANCH_METHOD_COPY[updateMethod].button}
+          busyLabel={UPDATE_BRANCH_BUSY}
+          onClick={() => void updateBranch(updateMethod, payload).catch(() => {})}
+          caretMenu={
             <MethodMenu
               options={[
                 {
@@ -712,13 +743,24 @@ export const MergeBox = (): ReactNode => {
                   selected: updateMethod === "REBASE",
                 },
               ]}
-              disabled={updateBusy || ui.busy}
+              disabled={branchWriteBusy}
               onPick={(method) => setUpdateMethod(method)}
               triggerAriaLabel="Choose an update method"
               menuAriaLabel="Update method"
             />
-          </div>
-        </div>
+          }
+        />
+      )}
+
+      {view.stackRebase !== null && (
+        <BranchWriteRow
+          notice={view.stackRebase}
+          disabled={branchWriteBusy}
+          busy={rebaseBusy}
+          idleLabel={REBASE_STACK_BUTTON}
+          busyLabel={REBASE_STACK_BUSY}
+          onClick={() => void rebaseStack(payload).catch(() => {})}
+        />
       )}
 
       {bypassShown && (
@@ -749,9 +791,9 @@ export const MergeBox = (): ReactNode => {
                   presentation?.caret ? " merge-start" : ""
                 }`}
                 ref={startRef}
-                // One write to the branch at a time: an update in flight
-                // holds the server's merge lock too (update-branch design §3).
-                disabled={!view.canStart || updateBusy}
+                // One write to the branch at a time: a merge, update, or
+                // rebase in flight holds the server's merge lock.
+                disabled={!view.canStart || branchWriteBusy}
                 onClick={() => {
                   if (view.selectedAction === null) return;
                   // Step 1 captures the offer; Confirm sends its pin (§4.1).
@@ -838,9 +880,9 @@ export const MergeBox = (): ReactNode => {
                   // the button must not visibly flicker between disabled and
                   // enabled states 300ms apart, and the click is refused by the
                   // handler regardless.
-                  aria-disabled={!view.canConfirm || updateBusy}
+                  aria-disabled={!view.canConfirm || branchWriteBusy}
                   onClick={() => {
-                    if (!view.canConfirm || updateBusy) return;
+                    if (!view.canConfirm || branchWriteBusy) return;
                     void confirm();
                   }}
                 >

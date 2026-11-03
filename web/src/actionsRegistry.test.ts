@@ -108,6 +108,18 @@ const MUTATIONS: Array<{ name: string; call: () => unknown; keys?: number }> = [
         baseRefName: "main",
       }),
   },
+  {
+    name: "rebaseStack",
+    call: () =>
+      actions.rebaseStack({
+        baseRefName: "main",
+        stackRebase: {
+          behind: [{ number: 1, baseRefName: "main" }],
+          pin: "pin",
+        },
+        stack: null,
+      }),
+  },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
   { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
   { name: "undoLastReview", call: () => actions.undoLastReview() },
@@ -187,6 +199,7 @@ describe("every exported server write registers an in-flight key", () => {
         "openPrKey",
         "placementRetryKey",
         "reactionKey",
+        "rebaseStackKey",
         "refreshKey",
         "replyKey",
         "resolveKey",

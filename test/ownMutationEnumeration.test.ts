@@ -35,6 +35,7 @@ const MUST_WRAP: readonly string[] = [
   "POST merge/disable-auto",
   "POST merge/dequeue",
   "POST merge/update-branch",
+  "POST merge/rebase-stack",
   "POST review/comments",
   "PATCH review/comments",
   "DELETE review/comments",
@@ -110,6 +111,7 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
   ["POST merge/disable-auto", { helper: "mergeService.cancel" }],
   ["POST merge/dequeue", { helper: "mergeService.cancel" }],
   ["POST merge/update-branch", { helper: "mergeService.updateBranch" }],
+  ["POST merge/rebase-stack", { helper: "mergeService.rebaseStack" }],
 ]);
 /** Every route key in `server.ts`, with the source between it and the next key. */
 const routeBodies = (): Map<string, string> => {
@@ -233,35 +235,64 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
       curr = curr.parent;
     }
 
-    // 2. Cancel row act function called inside withOwnMutation
-    let isInsideCancelAct = false;
+    // 2. A named helper — a cancel row's `act`, or a local function such as
+    // `updateLayer` — whose call sits inside a withOwnMutation body.
+    let helperName: string | null = null;
+    let helperFn: AstNode | null = null;
     curr = node.parent;
     while (curr) {
       if (isActProperty(curr)) {
-        isInsideCancelAct = true;
+        helperName = "act";
         break;
+      }
+      if (
+        curr.type === "VariableDeclarator" &&
+        isAstNode(curr.id) &&
+        isAstNode(curr.init) &&
+        (curr.init.type === "ArrowFunctionExpression" || curr.init.type === "FunctionExpression")
+      ) {
+        const name = curr.id.name;
+        if (typeof name === "string") {
+          helperName = name;
+          helperFn = curr.init;
+          break;
+        }
       }
       curr = curr.parent;
     }
 
-    if (isInsideCancelAct) {
-      for (const wom of withOwnMutationCalls) {
-        const args = Array.isArray(wom.arguments) ? wom.arguments : [];
-        const fnArg = args.find(
-          (a) =>
-            isAstNode(a) &&
-            (a.type === "ArrowFunctionExpression" || a.type === "FunctionExpression"),
-        );
-        if (!fnArg) continue;
-        let callsAct = false;
-        walk(fnArg.body, fnArg, (n) => {
-          if (n.type === "CallExpression" && getCalleeSrc(n, source).endsWith(".act")) {
-            callsAct = true;
+    if (helperName !== null) {
+      // EVERY call of the helper must sit in a withOwnMutation body: one
+      // wrapped caller must not vouch for another that isn't.
+      const callee = helperName === "act" ? ".act" : helperName;
+      const sites = callNodes.filter((n) => {
+        const src = getCalleeSrc(n, source);
+        return helperName === "act" ? src.endsWith(callee) : src === callee;
+      });
+      const windows = sites.map((site) => {
+        let up = site.parent;
+        while (up) {
+          if (up.type === "ArrowFunctionExpression" || up.type === "FunctionExpression") {
+            const p = up.parent;
+            if (
+              p &&
+              p.type === "CallExpression" &&
+              getCalleeSrc(p, source).endsWith("withOwnMutation")
+            ) {
+              return { fn: up, withOwnMutationCall: p };
+            }
           }
-        });
-        if (callsAct) {
-          return { fn: fnArg, withOwnMutationCall: wom, direct: false };
+          up = up.parent;
         }
+        return null;
+      });
+      const first = windows[0];
+      if (sites.length > 0 && first && windows.every((w) => w !== null)) {
+        // A cancel row acknowledges in the window after `act`; a local helper
+        // acknowledges inside itself, after its own mutation.
+        return helperFn === null
+          ? { fn: first.fn, withOwnMutationCall: first.withOwnMutationCall, direct: false }
+          : { fn: helperFn, withOwnMutationCall: first.withOwnMutationCall, direct: true };
       }
     }
 

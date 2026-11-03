@@ -49,6 +49,7 @@ import {
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
   OUT_OF_DATE_HEADLINE,
+  STACK_REBASE_HEADLINE,
   TARGET_CHANGED_NOTICE,
   adoptedInProgress,
   autoDeleteNotice,
@@ -67,6 +68,7 @@ import {
   queuedDetail,
   stackMergeButtonLabel,
   stackMergeList,
+  stackRebaseLines,
   stackTopLayerNote,
   stackWhenReady,
   type MergeMethodCopy,
@@ -323,8 +325,10 @@ export interface MergeBoxView {
   disableAutoMergeLabel: string;
   /** Remove from queue: immediate, no confirm step, as on GitHub (§4.7). */
   canDequeue: boolean;
-  /** Update branch row: headline and detail null when gate is behind (design §4). */
-  updateBranch: null | { headline: string | null; detail: string | null };
+  /** Update branch row: headline and lines (empty when gate is behind, design §4). */
+  updateBranch: null | { headline: string | null; lines: string[] };
+  /** Rebase stack row: headline and behind lines (design §5). */
+  stackRebase: null | { headline: string; lines: string[] };
   operationNotice: MergeOperationNotice | null;
   /** A running op or an undismissed unknown outcome replaces the start surface (§4.4). */
   startHidden: boolean;
@@ -768,7 +772,14 @@ export const mergeBoxView = (
       payload.updateBranchOffered && payload.prState === "OPEN" && ui.online
         ? {
             headline: payload.gate === "behind" ? null : OUT_OF_DATE_HEADLINE,
-            detail: payload.gate === "behind" ? null : outOfDateDetail(payload.baseRefName),
+            lines: payload.gate === "behind" ? [] : [outOfDateDetail(payload.baseRefName)],
+          }
+        : null,
+    stackRebase:
+      payload.stackRebase !== null && payload.prState === "OPEN" && ui.online
+        ? {
+            headline: STACK_REBASE_HEADLINE,
+            lines: stackRebaseLines(payload.stackRebase.behind),
           }
         : null,
     bypass: {

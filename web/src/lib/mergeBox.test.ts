@@ -1256,20 +1256,68 @@ describe("queue confirms carry no text (async-merge §4.7)", () => {
       expect(v.updateBranch).toBeNull();
     });
 
-    it("has headline and detail null when gate is behind", () => {
+    it("has headline null and lines empty when gate is behind", () => {
       const v = view(
         makeMergeBox({ updateBranchOffered: true, gate: "behind", baseRefName: "main" }),
       );
-      expect(v.updateBranch).toEqual({ headline: null, detail: null });
+      expect(v.updateBranch).toEqual({ headline: null, lines: [] });
     });
 
-    it("has headline and detail populated when gate is not behind", () => {
+    it("has headline and lines populated when gate is not behind", () => {
       const v = view(
         makeMergeBox({ updateBranchOffered: true, gate: "clean", baseRefName: "main" }),
       );
       expect(v.updateBranch).toEqual({
         headline: OUT_OF_DATE_HEADLINE,
-        detail: outOfDateDetail("main"),
+        lines: [outOfDateDetail("main")],
+      });
+    });
+  });
+
+  describe("stackRebase row view", () => {
+    it("is null when stackRebase is null", () => {
+      const v = view(makeMergeBox({ stackRebase: null }));
+      expect(v.stackRebase).toBeNull();
+    });
+
+    it("is null when offline even if stackRebase is non-null", () => {
+      const v = view(
+        makeMergeBox({
+          stackRebase: { behind: [{ number: 1, baseRefName: "main" }], pin: "p" },
+        }),
+        { online: false },
+      );
+      expect(v.stackRebase).toBeNull();
+    });
+
+    it("is null on a box the poller already saw merged, before the box re-reads", () => {
+      const v = view(
+        makeMergeBox({
+          stackRebase: { behind: [{ number: 1, baseRefName: "main" }], pin: "p" },
+          prState: "MERGED",
+          gate: "merged",
+        }),
+      );
+      expect(v.stackRebase).toBeNull();
+    });
+
+    it("has headline and lines populated when behind has entries", () => {
+      const v = view(
+        makeMergeBox({
+          stackRebase: {
+            behind: [
+              { number: 1, baseRefName: "main" },
+              { number: 2, baseRefName: "b1" },
+              { number: 3, baseRefName: "b2" },
+              { number: 4, baseRefName: "b3" },
+            ],
+            pin: "p",
+          },
+        }),
+      );
+      expect(v.stackRebase).toEqual({
+        headline: "This stack is not linear",
+        lines: ["#1 is behind main.", "#2 is behind b1.", "#3 is behind b2.", "and 1 more"],
       });
     });
   });

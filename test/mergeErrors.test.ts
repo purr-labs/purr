@@ -49,6 +49,7 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
   ["head sha didn't match the current head ref.", "head_moved"],
   ["merge conflict between base and head", "update_conflict"],
   ["PullRequest::RebaseConflictError", "update_conflict"],
+  ["There are no new commits on the base branch.", "already_up_to_date"],
   ["Auto-merge is not supported for stacked pull requests.", "not_mergeable"],
 ];
 

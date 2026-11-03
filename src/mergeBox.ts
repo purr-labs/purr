@@ -14,6 +14,8 @@
 //
 // See §1.3/§4.1 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 
+import { createHash } from "node:crypto";
+
 import type {
   MergeBlockedReason,
   MergeBoxPayload,
@@ -336,6 +338,146 @@ export const updateBranchOfferedFor = (input: {
   !input.stacked;
 
 /**
+ * Extracts unmerged stack layers in ascending position order (rebase-stack design §3).
+ */
+export const unmergedStackLayers = (
+  wire: MergeBoxWire,
+): (MergeBoxStackLayerWire & {
+  pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+})[] => {
+  const nodes = wire.repository?.pullRequest?.stack?.entries?.nodes ?? [];
+  return nodes
+    .filter(
+      (
+        node,
+      ): node is MergeBoxStackLayerWire & {
+        pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+      } => node !== null && node.pullRequest !== null,
+    )
+    .toSorted((a, b) => a.position - b.position)
+    .filter((layer) => layer.pullRequest.state !== "MERGED");
+};
+
+/**
+ * Confirmation pin for a stack rebase (design §3): sha256 of
+ * `[[number, headRefOid, baseRefName], …]` in position order.
+ */
+export const stackRebasePin = (
+  layers: readonly { number: number; headRefOid: string; baseRefName: string }[],
+): string =>
+  createHash("sha256")
+    .update(JSON.stringify(layers.map((l) => [l.number, l.headRefOid, l.baseRefName])))
+    .digest("hex");
+
+/**
+ * Pre-check deciding whether a stack rebase could be offered (all §3 conditions
+ * except `behindBy`). Decides whether the linearity read is made at all.
+ */
+export const stackRebaseCandidate = (
+  wire: MergeBoxWire,
+  options?: { mergeDisabled?: boolean },
+): boolean => {
+  const repository = wire.repository;
+  const pr = repository?.pullRequest;
+  if (!repository || !pr) return false;
+  const writeAccess =
+    repository.viewerPermission !== null &&
+    repository.viewerPermission !== undefined &&
+    WRITE_PERMISSIONS.has(repository.viewerPermission);
+  const state = asPrState(pr.state);
+  const stack = deriveMergeStack(
+    { number: pr.number, id: pr.id, headRefOid: pr.headRefOid },
+    { stackEntry: pr.stackEntry, stack: pr.stack },
+  );
+  const unmerged = unmergedStackLayers(wire);
+  return (
+    !options?.mergeDisabled &&
+    writeAccess &&
+    state === "OPEN" &&
+    stack !== null &&
+    stack.complete &&
+    unmerged.length > 0 &&
+    unmerged.every(layerRebasable)
+  );
+};
+
+/**
+ * One unmerged layer the cascade can rebase: open, not queued (a force-push
+ * ejects it), and carrying every field the cascade dereferences — node id,
+ * head oid, both branch names and the head ref's id. Shared by the pre-check
+ * and the offer so the two can't disagree.
+ */
+const layerRebasable = (
+  layer: MergeBoxStackLayerWire & {
+    pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+  },
+): boolean => {
+  const pr = layer.pullRequest;
+  return (
+    pr.state === "OPEN" &&
+    pr.mergeQueueEntry == null &&
+    Boolean(pr.id) &&
+    Boolean(pr.headRefOid) &&
+    Boolean(pr.headRefName) &&
+    Boolean(pr.baseRefName) &&
+    Boolean(pr.headRef?.id)
+  );
+};
+
+/**
+ * Pure decision on offering "Rebase stack" (design §3): non-null when every unmerged
+ * layer is open, no layer is queued, and at least one layer is behind its base.
+ */
+export const stackRebaseOfferFor = (input: {
+  mergeDisabled: boolean;
+  writeAccess: boolean;
+  prState: PrGithubState;
+  stack: MergeStackInfo | null;
+  unmergedLayers: readonly (MergeBoxStackLayerWire & {
+    pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+  })[];
+  stackBehind: (number | null)[] | null | undefined;
+}): { behind: { number: number; baseRefName: string }[]; pin: string } | null => {
+  if (
+    input.mergeDisabled ||
+    !input.writeAccess ||
+    input.prState !== "OPEN" ||
+    input.stack === null ||
+    !input.stack.complete ||
+    input.unmergedLayers.length === 0
+  ) {
+    return null;
+  }
+  if (!input.unmergedLayers.every(layerRebasable)) return null;
+  if (!input.stackBehind || input.stackBehind.length !== input.unmergedLayers.length) {
+    return null;
+  }
+  for (const behindBy of input.stackBehind) {
+    if (behindBy === null || behindBy === undefined) return null;
+  }
+  const behind: { number: number; baseRefName: string }[] = [];
+  for (let i = 0; i < input.unmergedLayers.length; i++) {
+    const behindBy = input.stackBehind[i]!;
+    if (behindBy > 0) {
+      const layer = input.unmergedLayers[i]!;
+      behind.push({
+        number: layer.pullRequest.number,
+        baseRefName: layer.pullRequest.baseRefName!,
+      });
+    }
+  }
+  if (behind.length === 0) return null;
+  const pin = stackRebasePin(
+    input.unmergedLayers.map((l) => ({
+      number: l.pullRequest.number,
+      headRefOid: l.pullRequest.headRefOid!,
+      baseRefName: l.pullRequest.baseRefName!,
+    })),
+  );
+  return { behind, pin };
+};
+
+/**
  * Everything the merge box renders, from one GraphQL read plus the poller's
  * last checks/review observation. Pure: no `gh`, no clock, no env read except
  * the caller-supplied `mergeDisabled` (the route passes `PURR_NO_MERGE`'s value
@@ -434,6 +576,14 @@ export const deriveMergeBox = (
       mergeStateStatus,
       queued: pr.mergeQueueEntry !== null,
       stacked: stack !== null,
+    }),
+    stackRebase: stackRebaseOfferFor({
+      mergeDisabled: options.mergeDisabled,
+      writeAccess,
+      prState: state,
+      stack,
+      unmergedLayers: unmergedStackLayers(wire),
+      stackBehind: wire.stackBehind,
     }),
     baseRefName: pr.baseRefName,
     effectiveTarget: facts.effectiveTarget,

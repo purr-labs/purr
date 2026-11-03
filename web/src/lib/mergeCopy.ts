@@ -316,9 +316,48 @@ export const UPDATE_BRANCH_METHOD_COPY: Readonly<
 export const updateBranchSuccessToast = (headRefName: string | null, baseRefName: string): string =>
   `Updated ${headRefName ?? "branch"} with ${baseRefName}`;
 
+/** Toast when an update branch mutation is accepted by GitHub but hasn't landed in time. */
+export const updateBranchPendingToast = (headRefName: string | null): string =>
+  `GitHub is still updating ${headRefName ?? "branch"} — the new commits will appear shortly`;
+
 /** Failure message when an update produces conflicts (design §4). */
 export const updateBranchConflictMessage = (baseRefName: string): string =>
   `This branch has conflicts with ${baseRefName} — resolve them on GitHub or locally`;
+
+/** GitHub's headline for a non-linear stack (design §5). */
+export const STACK_REBASE_HEADLINE = "This stack is not linear";
+
+export const REBASE_STACK_BUTTON = "Rebase stack";
+export const REBASE_STACK_BUSY = "Rebasing…";
+export const UPDATE_BRANCH_BUSY = "Updating…";
+
+/** Formats the detail lines for a non-linear stack: at most 3, then "and N more" (design §5). */
+export const stackRebaseLines = (
+  behind: readonly { number: number; baseRefName: string }[],
+): string[] => {
+  const limit = 3;
+  const lines = behind
+    .slice(0, limit)
+    .map((entry) => `#${entry.number} is behind ${entry.baseRefName}.`);
+  if (behind.length > limit) {
+    lines.push(`and ${behind.length - limit} more`);
+  }
+  return lines;
+};
+
+/** Success toast after rebasing a stack (design §5). */
+export const stackRebaseSuccessToast = (
+  rebased: readonly number[],
+  baseRefName: string,
+): string => {
+  if (rebased.length === 0) return "Rebased stack";
+  if (rebased.length === 1) return `Rebased #${rebased[0]} onto ${baseRefName}`;
+  return `Rebased #${rebased[0]}–#${rebased[rebased.length - 1]} onto ${baseRefName}`;
+};
+
+/** Failure message when a stack rebase produces conflicts (design §5). */
+export const stackRebaseConflictMessage = (layerNumber: number, baseRefName: string): string =>
+  `#${layerNumber} has conflicts with ${baseRefName} — resolve them on GitHub or locally`;
 
 /** GitHub's line for a viewer who cannot merge. */
 export const NO_WRITE_ACCESS =

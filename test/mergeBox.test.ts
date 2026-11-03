@@ -23,6 +23,9 @@ import {
   headRefIdOf,
   mergeGateFor,
   pullRequestIdOf,
+  stackRebaseCandidate,
+  stackRebaseOfferFor,
+  stackRebasePin,
   updateBranchOfferedFor,
 } from "../src/mergeBox.ts";
 import { checkKeyOf } from "../src/checks.ts";
@@ -30,6 +33,7 @@ import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
 import type {
   CheckStatusPayload,
   MergeBoxPayload,
+  MergeStackInfo,
   MergeStateStatus,
   PrChecksPayload,
 } from "@purr/api-types";
@@ -819,6 +823,7 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     writeAccess: true,
     viewerCanMergeAsAdmin: false,
     updateBranchOffered: false,
+    stackRebase: null,
     baseRefName: "main",
     effectiveTarget: "main",
     headRefName: "feature",
@@ -1204,4 +1209,210 @@ void test("deriveMergeBox computes updateBranchOffered for draft, clean, and blo
     { mergeDisabled: true },
   );
   assert.equal(disabled.updateBranchOffered, false);
+});
+
+/* ------------------------------------------------- stackRebase (design §3) */
+
+type FullStackLayer = MergeBoxStackLayerWire & {
+  pullRequest: NonNullable<MergeBoxStackLayerWire["pullRequest"]>;
+};
+
+const fullStackLayer = (
+  position: number,
+  pullRequest: Partial<NonNullable<MergeBoxStackLayerWire["pullRequest"]>> & { number: number },
+): FullStackLayer => ({
+  position,
+  pullRequest: {
+    id: `PR_${pullRequest.number}`,
+    headRefOid: `${pullRequest.number}`.padEnd(40, "0"),
+    state: "OPEN",
+    isDraft: false,
+    mergeStateStatus: "CLEAN",
+    headRefName: `branch-${pullRequest.number}`,
+    baseRefName: position === 1 ? "main" : `branch-${pullRequest.number - 1}`,
+    headRef: { id: `REF_${pullRequest.number}` },
+    mergeQueueEntry: null,
+    ...pullRequest,
+  },
+});
+
+void test("stackRebase offer matrix (design §3)", () => {
+  const nodes = [
+    fullStackLayer(1, { number: 1 }),
+    fullStackLayer(2, { number: 2 }),
+    fullStackLayer(3, { number: 3 }),
+  ];
+  const unmerged = [...nodes];
+  const stackInfo: MergeStackInfo = {
+    number: 9,
+    size: 3,
+    position: 3,
+    baseRefName: "main",
+    merging: [1, 2, 3],
+    blockedBy: [],
+    complete: true,
+    mergeSet: [
+      { number: 1, nodeId: "PR_1", headOid: "1".padEnd(40, "0") },
+      { number: 2, nodeId: "PR_2", headOid: "2".padEnd(40, "0") },
+      { number: 3, nodeId: "PR_3", headOid: "3".padEnd(40, "0") },
+    ],
+  };
+
+  const baseInput = {
+    mergeDisabled: false,
+    writeAccess: true,
+    prState: "OPEN" as const,
+    stack: stackInfo,
+    unmergedLayers: unmerged,
+    stackBehind: [1, 0, 2],
+  };
+
+  // 1. Offered when at least one layer is behind and all conditions met
+  const offered = stackRebaseOfferFor(baseInput);
+  assert.ok(offered !== null);
+  assert.deepEqual(offered.behind, [
+    { number: 1, baseRefName: "main" },
+    { number: 3, baseRefName: "branch-2" },
+  ]);
+  assert.equal(
+    offered.pin,
+    stackRebasePin([
+      { number: 1, headRefOid: "1".padEnd(40, "0"), baseRefName: "main" },
+      { number: 2, headRefOid: "2".padEnd(40, "0"), baseRefName: "branch-1" },
+      { number: 3, headRefOid: "3".padEnd(40, "0"), baseRefName: "branch-2" },
+    ]),
+  );
+
+  // 2. Off when not stacked
+  assert.equal(stackRebaseOfferFor({ ...baseInput, stack: null }), null);
+
+  // 3. Off when incomplete
+  assert.equal(
+    stackRebaseOfferFor({ ...baseInput, stack: { ...stackInfo, complete: false } }),
+    null,
+  );
+
+  // 4. Off when PR is not OPEN
+  assert.equal(stackRebaseOfferFor({ ...baseInput, prState: "CLOSED" }), null);
+  assert.equal(stackRebaseOfferFor({ ...baseInput, prState: "MERGED" }), null);
+
+  // 5. Off when no write access
+  assert.equal(stackRebaseOfferFor({ ...baseInput, writeAccess: false }), null);
+
+  // 6. Off when mergeDisabled
+  assert.equal(stackRebaseOfferFor({ ...baseInput, mergeDisabled: true }), null);
+
+  // 7. Off when a layer is closed
+  const closedLayer = fullStackLayer(2, { number: 2, state: "CLOSED" });
+  assert.equal(
+    stackRebaseOfferFor({
+      ...baseInput,
+      unmergedLayers: [unmerged[0]!, closedLayer, unmerged[2]!],
+    }),
+    null,
+  );
+
+  // 8. Off when a layer is in merge queue
+  const queuedLayer = fullStackLayer(2, {
+    number: 2,
+    mergeQueueEntry: { id: "mq-1" },
+  });
+  assert.equal(
+    stackRebaseOfferFor({
+      ...baseInput,
+      unmergedLayers: [unmerged[0]!, queuedLayer, unmerged[2]!],
+    }),
+    null,
+  );
+
+  // 8b. Off when a layer has no head ref to wait on (the cascade needs its id)
+  const noHeadRef = fullStackLayer(2, { number: 2, headRef: null });
+  assert.equal(
+    stackRebaseOfferFor({
+      ...baseInput,
+      unmergedLayers: [unmerged[0]!, noHeadRef, unmerged[2]!],
+    }),
+    null,
+  );
+
+  // 9. Off when nothing behind
+  assert.equal(stackRebaseOfferFor({ ...baseInput, stackBehind: [0, 0, 0] }), null);
+
+  // 10. Off when linearity is missing (null, element null, or wrong length)
+  assert.equal(stackRebaseOfferFor({ ...baseInput, stackBehind: null }), null);
+  assert.equal(stackRebaseOfferFor({ ...baseInput, stackBehind: [1, null, 0] }), null);
+  assert.equal(stackRebaseOfferFor({ ...baseInput, stackBehind: [1, 0] }), null);
+});
+
+void test("stackRebasePin ignores behindBy and changes with a head or base", () => {
+  const baseLayers = [
+    { number: 1, headRefOid: "1".padEnd(40, "0"), baseRefName: "main" },
+    { number: 2, headRefOid: "2".padEnd(40, "0"), baseRefName: "branch-1" },
+  ];
+  const pin1 = stackRebasePin(baseLayers);
+
+  // Pin is identical regardless of behindBy counts (pin doesn't include behindBy)
+  assert.equal(stackRebasePin(baseLayers), pin1);
+
+  // Pin changes with headRefOid
+  const movedHead = [{ ...baseLayers[0]!, headRefOid: "a".padEnd(40, "0") }, baseLayers[1]!];
+  assert.notEqual(stackRebasePin(movedHead), pin1);
+
+  // Pin changes with baseRefName
+  const retargeted = [baseLayers[0]!, { ...baseLayers[1]!, baseRefName: "other-branch" }];
+  assert.notEqual(stackRebasePin(retargeted), pin1);
+});
+
+void test("stackRebaseCandidate pre-checks candidate eligibility", () => {
+  const nodes = [fullStackLayer(1, { number: 1 }), fullStackLayer(2, { number: 2 })];
+  const wire = wireFor({
+    pr: {
+      number: 2,
+      id: "PR_2",
+      headRefOid: "2".padEnd(40, "0"),
+      headRef: { id: "REF_2", name: "branch-2" },
+      baseRefName: "branch-1",
+      stackEntry: { position: 2 },
+      stack: {
+        number: 9,
+        size: 2,
+        baseRefName: "main",
+        entries: { nodes },
+      },
+    },
+  });
+
+  assert.equal(stackRebaseCandidate(wire, { mergeDisabled: false }), true);
+  assert.equal(stackRebaseCandidate(wire, { mergeDisabled: true }), false);
+});
+
+void test("deriveMergeBox sets stackRebase from wire.stackBehind", () => {
+  const nodes = [fullStackLayer(1, { number: 1 }), fullStackLayer(2, { number: 2 })];
+  const wire: MergeBoxWire = wireFor({
+    pr: {
+      number: 2,
+      id: "PR_2",
+      headRefOid: "2".padEnd(40, "0"),
+      headRef: { id: "REF_2", name: "branch-2" },
+      baseRefName: "branch-1",
+      stackEntry: { position: 2 },
+      stack: {
+        number: 9,
+        size: 2,
+        baseRefName: "main",
+        entries: { nodes },
+      },
+    },
+  });
+
+  // When stackBehind is supplied and behind > 0
+  wire.stackBehind = [1, 0];
+  const boxWithOffer = deriveMergeBox(wire, checksPayload({}), { mergeDisabled: false });
+  assert.ok(boxWithOffer.stackRebase !== null);
+  assert.deepEqual(boxWithOffer.stackRebase.behind, [{ number: 1, baseRefName: "main" }]);
+
+  // When stackBehind is omitted or null
+  delete wire.stackBehind;
+  const boxWithout = deriveMergeBox(wire, checksPayload({}), { mergeDisabled: false });
+  assert.equal(boxWithout.stackRebase, null);
 });

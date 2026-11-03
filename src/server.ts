@@ -233,6 +233,7 @@ import type {
   DeviceCodeResponsePayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeResultPayload,
+  RebaseStackResultPayload,
   UpdateBranchResultPayload,
   GcResult,
   HighlightPayload,
@@ -2311,6 +2312,7 @@ const MUTATION_ROUTES = new Set([
   "POST merge/disable-auto",
   "POST merge/dequeue",
   "POST merge/update-branch",
+  "POST merge/rebase-stack",
   "POST review/reviewers/request",
   "POST review/reviewers",
   "DELETE review/reviewers",
@@ -3196,7 +3198,11 @@ export const sessionsOf = (server: Server): import("./sessions.ts").SessionManag
   serverSessions.get(server);
 
 /** A purr server: the HTTP server plus its merge-operation reconciler (tests drive it). */
-export type PurrServer = Server & { mergeOps: MergeOpReconciler; mergeService: MergeService };
+export type PurrServer = Server & {
+  mergeOps: MergeOpReconciler;
+  mergeService: MergeService;
+  mergesInFlight: Set<string>;
+};
 
 /** Returns the Poller instance for a running server (for test use only). */
 export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
@@ -3269,7 +3275,11 @@ const rejectStaleRevision = (acct: Account, req?: IncomingMessage): void => {
 export const routeScopeOf = (req: { method?: string }, url: URL): RouteScope => {
   const isWrite = req.method !== "GET" && req.method !== "HEAD";
   if (isWrite) {
-    if (url.pathname.endsWith("/merge") || url.pathname.endsWith("/merge/update-branch")) {
+    if (
+      url.pathname.endsWith("/merge") ||
+      url.pathname.endsWith("/merge/update-branch") ||
+      url.pathname.endsWith("/merge/rebase-stack")
+    ) {
       return "write:contents";
     }
     return "write:prs";
@@ -4302,26 +4312,63 @@ export const startServer = async ({
    * `mergeAckTimeoutMs` (design §3). Reads PR status about once a second until
    * `headRefOid !== fromOid`, then commits the observation through the same
    * path `acknowledgeOwnUpdate` uses.
+   * Reports whether the head moved (returns the new oid or null).
    */
-  const acknowledgeHeadMove = async (ref: PrRef, fromOid: string): Promise<void> => {
+  const acknowledgeHeadMove = async (
+    ref: PrRef,
+    fromOid: string,
+    deadline?: number,
+  ): Promise<string | null> => {
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
       const target = `${ref.owner}/${ref.repo}`;
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
       const started = now();
+      const timeoutDeadline =
+        deadline !== undefined
+          ? Math.min(deadline, started + mergeAckTimeoutMs)
+          : started + mergeAckTimeoutMs;
       let lastStatus: PullRequestStatus | null = null;
       while (true) {
         lastStatus = await unadmittedRootGithub.pullRequestStatusFor(target, ref.number, prOpts);
         if (lastStatus.headRefOid !== fromOid) break;
-        if (now() - started >= mergeAckTimeoutMs) break;
+        if (now() >= timeoutDeadline) break;
         await sleep(1000);
       }
       if (lastStatus !== null) {
         await commitAcknowledgeObservation(handle, lastStatus);
       }
+      return lastStatus !== null && lastStatus.headRefOid !== fromOid
+        ? lastStatus.headRefOid
+        : null;
     } catch {
-      // best-effort; see acknowledgeOwnUpdate
+      return null;
+    }
+  };
+
+  /**
+   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4).
+   * Reads only the branch tip, `headRefOidFor`, polling about once a second.
+   */
+  const waitForRefMove = async (
+    refId: string,
+    fromOid: string,
+    deadline: number,
+  ): Promise<string | null> => {
+    const started = now();
+    const timeoutDeadline = Math.min(deadline, started + mergeAckTimeoutMs);
+    while (true) {
+      try {
+        const currentOid = await unadmittedRootGithub.headRefOidFor(refId);
+        if (currentOid !== null && currentOid !== fromOid) return currentOid;
+      } catch (error) {
+        // A changed account ends the cascade now; anything else is a missed
+        // read, and the next one may answer.
+        if (error instanceof AccountChangedError) throw error;
+      }
+      if (now() >= timeoutDeadline) return null;
+      await sleep(1000);
     }
   };
 
@@ -4367,6 +4414,7 @@ export const startServer = async ({
     acknowledgeOwnUpdate,
     acknowledgeOwnUpdateBounded,
     acknowledgeHeadMove,
+    waitForRefMove,
     now,
     sleep,
     mergeDisabled,
@@ -6627,6 +6675,22 @@ export const startServer = async ({
     },
 
     /**
+     * Rebases the unmerged stack layers onto their bases (rebase-stack design §4).
+     */
+    "POST merge/rebase-stack": async (
+      { session },
+      ref,
+      _url,
+      body,
+      _scopes,
+      _op,
+      req,
+      gh,
+    ): Promise<RebaseStackResultPayload> => {
+      return mergeService.rebaseStack(session, ref, body, { gh: gh! });
+    },
+
+    /**
      * Re-requests a review from one login — the one mutation this layer
      * adds; purr otherwise stays review-only (see `github.requestReview`'s
      * doc). Refetches afterward via `acknowledgeOwnUpdate` (which also
@@ -8281,6 +8345,6 @@ export const startServer = async ({
   }
   serverSessions.set(server, sessions);
   serverPollers.set(server, poller);
-  // The merge-operation reconciler and service ride along so tests can drive them.
-  return Object.assign(server, { mergeOps, mergeService });
+  // The merge-operation reconciler, service, and in-flight set ride along so tests can drive them.
+  return Object.assign(server, { mergeOps, mergeService, mergesInFlight });
 };

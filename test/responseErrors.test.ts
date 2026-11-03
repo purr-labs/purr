@@ -143,6 +143,15 @@ void test("routeScopeOf maps HTTP method and pathname to route scope", () => {
     routeScopeOf({ method: "PUT" }, new URL("http://localhost/api/pr/123/merge")),
     "write:contents",
   );
+  // Both write to branches (force-pushes for a rebase), like a merge.
+  assert.equal(
+    routeScopeOf({ method: "POST" }, new URL("http://localhost/api/pr/123/merge/update-branch")),
+    "write:contents",
+  );
+  assert.equal(
+    routeScopeOf({ method: "POST" }, new URL("http://localhost/api/pr/123/merge/rebase-stack")),
+    "write:contents",
+  );
   assert.equal(
     routeScopeOf({ method: "POST" }, new URL("http://localhost/api/pr/123/comment")),
     "write:prs",

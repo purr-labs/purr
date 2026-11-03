@@ -2928,6 +2928,12 @@ export interface MergeBoxPayload {
    * branch can be brought up to date from base via merge or rebase.
    */
   updateBranchOffered: boolean;
+  /**
+   * The server's decision on offering "Rebase stack"
+   * (`2026-11-03-rebase-stack-design.md` §3): non-null when every unmerged
+   * layer is open, no layer is queued, and at least one layer is behind its base.
+   */
+  stackRebase: { behind: { number: number; baseRefName: string }[]; pin: string } | null;
   baseRefName: string;
   /**
    * Where a merge of this PR lands, resolved by the server (async-merge spec
@@ -3130,7 +3136,17 @@ export interface UpdateBranchRequestBody {
 
 /** The POST /api/pr/.../merge/update-branch response (design §3). */
 export interface UpdateBranchResultPayload {
-  requested: true;
+  landed: boolean;
+}
+
+/** The POST /api/pr/.../merge/rebase-stack request body (design §4). */
+export interface RebaseStackRequestBody {
+  pin: string;
+}
+
+/** The POST /api/pr/.../merge/rebase-stack response (design §4). */
+export interface RebaseStackResultPayload {
+  rebased: number[];
 }
 
 /** purr's own codes for a refused or failed merge — see `src/mergeErrors.ts`. */
@@ -3143,6 +3159,8 @@ export type MergeErrorCode =
   | "rebase_conflict"
   /** Updating the branch from the base branch produced a merge or rebase conflict (design §3). */
   | "update_conflict"
+  /** Rebasing a layer that is not behind its base branch (rebase-stack design §1). */
+  | "already_up_to_date"
   | "forbidden"
   | "offline"
   | "merge_disabled"
@@ -3184,6 +3202,10 @@ export interface MergeErrorPayload {
   operation?: MergeOperationView;
   /** The fresh box, for `confirm_changed`. */
   box?: MergeBoxPayload;
+  /** PR numbers of layers rebased before the cascade stopped (rebase-stack design §4). */
+  rebased?: number[];
+  /** PR number of the layer where the cascade stopped (rebase-stack design §4). */
+  failedAt?: number;
 }
 
 /**

@@ -1190,6 +1190,12 @@ export interface UserAttachmentUpload {
 
 export interface MergeBoxWire {
   /**
+   * Each unmerged stack layer's `behindBy` against its base. Set by the merge
+   * service from a separate linearity read (rebase-stack design §2), never by
+   * the box query itself.
+   */
+  stackBehind?: (number | null)[] | null;
+  /**
    * The branch a merge of this PR actually lands on: the stack's trunk for a
    * stacked PR, else the PR's own base (async-merge spec §3.1). Set by
    * `mergeBoxFor`; `repository.mergeQueue` describes THIS branch's queue.
@@ -1278,6 +1284,10 @@ export interface MergeBoxStackLayerWire {
     state: string;
     isDraft: boolean;
     mergeStateStatus: MergeStateStatus | null;
+    headRefName?: string;
+    baseRefName?: string;
+    headRef?: { id: string } | null;
+    mergeQueueEntry?: { id: string } | null;
   } | null;
 }
 
@@ -4830,7 +4840,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * own messages, and the mutation ignores `commitHeadline`/`commitBody`).
      */
     const STACK_ENTRY_FIELDS =
-      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft mergeStateStatus headRefOid } }";
+      "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft mergeStateStatus headRefOid headRefName baseRefName headRef{ id } mergeQueueEntry{ id } } }";
 
     const MERGE_BOX_QUERY = `query MergeBox($owner:String!,$name:String!,$number:Int!,$base:String!){
   repository(owner:$owner,name:$name){
@@ -5064,6 +5074,38 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         { input },
         { write: true },
       );
+    };
+
+    /**
+     * Reads linearity for unmerged stack layers (rebase-stack design §2).
+     * Compares each layer's baseRef with its headRef in one aliased GraphQL query.
+     */
+    const stackLinearity = async (
+      repo: string,
+      layers: { headRefName: string; baseRefName: string }[],
+    ): Promise<(number | null)[]> => {
+      if (layers.length === 0) return [];
+      const { owner, name } = splitRepo(repo);
+      const varDefs = layers.map((_, i) => `$b${i}:String!,$h${i}:String!`).join(",");
+      const selections = layers
+        .map((_, i) => `l${i}:ref(qualifiedName:$b${i}){compare(headRef:$h${i}){behindBy}}`)
+        .join(" ");
+      const query = `query StackLinearity($owner:String!,$name:String!,${varDefs}){repository(owner:$owner,name:$name){${selections}}}`;
+      const variables: Record<string, string> = { owner, name };
+      for (let i = 0; i < layers.length; i++) {
+        const base = layers[i]!.baseRefName;
+        variables[`b${i}`] = base.startsWith("refs/heads/") ? base : `refs/heads/${base}`;
+        variables[`h${i}`] = layers[i]!.headRefName;
+      }
+      const lease = await getLease();
+      const response = await graphql<{
+        repository?: Record<string, { compare?: { behindBy?: number } | null } | null> | null;
+      }>(lease, query, variables);
+      const repoData = response.data?.repository;
+      return layers.map((_, i) => {
+        const behindBy = repoData?.[`l${i}`]?.compare?.behindBy;
+        return typeof behindBy === "number" ? behindBy : null;
+      });
     };
 
     /**
@@ -5460,6 +5502,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       dequeuePullRequest,
       mergeQueueExists,
       mergeQueueStatusFor,
+      stackLinearity,
     };
   };
 

@@ -328,6 +328,9 @@ export const dequeueKey = (ref: PrRefPayload): string => `dequeue:${prTabKey(ref
 /** Bringing the branch up to date from base via merge or rebase (update-branch design §4). */
 export const updateBranchKey = (ref: PrRefPayload): string => `updateBranch:${prTabKey(ref)}`;
 
+/** Rebasing the unmerged stack layers onto their bases (rebase-stack design §5). */
+export const rebaseStackKey = (ref: PrRefPayload): string => `rebaseStack:${prTabKey(ref)}`;
+
 /**
  * Deleting the head branch after a merge — its own key, not `mergeKey`'s. The
  * post-merge **Delete branch** button can be clicked while nothing else is in

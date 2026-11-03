@@ -47,6 +47,7 @@ import type {
   UndoTop,
   UpdateBranchMethod,
   UpdateBranchResultPayload,
+  RebaseStackResultPayload,
   ChangedSinceReviewEntry,
   DiffHunk,
   DiffLine,
@@ -93,6 +94,7 @@ import {
   resolveKey,
   reviewBodyKey,
   mergeKey,
+  rebaseStackKey,
   reviewerAddKey,
   reviewerKey,
   runExclusive,
@@ -107,7 +109,10 @@ import {
   autoMergeEnabledToast,
   mergeWhenReadyToast,
   mergeFailed,
+  stackRebaseConflictMessage,
+  stackRebaseSuccessToast,
   updateBranchConflictMessage,
+  updateBranchPendingToast,
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
@@ -3042,31 +3047,52 @@ export const dequeueFromMergeQueue = (): Promise<DequeueResultPayload> => {
   return runExclusive(dequeueKey(pr), () => dequeueOn(pr));
 };
 
+const runBranchWrite = async <T>(input: {
+  pr: PrRefPayload;
+  url: string;
+  body: unknown;
+  failurePrefix: string;
+  successText: (result: T) => string;
+  failureText: (error: unknown) => unknown;
+}): Promise<T> => {
+  const { pr, url, body, failurePrefix, successText, failureText: resolveFailureText } = input;
+  try {
+    const result = await post<T>(url, body);
+    toast(successText(result));
+    // Awaited, so the button stays busy until the box has re-read: until then
+    // it still offers an update/rebase GitHub would now refuse.
+    await queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    return result;
+  } catch (error) {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    failureToast(failurePrefix, resolveFailureText(error));
+    throw error;
+  }
+};
+
 const updateBranchOn = async (
   pr: PrRefPayload,
   method: UpdateBranchMethod,
   box: Pick<MergeBoxPayload, "headRefOid" | "headRefName" | "baseRefName">,
 ): Promise<UpdateBranchResultPayload> => {
   const { baseRefName, headRefName } = box;
-  try {
-    const result = await post<UpdateBranchResultPayload>(prUrl(pr, "/merge/update-branch"), {
+  return runBranchWrite<UpdateBranchResultPayload>({
+    pr,
+    url: prUrl(pr, "/merge/update-branch"),
+    body: {
       expectedHeadOid: box.headRefOid,
       method,
-    });
-    toast(updateBranchSuccessToast(headRefName, baseRefName));
-    // Awaited, so the button stays busy until the box has re-read: until then
-    // it still offers an update GitHub would now refuse.
-    await queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    return result;
-  } catch (error) {
-    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    if (error instanceof ApiError && error.code === "update_conflict") {
-      failureToast("Update branch failed", updateBranchConflictMessage(baseRefName));
-    } else {
-      failureToast("Update branch failed", error);
-    }
-    throw error;
-  }
+    },
+    failurePrefix: "Update branch failed",
+    successText: (result) =>
+      result.landed
+        ? updateBranchSuccessToast(headRefName, baseRefName)
+        : updateBranchPendingToast(headRefName),
+    failureText: (error) =>
+      error instanceof ApiError && error.code === "update_conflict"
+        ? updateBranchConflictMessage(baseRefName)
+        : error,
+  });
 };
 
 /**
@@ -3078,6 +3104,56 @@ export const updateBranch = (
 ): Promise<UpdateBranchResultPayload> => {
   const pr = activePr();
   return runExclusive(updateBranchKey(pr), () => updateBranchOn(pr, method, box));
+};
+
+const rebaseStackOn = async (
+  pr: PrRefPayload,
+  box: Pick<MergeBoxPayload, "baseRefName" | "stackRebase" | "stack">,
+): Promise<RebaseStackResultPayload> => {
+  const pin = box.stackRebase?.pin ?? "";
+  return runBranchWrite<RebaseStackResultPayload>({
+    pr,
+    url: prUrl(pr, "/merge/rebase-stack"),
+    body: {
+      pin,
+    },
+    failurePrefix: "Rebase stack failed",
+    successText: (result) => {
+      const lowest = box.stackRebase?.behind[0];
+      const targetBase = lowest?.baseRefName ?? box.stack?.baseRefName ?? box.baseRefName;
+      return stackRebaseSuccessToast(result.rebased, targetBase);
+    },
+    failureText: (error) => {
+      if (error instanceof ApiError) {
+        const failedAt =
+          typeof error.payload.failedAt === "number" ? error.payload.failedAt : undefined;
+        const failedBase =
+          failedAt !== undefined
+            ? // A layer above the first one rebased was not behind before the
+              // cascade; its base is the layer below it, just rewritten.
+              (box.stackRebase?.behind.find((b) => b.number === failedAt)?.baseRefName ??
+              "the layer below it")
+            : undefined;
+        if (failedAt !== undefined && error.code === "update_conflict" && failedBase) {
+          return stackRebaseConflictMessage(failedAt, failedBase);
+        }
+        if (failedAt !== undefined && !error.message.includes(`#${failedAt}`)) {
+          return `#${failedAt}: ${error.message}`;
+        }
+      }
+      return error;
+    },
+  });
+};
+
+/**
+ * Rebases the unmerged stack layers onto their bases (rebase-stack design §5).
+ */
+export const rebaseStack = (
+  box: Pick<MergeBoxPayload, "baseRefName" | "stackRebase" | "stack">,
+): Promise<RebaseStackResultPayload> => {
+  const pr = activePr();
+  return runExclusive(rebaseStackKey(pr), () => rebaseStackOn(pr, box));
 };
 
 /**
