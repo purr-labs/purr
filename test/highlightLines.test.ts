@@ -35,7 +35,7 @@ void test("a line past the length cap renders as escaped text", () => {
 
 void test("no language, no highlighting; snippets and paths as before", () => {
   assert.equal(highlightLines("a\nb\n", null), null);
-  assert.equal(languageFor("src/a.tsx"), "typescript");
+  assert.equal(languageFor("src/a.tsx"), "tsx");
   assert.equal(languageFor("README"), null);
   assert.equal(highlight("<b>", null), "&lt;b&gt;");
 });
@@ -118,4 +118,40 @@ void test("a PHP file highlights both its PHP and the HTML around it", () => {
   assert.match(lines[0]!, /<span class="hljs-name">ul<\/span>/);
   assert.match(lines[1]!, /<span class="hljs-keyword">foreach<\/span>/);
   assert.match(lines[2]!, /<span class="hljs-name">li<\/span>/);
+});
+
+void test("a .ts angle-bracket cast is a type, not a JSX tag, so the code after it still highlights", () => {
+  for (const cast of ["<Order['items']>[", "<A | B>value", "<typeof x>value", "<Item[]>list"]) {
+    const lines = highlightLines(`const a = ${cast};\nconst b = 1;\n`, languageFor("a.ts"))!;
+    assert.match(lines[1]!, /<span class="hljs-keyword">const<\/span>/, cast);
+  }
+});
+
+void test(".tsx and .js still highlight JSX, and .ts still highlights html`` templates", () => {
+  const tsx = highlightLines('const a = <div className="x">hi</div>;\n', languageFor("a.tsx"))!;
+  assert.match(tsx[0]!, /<span class="hljs-name">div<\/span>/);
+  const js = highlightLines('const a = <div className="x">hi</div>;\n', languageFor("a.js"))!;
+  assert.match(js[0]!, /<span class="hljs-name">div<\/span>/);
+  const ts = highlightLines("const t = html`<b>${x}</b>`;\n", languageFor("a.ts"))!;
+  assert.match(ts[0]!, /<span class="hljs-name">b<\/span>/);
+});
+
+void test("an apostrophe in a comment inside braces in a parameter list stays in the comment", () => {
+  const typed =
+    "function f(props: {\n  /** the reader's place */\n  a: number;\n}) {\n  return 1;\n}\nconst after = 2;\n";
+  const plain =
+    "function f(o = {\n  // the reader's place\n  a: 1,\n}) {\n  return o;\n}\nconst after = 2;\n";
+  for (const [path, code] of [
+    ["a.ts", typed],
+    ["a.tsx", typed],
+    ["a.js", plain],
+  ] as const) {
+    const lines = highlightLines(code, languageFor(path))!;
+    assert.match(lines[1]!, /<span class="hljs-comment">/, path);
+    assert.equal(
+      lines[6],
+      '<span class="hljs-keyword">const</span> after = <span class="hljs-number">2</span>;',
+      path,
+    );
+  }
 });

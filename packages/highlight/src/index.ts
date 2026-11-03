@@ -1,3 +1,4 @@
+import type { Language } from "highlight.js";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -26,6 +27,69 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 
+/** The JSX mode: XML embedded through `variants`, unlike html`` templates. */
+const isJsx = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  "subLanguage" in value &&
+  value.subLanguage === "xml" &&
+  "variants" in value &&
+  Array.isArray(value.variants);
+
+/** A comment mode, or a grammar's own wrapper around its comment modes. */
+const isComment = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  "className" in value &&
+  value.className === "comment";
+
+/**
+ * The mode that pairs `{ … }` inside parameter lists and `${…}` in the
+ * JavaScript and TypeScript grammars. It holds strings but no comments, so an
+ * apostrophe in a comment there (`/** keepPreviousData's *\/` in an object
+ * type) opens a string that can run to the end of the file.
+ */
+const isBraceWithoutComments = (value: object): boolean =>
+  "begin" in value &&
+  value.begin instanceof RegExp &&
+  value.begin.source === "\\{" &&
+  "end" in value &&
+  value.end instanceof RegExp &&
+  value.end.source === "\\}" &&
+  "contains" in value &&
+  Array.isArray(value.contains) &&
+  value.contains.includes(hljs.APOS_STRING_MODE) &&
+  !value.contains.some(isComment);
+
+/**
+ * A copy of a JavaScript-family grammar with comments recognised inside every
+ * `{ … }` pairing mode, and without the JSX mode when `jsx` is false.
+ * A copy, because highlight.js freezes its grammars; memoised, because modes
+ * are shared and self-referencing.
+ */
+const patched = (language: Language, { jsx }: { jsx: boolean }): Language => {
+  const memo = new Map<object, unknown>();
+  const copy = (value: unknown): unknown => {
+    if (typeof value !== "object" || value === null || value instanceof RegExp) return value;
+    const known = memo.get(value);
+    if (known !== undefined) return known;
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      memo.set(value, items);
+      for (const item of value) if (jsx || !isJsx(item)) items.push(copy(item));
+      return items;
+    }
+    const fields: Record<string, unknown> = {};
+    memo.set(value, fields);
+    for (const [key, field] of Object.entries(value)) fields[key] = copy(field);
+    if (isBraceWithoutComments(value) && Array.isArray(fields.contains))
+      fields.contains = [hljs.C_LINE_COMMENT_MODE, hljs.C_BLOCK_COMMENT_MODE, ...fields.contains];
+    return fields;
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a field-for-field copy of a Language, with modes added or dropped
+  return copy(language) as Language;
+};
+
 hljs.registerLanguage("bash", bash);
 hljs.registerLanguage("c", c);
 hljs.registerLanguage("cpp", cpp);
@@ -36,7 +100,7 @@ hljs.registerLanguage("go", go);
 hljs.registerLanguage("graphql", graphql);
 hljs.registerLanguage("ini", ini);
 hljs.registerLanguage("java", java);
-hljs.registerLanguage("javascript", javascript);
+hljs.registerLanguage("javascript", (api) => patched(javascript(api), { jsx: true }));
 hljs.registerLanguage("json", json);
 hljs.registerLanguage("kotlin", kotlin);
 hljs.registerLanguage("makefile", makefile);
@@ -50,13 +114,20 @@ hljs.registerLanguage("rust", rust);
 hljs.registerLanguage("scss", scss);
 hljs.registerLanguage("sql", sql);
 hljs.registerLanguage("swift", swift);
-hljs.registerLanguage("typescript", typescript);
+// highlight.js has one TypeScript grammar for .ts and .tsx, with JSX on: a
+// `<` in value position opens a JSX tag unless the next characters rule it
+// out. Angle-bracket casts like `<Foo['bar']>x` or `<A | B>x` (legal in .ts)
+// get read as tags, and a tag that never closes leaves the rest of the file
+// unhighlighted (highlight.js #4301). .tsx can't hold such casts, so it keeps
+// the grammar's JSX mode; .ts gets the same grammar without it.
+hljs.registerLanguage("tsx", (api) => patched(typescript(api), { jsx: true }));
+hljs.registerLanguage("typescript", (api) => patched(typescript(api), { jsx: false }));
 hljs.registerLanguage("xml", xml);
 hljs.registerLanguage("yaml", yaml);
 
 const LANGUAGES: Record<string, string> = {
   ts: "typescript",
-  tsx: "typescript",
+  tsx: "tsx",
   mts: "typescript",
   cts: "typescript",
   js: "javascript",
@@ -171,7 +242,7 @@ export const MAX_HIGHLIGHT_LINE = 2000;
 export const MAX_HIGHLIGHT_CHARS = 2_000_000;
 
 /** Changes whenever the output could change: part of every cache key. */
-export const HIGHLIGHTER_VERSION = `hljs-${hljs.versionString}-lines-1`;
+export const HIGHLIGHTER_VERSION = `hljs-${hljs.versionString}-lines-2`;
 
 const TOKEN = /<span class="([^"]*)">|<\/span>|\n|[^<\n]+/g;
 
