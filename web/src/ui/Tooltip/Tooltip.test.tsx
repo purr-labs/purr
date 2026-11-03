@@ -913,6 +913,10 @@ describe("Tooltip", () => {
   });
 
   describe("Tooltip CSS module", () => {
+    it("breaks long unbroken tokens instead of overflowing the box", () => {
+      expect(cssRuleBody(".tooltip")).toMatch(/overflow-wrap:\s*anywhere/);
+    });
+
     it("widens the tooltip past the primitive's own max-width", () => {
       const wide = cssRuleBody(".tooltip-wide");
       expect(wide).toMatch(/max-width:\s*360px/);

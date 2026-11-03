@@ -6,6 +6,9 @@
   color: var(--text);
   max-width: 320px;
   white-space: normal;
+  /* A long unbroken token (URL, path, hash in a commit message) would
+     otherwise run past the max-width and out of the box. */
+  overflow-wrap: anywhere;
 }
 
 .tooltip kbd {
