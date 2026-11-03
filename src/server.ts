@@ -4036,6 +4036,10 @@ export const startServer = async ({
       unadmittedRootGithub.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
     onDiff: async (ref, stillCurrent) => {
       if (!stillCurrent()) return;
+      // `GET status` compares `updatedAt` with the session's baseline, so this
+      // is exactly when its answer changes: tell viewers now rather than at
+      // their next status poll.
+      eventBroker.publishStatusChanged({ owner: ref.owner, repo: ref.repo, number: ref.number });
       const entry = sessions.peekEntry(ref);
       if (entry) {
         entry.reviewPayloadStale = true;

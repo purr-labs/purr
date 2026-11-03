@@ -486,6 +486,12 @@ export interface TrackedPr {
   ref: PrRef;
   baseline: PrStatus;
   lastAccess: number;
+  /**
+   * When a status check last finished, success or failure (the seed counts:
+   * it is built from GitHub's answer). `settled` asks GitHub again only past
+   * one interval of this, so a failing or rate-limited PR costs no extra calls.
+   */
+  checkedAt: number;
   timer: ReturnType<typeof setInterval>;
   /** True once a poll has failed since the last success — caps the log to once per streak. */
   errored: boolean;

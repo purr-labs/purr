@@ -1719,3 +1719,58 @@ void test("a review payload restored from another process has no stamp", async (
     await closeServer(run.server);
   }
 });
+
+void test("a poll that sees the PR move upstream broadcasts status-changed, so the drift dot shows without waiting for the client's status poll", async (t) => {
+  const root = tmpDir(t, "purr-status-changed-");
+  const cacheDir = join(root, "cache");
+  const stateDir = join(root, "state");
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "3600000";
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    delete process.env.PURR_POLL_INTERVAL_MS;
+    resetConnectivity();
+    resetViewedSync();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
+
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+  mockGhReviewResponses(fakeGh, headOid, [], "Smoke PR");
+
+  const run = await startTestServer(fakeGh);
+  const sse = await openEvents(run.url);
+
+  try {
+    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const ref = { owner: "octo", repo: "freshness", number: 1 };
+
+    fakeGh.respondWhen(
+      "PurrPullRequestStatus",
+      rawPrResponse(prJson(headOid, "Smoke PR", "2026-09-01T02:00:00Z")),
+    );
+    const poller = pollerOf(run.server);
+    assert.ok(poller);
+    await poller.pollNow(ref);
+
+    const event = await waitForEvent(sse.events, "status-changed");
+    assert.deepEqual(event.data, ref);
+  } finally {
+    sse.close();
+    await closeServer(run.server);
+  }
+});

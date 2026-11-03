@@ -534,3 +534,79 @@ void test("a paused hook must not publish after a newer observation", async (t) 
   await old;
   assert.deepEqual(published, ["2"], "hook must not publish the older result after replacement");
 });
+
+void test("settled on a PR not observed for an interval waits for a fresh check, so a switched-to tab reads GitHub's state", async (t) => {
+  let currentTime = 1_000_000;
+  const moved: PrStatus = {
+    headOid: "2222222222222222222222222222222222222222",
+    updatedAt: "2026-01-01T00:05:00Z",
+  };
+  let upstream: PrStatus = baseline;
+  let fetches = 0;
+  const poller = createPoller({
+    fetchStatus: async () => {
+      fetches += 1;
+      return upstream;
+    },
+    now: () => currentTime,
+    intervalMs: 60_000,
+  });
+  t.after(() => poller.stop());
+
+  poller.track(refA, baseline);
+  // Modern mode with another tab active: refA is cold, so nothing polls it.
+  poller.noteActivity(refB);
+  assert.equal(poller.isHot(refA), false);
+
+  // The PR moves upstream while its tab sits in the background.
+  upstream = moved;
+  currentTime += 5 * 60 * 1000;
+
+  await poller.settled(refA);
+  assert.equal(poller.status(refA).headMoved, true);
+  assert.equal(fetches, 1);
+});
+
+void test("settled on a PR observed within the interval answers without a GitHub call", async (t) => {
+  let currentTime = 1_000_000;
+  let fetches = 0;
+  const poller = createPoller({
+    fetchStatus: async () => {
+      fetches += 1;
+      return baseline;
+    },
+    now: () => currentTime,
+    intervalMs: 60_000,
+  });
+  t.after(() => poller.stop());
+
+  poller.track(refA, baseline);
+  currentTime += 59_000;
+  await poller.settled(refA);
+  assert.equal(fetches, 0);
+});
+
+void test("settled does not retry a check that failed within the interval, so a failing or rate-limited PR costs no extra GitHub calls", async (t) => {
+  let currentTime = 1_000_000;
+  let fetches = 0;
+  const poller = createPoller({
+    fetchStatus: async () => {
+      fetches += 1;
+      throw new Error("API rate limit exceeded");
+    },
+    now: () => currentTime,
+    intervalMs: 60_000,
+    log: () => {},
+  });
+  t.after(() => poller.stop());
+
+  poller.track(refA, baseline);
+  currentTime += 5 * 60 * 1000;
+  await poller.settled(refA);
+  assert.equal(fetches, 1);
+
+  // The client's next status read, 30s later, must not ask GitHub again.
+  currentTime += 30_000;
+  await poller.settled(refA);
+  assert.equal(fetches, 1);
+});

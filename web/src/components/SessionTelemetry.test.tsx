@@ -307,10 +307,10 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     // New event arrives
     const updatedPayload: PrActivityPayload = {
       updatedAt: t1,
-      headOid: "bbb",
+      headOid: "aaa",
       checksOverall: "none",
       events: [
-        { type: "commits", at: t1, from: "aaa", to: "bbb" },
+        { type: "review", at: t1, login: "hubot", state: "APPROVED" },
         { type: "commits", at: t0, from: "000", to: "aaa" },
       ],
     };
@@ -322,7 +322,44 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     });
 
     await waitFor(() => expect(useUi.getState().toast).not.toBeNull());
-    expect(useUi.getState().toast?.message).toContain("new commits");
+    expect(useUi.getState().toast?.message).toContain("hubot approved");
+  });
+
+  it("leaves new commits and retargets to the Refresh button's drift toast, which says to refresh", async () => {
+    const t0 = "2026-09-02T10:00:00Z";
+    const t1 = "2026-09-02T11:00:00Z";
+    resetUi({ pr: prA, tabs: [prA, prB] });
+
+    const { client } = renderTelemetry([prA, prB], {
+      "octo/purr#7": {
+        updatedAt: t0,
+        headOid: "aaa",
+        checksOverall: "none",
+        events: [{ type: "commits", at: t0, from: "000", to: "aaa" }],
+      },
+    });
+    act(() => {
+      useUi.setState({ toast: { message: "New commits on this PR — refresh" } });
+    });
+
+    act(() => {
+      client.setQueryData(activityKey([prA, prB]), {
+        "octo/purr#7": {
+          updatedAt: t1,
+          headOid: "bbb",
+          checksOverall: "none",
+          events: [
+            { type: "retarget", at: t1, from: "main", to: "next" },
+            { type: "commits", at: t1, from: "aaa", to: "bbb" },
+            { type: "commits", at: t0, from: "000", to: "aaa" },
+          ],
+        },
+      });
+    });
+
+    // Let the effect run, then check the drift toast is still the one showing.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
   });
 
   it("acts as the single observer of the activity query", () => {

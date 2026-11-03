@@ -395,6 +395,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           if (!stillCurrent()) return;
 
           state.errored = false;
+          state.checkedAt = now();
           state.markFetched();
           const committed = store.commit(handle, "status", fetched, {
             flightIsCurrent: stillCurrent,
@@ -419,6 +420,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           }
         } catch (error) {
           if (stillCurrent()) {
+            state.checkedAt = now();
             state.markFetched();
             if (!state.errored) {
               state.errored = true;
@@ -473,6 +475,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       ref,
       baseline,
       lastAccess: timestamp,
+      checkedAt: timestamp,
       timer,
       errored: false,
       mutating: 0,
@@ -516,12 +519,21 @@ export const createPoller = (deps: PollerDeps): Poller => {
 
     settled: (ref) => {
       if (isSignedOut()) return Promise.resolve();
-      const state = tracked.get(refKey(ref));
+      const key = refKey(ref);
+      const state = tracked.get(key);
       if (!state) return Promise.resolve();
+      // A PR nothing has checked for an interval (a background tab is never
+      // polled) gets a check now, so the first read after switching to it is
+      // GitHub's answer. Measured from the last ATTEMPT: a check that failed
+      // just now is not retried on every status read.
+      const checked =
+        now() - state.checkedAt < intervalMs
+          ? state.fetched
+          : pollOnce(ref, key, true).catch(() => {});
       return new Promise((resolve) => {
         const timer = setTimeout(resolve, settleTimeoutMs);
         timer.unref();
-        void state.fetched.then(() => {
+        void checked.then(() => {
           clearTimeout(timer);
           resolve();
         });

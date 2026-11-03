@@ -3243,6 +3243,7 @@ export type PurrEventName =
   | "last-review-changed"
   | "review-published"
   | "review-changed"
+  | "status-changed"
   | "whitespace-mode"
   | "snapshot-changed";
 
@@ -3408,6 +3409,23 @@ export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object(
   number: z.number(),
 });
 
+/**
+ * Payload of `status-changed`: a poll saw the PR move upstream, so its
+ * `GET status` answer (the Refresh button's drift dot) changed. Clients
+ * viewing the PR refetch their status query.
+ */
+export interface StatusChangedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export const statusChangedEventSchema: z.ZodType<StatusChangedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+});
+
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
   owner: z.string(),
@@ -3451,6 +3469,11 @@ type _CheckLastReviewChangedEvent = _AssertEqual<
 type _CheckReviewChangedEvent = _AssertEqual<
   ReviewChangedEvent,
   z.infer<typeof reviewChangedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckStatusChangedEvent = _AssertEqual<
+  StatusChangedEvent,
+  z.infer<typeof statusChangedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckScopeBaselineChangedEvent = _AssertEqual<

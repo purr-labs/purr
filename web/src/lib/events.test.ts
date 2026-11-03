@@ -22,6 +22,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
+import { statusKey } from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -46,6 +47,7 @@ import {
   handleCheckAnnotationsUpdated,
   handleLastReviewChanged,
   handleReviewChanged,
+  handleStatusChanged,
   handleReviewPublished,
   handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
@@ -164,6 +166,20 @@ describe("usePurrEvents EventSource client", () => {
     resetUi({ scope: "since:abc1234", path: "src/other.ts", booted: true });
     rerender();
     expect(MockEventSource.instances.length).toBe(1);
+  });
+
+  it("a status-changed event on the stream marks the open tab's status stale", () => {
+    resetUi({ booted: true });
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+    queryClient.setQueryData(statusKey(fixtureRef), {
+      changed: false,
+      headMoved: false,
+      baseMoved: false,
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
+    MockEventSource.instances[0]!.emit("status-changed", fixtureRef);
+    expect(queryClient.getQueryState(statusKey(fixtureRef))?.isInvalidated).toBe(true);
   });
 
   it("matching event triggers a refetch; non-matching event does not", async () => {
@@ -689,6 +705,40 @@ describe("handleLastReviewChanged", () => {
 
   it("rejects a malformed payload", () => {
     expect(handleLastReviewChanged("{}")).toBe(false);
+  });
+});
+
+describe("handleStatusChanged", () => {
+  const status = {
+    changed: false,
+    headMoved: false,
+    baseMoved: false,
+    updatedAt: "2026-01-01T00:00:00Z",
+  };
+
+  it("marks an open tab's status stale, so the drift dot refetches now", () => {
+    const client = newClient();
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+    client.setQueryData(statusKey(fixtureRef), status);
+
+    expect(handleStatusChanged(JSON.stringify(fixtureRef))).toBe(true);
+    expect(client.getQueryState(statusKey(fixtureRef))?.isInvalidated).toBe(true);
+  });
+
+  it("leaves a PR without an open tab alone", () => {
+    const client = newClient();
+    const other = { owner: "other-owner", repo: "other", number: 99 };
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+    client.setQueryData(statusKey(other), status);
+
+    expect(handleStatusChanged(JSON.stringify(other))).toBe(true);
+    expect(client.getQueryState(statusKey(other))?.isInvalidated).toBe(false);
+  });
+
+  it("rejects a malformed payload", () => {
+    newClient();
+    expect(handleStatusChanged("invalid json")).toBe(false);
+    expect(handleStatusChanged("{}")).toBe(false);
   });
 });
 

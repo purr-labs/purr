@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { PrActivityEvent } from "@purr/api-types";
 
 import { eventLine } from "../lib/activity.ts";
 import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
@@ -16,6 +17,14 @@ import { markSeen, prTabKey, toast, upsertTabIdentity, useUi } from "../store.ts
 /** How long the window must stay focused before an active tab's poll-driven
  * advance resumes — design §4.3's "coming back to the window" guard. */
 export const FOCUS_GRACE_MS = 5000;
+
+/** Event types the active PR never toasts from here: `activity` is untyped
+ * noise, and `commits`/`retarget` are the Toolbar's drift toast. */
+const UNTOASTED_EVENTS: ReadonlySet<PrActivityEvent["type"]> = new Set([
+  "activity",
+  "commits",
+  "retarget",
+]);
 
 export const SessionTelemetry = (): ReactNode => {
   const client = useQueryClient();
@@ -136,7 +145,11 @@ export const SessionTelemetry = (): ReactNode => {
       toastCursor.current.set(activeKey, newest);
       return;
     }
-    const fresh = payload.events.filter((event) => event.at > cursor && event.type !== "activity");
+    // New commits and a retarget are the Toolbar's drift toast ("… — refresh"),
+    // raised off the same status as the Refresh dot; one toast slot, one owner.
+    const fresh = payload.events.filter(
+      (event) => event.at > cursor && !UNTOASTED_EVENTS.has(event.type),
+    );
     for (const event of fresh.toReversed()) toast(eventLine(event));
     toastCursor.current.set(activeKey, newest);
   }, [activeKey, activity, tabs]);

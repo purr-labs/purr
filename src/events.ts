@@ -16,6 +16,7 @@ import type {
   MoveIndexUpdatedEvent,
   PurrEventName,
   ReviewChangedEvent,
+  StatusChangedEvent,
   ReviewPublishedEvent,
   ReviewRecordsUpdatedEvent,
   ScopeBaselineChangedEvent,
@@ -38,6 +39,7 @@ export type PurrEventPayloadMap = {
   "review-published": ReviewPublishedEvent;
   "whitespace-mode": WhitespaceModeChangedEvent;
   "review-changed": ReviewChangedEvent;
+  "status-changed": StatusChangedEvent;
   "snapshot-changed": SnapshotChangedEvent;
 };
 
@@ -208,6 +210,10 @@ export class EventBroker {
   }
   publishReviewChanged(event: ReviewChangedEvent): void {
     this.broadcast("review-changed", event);
+  }
+
+  publishStatusChanged(event: StatusChangedEvent): void {
+    this.broadcast("status-changed", event);
   }
 
   publishSnapshotChanged(event: SnapshotChangedEvent): void {

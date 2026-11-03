@@ -1,10 +1,11 @@
-import { isArea, keyPr } from "../queries/keys.ts";
+import { isArea, keyPr, statusKey } from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
   lastReviewChangedEventSchema,
   reviewChangedEventSchema,
+  statusChangedEventSchema,
   reviewPublishedEventSchema,
   reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
@@ -140,23 +141,25 @@ export const resetEventsCoalescingForTests = (): void => {
 };
 
 /**
+ * An event's payload, or `null` when the data is not JSON or not the shape
+ * `schema` describes: an SSE payload is untrusted input.
+ */
+const parseEvent = <T>(schema: { parse: (input: unknown) => T }, data: string): T | null => {
+  try {
+    return schema.parse(JSON.parse(data));
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Handles incoming `move-index-updated` event.
  * Validates payload against the shared zod schema, verifies scope match via sameScope,
  * coalesces rapid bursts and invalidates the moves query so it refetches.
  */
 export const handleMoveIndexUpdated = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-
-  const parsed = moveIndexUpdatedEventSchema.safeParse(raw);
-  if (!parsed.success) {
-    return false;
-  }
-  const payload = parsed.data;
+  const payload = parseEvent(moveIndexUpdatedEventSchema, data);
+  if (!payload) return false;
 
   const { pr, scope } = useUi.getState();
   if (!pr) return false;
@@ -215,15 +218,9 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
  * checks finished. Bursts coalesce per PR within the window.
  */
 export const handleCheckAnnotationsUpdated = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = checkAnnotationsUpdatedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number } = parsed.data;
+  const event = parseEvent(checkAnnotationsUpdatedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number } = event;
   const ref: PrRefPayload = { owner, repo, number };
   const s = getCoalescingState();
   s.pendingAnnotationPrs.set(`${owner}/${repo}#${String(number)}`, ref);
@@ -295,15 +292,9 @@ const viewQueriesOf = (
  * event's already; its views are untouched.
  */
 export const handleLastReviewChanged = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = lastReviewChangedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number, anchor } = parsed.data;
+  const event = parseEvent(lastReviewChangedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number, anchor } = event;
   const ref: PrRefPayload = { owner, repo, number };
   // A PR this client never asked for has nothing to update.
   const state = queryClient.getQueryState(sessionQuery(ref).queryKey);
@@ -314,28 +305,42 @@ export const handleLastReviewChanged = (data: string): boolean => {
   return true;
 };
 
+/** Whether `ref` is the active PR or one of the open tabs. */
+const hasOpenTab = ({ owner, repo, number }: PrRefPayload): boolean => {
+  const { tabs, pr } = useUi.getState();
+  return (
+    tabs.some((t) => t.owner === owner && t.repo === repo && t.number === number) ||
+    (pr !== null && pr.owner === owner && pr.repo === repo && pr.number === number)
+  );
+};
+
 /**
  * Handles `review-changed`: the server updated or marked stale a PR's review data.
  * If the client currently has a tab open for that PR, invalidates its review query
  * so it refetches while keeping existing data on screen.
  */
 export const handleReviewChanged = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = reviewChangedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number } = parsed.data;
-  const { tabs, pr } = useUi.getState();
-  const hasOpenTab =
-    tabs.some((t) => t.owner === owner && t.repo === repo && t.number === number) ||
-    (pr !== null && pr.owner === owner && pr.repo === repo && pr.number === number);
-  if (!hasOpenTab) return true;
+  const event = parseEvent(reviewChangedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number } = event;
   const ref: PrRefPayload = { owner, repo, number };
+  if (!hasOpenTab(ref)) return true;
   void queryClient.invalidateQueries({ queryKey: reviewKey(ref) });
+  return true;
+};
+
+/**
+ * Handles `status-changed`: a poll saw the PR move upstream. Marks an open
+ * tab's status query stale so the drift dot and toast follow at once instead
+ * of at the next status poll.
+ */
+export const handleStatusChanged = (data: string): boolean => {
+  const event = parseEvent(statusChangedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number } = event;
+  const ref: PrRefPayload = { owner, repo, number };
+  if (!hasOpenTab(ref)) return true;
+  void queryClient.invalidateQueries({ queryKey: statusKey(ref) });
   return true;
 };
 
@@ -352,15 +357,9 @@ export const handleReviewChanged = (data: string): boolean => {
  * decorations once the new data lands.
  */
 export const handleScopeBaselineChanged = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = scopeBaselineChangedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number, scope, resolution } = parsed.data;
+  const event = parseEvent(scopeBaselineChangedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number, scope, resolution } = event;
   const ref: PrRefPayload = { owner, repo, number };
   const key = sinceCoalesceKey(ref, scope);
   const s = getCoalescingState();
@@ -526,15 +525,9 @@ export const handleEventsHello = (data: string): void => {
  * within the window.
  */
 export const handleReviewRecordsUpdated = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = reviewRecordsUpdatedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number } = parsed.data;
+  const event = parseEvent(reviewRecordsUpdatedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number } = event;
   const ref: PrRefPayload = { owner, repo, number };
   const s = getCoalescingState();
   s.pendingRecordsPrs.set(`${owner}/${repo}#${String(number)}`, ref);
@@ -556,16 +549,10 @@ export const handleReviewRecordsUpdated = (data: string): boolean => {
  * Adopts the server's mode and invalidates session/views/marks queries.
  */
 export const handleWhitespaceModeChanged = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = whitespaceModeChangedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
+  const event = parseEvent(whitespaceModeChangedEventSchema, data);
+  if (!event) return false;
   bumpModeGen();
-  adoptMode(parsed.data.mode);
+  adoptMode(event.mode);
   for (const ref of cachedSessionPrs()) {
     refetchSession(ref, { views: true });
     invalidateMarks(ref);
@@ -579,15 +566,9 @@ export const handleWhitespaceModeChanged = (data: string): boolean => {
  * A current or newer epoch raises the stamped revision; older epochs are ignored.
  */
 export const handleReviewPublished = (data: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const parsed = reviewPublishedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  const { owner, repo, number, stamp } = parsed.data;
+  const event = parseEvent(reviewPublishedEventSchema, data);
+  if (!event) return false;
+  const { owner, repo, number, stamp } = event;
   const pr: PrRefPayload = { owner, repo, number };
   const status = seeEpoch(pr, stamp.epoch, stamp.revision);
   if (status !== "lower") {
@@ -614,15 +595,9 @@ const recheckTabs = async (
  * Handles a `snapshot-changed` SSE message, marking elsewhere on snapshot mismatch.
  */
 export const handleSnapshotChanged = (rawData: string): boolean => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(rawData);
-  } catch {
-    return false;
-  }
-  const parsed = snapshotChangedEventSchema.safeParse(raw);
-  if (!parsed.success) return false;
-  onSnapshotChanged(parsed.data);
+  const event = parseEvent(snapshotChangedEventSchema, rawData);
+  if (!event) return false;
+  onSnapshotChanged(event);
   return true;
 };
 
@@ -734,6 +709,10 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       if ("data" in e && typeof e.data === "string") handleReviewChanged(e.data);
     };
 
+    const onStatusChangedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleStatusChanged(e.data);
+    };
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleScopeBaselineChanged(e.data);
@@ -768,6 +747,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("last-review-changed", onLastReviewMessage);
     es.addEventListener("whitespace-mode", onWhitespaceModeMessage);
     es.addEventListener("review-changed", onReviewChangedMessage);
+    es.addEventListener("status-changed", onStatusChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -783,6 +763,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("last-review-changed", onLastReviewMessage);
       es.removeEventListener("whitespace-mode", onWhitespaceModeMessage);
       es.removeEventListener("review-changed", onReviewChangedMessage);
+      es.removeEventListener("status-changed", onStatusChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();
