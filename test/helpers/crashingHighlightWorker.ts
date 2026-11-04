@@ -11,7 +11,10 @@ import {
   type HighlightResult,
 } from "../../src/highlightWorker.ts";
 
-export const CRASH_MARKER = join(tmpdir(), "purr-crashing-worker-flag");
+// Per process: the worker thread shares the test's pid, while test runs in
+// other worktrees (or in parallel) get their own marker instead of deleting
+// or creating each other's.
+export const CRASH_MARKER = join(tmpdir(), `purr-crashing-worker-flag-${process.pid}`);
 
 let engine: HighlightEngine | null = null;
 

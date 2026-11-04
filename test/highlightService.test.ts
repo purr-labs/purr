@@ -23,7 +23,7 @@ import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { CRASH_MARKER } from "./helpers/crashingHighlightWorker.ts";
 import { defaultDiskCacheDeps } from "../src/diskCache.ts";
-import { grammarForLanguage } from "../src/highlight/policy.ts";
+import { grammarForLanguage, type GrammarId } from "../src/highlight/policy.ts";
 import { HighlightService, MAX_SNIPPET_QUEUE_CHARS } from "../src/highlightService.ts";
 import {
   resolveGrammarsDir,
@@ -302,6 +302,15 @@ void test("starts its workers on warm() or the first job, once", async (t) => {
   await lazy.highlight("lazy2", "typescript", async () => "let b = 2;\n");
   assert.equal(built.length, 4);
 });
+
+/** Polls `condition` until it holds, failing after `timeoutMs`. */
+const waitFor = async (condition: () => boolean, timeoutMs = 2000): Promise<void> => {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error("waitFor: condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+};
 
 const fakeWorkerHarness = (
   compute: (job: HighlightJob) => string[] | null = (job) =>
@@ -830,7 +839,7 @@ void test("failure protocol: engine rejection posts { id, error }; blob resolves
   });
 });
 
-void test("recycling (§4.5): two queued jobs across a recycle each get their own result on real workers, and large failed jobs also recycle", async (t) => {
+void test("recycling (§4.5): real workers serve queued work before idle replacement, and large failed jobs also recycle", async (t) => {
   assert.equal(WORKER_RETIRE_THRESHOLD_CHARS, 512 * 1024);
   const cacheDir = tmpDir(t, "purr-highlight-recycle-real-");
   const partialGrammars = tmpDir(t, "purr-recycle-fail-grammars-");
@@ -844,6 +853,7 @@ void test("recycling (§4.5): two queued jobs across a recycle each get their ow
   const service = new HighlightService({
     cacheDir,
     poolSize: 1,
+    recycleIdleMs: 0,
     createWorker: (url) => {
       const w = new Worker(url, {
         workerData: { retireThresholdChars: 60 } satisfies HighlightWorkerData,
@@ -864,11 +874,9 @@ void test("recycling (§4.5): two queued jobs across a recycle each get their ow
     service.highlight("recycle-blob-2", "typescript", async () => smallCode),
   ]);
 
-  // The service resolves the large job before it retires and replaces the
-  // worker (§4.5), so the replacement may appear a moment after both results.
-  for (let waited = 0; createdWorkers.length < 2 && waited < 2000; waited += 10) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  // The large job's worker is due for replacement; it serves the queued small
+  // job first and is replaced once the pool is idle (§4.5).
+  await waitFor(() => createdWorkers.length === 2);
   assert.equal(createdWorkers.length, 2, "large job retired worker 1 and started worker 2");
   assert.match(
     res1?.[0] ?? "",
@@ -896,6 +904,7 @@ void test("recycling (§4.5): two queued jobs across a recycle each get their ow
   assert.deepEqual(afterFail, [
     '<span class="hl-keyword">const</span> successorValue = <span class="hl-attr">200</span>;',
   ]);
+  await waitFor(() => createdWorkers.length === 3);
   assert.equal(createdWorkers.length, 3, "large failed job also retired its worker");
 });
 
@@ -912,14 +921,15 @@ void test("recycling pre-warm: replacement worker loads retired worker's grammar
   const service = new HighlightService({
     cacheDir,
     poolSize: 1,
+    recycleIdleMs: 0,
     createWorker: (url) => {
       const w = new Worker(url, {
         workerData: { retireThresholdChars: 80 } satisfies HighlightWorkerData,
       });
       const bucket: HighlightResult[] = [];
       resultsByWorker.push(bucket);
-      w.on("message", (msg: HighlightResult) => {
-        bucket.push(msg);
+      w.on("message", (msg: HighlightResult | { type: "warmed" }) => {
+        if ("id" in msg) bucket.push(msg);
       });
       return w;
     },
@@ -927,21 +937,14 @@ void test("recycling pre-warm: replacement worker loads retired worker's grammar
   t.after(() => service.stop());
 
   // 1. On Worker 1, highlight a large Markdown file with a fenced Python block (> 80 chars),
-  //    which loads markdown, markdown_inline, and python, and retires Worker 1.
-  //    Concurrently queue a small JSON job so it is dispatched to replacement Worker 2 during warm-up.
+  //    which loads markdown, markdown_inline, and python, and retires Worker 1 once the
+  //    pool is idle. A small JSON job is then replacement Worker 2's first job.
   const largeMdWithPy = `# Title\n\nIntro **bold**.\n\n\`\`\`python\ndef compute():\n    return 42\n\`\`\`\n${"filler line\n".repeat(6)}`;
   assert.ok(largeMdWithPy.length > 80);
 
-  const loaded1 = Promise.withResolvers<void>();
-  const p1 = service.highlight("warm-md-1", "markdown", async () => {
-    queueMicrotask(() => loaded1.resolve());
-    return largeMdWithPy;
-  });
-  await loaded1.promise;
-  await new Promise((r) => setImmediate(r));
-
-  const p2 = service.highlight("warm-json-2", "json", async () => '{"ok": true}\n');
-  const [mdLines, jsonLines] = await Promise.all([p1, p2]);
+  const mdLines = await service.highlight("warm-md-1", "markdown", async () => largeMdWithPy);
+  await waitFor(() => resultsByWorker.length === 2);
+  const jsonLines = await service.highlight("warm-json-2", "json", async () => '{"ok": true}\n');
 
   assert.ok(mdLines);
   assert.match(
@@ -980,6 +983,7 @@ void test("recycling pre-warm: replacement worker loads retired worker's grammar
   assert.ok(largeTs.length > 80);
   const tsRes = await service.highlight("warm-ts-retire-2", "typescript", async () => largeTs);
   assert.ok(tsRes);
+  await waitFor(() => resultsByWorker.length === 3);
 
   // Next job runs on replacement Worker 3 after its warm-up encountered missing python.wasm:
   const afterBrokenWarm = await service.highlight(
@@ -1017,87 +1021,100 @@ void test("recycling pre-warm: replacement worker loads retired worker's grammar
   assert.deepEqual(pyFailSnip, { status: "busy" });
 });
 
-void test("recycling (§4.5): slot stays retiring (not free) while terminating, and retired worker exit/message/error cannot fail successor's job", async (t) => {
-  const cacheDir = tmpDir(t, "purr-highlight-recycle-gen-");
-  interface FakeWorkerInstance extends EventEmitter {
-    id: number;
-    dispatched: HighlightJob[];
-    terminateGate: PromiseWithResolvers<number>;
-    terminateCalled: boolean;
+/** Pool workers whose jobs the test finishes by hand, optionally with `retire: true`. */
+const recyclingWorkers = () => {
+  interface FakeWorker {
+    jobs: HighlightJob[];
+    warmUps: number;
+    terminated: boolean;
+    /** Finishes `job`; `retire` also reports `loadedGrammars` (defaulting to TypeScript). */
+    finish: (job: HighlightJob, retire?: boolean, loadedGrammars?: GrammarId[]) => void;
+    warmed: () => void;
+    crash: () => void;
+    emit: EventEmitter["emit"];
   }
-  const workers: FakeWorkerInstance[] = [];
-
+  const workers: FakeWorker[] = [];
+  const terminateGate = { promise: Promise.resolve(0) };
   const createWorker = (): Worker => {
     const emitter = new EventEmitter();
-    const id = workers.length + 1;
-    const terminateGate = Promise.withResolvers<number>();
-    const instance = Object.assign(emitter, {
-      id,
-      dispatched: [] as HighlightJob[],
-      terminateGate,
-      terminateCalled: false,
-      ref: () => instance,
-      unref: () => instance,
+    const fake: FakeWorker = {
+      jobs: [],
+      warmUps: 0,
+      terminated: false,
+      finish: (job, retire = false, loadedGrammars = ["typescript"]) => {
+        const result: HighlightResult = { id: job.id, lines: [job.text.trim()] };
+        emitter.emit(
+          "message",
+          retire
+            ? loadedGrammars.length > 0
+              ? { ...result, retire: true, loadedGrammars }
+              : { ...result, retire: true }
+            : result,
+        );
+      },
+      warmed: () => {
+        emitter.emit("message", { type: "warmed" });
+      },
+      crash: () => {
+        emitter.emit("exit", 1);
+      },
+      emit: emitter.emit.bind(emitter),
+    };
+    const worker = Object.assign(emitter, {
+      ref: () => worker,
+      unref: () => worker,
       terminate: () => {
-        instance.terminateCalled = true;
+        fake.terminated = true;
         return terminateGate.promise;
       },
-      postMessage: (job: HighlightJob) => {
-        instance.dispatched.push(job);
+      postMessage: (message: HighlightJob | { type: "warm" }) => {
+        if ("type" in message) fake.warmUps++;
+        else fake.jobs.push(message);
       },
     });
-    workers.push(instance);
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- controlled Worker double for recycling lifecycle test
-    return instance as unknown as Worker;
+    workers.push(fake);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- controlled Worker double for recycling
+    return worker as unknown as Worker;
   };
+  return { workers, createWorker, terminateGate };
+};
+
+void test("recycling (§4.5): slot stays retiring (not free) while terminating, and retired worker exit/message/error cannot fail successor's job", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-recycle-gen-");
+  const { workers, createWorker, terminateGate } = recyclingWorkers();
+  const gate = Promise.withResolvers<number>();
+  terminateGate.promise = gate.promise;
 
   const service = new HighlightService({
     cacheDir,
     poolSize: 1,
+    recycleIdleMs: 0,
     createWorker,
   });
   t.after(() => {
-    for (const w of workers) w.terminateGate.resolve(0);
+    gate.resolve(0);
     return service.stop();
   });
 
-  // Queue two blob jobs in deterministic order on a poolSize=1 service.
-  const loaded1 = Promise.withResolvers<void>();
-  const p1 = service.highlight("job1", "typescript", async () => {
-    queueMicrotask(() => loaded1.resolve());
-    return "const first = 1;\n";
-  });
-  await loaded1.promise;
-  await new Promise((r) => setImmediate(r));
-
-  const loaded2 = Promise.withResolvers<void>();
-  const p2 = service.highlight("job2", "typescript", async () => {
-    queueMicrotask(() => loaded2.resolve());
-    return "const second = 2;\n";
-  });
-  await loaded2.promise;
-  await new Promise((r) => setImmediate(r));
-
+  const p1 = service.highlight("job1", "typescript", async () => "const first = 1;\n");
+  await waitFor(() => workers[0]?.jobs.length === 1);
   assert.equal(workers.length, 1);
   const worker1 = workers[0]!;
-  assert.equal(worker1.dispatched.length, 1);
-  const job1 = worker1.dispatched[0]!;
+  const job1 = worker1.jobs[0]!;
 
-  // Worker 1 finishes job 1 with `retire: true`.
-  worker1.emit("message", {
-    id: job1.id,
-    lines: ['<span class="hl-keyword">const</span> first = 1;'],
-    retire: true,
-  } satisfies HighlightResult);
+  // Worker 1 finishes job 1 with `retire: true` (and no grammars to warm).
+  worker1.finish(job1, true, []);
 
-  // Step 1: job 1 resolves immediately with its result.
+  // Job 1 resolves with its result; with nothing queued, the idle pool starts the recycle.
   const res1 = await p1;
-  assert.deepEqual(res1, ['<span class="hl-keyword">const</span> first = 1;']);
+  assert.deepEqual(res1, ["const first = 1;"]);
+  await waitFor(() => worker1.terminated);
 
-  // Step 2 & 3: while worker 1's terminate() is still pending, the slot is retiring (not free):
-  // job 2 must NOT have been dispatched to worker 1, and a newly queued job 3 must also wait.
-  assert.equal(worker1.terminateCalled, true);
-  assert.equal(worker1.dispatched.length, 1, "retiring worker must not receive queued job 2");
+  // While worker 1's terminate() is still pending, the slot is retiring (not free):
+  // a job queued now must wait for the replacement.
+  const p2 = service.highlight("job2", "typescript", async () => "const second = 2;\n");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(worker1.jobs.length, 1, "retiring worker must not receive queued job 2");
   assert.equal(workers.length, 1, "replacement worker waits until old worker terminates");
 
   // Emit late events from retired worker 1 while terminating: they must be ignored.
@@ -1105,13 +1122,13 @@ void test("recycling (§4.5): slot stays retiring (not free) while terminating, 
   worker1.emit("error", new Error("late error from retired worker 1"));
 
   // Now complete worker 1's termination: replacement worker 2 starts and pumps job 2.
-  worker1.terminateGate.resolve(0);
+  gate.resolve(0);
   await new Promise((r) => setImmediate(r));
 
   assert.equal(workers.length, 2, "replacement worker 2 started after terminate()");
   const worker2 = workers[1]!;
-  assert.equal(worker2.dispatched.length, 1, "job 2 pumped onto replacement worker 2");
-  const job2 = worker2.dispatched[0]!;
+  assert.equal(worker2.jobs.length, 1, "job 2 pumped onto replacement worker 2");
+  const job2 = worker2.jobs[0]!;
 
   // While job 2 is in flight on worker 2, retired worker 1 emits a late exit, error, and forged message for job 2:
   // all must be ignored because worker 1's generation is retired.
@@ -1121,78 +1138,528 @@ void test("recycling (§4.5): slot stays retiring (not free) while terminating, 
   assert.equal(workers.length, 2, "retired worker exit did not spawn a 3rd worker");
 
   // Worker 2 finishes job 2 normally.
-  worker2.emit("message", {
-    id: job2.id,
-    lines: ['<span class="hl-keyword">const</span> second = 2;'],
-  } satisfies HighlightResult);
+  worker2.finish(job2);
 
   const res2 = await p2;
-  assert.deepEqual(res2, ['<span class="hl-keyword">const</span> second = 2;']);
+  assert.deepEqual(res2, ["const second = 2;"]);
 });
 
 void test("recycling (§4.5): stop() during a recycle settles queued jobs and does not spawn a replacement worker", async (t) => {
   const cacheDir = tmpDir(t, "purr-highlight-recycle-stop-");
-  const terminateGate = Promise.withResolvers<number>();
-  let workerCount = 0;
-  let worker1Emitter: EventEmitter | null = null;
-  let firstJob: HighlightJob | null = null;
-
-  const createWorker = (): Worker => {
-    workerCount++;
-    const emitter = new EventEmitter();
-    worker1Emitter = emitter;
-    const instance = Object.assign(emitter, {
-      ref: () => instance,
-      unref: () => instance,
-      terminate: () => terminateGate.promise,
-      postMessage: (job: HighlightJob) => {
-        firstJob = job;
-      },
-    });
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- controlled Worker double
-    return instance as unknown as Worker;
-  };
+  const { workers, createWorker, terminateGate } = recyclingWorkers();
+  const gate = Promise.withResolvers<number>();
+  terminateGate.promise = gate.promise;
 
   const service = new HighlightService({
     cacheDir,
     poolSize: 1,
+    recycleIdleMs: 0,
     createWorker,
   });
 
-  const loaded1 = Promise.withResolvers<void>();
-  const p1 = service.highlight("stop-job1", "typescript", async () => {
-    queueMicrotask(() => loaded1.resolve());
-    return "const a = 1;\n";
-  });
-  await loaded1.promise;
-  await new Promise((r) => setImmediate(r));
+  const p1 = service.highlight("stop-job1", "typescript", async () => "const a = 1;\n");
+  await waitFor(() => workers[0]?.jobs.length === 1);
+  const worker1 = workers[0]!;
+  // Worker 1 completes job 1 with retire: true; the idle pool starts the recycle, which awaits gate.promise.
+  worker1.finish(worker1.jobs[0]!, true, []);
 
-  const loaded2 = Promise.withResolvers<void>();
-  const p2 = service.highlight("stop-job2", "typescript", async () => {
-    queueMicrotask(() => loaded2.resolve());
-    return "const b = 2;\n";
-  });
+  assert.deepEqual(await p1, ["const a = 1;"]);
+  await waitFor(() => worker1.terminated);
+
+  // Work queued during the recycle waits for the replacement.
+  const p2 = service.highlight("stop-job2", "typescript", async () => "const b = 2;\n");
   const pSnip = service.highlightSnippet("ts", "const snip = 3;\n");
-  await loaded2.promise;
-  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setTimeout(r, 10));
 
-  assert.ok(firstJob && worker1Emitter);
-  // Worker 1 completes job 1 with retire: true; recycle begins and awaits terminateGate.promise.
-  (worker1Emitter as EventEmitter).emit("message", {
-    id: (firstJob as HighlightJob).id,
-    lines: ['<span class="hl-keyword">const</span> a = 1;'],
-    retire: true,
-  } satisfies HighlightResult);
-
-  assert.deepEqual(await p1, ['<span class="hl-keyword">const</span> a = 1;']);
-
-  // Call stop() while recycle is in flight (awaiting terminateGate.promise).
+  // Call stop() while recycle is in flight (awaiting gate.promise).
   const stopPromise = service.stop();
-  terminateGate.resolve(0);
+  gate.resolve(0);
   await stopPromise;
 
   const [res2, snipRes] = await Promise.all([p2, pSnip]);
   assert.equal(res2, null);
   assert.deepEqual(snipRes, { status: "plain" });
-  assert.equal(workerCount, 1, "no replacement worker was created after stop()");
+  assert.equal(workers.length, 1, "no replacement worker was created after stop()");
+});
+
+void test("recycling (§4.5): a worker due for recycling serves queued work first and is replaced once the pool is idle", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-idle-"),
+    poolSize: 1,
+    recycleIdleMs: 30,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const p1 = service.highlight("idle-1", "typescript", async () => "large\n");
+  await waitFor(() => workers[0]?.jobs.length === 1);
+  const worker1 = workers[0]!;
+  // Queued behind the large job (the only worker is busy).
+  const p2 = service.highlight("idle-2", "typescript", async () => "next\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  worker1.finish(worker1.jobs[0]!, true);
+  assert.deepEqual(await p1, ["large"]);
+
+  // The queued job runs on the warm worker rather than on a fresh one.
+  await waitFor(() => worker1.jobs.length === 2);
+  assert.equal(workers.length, 1);
+  worker1.finish(worker1.jobs[1]!);
+  assert.deepEqual(await p2, ["next"]);
+  assert.equal(worker1.terminated, false, "replaced only after the pool has been idle");
+
+  await waitFor(() => workers.length === 2);
+  assert.equal(worker1.terminated, true);
+});
+
+void test("recycling (§4.5): a due worker waits while another worker is still busy", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-busy-"),
+    poolSize: 2,
+    recycleIdleMs: 20,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const pA = service.highlight("busy-a", "typescript", async () => "still working\n");
+  const pB = service.highlight("busy-b", "typescript", async () => "large\n");
+  await waitFor(() => workers.length === 2 && workers.every((w) => w.jobs.length === 1));
+  const [busy, due] = workers[0]!.jobs[0]!.text.startsWith("large")
+    ? [workers[1]!, workers[0]!]
+    : [workers[0]!, workers[1]!];
+  due.finish(due.jobs[0]!, true);
+  await pB;
+
+  // Well past the countdown, but the other worker is still running a job.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(due.terminated, false, "not replaced while the pool is working");
+  assert.equal(workers.length, 2);
+
+  busy.finish(busy.jobs[0]!);
+  await pA;
+  await waitFor(() => due.terminated && workers.length === 3);
+  assert.equal(busy.terminated, false);
+});
+
+void test("recycling (§4.5): a due worker is replaced once a busy peer's crash leaves the pool idle", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-crash-"),
+    poolSize: 2,
+    recycleIdleMs: 20,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const pA = service.highlight("crash-a", "typescript", async () => "doomed\n");
+  const pB = service.highlight("crash-b", "typescript", async () => "large\n");
+  await waitFor(() => workers.length === 2 && workers.every((w) => w.jobs.length === 1));
+  const [busy, due] = workers[0]!.jobs[0]!.text.startsWith("large")
+    ? [workers[1]!, workers[0]!]
+    : [workers[0]!, workers[1]!];
+  due.finish(due.jobs[0]!, true);
+  await pB;
+
+  busy.crash();
+  assert.equal(await pA, null);
+  await waitFor(() => due.terminated);
+});
+
+void test("recycling (§4.5): workers due for recycling are replaced one at a time", async (t) => {
+  const { workers, createWorker, terminateGate } = recyclingWorkers();
+  const gate = Promise.withResolvers<number>();
+  terminateGate.promise = gate.promise;
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-one-"),
+    poolSize: 2,
+    recycleIdleMs: 0,
+    createWorker,
+  });
+  t.after(() => {
+    gate.resolve(0);
+    return service.stop();
+  });
+
+  const p1 = service.highlight("one-1", "typescript", async () => "a\n");
+  const p2 = service.highlight("one-2", "typescript", async () => "b\n");
+  await waitFor(() => workers.length === 2 && workers.every((w) => w.jobs.length === 1));
+  for (const worker of workers) worker.finish(worker.jobs[0]!, true);
+  await Promise.all([p1, p2]);
+
+  await waitFor(() => workers.some((w) => w.terminated));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(
+    workers.slice(0, 2).filter((w) => w.terminated).length,
+    1,
+    "the other worker stays warm while the first is replaced",
+  );
+
+  gate.resolve(0);
+  await waitFor(() => workers.length === 3);
+  workers[2]!.warmed();
+  await waitFor(() => workers.slice(0, 2).every((w) => w.terminated) && workers.length === 4);
+});
+
+void test("recycling (§4.5): a warming replacement takes no work while a warm worker exists", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-warming-"),
+    poolSize: 2,
+    recycleIdleMs: 0,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const pLarge = service.highlight("warming-large", "typescript", async () => "large\n");
+  await waitFor(() => workers[0]?.jobs.length === 1);
+  const [retired, warm] = [workers[0]!, workers[1]!];
+  retired.finish(retired.jobs[0]!, true);
+  await pLarge;
+  await waitFor(() => workers.length === 3 && workers[2]!.warmUps === 1);
+  const replacement = workers[2]!;
+
+  const p1 = service.highlight("warming-1", "typescript", async () => "one\n");
+  await waitFor(() => warm.jobs.length === 1);
+  const p2 = service.highlight("warming-2", "typescript", async () => "two\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(replacement.jobs.length, 0, "the warming replacement waits for its warm-up");
+
+  warm.finish(warm.jobs[0]!);
+  await waitFor(() => warm.jobs.length === 2);
+  warm.finish(warm.jobs[1]!);
+  assert.deepEqual(await Promise.all([p1, p2]), [["one"], ["two"]]);
+  assert.equal(replacement.jobs.length, 0);
+
+  replacement.warmed();
+  const p3 = service.highlight("warming-3", "typescript", async () => "three\n");
+  await waitFor(() => replacement.jobs.length + warm.jobs.length === 3);
+  const third = replacement.jobs[0] ?? warm.jobs[2]!;
+  (replacement.jobs[0] ? replacement : warm).finish(third);
+  assert.deepEqual(await p3, ["three"]);
+});
+
+void test("recycling (§4.5): the next due worker is replaced only after the first replacement has warmed up", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-after-warm-"),
+    poolSize: 2,
+    recycleIdleMs: 0,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const p1 = service.highlight("after-warm-1", "typescript", async () => "a\n");
+  const p2 = service.highlight("after-warm-2", "typescript", async () => "b\n");
+  await waitFor(() => workers.length === 2 && workers.every((w) => w.jobs.length === 1));
+  for (const worker of workers) worker.finish(worker.jobs[0]!, true);
+  await Promise.all([p1, p2]);
+
+  await waitFor(() => workers.length === 3);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(workers.length, 3, "the other due worker waits for the replacement's warm-up");
+  assert.equal(workers.slice(0, 2).filter((w) => w.terminated).length, 1);
+
+  workers[2]!.warmed();
+  await waitFor(() => workers.length === 4 && workers.slice(0, 2).every((w) => w.terminated));
+});
+
+void test("recycling (§4.5): a worker already due that crosses the threshold again is replaced at once", async (t) => {
+  const { workers, createWorker } = recyclingWorkers();
+  const service = new HighlightService({
+    cacheDir: tmpDir(t, "purr-highlight-recycle-again-"),
+    poolSize: 1,
+    recycleIdleMs: 60_000,
+    createWorker,
+  });
+  t.after(() => service.stop());
+
+  const p1 = service.highlight("again-1", "typescript", async () => "large one\n");
+  await waitFor(() => workers[0]?.jobs.length === 1);
+  const worker1 = workers[0]!;
+  worker1.finish(worker1.jobs[0]!, true);
+  // The due worker is free, so the next large job runs on it.
+  const p2 = service.highlight("again-2", "typescript", async () => "large two\n");
+  await waitFor(() => worker1.jobs.length === 2);
+  // Queued behind it.
+  const p3 = service.highlight("again-3", "typescript", async () => "small\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  worker1.finish(worker1.jobs[1]!, true);
+  assert.deepEqual(await Promise.all([p1, p2]), [["large one"], ["large two"]]);
+
+  // No idle wait (60 s): the replacement takes the queued job once warmed up.
+  await waitFor(() => workers.length === 2);
+  workers[1]!.warmed();
+  await waitFor(() => workers[1]!.jobs.length === 1);
+  assert.equal(worker1.terminated, true);
+  assert.equal(worker1.jobs.length, 2);
+  workers[1]!.finish(workers[1]!.jobs[0]!);
+  assert.deepEqual(await p3, ["small"]);
+});
+
+void test("priority: foreground blob jobs dispatch ahead of queued background blob jobs, and background blob jobs stay ahead of snippets", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-fg-bg-prio-");
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+
+  // 1. Occupy the single worker slot with an initial job.
+  const loadedRunning = Promise.withResolvers<void>();
+  const runningPromise = service.highlight("running-blob", "typescript", async () => {
+    queueMicrotask(() => loadedRunning.resolve());
+    return "const running = 0;\n";
+  });
+  await loadedRunning.promise;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(harness.dispatched.length, 1);
+  assert.equal(harness.dispatched[0]?.text, "const running = 0;\n");
+
+  // 2. Queue a snippet job while the worker is busy.
+  const snipPromise = service.highlightSnippets([{ language: "ts", text: "const snip1 = 1;\n" }]);
+
+  // 3. Queue two background blob jobs (as POST highlight/bulk does) and wait until both are in backgroundQueue.
+  const loadedBg1 = Promise.withResolvers<void>();
+  const bg1Promise = service.highlight(
+    "bg-1",
+    "typescript",
+    async () => {
+      queueMicrotask(() => loadedBg1.resolve());
+      return "const bg1 = 1;\n";
+    },
+    "background",
+  );
+  await loadedBg1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loadedBg2 = Promise.withResolvers<void>();
+  const bg2Promise = service.highlight(
+    "bg-2",
+    "typescript",
+    async () => {
+      queueMicrotask(() => loadedBg2.resolve());
+      return "const bg2 = 2;\n";
+    },
+    "background",
+  );
+  await loadedBg2.promise;
+  await new Promise((r) => setImmediate(r));
+
+  // 4. Queue two foreground blob jobs AFTER the background and snippet jobs.
+  const loadedFg1 = Promise.withResolvers<void>();
+  const fg1Promise = service.highlight(
+    "fg-1",
+    "typescript",
+    async () => {
+      queueMicrotask(() => loadedFg1.resolve());
+      return "const fg1 = 3;\n";
+    },
+    "foreground",
+  );
+  await loadedFg1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loadedFg2 = Promise.withResolvers<void>();
+  const fg2Promise = service.highlight("fg-2", "typescript", async () => {
+    queueMicrotask(() => loadedFg2.resolve());
+    return "const fg2 = 4;\n";
+  });
+  await loadedFg2.promise;
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(harness.dispatched.length, 1, "still only the running job has dispatched");
+
+  // 5. Release all jobs in steps and verify exact dispatch order:
+  //    running -> fg-1 -> fg-2 -> bg-1 -> bg-2 -> snip1
+  harness.releaseAll();
+  const [runningRes, fg1Res, fg2Res, bg1Res, bg2Res, snipRes] = await Promise.all([
+    runningPromise,
+    fg1Promise,
+    fg2Promise,
+    bg1Promise,
+    bg2Promise,
+    snipPromise,
+  ]);
+  assert.match(runningRes?.[0] ?? "", /running/);
+  assert.match(fg1Res?.[0] ?? "", /fg1/);
+  assert.match(fg2Res?.[0] ?? "", /fg2/);
+  assert.match(bg1Res?.[0] ?? "", /bg1/);
+  assert.match(bg2Res?.[0] ?? "", /bg2/);
+  assert.equal(snipRes[0]?.status, "ok");
+
+  assert.deepEqual(
+    harness.dispatched.map((j) => j.text),
+    [
+      "const running = 0;\n",
+      "const fg1 = 3;\n",
+      "const fg2 = 4;\n",
+      "const bg1 = 1;\n",
+      "const bg2 = 2;\n",
+      "const snip1 = 1;\n",
+    ],
+  );
+});
+
+void test("priority promotion & dedup: a foreground request for an already-queued or loading background blob promotes it without duplicate work", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-promote-");
+  const harness = fakeWorkerHarness();
+  harness.hold();
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker: harness.createWorker,
+  });
+  t.after(() => service.stop());
+
+  // 1. Occupy the single worker slot.
+  const loadedRunning = Promise.withResolvers<void>();
+  const runningPromise = service.highlight("running-blob", "typescript", async () => {
+    queueMicrotask(() => loadedRunning.resolve());
+    return "const running = 0;\n";
+  });
+  await loadedRunning.promise;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(harness.dispatched.length, 1);
+
+  // 2. Queue three background blob jobs: bg-1, bg-promote, bg-3.
+  let promoteLoads = 0;
+  const loadedBg1 = Promise.withResolvers<void>();
+  const bg1Promise = service.highlight(
+    "bg-1",
+    "typescript",
+    async () => {
+      queueMicrotask(() => loadedBg1.resolve());
+      return "const bg1 = 1;\n";
+    },
+    "background",
+  );
+  await loadedBg1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loadedPromote = Promise.withResolvers<void>();
+  const bgPromotePromise = service.highlight(
+    "bg-promote",
+    "typescript",
+    async () => {
+      promoteLoads++;
+      queueMicrotask(() => loadedPromote.resolve());
+      return "const promote = 2;\n";
+    },
+    "background",
+  );
+  await loadedPromote.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loadedBg3 = Promise.withResolvers<void>();
+  const bg3Promise = service.highlight(
+    "bg-3",
+    "typescript",
+    async () => {
+      queueMicrotask(() => loadedBg3.resolve());
+      return "const bg3 = 3;\n";
+    },
+    "background",
+  );
+  await loadedBg3.promise;
+  await new Promise((r) => setImmediate(r));
+
+  // 3. Also start a background job (`bg-loading`) whose `load()` is still pending when promoted.
+  let loadingLoads = 0;
+  const loadingStarted = Promise.withResolvers<void>();
+  const loadingEnteredQueue = Promise.withResolvers<void>();
+  const loadGate = Promise.withResolvers<string>();
+  const bgLoadingPromise = service.highlight(
+    "bg-loading",
+    "typescript",
+    async () => {
+      loadingLoads++;
+      loadingStarted.resolve();
+      const source = await loadGate.promise;
+      queueMicrotask(() => loadingEnteredQueue.resolve());
+      return source;
+    },
+    "background",
+  );
+  await loadingStarted.promise;
+
+  // 4. Request `bg-promote` and `bg-loading` as foreground:
+  //    - `bg-promote` is already in `backgroundQueue` -> moves to foreground `queue`;
+  //    - `bg-loading` is still awaiting `loadGate` -> upgrades its priority so it enters foreground `queue` once loaded.
+  const fgPromotePromise = service.highlight(
+    "bg-promote",
+    "typescript",
+    async () => {
+      promoteLoads++;
+      return "SHOULD_NOT_LOAD_TWICE\n";
+    },
+    "foreground",
+  );
+  const fgLoadingPromise = service.highlight(
+    "bg-loading",
+    "typescript",
+    async () => {
+      loadingLoads++;
+      return "SHOULD_NOT_LOAD_TWICE\n";
+    },
+    "foreground",
+  );
+
+  // Resolve `bg-loading`'s load() and wait until it enters the queue.
+  loadGate.resolve("const loading = 4;\n");
+  await loadingEnteredQueue.promise;
+  await new Promise((r) => setImmediate(r));
+
+  // Asking for `bg-promote` again with "background" must NOT downgrade it back to background.
+  const bgPromoteAgain = service.highlight(
+    "bg-promote",
+    "typescript",
+    async () => {
+      promoteLoads++;
+      return "SHOULD_NOT_LOAD_THRICE\n";
+    },
+    "background",
+  );
+
+  // 5. Release all jobs and verify:
+  //    - `bg-promote` and `bg-loading` dispatched before `bg-1` and `bg-3`;
+  //    - each blob loaded and dispatched only once;
+  //    - all callers received the same highlighted lines.
+  harness.releaseAll();
+  const [runningRes, bg1Res, bgPromRes, fgPromRes, bgPromAgainRes, bg3Res, bgLoadRes, fgLoadRes] =
+    await Promise.all([
+      runningPromise,
+      bg1Promise,
+      bgPromotePromise,
+      fgPromotePromise,
+      bgPromoteAgain,
+      bg3Promise,
+      bgLoadingPromise,
+      fgLoadingPromise,
+    ]);
+
+  assert.equal(promoteLoads, 1, "promoted queued blob read once");
+  assert.equal(loadingLoads, 1, "promoted loading blob read once");
+  assert.equal(fgPromRes, bgPromRes);
+  assert.equal(bgPromAgainRes, bgPromRes);
+  assert.equal(fgLoadRes, bgLoadRes);
+  assert.match(runningRes?.[0] ?? "", /running/);
+  assert.match(fgPromRes?.[0] ?? "", /promote/);
+  assert.match(fgLoadRes?.[0] ?? "", /loading/);
+  assert.match(bg1Res?.[0] ?? "", /bg1/);
+  assert.match(bg3Res?.[0] ?? "", /bg3/);
+
+  assert.deepEqual(
+    harness.dispatched.map((j) => j.text),
+    [
+      "const running = 0;\n",
+      "const promote = 2;\n",
+      "const loading = 4;\n",
+      "const bg1 = 1;\n",
+      "const bg3 = 3;\n",
+    ],
+  );
 });

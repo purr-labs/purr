@@ -387,26 +387,40 @@ const policyForRole = (role: RoleClass | null, spanParent = false): CapturePolic
   role === null ? UNSTYLED_POLICY : spanParent ? SPAN_PARENT_POLICIES[role] : ROLE_POLICIES[role];
 
 /**
+ * Per-grammar set of capture names that have at least one rule in
+ * `GRAMMAR_CAPTURE_RULES`, so `resolveCapturePolicy` skips reading `node.type`
+ * from Wasm for captures that only use the node-type-free `CAPTURE_ROLES` table.
+ */
+const GRAMMAR_RULE_CAPTURES: Partial<Record<GrammarId, ReadonlySet<string>>> = Object.fromEntries(
+  Object.entries(GRAMMAR_CAPTURE_RULES).map(([grammarId, rules]) => [
+    grammarId,
+    // oxlint-disable-next-line purr/no-adhoc-state -- constant: static set of rule-bearing capture names per grammar
+    new Set(rules?.map((rule) => rule.capture)),
+  ]),
+);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: pure memoization of immutable CAPTURE_ROLES prefix table
+const capturePolicyCache = new Map<string, CapturePolicy>();
+
+/**
  * Resolves the complete capture policy (`role`, `spanParent`, `skip`) for a
  * capture in `grammarId`, consulting `GRAMMAR_CAPTURE_RULES` first (reading
- * `node.type` and `node.parent` lazily only when rules require them) and then
- * `CAPTURE_ROLES` by longest dotted prefix.
+ * `node.type` and `node.parent` lazily only when rules for that capture require
+ * them) and then memoized `CAPTURE_ROLES` by longest dotted prefix.
  */
 export const resolveCapturePolicy = (
   name: string,
   grammarId?: GrammarId,
   node?: CaptureSyntaxNode,
 ): CapturePolicy => {
-  if (node && grammarId && Object.hasOwn(GRAMMAR_CAPTURE_RULES, grammarId)) {
+  if (node && grammarId && GRAMMAR_RULE_CAPTURES[grammarId]?.has(name)) {
     const rules = GRAMMAR_CAPTURE_RULES[grammarId];
     if (rules) {
-      let nodeType: string | undefined;
+      const nodeType = node.type;
       let parentLoaded = false;
       let parentType: string | undefined;
       for (const rule of rules) {
-        if (rule.capture !== name) continue;
-        nodeType ??= node.type;
-        if (!rule.nodeTypes.includes(nodeType)) continue;
+        if (rule.capture !== name || !rule.nodeTypes.includes(nodeType)) continue;
         if (rule.notParentType !== undefined) {
           if (!parentLoaded) {
             parentType = node.parent?.type;
@@ -428,16 +442,21 @@ export const resolveCapturePolicy = (
     }
   }
 
+  const cached = capturePolicyCache.get(name);
+  if (cached !== undefined) return cached;
   let cur = name;
+  let resolved: CapturePolicy = UNSTYLED_POLICY;
   while (cur.length > 0) {
     if (Object.hasOwn(CAPTURE_ROLES, cur)) {
-      return policyForRole(CAPTURE_ROLES[cur] ?? null);
+      resolved = policyForRole(CAPTURE_ROLES[cur] ?? null);
+      break;
     }
     const dot = cur.lastIndexOf(".");
     if (dot === -1) break;
     cur = cur.slice(0, dot);
   }
-  return UNSTYLED_POLICY;
+  capturePolicyCache.set(name, resolved);
+  return resolved;
 };
 
 /** Lines longer than this render as escaped text: parsing cost grows with line length. */

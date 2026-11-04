@@ -8,12 +8,9 @@ import { getClientEpoch } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import {
   highlightBulkKey,
-  highlightBulkKeySides,
-  highlightBulkPrefix,
   highlightDisabledKey,
   highlightKey,
   repoHighlightBulkKey,
-  repoHighlightBulkPrefix,
   repoHighlightKey,
 } from "./keys.ts";
 
@@ -41,59 +38,6 @@ export const fetchRepoHighlight = (
     `${repoPath(owner, repo)}/highlight?${new URLSearchParams({ rev, path })}`,
     { signal },
   );
-
-const runHighlightQuery = async ({
-  client,
-  signal,
-  key,
-  blob,
-  rev,
-  path,
-  bulkPrefix,
-  fetchBulk,
-  fetchSingle,
-}: {
-  client: QueryClient;
-  signal: AbortSignal;
-  key: QueryKey;
-  blob: string;
-  rev: string;
-  path: string;
-  bulkPrefix: QueryKey;
-  fetchBulk: (
-    sides: readonly { blob: string; rev: string; path: string }[],
-  ) => Promise<readonly string[]>;
-  fetchSingle: () => Promise<HighlightPayload>;
-}): Promise<HighlightPayload> => {
-  const target = `${rev}:${path}`;
-  const bulk = client.getQueryCache().findAll({
-    queryKey: bulkPrefix,
-    fetchStatus: "fetching",
-    predicate: (query) => highlightBulkKeySides(query.queryKey)?.includes(target) ?? false,
-  })[0];
-  const bulkSides = bulk ? highlightBulkKeySides(bulk.queryKey) : null;
-  if (bulkSides) {
-    try {
-      await fetchBulk(
-        bulkSides.map((entry) => {
-          const sep = entry.indexOf(":");
-          const sideRev = entry.slice(0, sep);
-          const sidePath = entry.slice(sep + 1);
-          return {
-            blob: sideRev === rev && sidePath === path ? blob : "",
-            rev: sideRev,
-            path: sidePath,
-          };
-        }),
-      );
-      const seeded = client.getQueryData<HighlightPayload>(key);
-      if (seeded !== undefined && !client.getQueryState(key)?.isInvalidated) return seeded;
-    } catch {
-      if (signal.aborted) throw new Error("Aborted");
-    }
-  }
-  return fetchSingle();
-};
 
 const runHighlightBulkQuery = async ({
   client,
@@ -145,18 +89,7 @@ export const highlightQuery = (
     account: "local",
     route: "GET highlight",
     queryKey: highlightKey(pr, blob, rev, path),
-    queryFn: ({ client, signal }) =>
-      runHighlightQuery({
-        client,
-        signal,
-        key: highlightKey(pr, blob, rev, path),
-        blob,
-        rev,
-        path,
-        bulkPrefix: highlightBulkPrefix(pr),
-        fetchBulk: (sides) => client.fetchQuery(highlightBulkQuery(pr, sides)),
-        fetchSingle: () => fetchHighlight(pr, rev, path, signal),
-      }),
+    queryFn: ({ signal }) => fetchHighlight(pr, rev, path, signal),
   });
 
 export const repoHighlightQuery = (
@@ -170,18 +103,7 @@ export const repoHighlightQuery = (
     class: "snapshot",
     account: "local",
     queryKey: repoHighlightKey(owner, repo, blob, rev, path),
-    queryFn: ({ client, signal }) =>
-      runHighlightQuery({
-        client,
-        signal,
-        key: repoHighlightKey(owner, repo, blob, rev, path),
-        blob,
-        rev,
-        path,
-        bulkPrefix: repoHighlightBulkPrefix(owner, repo),
-        fetchBulk: (sides) => client.fetchQuery(repoHighlightBulkQuery(owner, repo, sides)),
-        fetchSingle: () => fetchRepoHighlight(owner, repo, rev, path, signal),
-      }),
+    queryFn: ({ signal }) => fetchRepoHighlight(owner, repo, rev, path, signal),
   });
 
 export const highlightBulkQuery = (

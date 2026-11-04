@@ -11,6 +11,9 @@ import {
   repoHighlightQuery,
 } from "./highlight.ts";
 
+const cachedLines = (key: readonly unknown[]) =>
+  queryClient.getQueryData<{ lines: string[] }>(key)?.lines;
+
 describe("syntax highlight query definitions and caching", () => {
   beforeEach(() => {
     nextEpoch();
@@ -103,34 +106,99 @@ describe("syntax highlight query definitions and caching", () => {
     ).toBe(300000);
   });
 
-  it("repoHighlightQuery joins an in-flight repoHighlightBulkQuery without sending a second request", async () => {
-    const side = { blob: "blob-1", rev: "rev-1", path: "src/file.ts" };
-    const gate = Promise.withResolvers<Response>();
+  it("highlightQuery and repoHighlightQuery send their single-file GET and resolve before a pending bulk prefetch", async () => {
+    const sideA = { blob: "blob-a", rev: "rev-1", path: "src/a.ts" };
+    const sideB = { blob: "blob-b", rev: "rev-1", path: "src/b.ts" };
+    const bulkGate = Promise.withResolvers<Response>();
+    const repoBulkGate = Promise.withResolvers<Response>();
     const urls: string[] = [];
+
     vi.stubGlobal(
       "fetch",
       vi.fn((input: string | URL | Request) => {
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         urls.push(url);
-        return gate.promise;
+        if (url === "/api/pr/octo/purr/7/highlight/bulk") return bulkGate.promise;
+        if (url === "/api/repos/octo/purr/highlight/bulk") return repoBulkGate.promise;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              blob: "blob-b",
+              language: "typescript",
+              lines: ["promoted-b"],
+            }),
+            { status: 200 },
+          ),
+        );
       }),
     );
 
-    const prefetch = prefetchRepoHighlights("octo", "purr", [side]);
-    const single = queryClient.fetchQuery(
-      repoHighlightQuery("octo", "purr", side.blob, side.rev, side.path),
+    // 1. PR-scoped: start bulk prefetch for [a.ts, b.ts], then request b.ts via highlightQuery
+    let prBulkDone = false;
+    const prPrefetch = prefetchHighlights(fixtureRef, [sideA, sideB]).then(() => {
+      prBulkDone = true;
+    });
+    const prSingle = await queryClient.fetchQuery(
+      highlightQuery(fixtureRef, sideB.blob, sideB.rev, sideB.path),
     );
-    gate.resolve(
+    expect(prSingle.lines).toEqual(["promoted-b"]);
+    expect(prBulkDone).toBe(false);
+
+    // 2. Repo-scoped: start bulk prefetch for [a.ts, b.ts], then request b.ts via repoHighlightQuery
+    let repoBulkDone = false;
+    const repoPrefetch = prefetchRepoHighlights("octo", "purr", [sideA, sideB]).then(() => {
+      repoBulkDone = true;
+    });
+    const repoSingle = await queryClient.fetchQuery(
+      repoHighlightQuery("octo", "purr", sideB.blob, sideB.rev, sideB.path),
+    );
+    expect(repoSingle.lines).toEqual(["promoted-b"]);
+    expect(repoBulkDone).toBe(false);
+
+    expect(urls).toEqual([
+      "/api/pr/octo/purr/7/highlight/bulk",
+      "/api/pr/octo/purr/7/highlight?rev=rev-1&path=src%2Fb.ts",
+      "/api/repos/octo/purr/highlight/bulk",
+      "/api/repos/octo/purr/highlight?rev=rev-1&path=src%2Fb.ts",
+    ]);
+
+    bulkGate.resolve(
       new Response(
         JSON.stringify({
-          sides: [{ blob: "blob-1", language: "typescript", lines: ["highlighted"] }],
+          sides: [
+            { blob: "blob-a", language: "typescript", lines: ["bulk-a"] },
+            { blob: "blob-b", language: "typescript", lines: ["bulk-b"] },
+          ],
         }),
         { status: 200 },
       ),
     );
-    await prefetch;
-    expect((await single).lines).toEqual(["highlighted"]);
-    expect(urls).toEqual(["/api/repos/octo/purr/highlight/bulk"]);
+    repoBulkGate.resolve(
+      new Response(
+        JSON.stringify({
+          sides: [
+            { blob: "blob-a", language: "typescript", lines: ["bulk-a"] },
+            { blob: "blob-b", language: "typescript", lines: ["bulk-b"] },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    await Promise.all([prPrefetch, repoPrefetch]);
+
+    // The late bulk responses seed only what the GETs didn't already fill.
+    expect(cachedLines(highlightKey(fixtureRef, sideB.blob, sideB.rev, sideB.path))).toEqual([
+      "promoted-b",
+    ]);
+    expect(
+      cachedLines(repoHighlightKey("octo", "purr", sideB.blob, sideB.rev, sideB.path)),
+    ).toEqual(["promoted-b"]);
+    expect(cachedLines(highlightKey(fixtureRef, sideA.blob, sideA.rev, sideA.path))).toEqual([
+      "bulk-a",
+    ]);
+    expect(
+      cachedLines(repoHighlightKey("octo", "purr", sideA.blob, sideA.rev, sideA.path)),
+    ).toEqual(["bulk-a"]);
   });
 });

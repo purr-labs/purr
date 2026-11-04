@@ -30,8 +30,16 @@ const fakeGit = (blobs: Record<string, string>, contents: Record<string, string>
 /** A highlighter with a memory cache: `load` runs on a miss only. */
 const fakeService = () => {
   const cache = new Map<string, string[] | null>();
+  const priorities: { blob: string; priority: string | undefined }[] = [];
   return {
-    highlight: async (blob: string, _language: string, load: () => Promise<string | null>) => {
+    priorities,
+    highlight: async (
+      blob: string,
+      _language: string,
+      load: () => Promise<string | null>,
+      priority?: "foreground" | "background",
+    ) => {
+      priorities.push({ blob, priority });
       if (cache.has(blob)) return cache.get(blob) ?? null;
       const text = await load();
       const lines = text === null ? null : text.split("\n").map((line) => `<b>${line}</b>`);
@@ -95,4 +103,19 @@ void test("a binary blob is not highlighted", async () => {
   const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
   const [side] = await sides.highlight("/repo", [{ rev: "c1", path: "a.ts" }]);
   assert.equal(side?.lines, null);
+});
+
+void test("forwards priority to the highlighter, defaulting to foreground", async () => {
+  const { deps } = fakeGit(
+    { "c1:a.ts": "oid-a", "c1:b.ts": "oid-b" },
+    { "oid-a": "const a = 1;", "oid-b": "const b = 2;" },
+  );
+  const svc = fakeService();
+  const sides = createHighlightSides(svc, deps, { scope: createDisposerScope() });
+  await sides.highlight("/repo", [{ rev: "c1", path: "a.ts" }]);
+  await sides.highlight("/repo", [{ rev: "c1", path: "b.ts" }], "background");
+  assert.deepEqual(svc.priorities, [
+    { blob: "oid-a", priority: "foreground" },
+    { blob: "oid-b", priority: "background" },
+  ]);
 });

@@ -3739,7 +3739,7 @@ export const startServer = async ({
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
     const resolved = await resolveHighlightRev(dir, rev, session);
-    const [side] = await highlightSides.highlight(dir, [{ rev: resolved, path }]);
+    const [side] = await highlightSides.highlight(dir, [{ rev: resolved, path }], "foreground");
     if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
     return side;
   };
@@ -3764,7 +3764,7 @@ export const startServer = async ({
       }),
     );
     const sides = rawSides.map((s) => ({ rev: resolvedByRev.get(s.rev)!, path: s.path }));
-    return { sides: await highlightSides.highlight(dir, sides) };
+    return { sides: await highlightSides.highlight(dir, sides, "background") };
   };
   const highlightSnippetsRoute = async (
     body: unknown,

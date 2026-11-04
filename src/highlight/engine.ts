@@ -30,7 +30,12 @@ import {
 export const MARKDOWN_INLINE_MAX_CHARS = 256 * 1024;
 
 /** UTF-16 code units returned per parse callback read. */
-const PARSE_CHUNK_CHARS = 4096;
+const PARSE_CHUNK_CHARS = 32768;
+
+const WARMUP_LINE =
+  'export const warm = (a: number, b?: string): string => { if (a > 0) return `${b ?? "x"}`; return ""; }; // comment';
+const WARMUP_LINES: readonly string[] = Array.from({ length: 40 }, () => WARMUP_LINE);
+const WARMUP_CODE = WARMUP_LINES.join("\n");
 
 export interface EngineOptions {
   grammarsDir: string;
@@ -379,6 +384,8 @@ export const createSpanCollector = (rawLines: readonly string[]): SpanCollector 
     const nodeEnd = node.endIndex;
     const origLength = nodeEnd - nodeStart;
     if (origLength <= 0) return;
+    const nodeStartPos = node.startPosition;
+    const nodeEndPos = node.endPosition;
 
     let lo = 0;
     let hi = includedRanges.length;
@@ -394,8 +401,8 @@ export const createSpanCollector = (rawLines: readonly string[]): SpanCollector 
     for (let i = lo; i < includedRanges.length; i++) {
       const r = includedRanges[i]!;
       if (r.startIndex >= nodeEnd) break;
-      const startPos = nodeStart >= r.startIndex ? node.startPosition : r.startPosition;
-      const endPos = nodeEnd <= r.endIndex ? node.endPosition : r.endPosition;
+      const startPos = nodeStart >= r.startIndex ? nodeStartPos : r.startPosition;
+      const endPos = nodeEnd <= r.endIndex ? nodeEndPos : r.endPosition;
       pushSpan(startPos, endPos, origLength, cls, true, false);
     }
   };
@@ -482,14 +489,31 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
         const lang = await Language.load(wasmBytes);
         const query = new Query(lang, highlightsSource);
         let injectionsQuery: Query | undefined;
+        let candidate: Query | undefined;
         try {
           if (existsSync(injectionsPath)) {
             const injectionsSource = await readFile(injectionsPath, "utf8");
-            injectionsQuery = new Query(lang, injectionsSource);
+            candidate = new Query(lang, injectionsSource);
           }
         } catch (err) {
           query.delete();
           throw err;
+        }
+        if (candidate) {
+          let activePatterns = 0;
+          for (let p = 0; p < candidate.setProperties.length; p++) {
+            const staticLang = candidate.setProperties[p]?.["injection.language"];
+            if (typeof staticLang === "string" && !resolveInjectedGrammarId(staticLang)) {
+              candidate.disablePattern(p);
+            } else {
+              activePatterns++;
+            }
+          }
+          if (activePatterns > 0) {
+            injectionsQuery = candidate;
+          } else {
+            candidate.delete();
+          }
         }
         const loaded: LoadedGrammar = { id, lang, query, injectionsQuery };
         loadedLanguages.set(id, loaded);
@@ -505,12 +529,12 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
 
   const highlightCode = async (
     code: string,
+    rawLines: readonly string[],
     hostGrammar: LoadedGrammar,
-    skipMarkdownInline: boolean,
+    options: { skipMarkdownInline?: boolean; warmup?: boolean },
   ): Promise<string[]> => {
     const parser = await getParser();
     const parseInput = createParseCallback(code);
-    const rawLines = code.endsWith("\n") ? code.slice(0, -1).split("\n") : code.split("\n");
     const { lineSpans, pushSpan, applyCapture, resetParents } = createSpanCollector(rawLines);
 
     const combinedByLang = new Map<GrammarId, Range[]>();
@@ -526,7 +550,7 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
         applyCapture(c.name, c.node, hostGrammar.id);
       }
 
-      if (hostGrammar.injectionsQuery) {
+      if (!options.warmup && hostGrammar.injectionsQuery) {
         const matches = hostGrammar.injectionsQuery.matches(tree.rootNode);
         for (const m of matches) {
           let rawLang = m.setProperties?.["injection.language"] ?? undefined;
@@ -546,7 +570,7 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
           if (
             hostGrammar.id === "markdown" &&
             targetId === "markdown_inline" &&
-            skipMarkdownInline
+            options.skipMarkdownInline
           ) {
             continue;
           }
@@ -635,6 +659,11 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
       if (ids.length === 0) return;
       await getParser();
       const results = await Promise.allSettled(ids.map((id) => loadGrammar(id)));
+      for (const res of results) {
+        if (res.status === "fulfilled") {
+          await highlightCode(WARMUP_CODE, WARMUP_LINES, res.value, { warmup: true });
+        }
+      }
       const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
       if (rejected) throw rejected.reason;
     },
@@ -647,21 +676,25 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
 
       const source = text.endsWith("\n") ? text.slice(0, -1) : text;
       const raw = source.split("\n");
-      const long = new Set<number>();
-      const input = raw
-        .map((line, index) => {
-          if (line.length <= MAX_HIGHLIGHT_LINE) return line;
+      let long: Set<number> | null = null;
+      for (let index = 0; index < raw.length; index++) {
+        if (raw[index]!.length > MAX_HIGHLIGHT_LINE) {
+          long ??= new Set<number>();
           long.add(index);
-          return "";
-        })
-        .join("\n");
+        }
+      }
+      const inputLines = long ? raw.map((line, index) => (long.has(index) ? "" : line)) : raw;
+      const input = long ? inputLines.join("\n") : source;
 
-      const skipMarkdownInline = text.length > MARKDOWN_INLINE_MAX_CHARS;
-      const lines = await highlightCode(input, hostGrammar, skipMarkdownInline);
+      const lines = await highlightCode(input, inputLines, hostGrammar, {
+        skipMarkdownInline: text.length > MARKDOWN_INLINE_MAX_CHARS,
+      });
 
-      return raw.map((line, index) =>
-        long.has(index) ? escapeHtml(line) : (lines[index] ?? escapeHtml(line)),
-      );
+      if (!long) return lines;
+      for (const index of long) {
+        lines[index] = escapeHtml(raw[index]!);
+      }
+      return lines;
     },
   };
 };

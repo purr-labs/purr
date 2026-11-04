@@ -428,3 +428,145 @@ void test("POST .../highlight/snippets: aborting the HTTP request drops still-qu
     ["const firstInFlight = 1;\n"],
   );
 });
+
+void test("GET .../highlight jumps ahead of queued POST .../highlight/bulk jobs and promotes shared blobs", async (t) => {
+  const root = tmpDir(t, "purr-highlight-route-prio-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid, outsideOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/mapsmoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const dispatched: HighlightJob[] = [];
+  const pending: { job: HighlightJob; flush: () => void }[] = [];
+  const firstDispatched = Promise.withResolvers<void>();
+
+  const createWorker = (): Worker => {
+    const emitter = new EventEmitter();
+    const worker = Object.assign(emitter, {
+      ref: () => worker,
+      unref: () => worker,
+      terminate: () => Promise.resolve(0),
+      postMessage: (job: HighlightJob) => {
+        dispatched.push(job);
+        firstDispatched.resolve();
+        pending.push({
+          job,
+          flush: () => {
+            const result: HighlightResult = {
+              id: job.id,
+              lines: job.text
+                .trimEnd()
+                .split("\n")
+                .map((l) => `<span class="hl-keyword">${escapeHtml(l)}</span>`),
+            };
+            emitter.emit("message", result);
+          },
+        });
+      },
+    });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- fake Worker double
+    return worker as unknown as Worker;
+  };
+
+  const highlightService = new HighlightService({
+    cacheDir: join(root, "cache"),
+    poolSize: 1,
+    createWorker,
+  });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+
+  gh.respond(prJson(headOid));
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+
+  // 1. Occupy the single worker slot with src/outside.py at outsideOid.
+  const outsidePromise = fetch(`${pr}/highlight?rev=${outsideOid}&path=src%2Foutside.py`);
+  await firstDispatched.promise;
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0]?.language, "python");
+
+  // 2. Send a POST .../highlight/bulk batch for [src/app.ts, README.md] at headOid.
+  //    highlightSides.resolve resolves both in one rev batch and enqueues them in
+  //    backgroundQueue in request order: [typescript (src/app.ts), markdown (README.md)].
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- inspecting internal queues in test
+  const queues = highlightService as unknown as {
+    queue: unknown[];
+    backgroundQueue: unknown[];
+  };
+
+  let bulkSettled = false;
+  const bulkPromise = postBulk(pr, [
+    { rev: headOid, path: "src/app.ts" },
+    { rev: headOid, path: "README.md" },
+  ]).then((res) => {
+    bulkSettled = true;
+    return res;
+  });
+  for (let waited = 0; queues.backgroundQueue.length < 2 && waited < 2000; waited += 10) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(queues.backgroundQueue.length, 2);
+
+  // 3. Now send GET .../highlight for README.md@headOid (the second item in the bulk batch).
+  //    It must promote README.md to the foreground queue ahead of src/app.ts without duplicating it.
+  const fgPromise = fetch(`${pr}/highlight?rev=${headOid}&path=README.md`);
+  for (let waited = 0; queues.queue.length < 1 && waited < 200; waited += 10) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  // 4. Flush the initial running job (python), which dispatches the promoted job (markdown),
+  //    then flush markdown while leaving typescript (src/app.ts) still pending on the worker.
+  pending.shift()?.flush();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1]?.language, "markdown");
+
+  pending.shift()?.flush();
+  const [outsideRes, fgRes] = await Promise.all([outsidePromise, fgPromise]);
+  assert.equal(outsideRes.status, 200);
+  assert.equal(fgRes.status, 200);
+  assert.equal(
+    bulkSettled,
+    false,
+    "foreground GET resolved before the rest of the bulk batch finished",
+  );
+
+  // 5. Now flush the remaining background job (typescript) so the bulk batch completes.
+  while (pending.length > 0) {
+    pending.shift()?.flush();
+    await new Promise((r) => setImmediate(r));
+  }
+  const bulkRes = await bulkPromise;
+  assert.equal(bulkRes.status, 200);
+
+  // Only 3 jobs dispatched in total (dedup preserved), and README.md dispatched before src/app.ts.
+  assert.deepEqual(
+    dispatched.map((j) => j.language),
+    ["python", "markdown", "typescript"],
+  );
+});

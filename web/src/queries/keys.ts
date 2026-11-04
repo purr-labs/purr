@@ -1129,8 +1129,6 @@ export const storagePrefix = ["global", "storage"] as const;
 export const highlightKey = (pr: PrRefPayload | string, blob: string, rev: string, path: string) =>
   ["global", "highlight", typeof pr === "string" ? pr : prKey(pr), blob, rev, path] as const;
 export const highlightPrefix = ["global", "highlight"] as const;
-export const highlightBulkPrefix = (pr: PrRefPayload | string) =>
-  ["global", "highlight", typeof pr === "string" ? pr : prKey(pr), "bulk"] as const;
 export const highlightBulkKey = (
   pr: PrRefPayload | string,
   sides: readonly { rev: string; path: string }[],
@@ -1151,8 +1149,6 @@ export const repoHighlightKey = (
 ) => ["repo", owner, repo, "highlight", blob, rev, path] as const;
 export const repoHighlightPrefix = (owner: string, repo: string) =>
   ["repo", owner, repo, "highlight"] as const;
-export const repoHighlightBulkPrefix = (owner: string, repo: string) =>
-  ["repo", owner, repo, "highlight", "bulk"] as const;
 export const repoHighlightBulkKey = (
   owner: string,
   repo: string,
@@ -1166,13 +1162,6 @@ export const repoHighlightBulkKey = (
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),
   ] as const);
-export const highlightBulkKeySides = (queryKey: readonly unknown[]): readonly string[] | null => {
-  if (accountOfKey(queryKey) !== getAccountRevision()) return null;
-  const bulkIdx = queryKey[3] === "bulk" ? 3 : queryKey[4] === "bulk" ? 4 : -1;
-  if (bulkIdx === -1 || !Array.isArray(queryKey[bulkIdx + 1])) return null;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- highlightBulkKey/repoHighlightBulkKey stores readonly string[] after "bulk"
-  return queryKey[bulkIdx + 1] as readonly string[];
-};
 
 export interface CommentAnchorFile {
   path: string | null;

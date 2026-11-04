@@ -1623,7 +1623,7 @@ void test("multi-paragraph Markdown block quotes emit a linear number of spans a
     { role: null, spanParent: false, skip: false },
   );
 
-  // Lazy node/parent access: grammars without rules never read node.type or
+  // Lazy node/parent access: rule-free captures never read node.type or
   // node.parent, and rules without parent conditions never read node.parent.
   assert.deepEqual(
     resolveCapturePolicy("keyword", "typescript", {
@@ -1635,6 +1635,17 @@ void test("multi-paragraph Markdown block quotes emit a linear number of spans a
       },
     }),
     { role: "hl-keyword", spanParent: false, skip: false },
+  );
+  assert.deepEqual(
+    resolveCapturePolicy("text.title", "markdown", {
+      get type(): string {
+        throw new Error("node.type must not be read for a capture without rules in that grammar");
+      },
+      get parent(): never {
+        throw new Error("node.parent must not be read for a capture without rules in that grammar");
+      },
+    }),
+    { role: "hl-section", spanParent: false, skip: false },
   );
   assert.deepEqual(
     resolveCapturePolicy("punctuation.special", "markdown", {

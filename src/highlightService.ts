@@ -23,7 +23,12 @@ import {
 } from "./diskCache.ts";
 import { HIGHLIGHTER_VERSION, type GrammarId } from "./highlight/policy.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
-import type { HighlightJob, HighlightResult, HighlightWarmMessage } from "./highlightWorker.ts";
+import type {
+  HighlightJob,
+  HighlightResult,
+  HighlightWarmMessage,
+  HighlightWorkerReply,
+} from "./highlightWorker.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 
 /** Entries kept in memory (blobs, not lines). */
@@ -36,8 +41,16 @@ const DEFAULT_DISK_BYTES = 100 * 1024 * 1024;
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 /** Settled snippet results kept in memory. */
 const SNIPPET_CACHE_ENTRIES = 500;
+/**
+ * How long the pool must be idle before a worker due for recycling is
+ * replaced. A file the reader opens right after a large one is then
+ * highlighted by warm workers rather than freshly started ones.
+ */
+const RECYCLE_IDLE_MS = 250;
 /** Maximum queued snippet text, in UTF-16 units, before new snippet jobs answer `busy`. */
 export const MAX_SNIPPET_QUEUE_CHARS = 2 * 1024 * 1024;
+
+export type HighlightPriority = "foreground" | "background";
 
 type SettledSnippetResult = { status: "ok"; lines: string[] } | { status: "plain" };
 
@@ -58,6 +71,17 @@ interface WorkerJobOutcome {
   failed: boolean;
 }
 
+interface QueuedBlobJob {
+  job: HighlightJob;
+  resolve: (outcome: WorkerJobOutcome) => void;
+}
+
+interface InFlightBlobJob {
+  priority: HighlightPriority;
+  promise: Promise<string[] | null>;
+  queued?: QueuedBlobJob;
+}
+
 const snippetKey = (language: string, text: string): string =>
   createHash("sha256")
     .update(language)
@@ -71,7 +95,11 @@ interface Slot {
   worker: Worker;
   generation: number;
   busy: boolean;
+  /** Highlighted a file over the retire threshold; replaced once the pool is idle (§4.5). */
+  retireDue: boolean;
   retiring: boolean;
+  /** A replacement loading its predecessor's grammars: not free until it reports `warmed`. */
+  warming: boolean;
   recycling?: Promise<void>;
   jobId?: number;
   loadedGrammars: GrammarId[];
@@ -90,7 +118,7 @@ export class HighlightService {
   private readonly diskDeps: DiskCacheDeps;
   private lastSweep = Number.NEGATIVE_INFINITY;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight syntax highlight jobs
-  private readonly inFlight = new Map<string, Promise<string[] | null>>();
+  private readonly inFlight = new Map<string, InFlightBlobJob>();
   private readonly snippetCache: Cache<string, SettledSnippetResult>;
   private readonly ownScope: DisposerScope | undefined;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight snippet highlight jobs
@@ -99,13 +127,15 @@ export class HighlightService {
   private snippetQueueChars = 0;
   private readonly maxSnippetQueueChars: number;
   private readonly slots: Slot[] = [];
-  private readonly queue: { job: HighlightJob; resolve: (outcome: WorkerJobOutcome) => void }[] =
-    [];
+  private readonly queue: QueuedBlobJob[] = [];
+  private readonly backgroundQueue: QueuedBlobJob[] = [];
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting syntax highlight requests
   private readonly waiting = new Map<number, (outcome: WorkerJobOutcome) => void>();
   private nextId = 1;
   private stopping = false;
   private readonly poolSize: number;
+  private readonly recycleIdleMs: number;
+  private recycleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     options: {
@@ -121,6 +151,8 @@ export class HighlightService {
       scope?: DisposerScope;
       maxSnippetQueueChars?: number;
       maxSnippetCacheEntries?: number;
+      /** Idle time before a worker due for recycling is replaced. */
+      recycleIdleMs?: number;
     } = {},
   ) {
     this.dir = join(options.cacheDir ?? defaultCacheDir(), "highlight");
@@ -129,6 +161,7 @@ export class HighlightService {
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.diskDeps = options.diskDeps ?? defaultDiskCacheDeps;
     this.maxSnippetQueueChars = options.maxSnippetQueueChars ?? MAX_SNIPPET_QUEUE_CHARS;
+    this.recycleIdleMs = options.recycleIdleMs ?? RECYCLE_IDLE_MS;
     this.poolSize = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
     this.workerUrl = options.workerUrl ?? new URL("./highlightWorker.ts", import.meta.url);
     this.createWorker = options.createWorker ?? ((url) => new Worker(url));
@@ -172,7 +205,9 @@ export class HighlightService {
         worker,
         generation: 1,
         busy: false,
+        retireDue: false,
         retiring: false,
+        warming: false,
         loadedGrammars: [],
       };
       this.wireWorker(slot, worker, slot.generation);
@@ -196,18 +231,28 @@ export class HighlightService {
         slot.jobId = undefined;
       }
       slot.busy = false;
+      slot.retireDue = false;
       slot.retiring = false;
+      slot.warming = false;
 
       if (!this.stopping) {
         const nextWorker = this.createWorker(this.workerUrl);
         slot.worker = nextWorker;
         this.wireWorker(slot, nextWorker, slot.generation);
         this.pump();
+        this.scheduleRecycle();
       }
     };
 
-    worker.on("message", (result: HighlightResult) => {
+    worker.on("message", (message: HighlightWorkerReply) => {
       if (slot.generation !== generation) return;
+      if ("type" in message) {
+        slot.warming = false;
+        this.pump();
+        this.scheduleRecycle();
+        return;
+      }
+      const result: HighlightResult = message;
       slot.jobId = undefined;
       if (result.loadedGrammars) {
         slot.loadedGrammars = result.loadedGrammars;
@@ -218,30 +263,19 @@ export class HighlightService {
         failed,
       };
 
-      if (result.retire) {
-        // §4.5:
-        // 1. resolve that job with its result;
-        // 2. mark the slot retiring, so it is not free;
-        // 3. terminate the worker and start its replacement under a new generation;
-        // 4. only then pump the queue.
-        const grammarsToWarm = slot.loadedGrammars;
-        slot.loadedGrammars = [];
-        slot.retiring = true;
-        slot.busy = false;
-        slot.generation += 1;
+      // §4.5: a worker that has highlighted a file over the threshold is due
+      // for replacement. It keeps serving work until the pool is idle; a due
+      // worker that crosses the threshold again is replaced at once.
+      if (result.retire && slot.retireDue) {
         const resolve = this.waiting.get(result.id);
+        this.retireSlot(slot, worker);
         if (resolve) {
           this.waiting.delete(result.id);
           resolve(outcome);
         }
-        const recycling = this.recycleSlot(slot, worker, grammarsToWarm).finally(() => {
-          if (slot.recycling === recycling) {
-            slot.recycling = undefined;
-          }
-        });
-        slot.recycling = recycling;
         return;
       }
+      if (result.retire) slot.retireDue = true;
 
       slot.busy = false;
       worker.unref();
@@ -251,10 +285,68 @@ export class HighlightService {
         resolve(outcome);
       }
       this.pump();
+      this.scheduleRecycle();
     });
 
     worker.on("error", onCrash);
     worker.on("exit", onCrash);
+  }
+
+  /**
+   * Replaces `worker`: the slot is retiring (not free) until its successor
+   * starts under a new generation, so late events from `worker` are ignored.
+   */
+  private retireSlot(slot: Slot, worker: Worker): void {
+    const grammarsToWarm = slot.loadedGrammars;
+    slot.loadedGrammars = [];
+    slot.retireDue = false;
+    slot.retiring = true;
+    slot.busy = false;
+    slot.generation += 1;
+    const recycling = this.recycleSlot(slot, worker, grammarsToWarm).finally(() => {
+      if (slot.recycling === recycling) {
+        slot.recycling = undefined;
+      }
+    });
+    slot.recycling = recycling;
+  }
+
+  private cancelRecycle(): void {
+    clearTimeout(this.recycleTimer);
+    this.recycleTimer = undefined;
+  }
+
+  /** True while any worker is running a job. */
+  private get working(): boolean {
+    return this.slots.some((slot) => slot.busy);
+  }
+
+  /**
+   * (Re)starts the countdown after which one due worker is replaced. It runs
+   * only while the whole pool is idle: dispatching a job cancels it, and the
+   * job's completion starts it again.
+   */
+  private scheduleRecycle(): void {
+    this.cancelRecycle();
+    if (this.stopping || this.working || !this.slots.some((slot) => slot.retireDue)) return;
+    this.recycleTimer = setTimeout(() => {
+      this.recycleTimer = undefined;
+      this.recycleOneIdleSlot();
+    }, this.recycleIdleMs);
+    this.recycleTimer.unref?.();
+  }
+
+  /**
+   * Replaces one due worker after the pool has been idle (no job running, so
+   * none queued) for the countdown, and never two at once: the next waits
+   * until the replacement has warmed up (so a pool of two keeps a warm
+   * worker) and for another idle spell counted from that warm-up's end.
+   */
+  private recycleOneIdleSlot(): void {
+    if (this.stopping || this.working) return;
+    if (this.slots.some((slot) => slot.retiring || slot.warming)) return;
+    const slot = this.slots.find((candidate) => candidate.retireDue);
+    if (slot) this.retireSlot(slot, slot.worker);
   }
 
   private async recycleSlot(
@@ -272,6 +364,7 @@ export class HighlightService {
     slot.retiring = false;
     this.wireWorker(slot, nextWorker, slot.generation);
     if (grammarsToWarm.length > 0) {
+      slot.warming = true;
       const warmMessage: HighlightWarmMessage = {
         type: "warm",
         grammars: [...grammarsToWarm],
@@ -280,17 +373,21 @@ export class HighlightService {
       nextWorker.postMessage(warmMessage);
     }
     this.pump();
+    this.scheduleRecycle();
   }
 
   /**
    * `blob`'s highlighting as `language`. `load` reads the blob's text (null
    * for a binary blob) and is called only when neither cache has it: a cache
-   * hit costs no git and no read of the blob.
+   * hit costs no git and no read of the blob. Foreground requests jump ahead
+   * of queued background jobs; if a background job for the same blob is
+   * already in flight, it is promoted rather than queued twice.
    */
   highlight(
     blob: string,
     language: string,
     load: () => Promise<string | null>,
+    priority: HighlightPriority = "foreground",
   ): Promise<string[] | null> {
     if (this.stopping) return Promise.resolve(null);
     const key = `${blob}-${language}-${HIGHLIGHTER_VERSION}`;
@@ -300,16 +397,33 @@ export class HighlightService {
       return Promise.resolve(remembered.lines);
     }
     const pending = this.inFlight.get(key);
-    if (pending) return pending;
+    if (pending) {
+      if (priority === "foreground" && pending.priority === "background") {
+        pending.priority = "foreground";
+        if (pending.queued) {
+          const idx = this.backgroundQueue.indexOf(pending.queued);
+          if (idx !== -1) {
+            this.backgroundQueue.splice(idx, 1);
+            this.queue.push(pending.queued);
+          }
+        }
+      }
+      return pending.promise;
+    }
+    const entry: InFlightBlobJob = {
+      priority,
+      promise: Promise.resolve(null),
+    };
     const job = this.fromDisk(key).then(async (cached) => {
       if (cached !== undefined) return cached;
       const text = await load().catch(() => null);
       if (text === null) return this.store(key, null);
-      const outcome = await this.compute(text, language);
+      const outcome = await this.compute(text, language, entry);
       if (outcome.failed) return null;
       return this.store(key, outcome.lines);
     });
-    this.inFlight.set(key, job);
+    entry.promise = job;
+    this.inFlight.set(key, entry);
     // The caller handles the job's own rejection; this derived promise must not
     // become an unhandled rejection that takes the server down.
     void job.finally(() => this.inFlight.delete(key)).catch(() => undefined);
@@ -392,8 +506,13 @@ export class HighlightService {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.cancelRecycle();
     while (this.queue.length > 0) {
       const item = this.queue.shift();
+      item?.resolve({ lines: null, failed: true });
+    }
+    while (this.backgroundQueue.length > 0) {
+      const item = this.backgroundQueue.shift();
       item?.resolve({ lines: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
@@ -485,10 +604,26 @@ export class HighlightService {
     }
   }
 
-  private compute(text: string, language: string): Promise<WorkerJobOutcome> {
+  private compute(
+    text: string,
+    language: string,
+    entry: InFlightBlobJob,
+  ): Promise<WorkerJobOutcome> {
     if (this.stopping) return Promise.resolve({ lines: null, failed: true });
     return new Promise((resolve) => {
-      this.queue.push({ job: this.makeJob(text, language), resolve });
+      const queued: QueuedBlobJob = {
+        job: this.makeJob(text, language),
+        resolve: (outcome) => {
+          entry.queued = undefined;
+          resolve(outcome);
+        },
+      };
+      entry.queued = queued;
+      if (entry.priority === "foreground") {
+        this.queue.push(queued);
+      } else {
+        this.backgroundQueue.push(queued);
+      }
       this.pump();
     });
   }
@@ -497,10 +632,11 @@ export class HighlightService {
     if (this.stopping) return;
     this.warm();
     for (const slot of this.slots) {
-      if (slot.busy || slot.retiring) continue;
-      const nextBlob = this.queue.shift();
+      if (slot.busy || slot.retiring || slot.warming) continue;
+      const nextBlob = this.queue.shift() ?? this.backgroundQueue.shift();
       if (nextBlob) {
         slot.busy = true;
+        this.cancelRecycle();
         slot.jobId = nextBlob.job.id;
         slot.worker.ref();
         this.waiting.set(nextBlob.job.id, (outcome) => nextBlob.resolve(outcome));
@@ -513,6 +649,7 @@ export class HighlightService {
       this.snippetQueueChars -= nextSnippet.job.text.length;
       nextSnippet.dispatched = true;
       slot.busy = true;
+      this.cancelRecycle();
       slot.jobId = nextSnippet.job.id;
       slot.worker.ref();
       this.waiting.set(nextSnippet.job.id, ({ lines, failed }) => {

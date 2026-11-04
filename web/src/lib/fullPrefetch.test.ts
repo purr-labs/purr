@@ -179,7 +179,7 @@ describe("runFullPrefetchBatch", () => {
     expect(items.every((item) => item.done())).toBe(true);
   });
 
-  it("a row that mounts while the batch's highlighting is in flight joins it", async () => {
+  it("a row that mounts while the batch's highlighting is in flight sends its own GET to promote and resolves before the batch", async () => {
     const session = makeSession();
     queryClient.setQueryData(
       diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 100000, true),
@@ -187,6 +187,7 @@ describe("runFullPrefetchBatch", () => {
     );
     const requests: string[] = [];
     const reply: { resolve?: (response: Response) => void } = {};
+    const lines = ["<b>new</b>"];
     vi.stubGlobal(
       "fetch",
       vi.fn((input: string) => {
@@ -196,10 +197,22 @@ describe("runFullPrefetchBatch", () => {
             reply.resolve = resolve;
           });
         }
+        if (input.includes("/highlight?")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ blob: "new-blob", language: "typescript", lines }), {
+              status: 200,
+            }),
+          );
+        }
         return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
       }),
     );
-    const batch = runFullPrefetchBatch([fullPrefetchItem(fixtureRef, session, "head", path, true)]);
+    let batchSettled = false;
+    const batch = runFullPrefetchBatch([
+      fullPrefetchItem(fixtureRef, session, "head", path, true),
+    ]).then(() => {
+      batchSettled = true;
+    });
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     // The row's own query, as `useBlobHighlight` asks it.
     const observer = new QueryObserver(queryClient, {
@@ -208,7 +221,9 @@ describe("runFullPrefetchBatch", () => {
       retry: false,
     });
     const unsubscribe = observer.subscribe(() => {});
-    const lines = ["<b>new</b>"];
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.lines).toEqual(lines));
+    expect(batchSettled).toBe(false);
+    expect(requests.filter((url) => url.includes("/highlight?"))).toHaveLength(1);
     reply.resolve?.(
       new Response(
         JSON.stringify({
@@ -221,9 +236,7 @@ describe("runFullPrefetchBatch", () => {
       ),
     );
     await batch;
-    await vi.waitFor(() => expect(observer.getCurrentResult().data?.lines).toEqual(lines));
     unsubscribe();
-    expect(requests.filter((url) => url.includes("/highlight?"))).toEqual([]);
   });
 
   // The diff never waits for highlighting: a prefetched diff lands at once,

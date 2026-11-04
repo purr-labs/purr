@@ -33,6 +33,11 @@ export interface HighlightWarmMessage {
 
 export type HighlightWorkerMessage = HighlightJob | HighlightWarmMessage;
 
+/** Sent when a warm-up has finished (or failed): the worker is ready for jobs. */
+export interface HighlightWarmedMessage {
+  type: "warmed";
+}
+
 export interface HighlightResult {
   id: number;
   lines?: string[] | null;
@@ -40,6 +45,8 @@ export interface HighlightResult {
   retire?: boolean;
   loadedGrammars?: GrammarId[];
 }
+
+export type HighlightWorkerReply = HighlightResult | HighlightWarmedMessage;
 
 /**
  * Resolves the tree-sitter grammars directory in precedence order (§8):
@@ -138,6 +145,9 @@ const handleWarm = async (msg: HighlightWarmMessage): Promise<void> => {
     const message = err instanceof Error ? err.message : String(err);
     console.warn(`purr: highlight worker warm-up failed: ${message}`);
   }
+  const warmed: HighlightWarmedMessage = { type: "warmed" };
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
+  parentPort?.postMessage(warmed);
 };
 
 const readRetireThresholdChars = (data: unknown): number => {

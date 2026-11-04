@@ -64,7 +64,6 @@ import {
   fileBlameKey,
   fileBlamePrefix,
   highlightBulkKey,
-  highlightBulkKeySides,
   highlightKey,
   highlightPrefix,
   highlightSnippetKey,
@@ -119,7 +118,6 @@ import {
   repoFileBlameKey,
   repoFileBlamePrefix,
   repoHighlightBulkKey,
-  repoHighlightBulkPrefix,
   repoHighlightKey,
   repoHighlightPrefix,
   repoNextCommitKey,
@@ -651,6 +649,14 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "p1",
     ]);
     expect(highlightPrefix).toEqual(["global", "highlight"]);
+    expect(highlightBulkKey(pr, [{ rev: "r1", path: "p1" }])).toEqual([
+      "global",
+      "highlight",
+      "owner/repo#42",
+      "bulk",
+      ["r1:p1"],
+      "account",
+    ]);
     expect(repoHighlightKey("owner", "repo", "b1", "r1", "p1")).toEqual([
       "repo",
       "owner",
@@ -661,13 +667,6 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "p1",
     ]);
     expect(repoHighlightPrefix("owner", "repo")).toEqual(["repo", "owner", "repo", "highlight"]);
-    expect(repoHighlightBulkPrefix("owner", "repo")).toEqual([
-      "repo",
-      "owner",
-      "repo",
-      "highlight",
-      "bulk",
-    ]);
     expect(repoHighlightBulkKey("owner", "repo", [{ rev: "r1", path: "p1" }])).toEqual([
       "repo",
       "owner",
@@ -677,12 +676,6 @@ describe("Contract 1 hierarchical query key shapes", () => {
       ["r1:p1"],
       "account",
     ]);
-    expect(highlightBulkKeySides(highlightBulkKey(pr, [{ rev: "r1", path: "p1" }]))).toEqual([
-      "r1:p1",
-    ]);
-    expect(
-      highlightBulkKeySides(repoHighlightBulkKey("owner", "repo", [{ rev: "r1", path: "p1" }])),
-    ).toEqual(["r1:p1"]);
     expect(
       highlightSnippetKey(
         "/api/pr/owner/repo/42/highlight/snippets",
@@ -1993,7 +1986,6 @@ describe("every accessor output starts with its hierarchy root", () => {
     repoBlobKey("o", "r", "a", "1"),
     repoHighlightKey("o", "r", "b", "1", "a"),
     repoHighlightPrefix("o", "r"),
-    repoHighlightBulkPrefix("o", "r"),
     repoHighlightBulkKey("o", "r", [{ rev: "1", path: "a" }]),
     repoNextCommitKey("o", "r", "o1"),
     repoCommitDetailKey("o", "r", "o1"),

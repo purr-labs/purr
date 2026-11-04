@@ -133,13 +133,29 @@ export const isDockerfile = (path: string): boolean => {
   );
 };
 
+const HTML_ESCAPE_TEST = /[&<>"']/;
+const HTML_ESCAPE_REPLACE = /[&<>"']/g;
+
+const escapeHtmlChar = (char: string): string => {
+  switch (char) {
+    case "&":
+      return "&amp;";
+    case "<":
+      return "&lt;";
+    case ">":
+      return "&gt;";
+    case '"':
+      return "&quot;";
+    case "'":
+      return "&#39;";
+    default:
+      return char;
+  }
+};
+
 /** Escapes markup-significant characters. */
 export const escapeHtml = (text: string): string =>
-  text.replace(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
-  );
+  HTML_ESCAPE_TEST.test(text) ? text.replace(HTML_ESCAPE_REPLACE, escapeHtmlChar) : text;
 
 export const languageFor = (path: string | null): string | null => {
   if (!path) return null;

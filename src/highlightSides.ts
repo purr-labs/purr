@@ -10,6 +10,7 @@ import { languageFor } from "@purr/highlight";
 
 import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated } from "./git.ts";
+import type { HighlightPriority } from "./highlightService.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 
@@ -48,6 +49,7 @@ export interface Highlighter {
     blob: string,
     language: string,
     load: () => Promise<string | null>,
+    priority?: HighlightPriority,
   ) => Promise<string[] | null>;
 }
 
@@ -61,7 +63,11 @@ export const createHighlightSides = (
   options: HighlightSidesOptions,
 ): {
   /** Each side's highlighting, in order; null for a side with no file at its rev. */
-  highlight: (dir: string, sides: HighlightSide[]) => Promise<(HighlightPayload | null)[]>;
+  highlight: (
+    dir: string,
+    sides: HighlightSide[],
+    priority?: HighlightPriority,
+  ) => Promise<(HighlightPayload | null)[]>;
 } => {
   const scope = options.scope;
   const resolved = createCache<string, Resolved | null>(
@@ -109,7 +115,7 @@ export const createHighlightSides = (
   };
 
   return {
-    highlight: async (dir, sides) => {
+    highlight: async (dir, sides, priority = "foreground") => {
       await resolve(dir, sides);
       return Promise.all(
         sides.map(async (side): Promise<HighlightPayload | null> => {
@@ -117,10 +123,15 @@ export const createHighlightSides = (
           if (!blob) return null;
           const language = languageFor(side.path);
           if (!language || blob.generated) return { blob: blob.oid, language, lines: null };
-          const lines = await service.highlight(blob.oid, language, async () => {
-            const text = await deps.blobContent(blob.oid, dir);
-            return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
-          });
+          const lines = await service.highlight(
+            blob.oid,
+            language,
+            async () => {
+              const text = await deps.blobContent(blob.oid, dir);
+              return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+            },
+            priority,
+          );
           return { blob: blob.oid, language, lines };
         }),
       );
