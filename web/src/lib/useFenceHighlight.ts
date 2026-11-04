@@ -1,6 +1,5 @@
 import {
   createElement,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useState,
@@ -8,20 +7,20 @@ import {
   type RefObject,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
 import type { MarkdownFence } from "../markdown.ts";
-import { useCommentRepo } from "../queries.ts";
 import {
   highlightSnippetQuery,
   type HighlightSnippetsTarget,
 } from "../queries/highlightSnippets.ts";
-import { useUi } from "../store.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
+import {
+  isHighlightableSnippet,
+  useHighlightSnippetsTarget,
+  useSnippetSettled,
+  type UseSnippetHighlightOptions,
+} from "./useSnippetHighlight.ts";
 
-export interface UseFenceHighlightOptions {
-  delayMs?: number;
-  repo?: { owner: string; repo: string };
-}
+export type UseFenceHighlightOptions = UseSnippetHighlightOptions;
 
 const EMPTY_ELEMENTS: readonly HTMLElement[] = [];
 
@@ -112,42 +111,8 @@ export const useFenceHighlight = (
   html?: { readonly __html: string } | string,
   options?: UseFenceHighlightOptions,
 ): ReactNode => {
-  const pr = useUi((state) => (state.routeSettled ? state.pr : null));
-  const activeCommit = useUi((state) => state.activeCommit);
-  const commentRepo = useCommentRepo();
-  const delayMs = options?.delayMs ?? 0;
-
-  const target = useMemo((): HighlightSnippetsTarget | null => {
-    if (
-      pr !== null &&
-      pr.number > 0 &&
-      (activeCommit === null ||
-        (activeCommit.owner === pr.owner && activeCommit.repo === pr.repo)) &&
-      (!options?.repo || (options.repo.owner === pr.owner && options.repo.repo === pr.repo))
-    ) {
-      return { kind: "pr", pr };
-    }
-    const owner = options?.repo?.owner ?? activeCommit?.owner ?? commentRepo?.owner ?? pr?.owner;
-    const repo = options?.repo?.repo ?? activeCommit?.repo ?? commentRepo?.repo ?? pr?.repo;
-    if (owner && repo) {
-      return { kind: "repo", owner, repo };
-    }
-    return null;
-  }, [pr, activeCommit, options?.repo, commentRepo?.owner, commentRepo?.repo]);
-
-  const [settledFences, setSettledFences] = useState<readonly MarkdownFence[] | null>(() =>
-    delayMs > 0 ? null : fences,
-  );
-  useEffect(() => {
-    if (delayMs <= 0) return undefined;
-    setSettledFences(null);
-    const timer = setTimeout(() => {
-      setSettledFences(fences);
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [fences, delayMs]);
-
-  const enabled = delayMs <= 0 || settledFences === fences;
+  const target = useHighlightSnippetsTarget(options?.repo);
+  const enabled = useSnippetSettled(fences, options?.delayMs);
 
   const [elements, setElements] = useState<readonly HTMLElement[]>(EMPTY_ELEMENTS);
 
@@ -172,11 +137,7 @@ export const useFenceHighlight = (
   for (let i = 0; i < fences.length; i++) {
     const fence = fences[i]!;
     const element = elements[i]!;
-    if (
-      !fence.language ||
-      fence.text.length === 0 ||
-      fence.text.length > MAX_HIGHLIGHT_SNIPPET_CHARS
-    ) {
+    if (!isHighlightableSnippet(fence.language, fence.text)) {
       continue;
     }
     items.push(

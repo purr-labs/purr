@@ -42,7 +42,7 @@ import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdown
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
 import { openLightbox } from "../store.ts";
-import { SuggestionBody } from "./SuggestionDiff.tsx";
+import { SuggestionBody, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 type Tab = "write" | "preview";
@@ -158,14 +158,6 @@ export interface MarkdownEditorProps {
    */
   onDrop?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
   onDragOver?: (event: ReactDragEvent<HTMLTextAreaElement>) => void;
-  /**
-   * The CURRENT text of the line range this composer comments on. Given (and
-   * non-empty), the toolbar grows a "Suggest a change" button that inserts a
-   * ```suggestion fence prefilled with these exact lines, and Preview renders
-   * any suggestion block as the same mini diff a posted comment shows — with
-   * these lines as its removed side.
-   */
-  suggestion?: readonly string[];
   "aria-label"?: string;
   /** Callback to attach files when user clicks the image/attach button or drops files. */
   attachFiles?: (files: File[] | FileList) => void;
@@ -206,13 +198,13 @@ export const MarkdownEditor = ({
   onPaste,
   onDrop,
   onDragOver,
-  suggestion,
   "aria-label": ariaLabel,
   attachFiles,
 }: MarkdownEditorProps): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
+  const anchor = useSuggestionAnchor();
   const [tab, setTab] = useState<Tab>("write");
   // A plain counter, not a value mirror: bumping it just forces a re-render,
   // so Preview always reads `nodeRef.current.value` FRESH at render time
@@ -229,8 +221,8 @@ export const MarkdownEditor = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const actions =
-    suggestion && suggestion.length > 0
-      ? [...TOOLBAR_ACTIONS, suggestAction(suggestion)]
+    anchor && anchor.lines.length > 0
+      ? [...TOOLBAR_ACTIONS, suggestAction(anchor.lines)]
       : TOOLBAR_ACTIONS;
   const liveText = nodeRef.current?.value ?? defaultValue;
   const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
@@ -386,7 +378,7 @@ export const MarkdownEditor = ({
               // nothing to apply on github.com until it's posted.
               <SuggestionBody
                 text={liveText}
-                removed={suggestion ?? []}
+                anchor={anchor}
                 className="md-editor-preview comment-body"
                 delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}
               />

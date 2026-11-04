@@ -168,6 +168,7 @@
 .suggestion-diff td {
   padding: 0 6px;
   white-space: pre;
+  border: none;
 }
 
 .inbox-excerpt .excerpt-num,
@@ -192,17 +193,31 @@
   text-overflow: ellipsis;
 }
 
-.inbox-excerpt tr.excerpt-add,
-.suggestion-diff tr.excerpt-add {
-  background: color-mix(in srgb, var(--green) 12%, transparent);
+.inbox-excerpt tr.excerpt-add .excerpt-code,
+.suggestion-diff tr.excerpt-add .excerpt-code {
+  background: var(--add-bg);
 }
 
-.inbox-excerpt tr.excerpt-del,
-.suggestion-diff tr.excerpt-del {
-  background: color-mix(in srgb, var(--red) 12%, transparent);
+.inbox-excerpt tr.excerpt-add .excerpt-num,
+.inbox-excerpt tr.excerpt-add .excerpt-sign,
+.suggestion-diff tr.excerpt-add .excerpt-num,
+.suggestion-diff tr.excerpt-add .excerpt-sign {
+  background: var(--add-gutter);
 }
 
-.inbox-excerpt tr.excerpt-anchor {
+.inbox-excerpt tr.excerpt-del .excerpt-code,
+.suggestion-diff tr.excerpt-del .excerpt-code {
+  background: var(--del-bg);
+}
+
+.inbox-excerpt tr.excerpt-del .excerpt-num,
+.inbox-excerpt tr.excerpt-del .excerpt-sign,
+.suggestion-diff tr.excerpt-del .excerpt-num,
+.suggestion-diff tr.excerpt-del .excerpt-sign {
+  background: var(--del-gutter);
+}
+
+.inbox-excerpt tr.excerpt-anchor td {
   background: color-mix(in srgb, var(--yellow) 22%, transparent);
 }
 

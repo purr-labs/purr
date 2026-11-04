@@ -688,10 +688,12 @@ describe("InboxPanel suggestion blocks", () => {
           ok: true,
           json: () =>
             Promise.resolve(
-              url.includes("/review")
-                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+              url.includes("/highlight/snippets")
+                ? { snippets: [{ status: "plain" }] }
+                : url.includes("/review")
+                  ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
                     makeReview({ threads: threads() }))
-                : suggestionDiff,
+                  : suggestionDiff,
             ),
         }),
       ),
@@ -735,6 +737,81 @@ describe("InboxPanel suggestion blocks", () => {
     textarea.setSelectionRange(0, 0);
     fireEvent.click(screen.getByRole("button", { name: "Suggest a change" }));
     expect(textarea.value).toBe("```suggestion\n  const a = 1;\n```\n");
+  });
+
+  it("highlights removed rows from the excerpt file's blob and added rows via the snippets route", async () => {
+    const diffWithBlob: DiffResponse = {
+      ...suggestionDiff,
+      files: [{ ...suggestionDiff.files[0]!, oldBlob: "base-blob-a", newBlob: "head-blob-a" }],
+    };
+    const snippetLanguages: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : { snippets: [] };
+          snippetLanguages.push(body.snippets?.[0]?.language ?? "");
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                snippets: [
+                  {
+                    status: "ok",
+                    lines: [
+                      '  <span class="hl-keyword">const</span> a = <span class="hl-attr">2</span>;',
+                    ],
+                  },
+                ],
+              }),
+          });
+        }
+        if (url.includes("/highlight?")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                blob: "head-blob-a",
+                language: "typescript",
+                lines: [
+                  '  <span class="hl-keyword">const</span> a = <span class="hl-attr">1</span>;',
+                  "after one",
+                ],
+              }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                    makeReview({ threads: threads() }))
+                : diffWithBlob,
+            ),
+        });
+      }),
+    );
+
+    openInbox({ inboxCursor: "T_a" }, [
+      makeThread({
+        id: "T_a",
+        path: "a.ts",
+        line: 1,
+        originalLine: 1,
+        comments: [makeComment({ id: "C_a", body: "nit:\n```suggestion\n  const a = 2;\n```" })],
+      }),
+    ]);
+
+    await waitFor(() => {
+      const delCode = document.querySelector("table.suggestion-diff tr.excerpt-del .excerpt-code");
+      const addCode = document.querySelector("table.suggestion-diff tr.excerpt-add .excerpt-code");
+      expect(delCode?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(delCode?.querySelector(".hl-attr")?.textContent).toBe("1");
+      expect(addCode?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(addCode?.querySelector(".hl-attr")?.textContent).toBe("2");
+    });
+    expect(snippetLanguages).toEqual(["typescript"]);
   });
 });
 

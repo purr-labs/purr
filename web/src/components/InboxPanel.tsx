@@ -61,7 +61,7 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
-import { SuggestionAnchorProvider, useSuggestionAnchor } from "./SuggestionDiff.tsx";
+import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const FILTER_LABELS: Record<InboxFilter, string> = {
@@ -165,7 +165,6 @@ const InboxReplyBox = ({
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
-  const anchor = useSuggestionAnchor();
   // Both buttons are the same mutation (one reply per thread), so both go inert
   // together — clicking "Reply" then "Reply & resolve" was another way to end up
   // with two replies. An in-progress image upload blocks them too: sending now
@@ -206,7 +205,6 @@ const InboxReplyBox = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // Escape closes just the reply box (like the diff composer), not
           // the whole panel — stop it before the global close-everything.
@@ -302,7 +300,11 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   const placement = placements.pending.includes(thread.id)
     ? undefined
     : (placements.byId.get(thread.id) ?? null);
-  const anchor = threadAnchor(file, thread, placement);
+  const revs = excerpt.data?.revs ?? null;
+  const anchor = useMemo(
+    () => threadAnchor(file, thread, placement, revs),
+    [file, thread, placement, revs],
+  );
   return (
     <SuggestionAnchorProvider value={anchor}>
       <div className="inbox-detail">

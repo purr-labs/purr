@@ -1,7 +1,7 @@
 // Renders GitHub's ```suggestion blocks: the mini diff (the anchored range's
 // current text as removed rows, the block's content as added rows) and the
 // comment-body wrapper that interleaves those blocks with the prose around
-// them. Parsing lives in `../lib/suggestions.ts`; this file is only DOM.
+// them. Parsing lives in `../lib/suggestions.ts`.
 //
 // ── Why its own table instead of the inbox's excerpt renderer ──────────────
 // `InboxPanel.tsx`'s `ExcerptView` looked like the natural reuse, but it is a
@@ -18,11 +18,14 @@
 // system and stay in sync through the same theme tokens as the diff table.
 //
 // ── XSS ───────────────────────────────────────────────────────────────────
-// A suggestion's content is TEXT: every added/removed line goes into a `<td>`
-// as a React child, never through `dangerouslySetInnerHTML`, no markdown pass
-// and no syntax highlighting. The only `dangerouslySetInnerHTML` here is the
-// prose segments' `markdown()` — the same pipeline (and the same escaping)
-// every comment body already rendered through.
+// A suggestion's lines are code, never markdown. Escaped text (`escapeHtml`)
+// renders first; when server syntax highlighting arrives — removed rows from
+// the file's per-blob highlight query (`useBlobHighlight`), added rows from the
+// snippets route (`useSnippetHighlight`) in the file's language (`languageFor`)
+// — the highlighted HTML replaces it. Every line's HTML, escaped fallback and
+// server `<span class="hl-*">` markup alike, passes through `sanitizeHtml`
+// (`../lib/sanitizeHtml.ts`) before `dangerouslySetInnerHTML`, alongside the
+// prose segments' `markdown()` output.
 //
 // ── The missing "Commit suggestion" button ─────────────────────────────────
 // Deliberate: see the module doc in `../lib/suggestions.ts`. Applying a
@@ -32,12 +35,21 @@
 // saying so, and says nothing at all when the comment has no URL yet (a
 // pending or offline-outbox comment, which github.com couldn't act on either).
 
-import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
+import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
+import { escapeHtml, languageFor } from "@purr/highlight";
 
 import { markdown } from "../markdown.ts";
+import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
+import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
+import { useSnippetHighlight } from "../lib/useSnippetHighlight.ts";
 import { parseComment } from "../lib/suggestions.ts";
-import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
+import {
+  useCommentRepo,
+  useImageUrlResolver,
+  useMentionUrlResolver,
+  type HighlightSide,
+} from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -55,6 +67,10 @@ export interface SuggestionAnchor {
   lines: readonly string[];
   /** The range's first line number, for the removed rows' gutter. */
   firstLine: number | null;
+  /** The anchored side's blob identity, for highlighting removed rows. */
+  side?: HighlightSide | null;
+  /** The anchored file's path, for highlighting added rows in the file's language. */
+  path?: string | null;
 }
 
 const SuggestionAnchorContext = createContext<SuggestionAnchor | null>(null);
@@ -86,40 +102,45 @@ const ProseSegment = ({ text, delayMs }: { text: string; delayMs?: number }): Re
   );
 };
 
-const Row = ({
+const Row = memo(function Row({
   kind,
   number,
-  text,
+  html,
 }: {
   kind: "del" | "add";
   number: number | null;
-  text: string;
-}): ReactNode => (
-  <tr className={`excerpt-${kind}`}>
-    <td className="excerpt-num">{number ?? ""}</td>
-    <td className="excerpt-sign">{kind === "add" ? "+" : "−"}</td>
-    {/* Text, always — never markdown, never HTML. */}
-    <td className="excerpt-code">{text}</td>
-  </tr>
-);
+  html: string;
+}): ReactNode {
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
+  return (
+    <tr className={`excerpt-${kind}`}>
+      <td className="excerpt-num">{number ?? ""}</td>
+      <td className="excerpt-sign">{kind === "add" ? "+" : "−"}</td>
+      {/* Never markdown: escaped text first, then sanitized server highlight spans. */}
+      <td className="excerpt-code" dangerouslySetInnerHTML={innerHtml} />
+    </tr>
+  );
+});
 
 export interface SuggestionDiffProps {
-  /** The anchored range's CURRENT text — the removed side. Empty when purr
-   * can't resolve the range (an outdated thread whose line is gone at head, or
-   * a range the loaded diff covers only partially): the block then shows only
+  /** The anchored range's current text, first line number, and file/blob
+   * identity — the removed side. Null or empty `lines` when purr can't
+   * resolve the range (an outdated thread whose line is gone at head, or a
+   * range the loaded diff covers only partially): the block then shows only
    * what's proposed. Callers must pass the range CONTIGUOUSLY or not at all —
-   * see `firstLine`. */
-  removed: readonly string[];
+   * the removed rows are numbered `firstLine + index` (`rangeText`'s
+   * `complete`; a gappy range arrives here as an empty `lines` instead of a
+   * mis-numbered one). */
+  anchor?: SuggestionAnchor | null;
   /** The suggestion's replacement lines. Empty means "delete the range". */
   added: readonly string[];
-  /** The first line number of the anchored range. The removed rows are numbered
-   * `firstLine + index`, which is only correct because `removed` is guaranteed
-   * to be the range's every line in order (`rangeText`'s `complete`); a gappy
-   * range arrives here as an empty `removed` instead of a mis-numbered one. */
-  firstLine?: number | null;
   /** The comment's canonical GitHub URL, for the "apply on github.com" note. */
   url?: string | null;
+  /** Debounce before requesting snippet highlighting (used by editor preview). */
+  delayMs?: number;
 }
+
+const EMPTY_LINES: readonly string[] = [];
 
 /**
  * One suggestion block as a mini diff, GitHub's own shape: a "Suggested
@@ -127,57 +148,84 @@ export interface SuggestionDiffProps {
  * rows.
  */
 export const SuggestionDiff = ({
-  removed,
+  anchor = null,
   added,
-  firstLine = null,
   url = null,
-}: SuggestionDiffProps): ReactNode => (
-  <div className="suggestion">
-    <div className="suggestion-head">Suggested change</div>
-    <table className="suggestion-diff">
-      <tbody>
-        {removed.map((text, index) => (
-          // Both sides are read-only snapshots of one render; duplicate lines
-          // are legitimate, so the index is the only stable key available.
-          <Row
-            key={`del-${index}`}
-            kind="del"
-            number={firstLine === null ? null : firstLine + index}
-            text={text}
-          />
-        ))}
-        {added.map((text, index) => (
-          <Row key={`add-${index}`} kind="add" number={null} text={text} />
-        ))}
-      </tbody>
-    </table>
-    {added.length === 0 && (
-      <div className="suggestion-note">
-        {removed.length === 0
-          ? // No removed side to point at, so the copy can't claim "the line(s)
-            // above" — all that's honest here is what the block itself says.
-            "An empty suggestion — it proposes removing the commented line(s), which purr can't show here."
-          : "Suggests deleting the line(s) above."}
-      </div>
-    )}
-    {url && (
-      <div className="suggestion-note">
-        <Tooltip content="purr can't commit suggestions — GitHub has no API for it. Open the comment on github.com to apply this one.">
-          <a href={url} target="_blank" rel="noreferrer">
-            Apply on github.com
-          </a>
-        </Tooltip>
-      </div>
-    )}
-  </div>
-);
+  delayMs,
+}: SuggestionDiffProps): ReactNode => {
+  const removed = anchor?.lines ?? EMPTY_LINES;
+  const firstLine = anchor?.firstLine ?? null;
+  const side = anchor?.side ?? null;
+  const path = anchor?.path ?? side?.path ?? null;
+  const removedLines = useBlobHighlight(removed.length > 0 && firstLine !== null ? side : null);
+  const language = useMemo(() => languageFor(path), [path]);
+  const addedText = useMemo(() => added.join("\n"), [added]);
+  const addedLines = useSnippetHighlight(added.length > 0 ? language : null, addedText, {
+    delayMs,
+  });
+  const removedHtml = useMemo(
+    () =>
+      removed.map((text, index) => {
+        const number = firstLine === null ? null : firstLine + index;
+        return sanitizeHtml(lineHtml(removedLines, number, text));
+      }),
+    [removed, firstLine, removedLines],
+  );
+  const addedHtml = useMemo(
+    () =>
+      added.map((text, index) => {
+        const raw = addedLines?.[index];
+        return sanitizeHtml(raw ?? escapeHtml(text));
+      }),
+    [added, addedLines],
+  );
+  return (
+    <div className="suggestion">
+      <div className="suggestion-head">Suggested change</div>
+      <table className="suggestion-diff">
+        <tbody>
+          {removedHtml.map((html, index) => (
+            // Both sides are read-only snapshots of one render; duplicate lines
+            // are legitimate, so the index is the only stable key available.
+            <Row
+              key={`del-${index}`}
+              kind="del"
+              number={firstLine === null ? null : firstLine + index}
+              html={html}
+            />
+          ))}
+          {addedHtml.map((html, index) => (
+            <Row key={`add-${index}`} kind="add" number={null} html={html} />
+          ))}
+        </tbody>
+      </table>
+      {added.length === 0 && (
+        <div className="suggestion-note">
+          {removed.length === 0
+            ? // No removed side to point at, so the copy can't claim "the line(s)
+              // above" — all that's honest here is what the block itself says.
+              "An empty suggestion — it proposes removing the commented line(s), which purr can't show here."
+            : "Suggests deleting the line(s) above."}
+        </div>
+      )}
+      {url && (
+        <div className="suggestion-note">
+          <Tooltip content="purr can't commit suggestions — GitHub has no API for it. Open the comment on github.com to apply this one.">
+            <a href={url} target="_blank" rel="noreferrer">
+              Apply on github.com
+            </a>
+          </Tooltip>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export interface SuggestionBodyProps {
   /** The raw comment body — must contain at least one suggestion block. */
   text: string;
-  /** The anchored range's current text (see `SuggestionDiffProps.removed`). */
-  removed: readonly string[];
-  firstLine?: number | null;
+  /** The anchored range this comment's suggestions replace (see `SuggestionDiffProps.anchor`). */
+  anchor?: SuggestionAnchor | null;
   url?: string | null;
   /** Placed on the WRAPPER, not on each prose fragment: the mention-hovercard
    * delegation in `Hovercard.tsx` is container-level, so one wrapper covers
@@ -193,8 +241,7 @@ export interface SuggestionBodyProps {
  */
 export const SuggestionBody = ({
   text,
-  removed,
-  firstLine = null,
+  anchor = null,
   url = null,
   containerRef,
   className = "comment-body",
@@ -209,10 +256,10 @@ export const SuggestionBody = ({
         ) : (
           <SuggestionDiff
             key={index}
-            removed={removed}
+            anchor={anchor}
             added={segment.lines}
-            firstLine={firstLine}
             url={url}
+            delayMs={delayMs}
           />
         ),
       )}

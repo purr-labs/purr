@@ -890,9 +890,9 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
     expect(strong).toMatch(/color:\s*var\(--text\)/);
   });
 
-  it("keeps .hl-section, .hl-strong and .hl-emphasis colour-only inside .hl-fence", () => {
+  it("keeps .hl-section, .hl-strong and .hl-emphasis colour-only inside .hl-fence and suggested changes", () => {
     const fenceMetrics = ruleBody(
-      ".hl-fence .hl-section,\n.hl-fence .hl-strong,\n.hl-fence .hl-emphasis",
+      ".hl-fence .hl-section,\n.hl-fence .hl-strong,\n.hl-fence .hl-emphasis,\n.suggestion-diff .hl-section,\n.suggestion-diff .hl-strong,\n.suggestion-diff .hl-emphasis",
     );
     expect(fenceMetrics).toMatch(/font-weight:\s*normal/);
     expect(fenceMetrics).toMatch(/font-style:\s*normal/);
@@ -2204,5 +2204,51 @@ describe("button styling and action row fixes", () => {
   it(".btn[hidden] hides the button and .btn .spinner uses currentColor", () => {
     expect(ruleBody(".btn[hidden]")).toMatch(/display:\s*none/);
     expect(ruleBody(".btn .spinner")).toMatch(/color:\s*currentColor/);
+  });
+
+  describe("suggestion diff and inbox excerpt row tinting", () => {
+    it("styles suggestion diff and inbox excerpt code cells with --add-bg and --del-bg", () => {
+      const inbox = read("styles/inbox.css");
+      const addCode = ruleBody(
+        ".inbox-excerpt tr.excerpt-add .excerpt-code,\n.suggestion-diff tr.excerpt-add .excerpt-code",
+        inbox,
+      );
+      expect(addCode).toMatch(/background:\s*var\(--add-bg\)/);
+
+      const delCode = ruleBody(
+        ".inbox-excerpt tr.excerpt-del .excerpt-code,\n.suggestion-diff tr.excerpt-del .excerpt-code",
+        inbox,
+      );
+      expect(delCode).toMatch(/background:\s*var\(--del-bg\)/);
+    });
+
+    it("styles suggestion diff and inbox excerpt gutter cells with --add-gutter and --del-gutter", () => {
+      const inbox = read("styles/inbox.css");
+      const addGutter = ruleBody(
+        ".inbox-excerpt tr.excerpt-add .excerpt-num,\n.inbox-excerpt tr.excerpt-add .excerpt-sign,\n.suggestion-diff tr.excerpt-add .excerpt-num,\n.suggestion-diff tr.excerpt-add .excerpt-sign",
+        inbox,
+      );
+      expect(addGutter).toMatch(/background:\s*var\(--add-gutter\)/);
+
+      const delGutter = ruleBody(
+        ".inbox-excerpt tr.excerpt-del .excerpt-num,\n.inbox-excerpt tr.excerpt-del .excerpt-sign,\n.suggestion-diff tr.excerpt-del .excerpt-num,\n.suggestion-diff tr.excerpt-del .excerpt-sign",
+        inbox,
+      );
+      expect(delGutter).toMatch(/background:\s*var\(--del-gutter\)/);
+    });
+
+    it("resets border on suggestion-diff and inbox-excerpt cells so comment-body table styles do not bleed through", () => {
+      const inbox = read("styles/inbox.css");
+      const cellRule = ruleBody(".inbox-excerpt td,\n.suggestion-diff td", inbox);
+      expect(cellRule).toMatch(/border:\s*none/);
+    });
+
+    it("tints inbox-excerpt anchor cells with yellow mix across all columns", () => {
+      const inbox = read("styles/inbox.css");
+      const anchor = ruleBody(".inbox-excerpt tr.excerpt-anchor td", inbox);
+      expect(anchor).toMatch(
+        /background:\s*color-mix\(in srgb, var\(--yellow\) 22%, transparent\)/,
+      );
+    });
   });
 });

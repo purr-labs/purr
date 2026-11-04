@@ -294,6 +294,7 @@ import {
 } from "../lib/gutterDrag.ts";
 import {
   cachedSession,
+  highlightSides,
   prefetchDiff,
   useBlobLines,
   useCommentAnchor,
@@ -637,13 +638,7 @@ export const CommentBody = ({
   if (suggested && anchor !== null) {
     return (
       <>
-        <SuggestionBody
-          text={text}
-          removed={anchor.lines}
-          firstLine={anchor.firstLine}
-          url={url}
-          containerRef={containerRef}
-        />
+        <SuggestionBody text={text} anchor={anchor} url={url} containerRef={containerRef} />
         {hovercard}
       </>
     );
@@ -948,14 +943,39 @@ const FilePathContext = createContext<string | null>(null);
  */
 const DiffFileContext = createContext<DiffFile | null>(null);
 
+const resolveRangeAnchor = (
+  file: DiffFile | null,
+  side: Side,
+  line: number,
+  startLine: number | null,
+  revs?: DiffResponse["revs"] | null,
+): SuggestionAnchor | null => {
+  const { lines, complete } = rangeText(file, side, line, startLine);
+  if (!complete || !file) return null;
+  const sides = revs ? highlightSides(revs, file) : null;
+  const highlightSide = sides ? (side === "LEFT" ? sides.left : sides.right) : null;
+  const path =
+    highlightSide?.path ?? (side === "LEFT" ? file.oldPath : file.path) ?? file.displayPath ?? null;
+  return {
+    lines,
+    firstLine: Math.min(startLine ?? line, line),
+    side: highlightSide,
+    path,
+  };
+};
+
 /**
  * The anchor a thread's suggestions replace: the CURRENT text of its line range
  * in the file on screen.
  */
 const useThreadAnchor = (thread: ReviewThreadPayload): SuggestionAnchor | null => {
   const file = useContext(DiffFileContext);
+  const revs = useContext(RowRevsContext);
   const placement = useContext(PlacementsContext).byId.get(thread.id);
-  return useMemo(() => threadAnchor(file, thread, placement), [file, thread, placement]);
+  return useMemo(
+    () => threadAnchor(file, thread, placement, revs),
+    [file, thread, placement, revs],
+  );
 };
 
 /**
@@ -982,6 +1002,7 @@ export const threadAnchor = (
   file: DiffFile | null,
   thread: ReviewThreadPayload,
   placement: Placement | null | undefined,
+  revs?: DiffResponse["revs"] | null,
 ): SuggestionAnchor | null => {
   // `subjectType`, not `line`, distinguishes a file-level thread from a
   // line-anchored one (GitHub reports a non-null `line` for some file-level
@@ -989,9 +1010,10 @@ export const threadAnchor = (
   if (thread.subjectType === "FILE") return null;
   const unresolved: SuggestionAnchor = { lines: [], firstLine: null };
   if (!placement) return unresolved;
-  const { lines, complete } = rangeText(file, placement.side, placement.line, placement.startLine);
-  if (!complete) return unresolved;
-  return { lines, firstLine: placement.startLine ?? placement.line };
+  return (
+    resolveRangeAnchor(file, placement.side, placement.line, placement.startLine, revs) ??
+    unresolved
+  );
 };
 
 /** The inline comment editor: textarea prefilled with the body, save/cancel.
@@ -1023,7 +1045,6 @@ export const CommentEditor = ({
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
-  const anchor = useSuggestionAnchor();
   const draft = useComposerDraft(editDraftKey(commentId), mention.textareaRef);
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
@@ -1056,7 +1077,6 @@ export const CommentEditor = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // Mirrors each button's own `disabled` condition exactly, so the
           // keyboard path can never do something the button underneath it
@@ -1229,7 +1249,6 @@ export const ThreadComment = ({
 const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
-  const anchor = useSuggestionAnchor();
   // The box stays open until the reply succeeds (a failure keeps the text), so
   // it is on screen for the whole request — the button carries the pending
   // state. An in-flight image upload blocks it too: the body still holds the
@@ -1261,7 +1280,6 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        suggestion={anchor?.lines}
         onKeyDown={(event) => {
           // See `CommentEditor`'s onKeyDown comment: without stopping both
           // keys here, ⌘↵ would also pop open the review drawer over this
@@ -1755,50 +1773,48 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   // them, i.e. deleting everything in the gap. Refused, and said so — an
   // absent button with no explanation is its own kind of bug.
   const file = useContext(DiffFileContext);
-  const coverage = useMemo(
-    () => rangeText(file, target.side, target.line, target.startLine ?? null),
-    [file, target],
+  const anchor = useMemo(
+    () => resolveRangeAnchor(file, target.side, target.line, target.startLine ?? null, rowRevs),
+    [file, target, rowRevs],
   );
-  const anchor = coverage.complete
-    ? { lines: coverage.lines, firstLine: Math.min(target.startLine ?? target.line, target.line) }
-    : null;
-  const rangeGap = !coverage.complete && target.startLine !== undefined;
+  const rangeGap = anchor === null && target.startLine !== undefined;
   return (
     <div className="comment-card draft" data-pin="">
       <header>
         <span>New comment on {location}</span>
       </header>
-      <MarkdownEditor
-        placeholder="Leave a comment…"
-        autoFocus
-        readOnly={busy}
-        defaultValue={draft.initial}
-        onBlur={draft.onBlur}
-        mentionRef={mention.ref}
-        after={mention.popup}
-        {...attach.handlers}
-        attachFiles={attach.attachFiles}
-        suggestion={anchor?.lines}
-        onKeyDown={(event) => {
-          // Both keys stop here (not just the one that does something):
-          // left unstopped, ⌘↵ ALSO pops open the review drawer (its
-          // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
-          // over whatever just posted, and Escape ALSO resets unrelated
-          // panels — see `CommentEditor`'s onKeyDown for the same note.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy && reviewRefusal === null) void save("review");
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) {
-              draft.discard();
-              closeComposer();
+      <SuggestionAnchorProvider value={anchor}>
+        <MarkdownEditor
+          placeholder="Leave a comment…"
+          autoFocus
+          readOnly={busy}
+          defaultValue={draft.initial}
+          onBlur={draft.onBlur}
+          mentionRef={mention.ref}
+          after={mention.popup}
+          {...attach.handlers}
+          attachFiles={attach.attachFiles}
+          onKeyDown={(event) => {
+            // Both keys stop here (not just the one that does something):
+            // left unstopped, ⌘↵ ALSO pops open the review drawer (its
+            // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
+            // over whatever just posted, and Escape ALSO resets unrelated
+            // panels — see `CommentEditor`'s onKeyDown for the same note.
+            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!busy && reviewRefusal === null) void save("review");
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!busy) {
+                draft.discard();
+                closeComposer();
+              }
             }
-          }
-        }}
-      />
+          }}
+        />
+      </SuggestionAnchorProvider>
       {rangeGap && (
         <div className="composer-note">
           This range isn't shown as one continuous block here, so purr can't offer a suggestion for

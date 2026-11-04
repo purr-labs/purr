@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 
@@ -7,6 +7,7 @@ import { highlightSnippetKey } from "../queries/keys.ts";
 import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -39,22 +40,27 @@ const Harness = ({
   onDrop?: () => void;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
+  const anchor = useMemo(
+    () => (suggestion !== undefined ? { lines: suggestion, firstLine: 1 } : null),
+    [suggestion],
+  );
   return (
-    <MarkdownEditor
-      defaultValue={defaultValue}
-      readOnly={readOnly}
-      mentionRef={mention.ref}
-      after={mention.popup}
-      onPaste={onPaste}
-      onDrop={onDrop}
-      suggestion={suggestion}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-          onSubmit?.(mention.textareaRef.current?.value ?? "");
-        }
-        if (event.key === "Escape") onCancel?.();
-      }}
-    />
+    <SuggestionAnchorProvider value={anchor}>
+      <MarkdownEditor
+        defaultValue={defaultValue}
+        readOnly={readOnly}
+        mentionRef={mention.ref}
+        after={mention.popup}
+        onPaste={onPaste}
+        onDrop={onDrop}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            onSubmit?.(mention.textareaRef.current?.value ?? "");
+          }
+          if (event.key === "Escape") onCancel?.();
+        }}
+      />
+    </SuggestionAnchorProvider>
   );
 };
 

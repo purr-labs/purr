@@ -1,9 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import type {
+  HighlightPayload,
+  HighlightSnippetsBody,
+  HighlightSnippetsPayload,
+} from "@purr/api-types";
 
 import { queryClient } from "../queryClient.ts";
+import { highlightKey, highlightSnippetKey } from "../queries/keys.ts";
 import { SuggestionBody, SuggestionDiff } from "./SuggestionDiff.tsx";
-import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  fixtureRef,
+  makeConversationComment,
+  makeReview,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
 
 afterEach(cleanup);
 
@@ -14,14 +26,21 @@ const rowsOf = (kind: "add" | "del"): string[] =>
 
 describe("SuggestionDiff", () => {
   it("renders the anchored range as removed rows and the suggestion as added rows", () => {
-    render(<SuggestionDiff removed={["const a = 1;"]} added={["const a = 2;"]} firstLine={7} />);
+    renderWithData(
+      <SuggestionDiff
+        anchor={{ lines: ["const a = 1;"], firstLine: 7 }}
+        added={["const a = 2;"]}
+      />,
+    );
     expect(rowsOf("del")).toEqual(["const a = 1;"]);
     expect(rowsOf("add")).toEqual(["const a = 2;"]);
     expect(screen.getByText("Suggested change")).toBeTruthy();
   });
 
   it("numbers the removed rows from the range's first line", () => {
-    render(<SuggestionDiff removed={["a", "b", "c"]} added={["z"]} firstLine={10} />);
+    renderWithData(
+      <SuggestionDiff anchor={{ lines: ["a", "b", "c"], firstLine: 10 }} added={["z"]} />,
+    );
     const numbers = [...document.querySelectorAll("tr.excerpt-del .excerpt-num")].map(
       (cell) => cell.textContent,
     );
@@ -31,19 +50,24 @@ describe("SuggestionDiff", () => {
   });
 
   it("renders every line of a multi-line suggestion, in order", () => {
-    render(<SuggestionDiff removed={["old"]} added={["if (a) {", "  b();", "}"]} />);
+    renderWithData(
+      <SuggestionDiff
+        anchor={{ lines: ["old"], firstLine: 1 }}
+        added={["if (a) {", "  b();", "}"]}
+      />,
+    );
     expect(rowsOf("add")).toEqual(["if (a) {", "  b();", "}"]);
   });
 
   it("says so when the suggestion is empty (a deletion)", () => {
-    render(<SuggestionDiff removed={["doomed"]} added={[]} />);
+    renderWithData(<SuggestionDiff anchor={{ lines: ["doomed"], firstLine: 1 }} added={[]} />);
     expect(rowsOf("del")).toEqual(["doomed"]);
     expect(rowsOf("add")).toEqual([]);
     expect(screen.getByText(/deleting the line/)).toBeTruthy();
   });
 
   it("renders only the proposal when the anchored range can't be resolved", () => {
-    render(<SuggestionDiff removed={[]} added={["new line"]} />);
+    renderWithData(<SuggestionDiff anchor={{ lines: [], firstLine: null }} added={["new line"]} />);
     expect(rowsOf("del")).toEqual([]);
     expect(rowsOf("add")).toEqual(["new line"]);
   });
@@ -51,14 +75,18 @@ describe("SuggestionDiff", () => {
   it("does not claim to be deleting 'the line(s) above' when there are none", () => {
     // Both sides empty: an empty fence on a thread whose range purr couldn't
     // resolve. The copy may describe the proposal, never a phantom removed side.
-    render(<SuggestionDiff removed={[]} added={[]} />);
+    renderWithData(<SuggestionDiff anchor={{ lines: [], firstLine: null }} added={[]} />);
     expect(screen.queryByText(/line\(s\) above/)).toBeNull();
     expect(screen.getByText(/purr can't show here/)).toBeTruthy();
   });
 
   it("links the comment on github.com instead of offering a Commit button", () => {
-    render(
-      <SuggestionDiff removed={["a"]} added={["b"]} url="https://github.com/o/r/pull/1#d_r1" />,
+    renderWithData(
+      <SuggestionDiff
+        anchor={{ lines: ["a"], firstLine: 1 }}
+        added={["b"]}
+        url="https://github.com/o/r/pull/1#d_r1"
+      />,
     );
     // Applying a suggestion has no public API — purr never pretends it can.
     expect(screen.queryByText(/Commit suggestion/)).toBeNull();
@@ -67,13 +95,13 @@ describe("SuggestionDiff", () => {
   });
 
   it("says nothing about applying when the comment has no URL yet (pending/offline)", () => {
-    render(<SuggestionDiff removed={["a"]} added={["b"]} />);
+    renderWithData(<SuggestionDiff anchor={{ lines: ["a"], firstLine: 1 }} added={["b"]} />);
     expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("renders suggestion content as TEXT, never as markup", () => {
     const hostile = '<img src=x onerror="alert(1)"> **not bold**';
-    render(<SuggestionDiff removed={["safe"]} added={[hostile]} />);
+    renderWithData(<SuggestionDiff anchor={{ lines: ["safe"], firstLine: 1 }} added={[hostile]} />);
     expect(rowsOf("add")).toEqual([hostile]);
     expect(document.querySelector("tr.excerpt-add img")).toBeNull();
     expect(document.querySelector("tr.excerpt-add strong")).toBeNull();
@@ -85,7 +113,7 @@ describe("SuggestionBody", () => {
     renderWithData(
       <SuggestionBody
         text={"nit: rename it\n\n```suggestion\nconst better = 1;\n```\n\nthanks!"}
-        removed={["const worse = 1;"]}
+        anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
       />,
     );
     const body = document.querySelector(".comment-body")!;
@@ -102,7 +130,7 @@ describe("SuggestionBody", () => {
     renderWithData(
       <SuggestionBody
         text={"nit: rename it\r\n\r\n```suggestion\r\nconst better = 1;\r\n```"}
-        removed={["const worse = 1;"]}
+        anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
       />,
     );
     expect(rowsOf("del")).toEqual(["const worse = 1;"]);
@@ -116,7 +144,7 @@ describe("SuggestionBody", () => {
     renderWithData(
       <SuggestionBody
         text={"```suggestion\none\n```\nor:\n```suggestion\ntwo\n```"}
-        removed={["current"]}
+        anchor={{ lines: ["current"], firstLine: 1 }}
       />,
     );
     expect(document.querySelectorAll("table.suggestion-diff").length).toBe(2);
@@ -125,7 +153,12 @@ describe("SuggestionBody", () => {
   });
 
   it("still renders prose markdown through the app's pipeline", () => {
-    renderWithData(<SuggestionBody text={"see **this**\n```suggestion\nx\n```"} removed={["y"]} />);
+    renderWithData(
+      <SuggestionBody
+        text={"see **this**\n```suggestion\nx\n```"}
+        anchor={{ lines: ["y"], firstLine: 1 }}
+      />,
+    );
     expect(document.querySelector(".comment-prose strong")?.textContent).toBe("this");
   });
 
@@ -136,7 +169,7 @@ describe("SuggestionBody", () => {
     renderWithData(
       <SuggestionBody
         text={"![shot](https://example.com/a.png)\n\n```suggestion\n![not an image](x.png)\n```"}
-        removed={["y"]}
+        anchor={{ lines: ["y"], firstLine: 1 }}
       />,
     );
     const image = document.querySelector(".comment-prose img");
@@ -163,7 +196,10 @@ describe("SuggestionBody", () => {
     );
 
     renderWithData(
-      <SuggestionBody text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"} removed={["y"]} />,
+      <SuggestionBody
+        text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"}
+        anchor={{ lines: ["y"], firstLine: 1 }}
+      />,
       { client: queryClient },
     );
     const fence = document.querySelector(".comment-prose pre > code.hl-fence")!;
@@ -185,13 +221,293 @@ describe("SuggestionBody", () => {
   // well-known static list alone and wrongly produce `apps/claude` here.
   it("resolves a prose mention using THIS PR's own participant data, not just the well-known-bots list", () => {
     resetUi();
-    renderWithData(<SuggestionBody text={"cc @claude\n```suggestion\nz\n```"} removed={["y"]} />, {
-      review: makeReview({
-        conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
-      }),
-    });
+    renderWithData(
+      <SuggestionBody
+        text={"cc @claude\n```suggestion\nz\n```"}
+        anchor={{ lines: ["y"], firstLine: 1 }}
+      />,
+      {
+        review: makeReview({
+          conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
+        }),
+      },
+    );
     const mentionLink = document.querySelector(".comment-prose a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
+  });
+});
+
+const parseSnippetsBody = (init?: RequestInit): HighlightSnippetsBody =>
+  typeof init?.body === "string" ? JSON.parse(init.body) : { snippets: [] };
+
+const jsonResponse = (
+  payload: HighlightSnippetsPayload | HighlightPayload,
+  status = 200,
+): Response =>
+  new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+describe("SuggestionDiff syntax highlighting", () => {
+  it("renders escaped text first, then colours removed rows from the blob's highlight query by line number", async () => {
+    resetUi();
+    const gate = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/highlight?")) return gate.promise;
+        return Promise.resolve(new Response("{}"));
+      }),
+    );
+
+    const side = { blob: "blob-panel", rev: "head-sha", path: "src/components/Panel.tsx" };
+    renderWithData(
+      <SuggestionDiff
+        anchor={{
+          lines: ["const a = 1 < 2;", "return <Panel />;"],
+          firstLine: 2,
+          side,
+        }}
+        added={[]}
+      />,
+      { client: queryClient },
+    );
+
+    const delCells = [...document.querySelectorAll("tr.excerpt-del .excerpt-code")];
+    expect(delCells).toHaveLength(2);
+    expect(delCells[0]?.innerHTML).toBe("const a = 1 &lt; 2;");
+    expect(delCells[1]?.innerHTML).toBe("return &lt;Panel /&gt;;");
+
+    await act(async () => {
+      gate.resolve(
+        jsonResponse({
+          blob: "blob-panel",
+          language: "tsx",
+          lines: [
+            "// line 1",
+            '<span class="hl-keyword">const</span> a = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+            '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">Panel</span> /&gt;;',
+          ],
+        }),
+      );
+      await gate.promise;
+    });
+
+    await waitFor(() => {
+      expect(delCells[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+    });
+    expect(delCells[0]?.innerHTML).toBe(
+      '<span class="hl-keyword">const</span> a = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+    );
+    expect(delCells[1]?.querySelector(".hl-tag")?.textContent).toBe("Panel");
+  });
+
+  it("highlights added rows as one snippet in the file's language (languageFor) and splits into lines", async () => {
+    resetUi();
+    const gate = Promise.withResolvers<Response>();
+    const calls: { url: string; body: HighlightSnippetsBody }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          calls.push({ url, body: parseSnippetsBody(init) });
+          return gate.promise;
+        }
+        return Promise.resolve(new Response("{}"));
+      }),
+    );
+
+    renderWithData(
+      <SuggestionDiff
+        anchor={{
+          lines: ["const oldVal = 1;"],
+          firstLine: 5,
+          path: "src/components/Panel.tsx",
+        }}
+        added={["const nextVal = 1 < 2;", "return <Panel />;"]}
+      />,
+      { client: queryClient },
+    );
+
+    const addCells = [...document.querySelectorAll("tr.excerpt-add .excerpt-code")];
+    expect(addCells).toHaveLength(2);
+    expect(addCells[0]?.innerHTML).toBe("const nextVal = 1 &lt; 2;");
+    expect(addCells[1]?.innerHTML).toBe("return &lt;Panel /&gt;;");
+
+    expect(calls).toEqual([
+      {
+        url: "/api/pr/octo/purr/7/highlight/snippets",
+        body: {
+          snippets: [
+            {
+              language: "tsx",
+              text: "const nextVal = 1 < 2;\nreturn <Panel />;",
+            },
+          ],
+        },
+      },
+    ]);
+
+    await act(async () => {
+      gate.resolve(
+        jsonResponse({
+          snippets: [
+            {
+              status: "ok",
+              lines: [
+                '<span class="hl-keyword">const</span> nextVal = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+                '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">Panel</span> /&gt;;',
+              ],
+            },
+          ],
+        }),
+      );
+      await gate.promise;
+    });
+
+    await waitFor(() => {
+      expect(addCells[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+    });
+    expect(addCells[1]?.querySelector(".hl-tag")?.textContent).toBe("Panel");
+    expect(rowsOf("add")).toEqual(["const nextVal = 1 < 2;", "return <Panel />;"]);
+  });
+
+  it("makes no highlight requests and keeps rows escaped for unsupported extensions without a blob side", () => {
+    resetUi();
+    const snippetCalls: HighlightSnippetsBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          snippetCalls.push(parseSnippetsBody(init));
+        }
+        return new Response("{}");
+      }),
+    );
+
+    renderWithData(
+      <SuggestionDiff
+        anchor={{
+          lines: ["const a = 1 < 2;"],
+          firstLine: 1,
+          path: "docs/notes.unknown",
+        }}
+        added={["const b = 2 > 1;"]}
+      />,
+      { client: queryClient },
+    );
+    expect(snippetCalls).toHaveLength(0);
+    expect(document.querySelector("tr.excerpt-del .excerpt-code")?.innerHTML).toBe(
+      "const a = 1 &lt; 2;",
+    );
+    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+      "const b = 2 &gt; 1;",
+    );
+  });
+
+  it("keeps added rows escaped when the snippets route returns plain", async () => {
+    resetUi();
+    const snippetCalls: HighlightSnippetsBody[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          snippetCalls.push(parseSnippetsBody(init));
+          return jsonResponse({ snippets: [{ status: "plain" }] });
+        }
+        return new Response("{}");
+      }),
+    );
+
+    renderWithData(
+      <SuggestionDiff
+        anchor={{ lines: [], firstLine: null, path: "src/widget.ts" }}
+        added={["const plainCode = 1 < 2;"]}
+      />,
+      { client: queryClient },
+    );
+    await waitFor(() => {
+      expect(snippetCalls).toHaveLength(1);
+    });
+    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+      "const plainCode = 1 &lt; 2;",
+    );
+  });
+
+  it("keeps added rows escaped when the snippets route returns busy", async () => {
+    vi.useFakeTimers();
+    resetUi();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("/highlight/snippets")) {
+          return jsonResponse({ snippets: [{ status: "busy" }] });
+        }
+        return new Response("{}");
+      }),
+    );
+
+    renderWithData(
+      <SuggestionDiff
+        anchor={{ lines: [], firstLine: null, path: "src/widget.ts" }}
+        added={["const busyCode = 1 < 2;"]}
+      />,
+      { client: queryClient },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+      "const busyCode = 1 &lt; 2;",
+    );
+    vi.useRealTimers();
+  });
+
+  it("keeps malicious content inert in both the suggestion text and a forged server response", async () => {
+    resetUi();
+    const hostileText = '<img src=x onerror="alert(1)"><script>alert(1)</script>';
+    const side = { blob: "blob-sec", rev: "head-sha", path: "src/widget.ts" };
+
+    // Seed a forged blob highlight response and stub a forged snippet highlight response.
+    queryClient.setQueryData(highlightKey(fixtureRef, side.blob, side.rev, side.path), {
+      blob: side.blob,
+      language: "typescript",
+      lines: [
+        '<img src=x onerror="alert(1)"><script>alert(1)</script><span class="hl-keyword toolbar-btn" onclick="alert(1)">const</span> oldVal = 1;',
+      ],
+    });
+    queryClient.setQueryData(
+      highlightSnippetKey("/api/pr/octo/purr/7/highlight/snippets", "typescript", hostileText),
+      {
+        status: "ok",
+        lines: [
+          '<img src=x onerror="alert(1)"><script>alert(1)</script><span class="hl-keyword danger-zone" onclick="alert(1)">const</span> newVal = 2;',
+        ],
+      },
+    );
+
+    renderWithData(
+      <SuggestionBody
+        text={`\`\`\`suggestion\n${hostileText}\n\`\`\``}
+        anchor={{
+          lines: [hostileText],
+          firstLine: 1,
+          side,
+          path: side.path,
+        }}
+      />,
+      { client: queryClient },
+    );
+
+    const table = document.querySelector("table.suggestion-diff")!;
+    expect(table.querySelector("script")).toBeNull();
+    expect(table.querySelector("[onerror]")).toBeNull();
+    expect(table.querySelector("[onclick]")).toBeNull();
+    expect(table.querySelector(".toolbar-btn")).toBeNull();
+    expect(table.querySelector(".danger-zone")).toBeNull();
+    expect(table.querySelector("tr.excerpt-del .hl-keyword")?.textContent).toBe("const");
+    expect(table.querySelector("tr.excerpt-add .hl-keyword")?.textContent).toBe("const");
   });
 });

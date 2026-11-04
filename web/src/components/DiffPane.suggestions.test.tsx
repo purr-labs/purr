@@ -5,13 +5,13 @@
 // Parser semantics live in `../lib/suggestions.test.ts`; the table itself in
 // `SuggestionDiff.test.tsx`.
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, type RenderResult } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, type RenderResult } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { ReviewPayload } from "@purr/api-types";
+import type { HighlightPayload, HighlightSnippetsBody, ReviewPayload } from "@purr/api-types";
 
-import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import {
   emptyNotes,
   emptyReview,
@@ -32,7 +32,9 @@ const DIFF = {
   files: [
     {
       oldPath: "src/widget.ts",
+      oldBlob: "base-blob",
       path: "src/widget.ts",
+      newBlob: "head-blob",
       displayPath: "src/widget.ts",
       status: "modified",
       binary: false,
@@ -82,7 +84,11 @@ const GAPPY_DIFF = {
   ],
 };
 
-const renderPane = (review: ReviewPayload = emptyReview, diff: unknown = DIFF): RenderResult => {
+const renderPane = (
+  review: ReviewPayload = emptyReview,
+  diff: unknown = DIFF,
+  highlights?: { base?: HighlightPayload; head?: HighlightPayload },
+): RenderResult => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
@@ -90,6 +96,18 @@ const renderPane = (review: ReviewPayload = emptyReview, diff: unknown = DIFF): 
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
+  if (highlights?.base) {
+    client.setQueryData(
+      highlightKey(fixtureRef, highlights.base.blob, "base-sha", "src/widget.ts"),
+      highlights.base,
+    );
+  }
+  if (highlights?.head) {
+    client.setQueryData(
+      highlightKey(fixtureRef, highlights.head.blob, "head-sha", "src/widget.ts"),
+      highlights.head,
+    );
+  }
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -276,6 +294,101 @@ describe("suggestion blocks in the diff view", () => {
     expect(document.querySelector("table.suggestion-diff")).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("whole file");
   });
+
+  it("colours a placed thread's removed rows from the file's blob highlight and added rows via the snippets route", async () => {
+    const snippetRequests: HighlightSnippetsBody[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          snippetRequests.push(
+            typeof init?.body === "string" ? JSON.parse(init.body) : { snippets: [] },
+          );
+          return new Response(
+            JSON.stringify({
+              snippets: [
+                {
+                  status: "ok",
+                  lines: [
+                    '  <span class="hl-keyword">const</span> b = <span class="hl-attr">3</span>;',
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return baseFetch(url, init);
+      }),
+    );
+
+    const headLines = Array.from({ length: 8 }, (_, i) =>
+      i === 7
+        ? '  <span class="hl-keyword">const</span> b = <span class="hl-attr">2</span>;'
+        : `// line ${i + 1}`,
+    );
+    renderPane(
+      makeReview({
+        threads: [
+          makeThread({
+            line: 8,
+            originalLine: 8,
+            comments: [makeComment({ body: "```suggestion\n  const b = 3;\n```" })],
+          }),
+        ],
+      }),
+      DIFF,
+      {
+        head: { blob: "head-blob", language: "typescript", lines: headLines },
+      },
+    );
+
+    const delCode = document.querySelector("tr.excerpt-del .excerpt-code")!;
+    expect(delCode.querySelector(".hl-keyword")?.textContent).toBe("const");
+    expect(delCode.querySelector(".hl-attr")?.textContent).toBe("2");
+
+    await waitFor(() => {
+      const addCode = document.querySelector("tr.excerpt-add .excerpt-code")!;
+      expect(addCode.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(addCode.querySelector(".hl-attr")?.textContent).toBe("3");
+    });
+    expect(snippetRequests).toEqual([
+      { snippets: [{ language: "typescript", text: "  const b = 3;" }] },
+    ]);
+  });
+
+  it("keeps an outdated thread's suggestion plain and makes no snippet request", () => {
+    const snippetRequests: unknown[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          snippetRequests.push(init?.body);
+        }
+        return baseFetch(url, init);
+      }),
+    );
+
+    renderPane(
+      makeReview({
+        threads: [
+          makeThread({
+            line: 8,
+            originalLine: 8,
+            isOutdated: true,
+            comments: [makeComment({ body: "```suggestion\nconst x = 1;\n```" })],
+          }),
+        ],
+      }),
+    );
+
+    expect(codeOf("del")).toEqual([]);
+    expect(codeOf("add")).toEqual(["const x = 1;"]);
+    expect(document.querySelector("tr.excerpt-add .hl-keyword")).toBeNull();
+    expect(snippetRequests).toHaveLength(0);
+  });
 });
 
 const suggestButton = (): HTMLElement => screen.getByRole("button", { name: "Suggest a change" });
@@ -360,5 +473,68 @@ describe("the composer's suggest affordance", () => {
     textarea.setSelectionRange(0, 0);
     fireEvent.click(suggestButton());
     expect(textarea.value).toBe("```suggestion\n  const b = 2;\n```\n");
+  });
+
+  it("highlights removed and added rows in the composer's Preview tab", async () => {
+    vi.useFakeTimers();
+    const snippetRequests: HighlightSnippetsBody[] = [];
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes("/highlight/snippets")) {
+          snippetRequests.push(
+            typeof init?.body === "string" ? JSON.parse(init.body) : { snippets: [] },
+          );
+          return new Response(
+            JSON.stringify({
+              snippets: [
+                {
+                  status: "ok",
+                  lines: [
+                    '  <span class="hl-keyword">const</span> b = <span class="hl-attr">9</span>;',
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return baseFetch(url, init);
+      }),
+    );
+
+    const headLines = Array.from({ length: 8 }, (_, i) =>
+      i === 7
+        ? '  <span class="hl-keyword">const</span> b = <span class="hl-attr">2</span>;'
+        : `// line ${i + 1}`,
+    );
+    renderPane(emptyReview, DIFF, {
+      head: { blob: "head-blob", language: "typescript", lines: headLines },
+    });
+
+    act(() => openComposer("RIGHT", 8));
+    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-row.composer textarea")!;
+    fireEvent.change(textarea, { target: { value: "```suggestion\n  const b = 9;\n```" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+
+    const delCode = document.querySelector("tr.excerpt-del .excerpt-code")!;
+    expect(delCode.querySelector(".hl-keyword")?.textContent).toBe("const");
+    expect(delCode.querySelector(".hl-attr")?.textContent).toBe("2");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+
+    const addCode = document.querySelector("tr.excerpt-add .excerpt-code")!;
+    expect(addCode.querySelector(".hl-keyword")?.textContent).toBe("const");
+    expect(addCode.querySelector(".hl-attr")?.textContent).toBe("9");
+    expect(snippetRequests).toEqual([
+      { snippets: [{ language: "typescript", text: "  const b = 9;" }] },
+    ]);
+    vi.useRealTimers();
   });
 });
