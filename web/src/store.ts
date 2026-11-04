@@ -219,6 +219,11 @@ export interface PrSnapshot {
   inboxOpen: boolean;
   /** The inbox's cursor: the thread (node id) currently expanded in the queue. */
   inboxCursor: string | null;
+  /**
+   * The thread whose inbox reply composer is open — only ever the cursor
+   * thread, since moving the cursor closes it. The inbox's twin of `replyTo`.
+   */
+  inboxReplyTo: string | null;
   /** The Blame panel (gutter affordance / header History button) — per-tab, like the inbox. */
   blamePanelOpen: boolean;
   /** The Blame panel's current target file/line, if open. */
@@ -352,6 +357,7 @@ export const freshSnapshot = (): PrSnapshot => {
     conversationOpen: inspector.open,
     inboxOpen: inspector.open && inspector.tab === "inbox",
     inboxCursor: null,
+    inboxReplyTo: null,
     inboxFilter: "unresolved",
     commentsMode: "open",
     collapsedThreads: {},
@@ -395,6 +401,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   conversationOpen: state.conversationOpen,
   inboxOpen: state.inboxOpen,
   inboxCursor: state.inboxCursor,
+  inboxReplyTo: state.inboxReplyTo,
   inboxFilter: state.inboxFilter,
   commentsMode: state.commentsMode,
   collapsedThreads: state.collapsedThreads,
@@ -2548,8 +2555,28 @@ export const toggleInbox = (): void => {
   });
 };
 
-/** Moves the inbox cursor to `id` (null collapses the expanded thread). */
-export const setInboxCursor = (id: string | null): void => useUi.setState({ inboxCursor: id });
+/**
+ * Moves the inbox cursor to `id` (null collapses the expanded thread). Closes
+ * any open reply composer: a reader stepping through the queue lands on the
+ * thread's actions, never in a text box that would swallow the next key. The
+ * composer's text survives as the thread's draft.
+ */
+export const setInboxCursor = (id: string | null): void =>
+  useUi.setState({ inboxCursor: id, inboxReplyTo: null });
+
+/**
+ * Opens or closes `threadId`'s inbox reply composer. Closing only closes that
+ * thread's: a reply that lands after the reader opened another composer
+ * leaves that one alone.
+ */
+export const setInboxReplyOpen = (threadId: string, open: boolean): void =>
+  useUi.setState((state) =>
+    open
+      ? { inboxReplyTo: threadId }
+      : state.inboxReplyTo === threadId
+        ? { inboxReplyTo: null }
+        : {},
+  );
 
 export const setInboxFilter = (inboxFilter: InboxFilter): void => useUi.setState({ inboxFilter });
 

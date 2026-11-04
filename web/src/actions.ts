@@ -72,7 +72,7 @@ import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
-import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
+import { inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
   autoMergeKey,
@@ -249,6 +249,9 @@ import {
   setActivePanelPath,
   setPanelLocation,
   setInboxCursor,
+  setInboxFilter,
+  setInboxReplyOpen,
+  setInspectorTab,
   setHideWhitespace,
   setView,
   setWrap,
@@ -2598,7 +2601,7 @@ const replyToThreadOn = async (
   pr: PrRefPayload,
   threadId: string,
   body: string,
-  fallback?: { path: string; side?: Side; line?: number },
+  show: () => void,
 ): Promise<ReviewPayload | null> => {
   const targetKey = replyDraftKey(threadId);
   try {
@@ -2623,11 +2626,7 @@ const replyToThreadOn = async (
     else toast(review.pending ? "Reply added to pending review" : "Reply posted");
     return review;
   } catch (error) {
-    failureToast("Reply failed", error, {
-      label: "Show",
-      key: targetKey,
-      run: () => void jumpToFailedReply(pr, threadId, fallback),
-    });
+    failureToast("Reply failed", error, { label: "Show", key: targetKey, run: show });
     return null;
   }
 };
@@ -2650,12 +2649,14 @@ export const replyToThread = (threadId: string, body: string): Promise<ReviewPay
           line,
         }
       : undefined;
-  return runExclusive(replyKey(threadId), () => replyToThreadOn(pr, threadId, body, fallback));
+  return runExclusive(replyKey(threadId), () =>
+    replyToThreadOn(pr, threadId, body, () => void jumpToFailedReply(pr, threadId, fallback)),
+  );
 };
 
 /**
  * Resolve/unresolve against an explicit PR — for continuations that must keep
- * targeting their ORIGIN PR after an await (see `resolveThreadFromInbox`).
+ * targeting their ORIGIN PR after an await (see `replyFromInboxOn`).
  * Optimistic: the flag flips in the cache before the request, so the thread
  * collapses (and the inbox's queue re-sorts) at click speed rather than after a
  * GitHub round-trip; a failure flips it back and toasts. Unguarded — its two
@@ -2665,6 +2666,7 @@ const setThreadResolvedFor = async (
   ref: PrRefPayload,
   threadId: string,
   resolved: boolean,
+  failureAction?: ToastAction,
 ): Promise<ReviewPayload | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
@@ -2674,7 +2676,7 @@ const setThreadResolvedFor = async (
       resolved,
     });
   } catch (error) {
-    failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error);
+    failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error, failureAction);
     return null;
   }
 };
@@ -4407,47 +4409,78 @@ export const jumpToFailedConversationComment = (pr: PrRefPayload): void => {
 };
 
 /**
- * Resolves a thread from the inbox and auto-advances the cursor to the next
- * unresolved thread in queue order (the design's one non-negotiable trick).
- * `setThreadResolved` never throws — failure (offline included: resolves
- * have no outbox) is detected by the cache still holding the thread
- * unresolved, in which case the cursor stays put. `ref` defaults to the PR
- * active at entry; continuations that already awaited (reply-and-resolve)
- * pass their own captured origin ref instead.
+ * Moves the inbox cursor off `thread` to the next unresolved thread in queue
+ * order (the design's one non-negotiable trick). Resolving calls it as the
+ * request is sent, never when GitHub answers: a resolve round-trip takes
+ * seconds, and moving the cursor then would pull the reader off whatever
+ * thread they went to meanwhile. Only moves a cursor still on `thread`, on
+ * the PR it belongs to, so a reader who already left is never moved.
  */
-const resolveFromInboxOn = async (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> => {
-  const response = await setThreadResolvedFor(pr, thread.id, true);
-  if (!isActive(pr) || !response) return;
-  const review = projectReview(queryClient, pr, response);
-  const updated = review?.threads.find((entry) => entry.id === thread.id);
-  if (!review || !updated?.isResolved) return;
-  const { inboxFilter } = useUi.getState();
-  setInboxCursor(nextUnresolvedAfter(inboxItems(review.threads, inboxFilter), updated));
+const advanceInboxPast = (pr: PrRefPayload, thread: ReviewThreadPayload): void => {
+  if (!isActive(pr)) return;
+  const { inboxCursor, inboxFilter } = useUi.getState();
+  if (inboxCursor !== thread.id) return;
+  const threads = getReviewFor(pr)?.threads;
+  setInboxCursor(nextUnresolvedAfter(inboxItems(threads, inboxFilter), thread));
 };
 
+/** A failed inbox gesture's Show: back to the thread in the inbox, on its PR's tab, with a filter that lists it. */
+const showInInbox = (pr: PrRefPayload, threadId: string): void => {
+  if (!isActive(pr)) openTab(pr);
+  setInspectorTab("inbox");
+  // A thread the cache no longer holds can't be checked against the
+  // filter, so "all" — the one filter certain to list it.
+  const thread = getReviewFor(pr)?.threads.find((entry) => entry.id === threadId);
+  if (!thread || !matchesFilter(thread, useUi.getState().inboxFilter)) setInboxFilter("all");
+  setInboxCursor(threadId);
+};
+
+const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => ({
+  label: "Show",
+  run: () => showInInbox(pr, threadId),
+});
+
 /**
- * Guarded at THIS level rather than around the inner resolve, so a double-click
- * (or `e` pressed twice) can't run the auto-advance twice: the duplicate rides
- * this whole gesture's promise. Shares `resolveKey` with `setThreadResolved`, so
- * the diff view's Resolve button and the inbox's are one mutation.
+ * The inbox's resolve: moves the cursor on and sends the request in one
+ * synchronous step, then leaves the cursor alone whatever GitHub answers. A
+ * failure flips the thread back (optimistic rollback) and toasts with a way
+ * back to it. Holds `resolveKey`, shared with `setThreadResolved`, so the
+ * diff view's Resolve button and the inbox's are one mutation — and while
+ * that key is held (a resolve or unresolve of this thread still in flight)
+ * nothing is sent AND the cursor stays, since `runExclusive` skips the body.
  */
-export const resolveThreadFromInbox = (
-  thread: ReviewThreadPayload,
-  ref?: PrRefPayload,
-): Promise<void> => {
-  const pr = ref ?? activePr();
-  return runExclusive(resolveKey(thread.id), () => resolveFromInboxOn(pr, thread));
+const sendInboxResolve = (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> =>
+  runExclusive(resolveKey(thread.id), async () => {
+    advanceInboxPast(pr, thread);
+    await setThreadResolvedFor(pr, thread.id, true, showInInboxAction(pr, thread.id));
+  });
+
+/** Resolves a thread from the inbox, moving the cursor to the next unresolved thread at once. */
+export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<void> =>
+  sendInboxResolve(activePr(), thread);
+
+/**
+ * A failed inbox reply's Show: back to the thread in the inbox, with its
+ * composer reopened on the kept text. "Done" types nothing, so there is no
+ * draft to reopen and only the thread comes back.
+ */
+const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
+  showInInbox(pr, threadId);
+  if (useUi.getState().drafts[replyDraftKey(threadId)]) setInboxReplyOpen(threadId, true);
 };
 
 /**
  * The inbox's reply, optionally resolving in the same gesture ("Reply &
- * resolve", and "Done" with a canned body). The resolve only runs when the
- * reply actually succeeded. Offline, the reply lands in the server's outbox
- * but resolving needs GitHub (no outbox) — it is SKIPPED with one honest
- * toast rather than letting the 503's offline toast stomp the "saved
- * locally" one, which would read as the reply having failed. Returns whether
- * the REPLY succeeded — the composer closes only then (house convention: a
- * failure keeps the typed text in place).
+ * resolve", and "Done" with a canned body). Resolving moves the cursor on at
+ * click, like a plain resolve; the resolve request only runs once the reply
+ * succeeded, and sending it moves the cursor again if the reader stepped
+ * back onto the thread meanwhile. A failed reply keeps its text as the
+ * thread's draft, and its toast's Show returns to the thread with the
+ * composer reopened on it. Offline, the reply lands in the server's outbox but
+ * resolving needs GitHub (no outbox) — it is SKIPPED with one honest toast
+ * rather than letting the 503's offline toast stomp the "saved locally" one,
+ * which would read as the reply having failed. Returns whether the REPLY
+ * succeeded.
  */
 const replyFromInboxOn = async (
   pr: PrRefPayload,
@@ -4455,23 +4488,20 @@ const replyFromInboxOn = async (
   body: string,
   options: { resolve?: boolean },
 ): Promise<boolean> => {
-  const line = thread.line ?? thread.originalLine;
-  const fallback =
-    line !== null && line !== undefined
-      ? {
-          path: thread.path,
-          side: thread.side,
-          line,
-        }
-      : undefined;
-  const review = await replyToThreadOn(pr, thread.id, body, fallback);
+  if (options.resolve) advanceInboxPast(pr, thread);
+  const review = await replyToThreadOn(pr, thread.id, body, () =>
+    showFailedReplyInInbox(pr, thread.id),
+  );
   if (!review) return false;
   if (!options.resolve) return true;
   if (review.offline) {
-    toast("Reply saved locally — resolve skipped, it needs GitHub");
+    toast(
+      "Reply saved locally — resolve skipped, it needs GitHub",
+      showInInboxAction(pr, thread.id),
+    );
     return true;
   }
-  await resolveThreadFromInbox(thread, pr);
+  await sendInboxResolve(pr, thread);
   return true;
 };
 

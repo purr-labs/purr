@@ -6458,16 +6458,38 @@ describe("review inbox actions", () => {
   });
 
   it("resolving the last unresolved thread clears the cursor", async () => {
+    const [resolvedA, resolvedB, resolvedC] = [threadA, threadB, threadC].map((thread) => ({
+      ...thread,
+      isResolved: true,
+    }));
+    queryClient.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({ threads: [resolvedA!, threadB, resolvedC!] }),
+    );
     stubFetch({
-      "/review/resolve": makeReview({
-        threads: [threadA, threadB, threadC].map((thread) => ({ ...thread, isResolved: true })),
-      }),
+      "/review/resolve": makeReview({ threads: [resolvedA!, resolvedB!, resolvedC!] }),
     });
     await resolveThreadFromInbox(threadB);
     expect(useUi.getState().inboxCursor).toBeNull();
   });
 
-  it("a failed (offline) resolve keeps the cursor and shows the offline toast", async () => {
+  it("the cursor moves on at click, and the answer never pulls a reader who moved on back", async () => {
+    const release = deferredFetch(
+      makeReview({ threads: [threadA, { ...threadB, isResolved: true }, threadC] }),
+    );
+    const resolving = resolveThreadFromInbox(threadB);
+    // Before GitHub answers: already on the next thread (so `n` steps from there).
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    // The reader goes back up to A while the resolve is still in flight…
+    useUi.setState({ inboxCursor: "T_a" });
+    release();
+    await resolving;
+    // …and the answer leaves them there.
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(true);
+  });
+
+  it("a failed (offline) resolve rolls back, stays on the next thread, and Show returns to it", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -6477,8 +6499,109 @@ describe("review inbox actions", () => {
       }),
     );
     await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
+    const toastState = useUi.getState().toast;
+    expect(toastState?.message).toBe(OFFLINE_TOAST);
+    expect(toastState?.action?.label).toBe("Show");
+    // Meanwhile the reader closed the inbox and filtered to resolved threads.
+    useUi.setState({ inboxOpen: false, inboxFilter: "resolved" });
+    toastState?.action?.run();
+    const state = useUi.getState();
+    expect(state.inboxOpen).toBe(true);
+    expect(state.inboxFilter).toBe("all");
+    expect(state.inboxCursor).toBe("T_b");
+  });
+
+  it("Done moves the cursor on before the reply lands", async () => {
+    const release = deferredFetch(makeReview({ threads: [threadA, threadB, threadC] }));
+    const done = replyToThreadFromInbox(threadB, "Done", { resolve: true });
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    useUi.setState({ inboxCursor: "T_a" });
+    release();
+    await done;
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+  });
+
+  it("a reader who steps back during Done's reply is moved on when the resolve is sent", async () => {
+    const release = deferredFetch(makeReview({ threads: [threadA, threadB, threadC] }));
+    const done = replyToThreadFromInbox(threadB, "Done", { resolve: true });
+    // Back to B while the reply is in flight — B is still in the queue.
+    useUi.setState({ inboxCursor: "T_b" });
+    release();
+    await done;
+    // B left the queue when the resolve went out; the cursor did not stay on it.
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+  });
+
+  it("a failed Reply & resolve keeps its text, and Show returns to the thread in the inbox", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ error: "GitHub said no" }),
+      }),
+    );
+    useUi.setState({ drafts: { [replyDraftKey("T_b")]: "fixed in abc123" } });
+    const ok = await replyToThreadFromInbox(threadB, "fixed in abc123", { resolve: true });
+    expect(ok).toBe(false);
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    expect(useUi.getState().toast?.message).toMatch(/^Reply failed/);
+    useUi.setState({ inboxOpen: false });
+    useUi.getState().toast?.action?.run();
+    const state = useUi.getState();
+    // The inbox, not the diff view: no file was opened.
+    expect(state.inboxOpen).toBe(true);
+    expect(state.path).toBeNull();
+    expect(state.inboxCursor).toBe("T_b");
+    expect(state.drafts[replyDraftKey("T_b")]).toBe("fixed in abc123");
+  });
+
+  it("e on a thread whose unresolve is in flight neither sends nor moves the cursor", async () => {
+    const resolvedB = { ...threadB, isResolved: true };
+    queryClient.setQueryData(
+      reviewKey(fixtureRef),
+      makeReview({ threads: [threadA, resolvedB, threadC] }),
+    );
+    useUi.setState({ inboxFilter: "all" });
+    const gate = Promise.withResolvers<void>();
+    const spy = vi.fn<FakeFetch>(async () => {
+      await gate.promise;
+      return {
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      };
+    });
+    vi.stubGlobal("fetch", spy);
+    const unresolving = setThreadResolved("T_b", false);
+    // The unresolve is optimistic, so B already reads unresolved and `e` offers Resolve.
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
+    const resolving = resolveThreadFromInbox(threadB);
     expect(useUi.getState().inboxCursor).toBe("T_b");
-    expect(useUi.getState().toast?.message).toBe(OFFLINE_TOAST);
+    gate.resolve();
+    await Promise.all([unresolving, resolving]);
+    const urls = spy.mock.calls.map(([url]) => url);
+    expect(urls.filter((url) => url.includes("/review/unresolve"))).toHaveLength(1);
+    expect(urls.filter((url) => url.includes("/review/resolve"))).toHaveLength(0);
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+  });
+
+  it("Show still finds a failed resolve's thread when the review left the cache", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ error: "GitHub said no" }),
+      }),
+    );
+    await resolveThreadFromInbox(threadB);
+    queryClient.removeQueries({ queryKey: reviewKey(fixtureRef) });
+    useUi.setState({ inboxFilter: "resolved" });
+    useUi.getState().toast?.action?.run();
+    expect(useUi.getState().inboxFilter).toBe("all");
+    expect(useUi.getState().inboxCursor).toBe("T_b");
   });
 
   it("reply & resolve replies, then resolves, then advances", async () => {
@@ -6496,16 +6619,19 @@ describe("review inbox actions", () => {
     expect(useUi.getState().inboxCursor).toBe("T_c");
   });
 
-  it("reply & resolve while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
+  it("Done while offline saves the reply but SKIPS the resolve, with one honest toast", async () => {
     const spy = fakeFetchSpy({
       "/review/replies": { ...makeReview({ threads: [threadA, threadB, threadC] }), offline: true },
     });
     vi.stubGlobal("fetch", spy);
-    const ok = await replyToThreadFromInbox(threadB, "will fix", { resolve: true });
+    const ok = await replyToThreadFromInbox(threadB, "Done", { resolve: true });
     expect(ok).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
     expect(useUi.getState().toast?.message).toMatch(/resolve skipped/i);
+    // The cursor moved on at click; Show brings the reader back to the thread.
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    useUi.getState().toast?.action?.run();
     expect(useUi.getState().inboxCursor).toBe("T_b");
   });
 

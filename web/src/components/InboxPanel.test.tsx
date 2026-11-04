@@ -1,7 +1,7 @@
 import { projectReview } from "../queries/reviewMutations.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DiffFile, DiffLine, DiffResponse } from "@purr/api-types";
 
 import {
@@ -18,7 +18,7 @@ import {
 import { renderWithData } from "../test/fixtures.tsx";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { replyDraftKey, useUi } from "../store.ts";
+import { replyDraftKey, setInboxCursor, useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
 
 const threads = () => [
@@ -226,6 +226,108 @@ describe("InboxPanel actions", () => {
       expect(urls.some((url) => url.includes("/review/replies"))).toBe(true);
       expect(urls.some((url) => url.includes("/review/resolve"))).toBe(true);
     });
+  });
+
+  it("a failed reply & resolve has moved on; Show brings the composer back with its text", async () => {
+    const spy = vi.fn((url: string) =>
+      url.includes("/review/replies")
+        ? Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "GitHub said no" }) })
+        : routedFetch(url),
+    );
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.change(screen.getByPlaceholderText("Reply…"), { target: { value: "fixed!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply & resolve" }));
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Reply failed/));
+    act(() => useUi.getState().toast?.action?.run());
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    const textarea = await screen.findByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    expect(textarea.value).toBe("fixed!");
+    expect(spy.mock.calls.some(([url]) => url.includes("/review/resolve"))).toBe(false);
+  });
+
+  it("stepping back onto a thread whose reply is sending shows no composer", async () => {
+    const { spy, release } = heldFetch("/review/replies", () => makeReview({ threads: threads() }));
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.change(screen.getByPlaceholderText("Reply…"), { target: { value: "fixed!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply & resolve" }));
+    act(() => useUi.setState({ inboxCursor: "T_a" }));
+    // The text is the reply in flight, not an unsent draft to reopen.
+    expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
+    release();
+    await waitFor(() => expect(useUi.getState().drafts[replyDraftKey("T_a")]).toBeUndefined());
+    expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
+  });
+
+  it("n onto a thread with a leftover draft lands on its actions, not in a composer", () => {
+    const result = openInbox({
+      inboxCursor: "T_a",
+      drafts: { [replyDraftKey("T_b")]: "half-written" },
+    });
+    fireEvent.keyDown(panelOf(result), { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Resolve" })).toBeTruthy();
+  });
+
+  it("moving the cursor closes an open composer; its text stays the thread's draft", () => {
+    const result = openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const textarea = screen.getByPlaceholderText("Reply…");
+    fireEvent.change(textarea, { target: { value: "half-written" } });
+    fireEvent.blur(textarea);
+    act(() => setInboxCursor("T_b"));
+    act(() => setInboxCursor("T_a"));
+    expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
+    fireEvent.click(within(panelOf(result)).getByRole("button", { name: "Reply" }));
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…").value).toBe("half-written");
+  });
+
+  it("a reply landing never closes the composer the reader opened on the next thread", async () => {
+    const { spy, release } = heldFetch("/review/replies", () => makeReview({ threads: threads() }));
+    vi.stubGlobal("fetch", spy);
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.change(screen.getByPlaceholderText("Reply…"), { target: { value: "fixed!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply & resolve" }));
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    release();
+    await waitFor(() => expect(useUi.getState().drafts[replyDraftKey("T_a")]).toBeUndefined());
+    expect(useUi.getState().inboxReplyTo).toBe("T_b");
+    expect(screen.getByPlaceholderText("Reply…")).toBeTruthy();
+  });
+
+  it("Show reopens the composer even for a reader who stepped back during the send", async () => {
+    let fail!: () => void;
+    const held = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) =>
+        url.includes("/review/replies")
+          ? held.then(() => ({
+              ok: false,
+              json: () => Promise.resolve({ error: "GitHub said no" }),
+            }))
+          : routedFetch(url),
+      ),
+    );
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.change(screen.getByPlaceholderText("Reply…"), { target: { value: "fixed!" } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply & resolve" }));
+    act(() => setInboxCursor("T_a"));
+    fail();
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Reply failed/));
+    act(() => useUi.getState().toast?.action?.run());
+    const textarea = await screen.findByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    expect(textarea.value).toBe("fixed!");
   });
 
   it("a local (unsynced) thread offers no GitHub-side actions", () => {
@@ -702,6 +804,9 @@ describe("InboxPanel in-flight guard", () => {
     vi.stubGlobal("fetch", spy);
     openInbox({ inboxCursor: "T_a" });
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    // The cursor moves on at once; going back finds the reply still sending.
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    act(() => useUi.setState({ inboxCursor: "T_a" }));
     const sending = await screen.findByRole("button", { name: "Sending…" });
     expect(sending.hasAttribute("disabled")).toBe(true);
     // The other reply affordances for the same thread share the key.
@@ -710,16 +815,27 @@ describe("InboxPanel in-flight guard", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Sending…" })).toBeNull());
   });
 
-  it("the e key respects an in-flight resolve instead of issuing a second one", async () => {
-    const { spy, release, urls } = heldFetch("/review/resolve", resolvedReview);
-    vi.stubGlobal("fetch", spy);
+  it("a second e resolves the NEXT thread, never the in-flight one again", async () => {
+    let unblock!: () => void;
+    const held = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const resolved: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: { body?: string }) => {
+        if (!url.includes("/review/resolve")) return routedFetch(url);
+        resolved.push(JSON.parse(init?.body ?? "{}").threadId);
+        return held.then(() => ({ ok: true, json: () => Promise.resolve(resolvedReview()) }));
+      }),
+    );
     const result = openInbox({ inboxCursor: "T_a" });
     fireEvent.keyDown(panelOf(result), { key: "e" });
+    // Moved on before GitHub answers, so the second press is the next thread's.
+    expect(useUi.getState().inboxCursor).toBe("T_b");
     fireEvent.keyDown(panelOf(result), { key: "e" });
-    await waitFor(() => expect(countOf(urls(), "/review/resolve")).toBe(1));
-    release();
-    await waitFor(() => expect(useUi.getState().inboxCursor).not.toBe("T_a"));
-    expect(countOf(urls(), "/review/resolve")).toBe(1);
+    unblock();
+    await waitFor(() => expect(resolved).toEqual(["T_a", "T_b"]));
   });
 
   it("resolve is optimistic: the thread reads resolved before the request lands", async () => {
@@ -757,7 +873,9 @@ describe("InboxPanel in-flight guard", () => {
     await waitFor(() => expect(useUi.getState().toast?.message).toContain("Resolve failed"));
     const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef));
     expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(false);
-    // A failed resolve never advances the cursor.
+    // The cursor moved on at click and stays there; the toast leads back.
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    act(() => useUi.getState().toast?.action?.run());
     expect(useUi.getState().inboxCursor).toBe("T_a");
   });
 });

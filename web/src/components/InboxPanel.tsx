@@ -9,7 +9,6 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
@@ -42,7 +41,13 @@ import {
 } from "../lib/threads.ts";
 import { lastTouchingCommit, type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
-import { replyDraftKey, setInboxCursor, setInboxFilter, useUi } from "../store.ts";
+import {
+  replyDraftKey,
+  setInboxCursor,
+  setInboxFilter,
+  setInboxReplyOpen,
+  useUi,
+} from "../store.ts";
 import {
   ThreadComment,
   copyCommentLink,
@@ -181,7 +186,10 @@ const InboxReplyBox = ({
     }
     draft.submitting(body);
     // Only success closes the box — a failure keeps the text in place (the
-    // same convention as the diff view's composer and reply box).
+    // same convention as the diff view's composer and reply box). Reply &
+    // resolve moves the cursor on at click, closing this box; a failure then
+    // keeps the text as the thread's draft, and the failure toast's Show
+    // reopens the box with it.
     if (await replyToThreadFromInbox(thread, body, { resolve })) {
       draft.sent();
       onClose();
@@ -238,7 +246,8 @@ const InboxReplyBox = ({
 
 /** The expanded cursor thread: excerpt, comment chain, and the action row. */
 const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
-  const [replying, setReplying] = useState(false);
+  const replying = useUi((state) => state.inboxReplyTo === thread.id);
+  const setReplying = (open: boolean): void => setInboxReplyOpen(thread.id, open);
   const local = isLocalThread(thread);
   // "Done" is a reply (+resolve) — it shares the thread's reply key with the
   // composer above, so the reply that a Done kicked off keeps every reply

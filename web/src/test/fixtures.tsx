@@ -743,6 +743,7 @@ const initialUi = (): Partial<UiState> => ({
   conversationOpen: false,
   inboxOpen: false,
   inboxCursor: null,
+  inboxReplyTo: null,
   inboxFilter: "unresolved",
   // Shallow-merged like the rest: one test's collapsed threads must not carry over.
   commentsMode: "open",
