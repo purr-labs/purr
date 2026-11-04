@@ -448,7 +448,7 @@ describe("useImageUrlResolver", () => {
     );
 
     // Rendered markdown <img> tag uses the proxied URL for the matching tenant
-    const html = markdown(
+    const { html } = markdown(
       "![tenant shot](https://acme.ghe.com/user-attachments/assets/uuid)",
       undefined,
       resolve,
@@ -457,7 +457,7 @@ describe("useImageUrlResolver", () => {
       'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid"',
     );
 
-    const otherHtml = markdown(
+    const { html: otherHtml } = markdown(
       "![other shot](https://other.ghe.com/user-attachments/assets/uuid)",
       undefined,
       resolve,

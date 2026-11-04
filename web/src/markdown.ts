@@ -26,13 +26,20 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-import { highlight } from "./highlight.ts";
+import { escapeHtml, languageForFence } from "@purr/highlight";
 import { githubPipeline } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
-export { escapeHtml } from "@purr/highlight";
-import { escapeHtml } from "@purr/highlight";
+export interface MarkdownFence {
+  language: string | null;
+  text: string;
+}
+
+export interface MarkdownRendered {
+  html: string;
+  fences: MarkdownFence[];
+}
 
 /**
  * Validates URLs for links and images using a SCHEME DENYLIST.
@@ -75,10 +82,11 @@ const alignCellRule: RendererRule = (tokens, idx, options, _env, self) => {
 
 interface RenderEnv {
   resolveImageUrl?: (url: string) => string;
+  fences?: MarkdownFence[];
 }
 
 const isRenderEnv = (env: unknown): env is RenderEnv =>
-  typeof env === "object" && env !== null && "resolveImageUrl" in env;
+  typeof env === "object" && env !== null && ("resolveImageUrl" in env || "fences" in env);
 
 /**
  * Renderer rule for images: resolves image URLs, adds the `comment-image` class,
@@ -107,15 +115,18 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
 };
 
 /**
- * Renderer rule for code fences: delegates highlighting to `highlight()` in `highlight.ts`
- * instead of GitHub's wrapper div.
+ * Renderer rule for code fences: emits escaped text inside `code.hl-fence`
+ * and records the fence's info-string language and raw text in document order
+ * for asynchronous server highlighting (`useFenceHighlight`). The info string
+ * never reaches the HTML.
  */
-const fenceRule: RendererRule = (tokens, idx) => {
+const fenceRule: RendererRule = (tokens, idx, _options, env) => {
   const token = tokens[idx]!;
-  const info = token.info ? token.info.trim() : "";
-  const lang = info ? info.split(/\s+/)[0]! : null;
-  const highlighted = highlight(token.content, lang);
-  return `<pre><code>${highlighted}</code></pre>\n`;
+  const language = languageForFence(token.info ?? "");
+  if (isRenderEnv(env) && env.fences) {
+    env.fences.push({ language, text: token.content });
+  }
+  return `<pre><code class="hl-fence">${escapeHtml(token.content)}</code></pre>\n`;
 };
 
 /**
@@ -306,21 +317,23 @@ export const markdown = (
   resolveUrl: (login: string) => string = (login) => resolveMentionUrl(login, NO_PARTICIPANT_KINDS),
   resolveImageUrl?: (url: string) => string,
   repo?: { owner: string; repo: string },
-): string => {
-  if (!text) return "";
+): MarkdownRendered => {
+  if (!text) return { html: "", fences: [] };
 
   // Normalize newlines inside raw <img> tags so a closing > on a new line is not mistaken for a blockquote
   const normalized = text.replace(/<img\b[\s\S]*?>/gi, (m) => m.replace(/\r?\n/g, " "));
 
+  const fences: MarkdownFence[] = [];
   const md = createMarkdownParser(resolveUrl, repo);
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
-  const untrustedHtml = md.render(normalized, { resolveImageUrl });
+  const untrustedHtml = md.render(normalized, { resolveImageUrl, fences });
   // Trimmed: markdown-it terminates every block with a newline, so the result
   // would otherwise end in stray whitespace that lands inside whatever element
   // the caller injects it into — visible as a trailing blank in `textContent`
   // and as an extra space where a comment abuts adjacent chrome.
-  return sanitizeHtml(untrustedHtml, (element) =>
+  const html = sanitizeHtml(untrustedHtml, (element) =>
     decorateRawElement(element, resolveImageUrl, resolveUrl),
   ).trim();
+  return { html, fences };
 };

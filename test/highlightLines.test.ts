@@ -6,6 +6,7 @@ import {
   highlight,
   highlightLines,
   languageFor,
+  languageForFence,
   MAX_HIGHLIGHT_LINE,
 } from "@purr/highlight";
 
@@ -153,5 +154,65 @@ void test("an apostrophe in a comment inside braces in a parameter list stays in
       '<span class="hljs-keyword">const</span> after = <span class="hljs-number">2</span>;',
       path,
     );
+  }
+});
+
+void test("languageForFence resolves fence info strings, extensions, and common aliases", () => {
+  const cases: [string, string | null][] = [
+    ["ts", "typescript"],
+    ["typescript", "typescript"],
+    ["tsx", "tsx"],
+    ["js", "javascript"],
+    ["javascript", "javascript"],
+    ["jsx", "javascript"],
+    ["py", "python"],
+    ["python", "python"],
+    ["sh", "bash"],
+    ["bash", "bash"],
+    ["shell", "bash"],
+    ["zsh", "bash"],
+    ["yml", "yaml"],
+    ["yaml", "yaml"],
+    ["md", "markdown"],
+    ["markdown", "markdown"],
+    ["rs", "rust"],
+    ["rust", "rust"],
+    ["go", "go"],
+    ["golang", "go"],
+    ["rb", "ruby"],
+    ["ruby", "ruby"],
+    ["kt", "kotlin"],
+    ["kotlin", "kotlin"],
+    ["cs", "csharp"],
+    ["csharp", "csharp"],
+    ["c#", "csharp"],
+    ["cpp", "cpp"],
+    ["c++", "cpp"],
+    ["c", "c"],
+    ["dockerfile", "dockerfile"],
+    ["docker", "dockerfile"],
+    ["makefile", "makefile"],
+    ["make", "makefile"],
+    ["php", "php-template"],
+    ["toml", "ini"],
+    ["ini", "ini"],
+    ["graphql", "graphql"],
+    ["gql", "graphql"],
+    ["json", "json"],
+    ["jsonc", "json"],
+    ["html", "xml"],
+    ["xml", "xml"],
+    ['  TS title="src/app.ts" linenos ', "typescript"],
+    ["Python   extra", "python"],
+    ["", null],
+    ["   ", null],
+    ["unknown", null],
+    ["suggestion", null],
+    ["constructor", null],
+    ["__proto__", null],
+    ["toString", null],
+  ];
+  for (const [info, expected] of cases) {
+    assert.equal(languageForFence(info), expected, `info=${JSON.stringify(info)}`);
   }
 });

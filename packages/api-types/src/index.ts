@@ -484,6 +484,43 @@ export interface HighlightBulkPayload {
   sides: (HighlightPayload | null)[];
 }
 
+/** Most snippets one POST …/highlight/snippets may ask for. */
+export const MAX_HIGHLIGHT_SNIPPETS = 40;
+/** Most text, in UTF-16 units across all snippets, one snippets request may carry. */
+export const MAX_HIGHLIGHT_SNIPPETS_CHARS = 256 * 1024;
+/** A longer snippet is not highlighted: its answer is `plain`. */
+export const MAX_HIGHLIGHT_SNIPPET_CHARS = 64 * 1024;
+
+/**
+ * The POST …/highlight/snippets body (PR-scoped and repo-scoped routes):
+ * Markdown code fences to highlight. `language` is a fence's info string as
+ * written; the server resolves it with `languageFor`'s alias table.
+ */
+export interface HighlightSnippetsBody {
+  snippets: { language: string; text: string }[];
+}
+
+/**
+ * One snippet's answer.
+ * - `ok`: one HTML string per line of `text`, split as `highlightLines`
+ *   splits a blob (a final newline adds no empty entry). The client joins
+ *   `lines` with "\n" and appends "\n" exactly when `text` ends with one.
+ * - `plain`: unsupported language, or over `MAX_HIGHLIGHT_SNIPPET_CHARS`.
+ * `ok` and `plain` are immutable for a (language, text, highlighter
+ * version) and may be cached.
+ * - `busy`: the server's snippet queue is full. Transient: never cached,
+ *   retried with backoff.
+ */
+export type HighlightSnippetResult =
+  | { status: "ok"; lines: string[] }
+  | { status: "plain" }
+  | { status: "busy" };
+
+/** Its response: each snippet's result, in request order. */
+export interface HighlightSnippetsPayload {
+  snippets: HighlightSnippetResult[];
+}
+
 /**
  * One CI check (GitHub Checks API) or legacy commit status, normalized onto
  * one shape regardless of which API produced it — see `computeChecksRollup`

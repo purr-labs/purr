@@ -1,10 +1,16 @@
 import { useState, type ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 
+import { queryClient } from "../queryClient.ts";
+import { highlightSnippetKey } from "../queries/keys.ts";
 import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 /** Five candidates — at the local-match threshold, so no debounced remote search ever fires. */
 const CANDIDATES = {
@@ -450,6 +456,136 @@ describe("MarkdownEditor suggest-a-change", () => {
       textarea.setSelectionRange(0, 5);
       fireEvent.keyDown(textarea, { key: "b", metaKey: true });
       expect(textarea.value).toBe("hello");
+    });
+  });
+
+  describe("preview code fence highlighting", () => {
+    it("requests missing fences only after text is unchanged for 500 ms, applies cached fences immediately, and aborts in-flight requests when moving on", async () => {
+      vi.useFakeTimers();
+      resetUi();
+
+      queryClient.setQueryData(
+        highlightSnippetKey(
+          "/api/pr/octo/purr/7/highlight/snippets",
+          "typescript",
+          "const cached = 1;\n",
+        ),
+        {
+          status: "ok",
+          lines: ['<span class="hljs-keyword">const</span> cached = 1;'],
+        },
+      );
+
+      const firstInFlight = Promise.withResolvers<Response>();
+      const secondInFlight = Promise.withResolvers<Response>();
+      const signals: AbortSignal[] = [];
+      const requestedBodies: unknown[] = [];
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          if (url.includes("/highlight/snippets")) {
+            if (init?.signal) signals.push(init.signal);
+            const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+            requestedBodies.push(body);
+            if (signals.length === 1) return firstInFlight.promise;
+            return secondInFlight.promise;
+          }
+          return Promise.resolve(new Response("{}"));
+        }),
+      );
+
+      renderWithData(<Harness />, { mentionable: CANDIDATES, client: queryClient });
+      const textarea = getTextarea();
+      fireEvent.change(textarea, {
+        target: {
+          value: "```ts\nconst cached = 1;\n```\n\n```ts\nconst draft1 = 2;\n```",
+        },
+      });
+      fireEvent.click(previewTab());
+
+      const codes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
+      expect(codes).toHaveLength(2);
+      // Cached fence applies synchronously on render (0ms)
+      expect(codes[0]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      // Missing fence is still escaped and has not been requested yet
+      expect(codes[1]?.querySelector(".hljs-keyword")).toBeNull();
+      expect(requestedBodies).toHaveLength(0);
+
+      // At 499ms: still not requested
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(499);
+      });
+      expect(requestedBodies).toHaveLength(0);
+
+      // Edit before 500ms elapses: resets the 500ms debounce timer
+      act(() => {
+        fireEvent.click(writeTab());
+        fireEvent.change(getTextarea(), {
+          target: {
+            value: "```ts\nconst cached = 1;\n```\n\n```ts\nconst draft2 = 3;\n```",
+          },
+        });
+        fireEvent.click(previewTab());
+      });
+
+      // Cached fence is still applied immediately after the edit
+      expect(
+        document
+          .querySelectorAll(".md-editor-preview pre > code.hl-fence")[0]
+          ?.querySelector(".hljs-keyword")?.textContent,
+      ).toBe("const");
+      expect(requestedBodies).toHaveLength(0);
+
+      // Wait 500ms after the new edit: now requests only the missing fence (draft2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(requestedBodies).toEqual([
+        { snippets: [{ language: "typescript", text: "const draft2 = 3;\n" }] },
+      ]);
+      expect(signals[0]?.aborted).toBe(false);
+
+      // Moving on while the request is in flight aborts its fetch via TanStack signal
+      act(() => {
+        fireEvent.click(writeTab());
+        fireEvent.change(getTextarea(), {
+          target: {
+            value: "```ts\nconst cached = 1;\n```\n\n```ts\nconst draft3 = 4;\n```",
+          },
+        });
+        fireEvent.click(previewTab());
+      });
+      expect(signals[0]?.aborted).toBe(true);
+
+      // After another 500ms, draft3 is requested and resolves
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(requestedBodies).toHaveLength(2);
+      expect(requestedBodies[1]).toEqual({
+        snippets: [{ language: "typescript", text: "const draft3 = 4;\n" }],
+      });
+
+      await act(async () => {
+        secondInFlight.resolve(
+          new Response(
+            JSON.stringify({
+              snippets: [
+                { status: "ok", lines: ['<span class="hljs-keyword">const</span> draft3 = 4;'] },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+        await secondInFlight.promise;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const finalCodes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
+      expect(finalCodes[0]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(finalCodes[1]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(finalCodes[1]?.textContent).toBe("const draft3 = 4;\n");
     });
   });
 });

@@ -26,9 +26,10 @@ import { jumpToMoveLocation } from "../actions.ts";
 import * as actions from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { highlight, languageFor } from "../highlight.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
+import { sliceHtml } from "../lib/markRanges.ts";
+import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import {
   buildContextLineRequests,
   buildLeadingContextRows,
@@ -384,10 +385,24 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   // Focus trap inside the dialog
   useFocusTrap(dialogRef, true);
 
-  const language = useMemo(
-    () => languageFor(effectiveMove.target.path || effectiveMove.source.path),
-    [effectiveMove.target.path, effectiveMove.source.path],
+  const sourceRev = effectiveBase || query.data?.base || "";
+  const targetRev = effectiveHead || query.data?.head || "";
+  const sourceSide = useMemo(
+    () =>
+      sourceRev && effectiveMove.source.path
+        ? { blob: "", rev: sourceRev, path: effectiveMove.source.path }
+        : null,
+    [sourceRev, effectiveMove.source.path],
   );
+  const targetSide = useMemo(
+    () =>
+      targetRev && effectiveMove.target.path
+        ? { blob: "", rev: targetRev, path: effectiveMove.target.path }
+        : null,
+    [targetRev, effectiveMove.target.path],
+  );
+  const sourceHighlight = useBlobHighlight(sourceSide);
+  const targetHighlight = useBlobHighlight(targetSide);
 
   const lineRequests = useMemo(
     () => buildContextLineRequests(effectiveMove, effectiveBase, effectiveHead, contextLines),
@@ -1084,9 +1099,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 <tbody>
                   {leadingRows.map((pair, index) => {
                     const leftHtml =
-                      pair.sourceText !== null ? highlight(pair.sourceText, language) : null;
+                      pair.sourceText !== null
+                        ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                        : null;
                     const rightHtml =
-                      pair.targetText !== null ? highlight(pair.targetText, language) : null;
+                      pair.targetText !== null
+                        ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                        : null;
 
                     return (
                       <tr
@@ -1184,53 +1203,102 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             )
                           : null;
 
+                      const srcFullHtml =
+                        pair.sourceText !== null
+                          ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                          : null;
+                      const tgtFullHtml =
+                        pair.targetText !== null
+                          ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                          : null;
+
                       const movedSrc = srcSplit ? srcSplit.moved : pair.sourceText;
                       const movedTgt = tgtSplit ? tgtSplit.moved : pair.targetText;
+
+                      const movedSrcHtml =
+                        srcFullHtml !== null
+                          ? srcSplit?.isPartial
+                            ? sliceHtml(
+                                srcFullHtml,
+                                srcSplit.prefix.length,
+                                srcSplit.prefix.length + srcSplit.moved.length,
+                              )
+                            : srcFullHtml
+                          : null;
+                      const movedTgtHtml =
+                        tgtFullHtml !== null
+                          ? tgtSplit?.isPartial
+                            ? sliceHtml(
+                                tgtFullHtml,
+                                tgtSplit.prefix.length,
+                                tgtSplit.prefix.length + tgtSplit.moved.length,
+                              )
+                            : tgtFullHtml
+                          : null;
 
                       let movedLeftHtml: string | null = null;
                       let movedRightHtml: string | null = null;
 
                       if (pair.status === "unchanged") {
-                        movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
-                        movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                        movedLeftHtml = movedSrcHtml;
+                        movedRightHtml = movedTgtHtml;
                       } else if (pair.status === "edited") {
-                        if (movedSrc !== null && movedTgt !== null) {
+                        if (
+                          movedSrc !== null &&
+                          movedTgt !== null &&
+                          movedSrcHtml !== null &&
+                          movedTgtHtml !== null
+                        ) {
                           const rendered = renderPairHtml(
                             movedSrc,
                             movedTgt,
-                            highlight(movedSrc, language),
-                            highlight(movedTgt, language),
+                            movedSrcHtml,
+                            movedTgtHtml,
                           );
                           movedLeftHtml = rendered.oldHtml;
                           movedRightHtml = rendered.newHtml;
                         } else {
-                          movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
-                          movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                          movedLeftHtml = movedSrcHtml;
+                          movedRightHtml = movedTgtHtml;
                         }
                       } else if (pair.status === "added") {
                         movedLeftHtml = null;
-                        movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                        movedRightHtml = movedTgtHtml;
                       } else if (pair.status === "deleted") {
-                        movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
+                        movedLeftHtml = movedSrcHtml;
                         movedRightHtml = null;
                       }
 
                       const srcPrefixHtml =
-                        srcSplit?.isPartial && srcSplit.prefix.length > 0
-                          ? highlight(srcSplit.prefix, language)
+                        srcSplit?.isPartial && srcSplit.prefix.length > 0 && srcFullHtml !== null
+                          ? sliceHtml(srcFullHtml, 0, srcSplit.prefix.length)
                           : null;
                       const srcSuffixHtml =
-                        srcSplit?.isPartial && srcSplit.suffix.length > 0
-                          ? highlight(srcSplit.suffix, language)
+                        srcSplit?.isPartial &&
+                        srcSplit.suffix.length > 0 &&
+                        srcFullHtml !== null &&
+                        pair.sourceText !== null
+                          ? sliceHtml(
+                              srcFullHtml,
+                              srcSplit.prefix.length + srcSplit.moved.length,
+                              pair.sourceText.length,
+                            )
                           : null;
 
                       const tgtPrefixHtml =
-                        tgtSplit?.isPartial && tgtSplit.prefix.length > 0
-                          ? highlight(tgtSplit.prefix, language)
+                        tgtSplit?.isPartial && tgtSplit.prefix.length > 0 && tgtFullHtml !== null
+                          ? sliceHtml(tgtFullHtml, 0, tgtSplit.prefix.length)
                           : null;
                       const tgtSuffixHtml =
-                        tgtSplit?.isPartial && tgtSplit.suffix.length > 0
-                          ? highlight(tgtSplit.suffix, language)
+                        tgtSplit?.isPartial &&
+                        tgtSplit.suffix.length > 0 &&
+                        tgtFullHtml !== null &&
+                        pair.targetText !== null
+                          ? sliceHtml(
+                              tgtFullHtml,
+                              tgtSplit.prefix.length + tgtSplit.moved.length,
+                              pair.targetText.length,
+                            )
                           : null;
 
                       const leftTone =
@@ -1505,9 +1573,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   )}
                   {trailingRows.map((pair, index) => {
                     const leftHtml =
-                      pair.sourceText !== null ? highlight(pair.sourceText, language) : null;
+                      pair.sourceText !== null
+                        ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                        : null;
                     const rightHtml =
-                      pair.targetText !== null ? highlight(pair.targetText, language) : null;
+                      pair.targetText !== null
+                        ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                        : null;
 
                     return (
                       <tr

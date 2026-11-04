@@ -80,6 +80,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/usage/notice", "usage telemetry notice dismissal; local state only"],
   ["POST /api/storage/import", "local storage copy only; touches no GitHub state"],
   ["POST highlight/bulk", "a read: many GET highlight requests in one body; mutates nothing"],
+  ["POST highlight/snippets", "a read: syntax-highlights markdown code fences; mutates nothing"],
   ["POST diff/bulk", "a read: many GET diff requests in one body; mutates nothing"],
   ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
   ["POST outbox/adopt", "purr-local outbox state; the replay is its own off-path sync"],

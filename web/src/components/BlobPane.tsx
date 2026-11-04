@@ -1,9 +1,18 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { BlameLine, LineBeforePayload } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, History, Pin, GitCommit, Undo2, X } from "lucide-react";
 
-import { highlight, languageFor } from "../highlight.ts";
 import { retryText } from "../lib/lineHistory.ts";
+import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import {
   fetchLineBefore,
   type LineBeforeAsk,
@@ -49,7 +58,7 @@ const continues = (previous: BlameLine | undefined, line: BlameLine): boolean =>
   (previous.originalLine ?? previous.line) + 1 === (line.originalLine ?? line.line);
 
 interface BlobRowProps {
-  lineText: string;
+  lineHtml: string;
   lineNum: number;
   isTarget: boolean;
   targetLineRef?: RefObject<HTMLTableRowElement | null>;
@@ -59,11 +68,10 @@ interface BlobRowProps {
   blockStart: boolean;
   askFor: (line: BlameLine) => LineBeforeAsk;
   blameBefore: (line: BlameLine) => Promise<void>;
-  language: string | null;
 }
 
 const BlobRow = memo(function BlobRow({
-  lineText,
+  lineHtml: rowHtml,
   lineNum,
   isTarget,
   targetLineRef,
@@ -73,7 +81,6 @@ const BlobRow = memo(function BlobRow({
   blockStart,
   askFor,
   blameBefore,
-  language,
 }: BlobRowProps) {
   const ask = blamed && blockStart ? askFor(blamed) : null;
   const kept = useCachedLineBefore(ask);
@@ -111,10 +118,7 @@ const BlobRow = memo(function BlobRow({
         </td>
       )}
       <td className={styles.lineno}>{lineNum}</td>
-      <td
-        className={styles.code}
-        dangerouslySetInnerHTML={{ __html: highlight(lineText, language ?? "") }}
-      />
+      <td className={styles.code} dangerouslySetInnerHTML={{ __html: rowHtml }} />
     </tr>
   );
 });
@@ -122,11 +126,12 @@ const BlobRow = memo(function BlobRow({
 export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const panel = useUi((state) => state.panels.panels.find((p) => p.id === panelId));
   const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
   const session = useSession().data;
   const targetLineRef = useRef<HTMLTableRowElement | null>(null);
 
-  const owner = pr?.owner ?? session?.repo.split("/")[0] ?? "";
-  const repo = pr?.repo ?? session?.repo.split("/")[1] ?? "";
+  const owner = pr?.owner ?? activeCommit?.owner ?? session?.repo.split("/")[0] ?? "";
+  const repo = pr?.repo ?? activeCommit?.repo ?? session?.repo.split("/")[1] ?? "";
 
   // The revisions visited with "Blame before this change", for back and forward.
   const origin: Place | null =
@@ -170,52 +175,65 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
       asked: null,
     }));
   };
+  const history = blame.data?.history ?? "full";
   /** A block's lookup: its line at its commit, under the history its blame saw. */
-  const askFor = (line: BlameLine): LineBeforeAsk => ({
-    owner,
-    repo,
-    rev: line.oid,
-    path: line.pathAtCommit ?? path ?? "",
-    line: line.originalLine ?? line.line,
-    history: blame.data?.history ?? "full",
-  });
-  const blameBefore = async (line: BlameLine): Promise<void> => {
-    const ask = {};
-    setVisits((current) => ({ ...current, asked: ask }));
-    /** Applies the answer while this lookup is still the one the pane waits on. */
-    const land = (apply: (current: typeof visits) => typeof visits): void =>
-      setVisits((current) =>
-        current.asked === ask ? { ...apply(current), asked: null } : current,
-      );
-    const noted = (text: string) => (current: typeof visits) => ({
-      ...current,
-      note: { at: current.at, text },
-    });
-    try {
-      const before = await fetchLineBefore(askFor(line));
-      if (before.kind === "none") return land(noted(NONE[before.reason]));
-      if (before.kind === "retry") return land(noted(`${retryText(before.reason)} — try again`));
-      const next: Place = {
-        path: before.path,
-        rev: before.parent,
-        line: before.line,
-        ...(before.kind === "likely" ? { notice: "Likely previous version" } : {}),
-        ...(before.kind === "nearest"
-          ? { notice: "This line was rewritten here — showing the nearest line" }
-          : {}),
-      };
-      land((current) => ({
+  const askFor = useCallback(
+    (line: BlameLine): LineBeforeAsk => ({
+      owner,
+      repo,
+      rev: line.oid,
+      path: line.pathAtCommit ?? path ?? "",
+      line: line.originalLine ?? line.line,
+      history,
+    }),
+    [owner, repo, path, history],
+  );
+  const blameBefore = useCallback(
+    async (line: BlameLine): Promise<void> => {
+      const ask = {};
+      setVisits((current) => ({ ...current, asked: ask }));
+      /** Applies the answer while this lookup is still the one the pane waits on. */
+      const land = (apply: (current: typeof visits) => typeof visits): void =>
+        setVisits((current) =>
+          current.asked === ask ? { ...apply(current), asked: null } : current,
+        );
+      const noted = (text: string) => (current: typeof visits) => ({
         ...current,
-        stack: [...current.stack.slice(0, current.at + 1), next],
-        at: current.at + 1,
-        note: null,
-      }));
-    } catch (error) {
-      land(noted(error instanceof Error ? error.message : String(error)));
-    }
-  };
+        note: { at: current.at, text },
+      });
+      try {
+        const before = await fetchLineBefore(askFor(line));
+        if (before.kind === "none") return land(noted(NONE[before.reason]));
+        if (before.kind === "retry") return land(noted(`${retryText(before.reason)} — try again`));
+        const next: Place = {
+          path: before.path,
+          rev: before.parent,
+          line: before.line,
+          ...(before.kind === "likely" ? { notice: "Likely previous version" } : {}),
+          ...(before.kind === "nearest"
+            ? { notice: "This line was rewritten here — showing the nearest line" }
+            : {}),
+        };
+        land((current) => ({
+          ...current,
+          stack: [...current.stack.slice(0, current.at + 1), next],
+          at: current.at + 1,
+          note: null,
+        }));
+      } catch (error) {
+        land(noted(error instanceof Error ? error.message : String(error)));
+      }
+    },
+    [askFor],
+  );
 
   const query = useBlob(owner, repo, path, rev, Boolean(path && rev && owner && repo));
+  const highlightSide = useMemo(
+    () => (path && rev && owner && repo && !query.data?.binary ? { blob: "", rev, path } : null),
+    [path, rev, owner, repo, query.data?.binary],
+  );
+  const repoRef = useMemo(() => (owner && repo ? { owner, repo } : null), [owner, repo]);
+  const highlightedLines = useBlobHighlight(highlightSide, repoRef);
   const diffQuery = useCommitDiff(owner, repo, rev, {
     path: path ?? undefined,
     enabled: Boolean(path && rev && owner && repo),
@@ -251,7 +269,6 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   }
 
   const shortRev = rev.slice(0, 7);
-  const language = languageFor(path);
 
   const handleOpenCommit = (): void => {
     if (owner && repo && rev) {
@@ -412,7 +429,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   return (
                     <BlobRow
                       key={lineNum}
-                      lineText={lineText}
+                      lineHtml={lineHtml(highlightedLines, lineNum, lineText)}
                       lineNum={lineNum}
                       isTarget={targetLine === lineNum}
                       targetLineRef={targetLine === lineNum ? targetLineRef : undefined}
@@ -422,7 +439,6 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                       blockStart={blockStart}
                       askFor={askFor}
                       blameBefore={blameBefore}
-                      language={language}
                     />
                   );
                 })}

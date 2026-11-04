@@ -157,6 +157,7 @@ import {
 import { ShallowNoteText, Tooltip, useShallowNote } from "./BaselineNote.tsx";
 import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
+import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { isPrAuthor } from "../lib/author.ts";
 import { Notice } from "../styles/notice.tsx";
 import { hunkLayout, whitespaceMarks, splitPairs } from "../lib/diff.ts";
@@ -531,12 +532,13 @@ const RenderedMarkdown = ({
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
-  const html = useMemo(
-    () => ({ __html: markdown(text, resolveMentionUrl, resolveImageUrl, repo) }),
+  const rendered = useMemo(
+    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo),
     [text, resolveMentionUrl, resolveImageUrl, repo],
   );
-
+  const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
   const localRef = useRef<HTMLDivElement | null>(null);
+  const fenceHighlighters = useFenceHighlight(localRef, rendered.fences, html);
 
   useEffect(() => {
     const el = localRef.current;
@@ -602,7 +604,12 @@ const RenderedMarkdown = ({
     [linkContext],
   );
 
-  return <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />;
+  return (
+    <>
+      <div ref={setRefs} dangerouslySetInnerHTML={html} onClick={onClick} {...rest} />
+      {fenceHighlighters}
+    </>
+  );
 };
 
 /**

@@ -22,7 +22,7 @@ import type {
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
-import { highlight } from "../highlight.ts";
+import { highlight } from "@purr/highlight";
 import {
   highlightKey,
   marksKey,

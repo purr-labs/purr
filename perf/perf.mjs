@@ -27,7 +27,7 @@ export const median = (xs) => {
 
 export const compareToBudgets = (results, budgets) =>
   Object.entries(budgets).flatMap(([scenario, metrics]) =>
-    Object.entries(metrics).map(([metric, budget]) => {
+    Object.entries(metrics ?? {}).map(([metric, budget]) => {
       const value = results[scenario]?.[metric];
       return {
         scenario,
@@ -43,6 +43,16 @@ export const compareToBase = (head, base) =>
   Object.entries(head).flatMap(([scenario, metrics]) =>
     Object.entries(metrics).map(([metric, samples]) => {
       const baseSamples = base[scenario]?.[metric] ?? [];
+      if (baseSamples.length === 0) {
+        return {
+          scenario,
+          metric,
+          value: median(samples),
+          base: Number.NaN,
+          bound: 0,
+          ok: true,
+        };
+      }
       const b = median(baseSamples);
       const spread = baseSamples.length ? Math.max(...baseSamples) - Math.min(...baseSamples) : 0;
       const bound = Math.max(0.05 * b, spread);
@@ -57,7 +67,7 @@ const arg = (name, fallback) => {
 };
 
 /** One scenario run in a fresh tab; returns its metrics (and an allocation profile when asked). */
-export const runScenario = async (chrome, url, scenario, { heap }) => {
+export const runScenario = async (chrome, url, scenario, { heap, root }) => {
   const { targetId, sessionId } = await chrome.createTarget();
   const send = (method, params) => chrome.send(method, params, sessionId);
   await send("Page.enable");
@@ -100,7 +110,7 @@ export const runScenario = async (chrome, url, scenario, { heap }) => {
   }
   let metrics;
   if (scenario.run) {
-    metrics = { ...(await scenario.run({ chrome, send, evaluate, url, targetId })) };
+    metrics = { ...(await scenario.run({ chrome, send, evaluate, url, targetId, root })) };
   } else {
     metrics = { ...(await evaluate(`(async () => { ${HELPERS}\n${scenario.body}\n})()`)) };
   }
@@ -150,7 +160,7 @@ export const measure = async ({ root, runs, only, budgets }) => {
       const started = Date.now();
       let run = 0;
       while (run < runs) {
-        const metrics = await runScenario(chrome, server.url, scenario, { heap: true });
+        const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root });
         delete metrics.heapProfile;
         for (const [metric, value] of Object.entries(metrics)) {
           (samples[scenario.name][metric] ??= []).push(value);
@@ -350,7 +360,7 @@ const main = async () => {
     });
     try {
       const scenario = SCENARIOS.find((s) => s.name === heapScenario);
-      const metrics = await runScenario(chrome, server.url, scenario, { heap: true });
+      const metrics = await runScenario(chrome, server.url, scenario, { heap: true, root: ROOT });
       console.log(`allocMBPer1000px ${metrics.allocMBPer1000px.toFixed(2)}`);
       for (const [frame, bytes] of topAllocators(metrics.heapProfile))
         console.log(`${(bytes / 1e6).toFixed(1).padStart(8)} MB  ${frame}`);
@@ -397,7 +407,8 @@ const main = async () => {
     throw new Error(
       "usage: perf.mjs run|check [--runs N (5)] [--only s] [--base ref] [--heap s] [--fresh]",
     );
-  const rows = compareToBudgets(result, only ? { [only]: budgets[only] } : budgets);
+  const scenarioBudgets = only ? (budgets[only] ? { [only]: budgets[only] } : {}) : budgets;
+  const rows = compareToBudgets(result, scenarioBudgets);
   printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
   let ok = rows.every((row) => row.ok);
   if (baseRef) {

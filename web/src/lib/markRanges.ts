@@ -118,3 +118,77 @@ export const markRanges = (
 
   return out;
 };
+
+/**
+ * Cuts the plain-text slice `[start, end)` (0-based UTF-16 code-unit offsets
+ * into the decoded text) out of `html`, preserving surrounding `<span>` markup
+ * as a balanced HTML fragment and keeping HTML entities escaped.
+ *
+ * Open tags are tracked on a stack and emitted lazily on the first text unit
+ * inside `[start, end)`, then closed when their matching closing tag is
+ * reached or when the slice ends at `end`.
+ */
+export const sliceHtml = (html: string, start: number, end: number): string => {
+  if (start >= end || html.length === 0) return "";
+  if (start <= 0 && end >= html.length) return html;
+
+  let out = "";
+  let idx = 0;
+  let textPos = 0;
+  const n = html.length;
+  const openStack: { openTag: string; closeTag: string; emitted: boolean }[] = [];
+
+  while (idx < n && textPos < end) {
+    const ch = html[idx]!;
+    if (ch === "<") {
+      const close = html.indexOf(">", idx);
+      if (close === -1) break;
+      const rawTag = html.slice(idx, close + 1);
+      idx = close + 1;
+
+      if (rawTag.startsWith("</")) {
+        const top = openStack.pop();
+        if (top?.emitted) {
+          out += top.closeTag;
+        }
+      } else if (!rawTag.endsWith("/>") && !rawTag.startsWith("<!")) {
+        const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(rawTag);
+        const tagName = nameMatch?.[1] ?? "span";
+        openStack.push({ openTag: rawTag, closeTag: `</${tagName}>`, emitted: false });
+      } else if (textPos > start && textPos < end) {
+        out += rawTag;
+      }
+      continue;
+    }
+
+    let unitLen = 1;
+    if (ch === "&") {
+      ENTITY_RE.lastIndex = idx;
+      const match = ENTITY_RE.exec(html);
+      if (match) {
+        unitLen = match[0].length;
+      }
+    }
+
+    if (textPos >= start) {
+      for (const entry of openStack) {
+        if (!entry.emitted) {
+          out += entry.openTag;
+          entry.emitted = true;
+        }
+      }
+      out += html.slice(idx, idx + unitLen);
+    }
+
+    idx += unitLen;
+    textPos += 1;
+  }
+
+  for (let i = openStack.length - 1; i >= 0; i--) {
+    if (openStack[i]!.emitted) {
+      out += openStack[i]!.closeTag;
+    }
+  }
+
+  return out;
+};

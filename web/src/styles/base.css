@@ -87,6 +87,15 @@
   color: var(--text);
   font-weight: 700;
 }
+/* Inside a Markdown code fence, syntax highlighting arrives after the comment
+   has rendered inside a diff row, so it must change colours only, never font
+   metrics or row height (spec §5.1). */
+.hl-fence .hljs-section,
+.hl-fence .hljs-strong,
+.hl-fence .hljs-emphasis {
+  font-weight: normal;
+  font-style: normal;
+}
 
 * {
   box-sizing: border-box;

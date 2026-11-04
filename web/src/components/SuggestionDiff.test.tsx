@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 
+import { queryClient } from "../queryClient.ts";
 import { SuggestionBody, SuggestionDiff } from "./SuggestionDiff.tsx";
 import { makeConversationComment, makeReview, renderWithData, resetUi } from "../test/fixtures.tsx";
 
@@ -144,13 +145,35 @@ describe("SuggestionBody", () => {
     expect(rowsOf("add")).toEqual(["![not an image](x.png)"]);
   });
 
-  it("leaves a plain code fence in the prose as a code block", () => {
+  it("leaves a plain code fence in the prose as a code block and highlights it via useFenceHighlight", async () => {
+    resetUi();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("/highlight/snippets")) {
+          return new Response(
+            JSON.stringify({
+              snippets: [
+                { status: "ok", lines: ['<span class="hljs-keyword">const</span> x = 1;'] },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("{}");
+      }),
+    );
+
     renderWithData(
       <SuggestionBody text={"```ts\nconst x = 1;\n```\n```suggestion\nz\n```"} removed={["y"]} />,
+      { client: queryClient },
     );
-    expect(document.querySelector(".comment-prose pre code")?.textContent).toContain(
-      "const x = 1;",
-    );
+    const fence = document.querySelector(".comment-prose pre > code.hl-fence")!;
+    expect(fence).not.toBeNull();
+    expect(fence.textContent).toBe("const x = 1;\n");
+    await waitFor(() => {
+      expect(fence.querySelector(".hljs-keyword")?.textContent).toBe("const");
+    });
     expect(rowsOf("add")).toEqual(["z"]);
   });
 

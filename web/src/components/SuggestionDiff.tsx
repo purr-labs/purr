@@ -32,9 +32,10 @@
 // saying so, and says nothing at all when the comment has no URL yet (a
 // pending or offline-outbox comment, which github.com couldn't act on either).
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useRef, type ReactNode } from "react";
 
 import { markdown } from "../markdown.ts";
+import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { parseComment } from "../lib/suggestions.ts";
 import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -66,15 +67,23 @@ export const useSuggestionAnchor = (): SuggestionAnchor | null =>
 /** One prose segment, with the same memoized-`__html` care as `DiffPane`'s
  * `RenderedMarkdown` (a fresh `{ __html }` object every render makes React
  * tear down and rebuild every child node, breaking mention hovercards). */
-const ProseSegment = ({ text }: { text: string }): ReactNode => {
+const ProseSegment = ({ text, delayMs }: { text: string; delayMs?: number }): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
-  const html = useMemo(
-    () => ({ __html: markdown(text, resolveMentionUrl, resolveImageUrl, repo) }),
+  const rendered = useMemo(
+    () => markdown(text, resolveMentionUrl, resolveImageUrl, repo),
     [text, resolveMentionUrl, resolveImageUrl, repo],
   );
-  return <div className="comment-prose" dangerouslySetInnerHTML={html} />;
+  const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
+  const proseRef = useRef<HTMLDivElement | null>(null);
+  const fenceHighlighters = useFenceHighlight(proseRef, rendered.fences, html, { delayMs });
+  return (
+    <>
+      <div ref={proseRef} className="comment-prose" dangerouslySetInnerHTML={html} />
+      {fenceHighlighters}
+    </>
+  );
 };
 
 const Row = ({
@@ -175,6 +184,7 @@ export interface SuggestionBodyProps {
    * every `a.mention-link` across all segments. */
   containerRef?: (node: HTMLElement | null) => void;
   className?: string;
+  delayMs?: number;
 }
 
 /**
@@ -188,13 +198,14 @@ export const SuggestionBody = ({
   url = null,
   containerRef,
   className = "comment-body",
+  delayMs,
 }: SuggestionBodyProps): ReactNode => {
   const segments = useMemo(() => parseComment(text), [text]);
   return (
     <div ref={containerRef} className={className}>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
-          <ProseSegment key={index} text={segment.text} />
+          <ProseSegment key={index} text={segment.text} delayMs={delayMs} />
         ) : (
           <SuggestionDiff
             key={index}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { markRanges } from "./markRanges.ts";
+import { markRanges, sliceHtml } from "./markRanges.ts";
 import type { Segment } from "./intraline.ts";
 
 const seg = (start: number, end: number): Segment => ({ start, end });
@@ -183,5 +183,73 @@ describe("markRanges", () => {
         expect(container.innerHTML).toBe(out);
       }
     });
+  });
+});
+
+const decodeHtml = (fragment: string): string => {
+  const el = document.createElement("div");
+  el.innerHTML = fragment;
+  return el.textContent ?? "";
+};
+
+describe("sliceHtml", () => {
+  it("returns empty string for empty or reversed ranges", () => {
+    const html = '<span class="hljs-keyword">const</span> x = 1;';
+    expect(sliceHtml(html, 0, 0)).toBe("");
+    expect(sliceHtml(html, 5, 5)).toBe("");
+    expect(sliceHtml(html, 5, 2)).toBe("");
+    expect(sliceHtml("", 0, 5)).toBe("");
+  });
+
+  it("cuts prefix, moved, and suffix across span boundaries as balanced HTML", () => {
+    // Plain text: 'const arr = [{ foo: 1 }];' (25 chars)
+    const html =
+      '<span class="hljs-keyword">const</span> arr = [{ <span class="hljs-attr">foo</span>: <span class="hljs-number">1</span> }];';
+    const prefix = sliceHtml(html, 0, 12); // "const arr = "
+    const moved = sliceHtml(html, 12, 23); // "[{ foo: 1 }"
+    const suffix = sliceHtml(html, 23, 25); // "];"
+
+    expect(prefix).toBe('<span class="hljs-keyword">const</span> arr = ');
+    expect(moved).toBe(
+      '[{ <span class="hljs-attr">foo</span>: <span class="hljs-number">1</span> }',
+    );
+    expect(suffix).toBe("];");
+  });
+
+  it("closes and re-opens a span when slicing mid-token without emitting empty spans", () => {
+    // Plain text: '"hello world"' (13 chars)
+    const html = '<span class="hljs-string">"hello world"</span>';
+    const prefix = sliceHtml(html, 0, 6); // '"hello'
+    const moved = sliceHtml(html, 6, 12); // ' world'
+    const suffix = sliceHtml(html, 12, 13); // '"'
+
+    expect(prefix).toBe('<span class="hljs-string">"hello</span>');
+    expect(moved).toBe('<span class="hljs-string"> world</span>');
+    expect(suffix).toBe('<span class="hljs-string">"</span>');
+  });
+
+  it("preserves nested spans across mid-span split boundaries", () => {
+    const html = '<span class="hljs-meta"><span class="hljs-keyword">import</span> x</span>';
+    expect(sliceHtml(html, 0, 3)).toBe(
+      '<span class="hljs-meta"><span class="hljs-keyword">imp</span></span>',
+    );
+    expect(sliceHtml(html, 3, 6)).toBe(
+      '<span class="hljs-meta"><span class="hljs-keyword">ort</span></span>',
+    );
+    expect(sliceHtml(html, 6, 8)).toBe('<span class="hljs-meta"> x</span>');
+  });
+
+  it("counts HTML entities as one plain-text character and keeps them escaped", () => {
+    // Plain text: 'a < b && c > \'d\'' (16 chars)
+    const html = 'a &lt; b &amp;&amp; <span class="hljs-string">&#39;d&#x27;</span>';
+    // Plain text of html: "a < b && 'd'" (12 chars)
+    const prefix = sliceHtml(html, 0, 3); // "a <"
+    const moved = sliceHtml(html, 3, 10); // " b && '"
+    const suffix = sliceHtml(html, 10, 12); // "d'"
+
+    expect(prefix).toBe("a &lt;");
+    expect(moved).toBe(' b &amp;&amp; <span class="hljs-string">&#39;</span>');
+    expect(suffix).toBe('<span class="hljs-string">d&#x27;</span>');
+    expect(decodeHtml(prefix) + decodeHtml(moved) + decodeHtml(suffix)).toBe("a < b && 'd'");
   });
 });

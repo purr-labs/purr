@@ -9,6 +9,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import hljs from "highlight.js/lib/core";
 import type { ReactElement, ReactNode } from "react";
 import type {
   BlobLinesPayload,
@@ -23,6 +24,7 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import {
   blobLinesKey,
   blobLinesPrefix,
+  highlightKey,
   marksKey,
   marksPrefix,
   moveComparisonKey,
@@ -2686,6 +2688,242 @@ describe("MoveComparison", () => {
       });
 
       fetchSpy.mockRestore();
+    });
+  });
+
+  describe("server-side syntax highlighting in MoveComparison", () => {
+    it("renders escaped plain text before server highlight resolves, then renders server HTML on moved and context rows without calling highlight.js", async () => {
+      const hlSpy = vi.spyOn(hljs, "highlight");
+      const move: CodeMove = {
+        id: "move-hl-1",
+        kind: "exact",
+        source: { path: "src/utils.ts", startLine: 2, endLine: 2 },
+        target: { path: "src/helpers.ts", startLine: 2, endLine: 2 },
+      };
+      const comparison: MoveComparisonResponse = {
+        base: "base1",
+        head: "head1",
+        move,
+        sourceLines: ["const a = 1 < 2;"],
+        targetLines: ["const a = 1 < 2;"],
+      };
+      const linesData = [
+        { rev: "base1", path: "src/utils.ts", from: 1, to: 1, lines: ["// src lead"] },
+        { rev: "base1", path: "src/utils.ts", from: 3, to: 5, lines: ["// src trail"] },
+        { rev: "head1", path: "src/helpers.ts", from: 1, to: 1, lines: ["// tgt lead"] },
+        { rev: "head1", path: "src/helpers.ts", from: 3, to: 5, lines: ["// tgt trail"] },
+      ];
+
+      vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/highlight?")) return new Promise(() => {});
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      });
+
+      const { client } = renderComparison(
+        move,
+        comparison,
+        false,
+        vi.fn(),
+        undefined,
+        undefined,
+        linesData,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /3 lines/i }));
+
+      const leftMovedSpan = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:2"] td.code[data-side="LEFT"] .code-body > span',
+      )!;
+      const rightMovedSpan = document.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:2"] td.code[data-side="RIGHT"] .code-body > span',
+      )!;
+
+      // Before server highlight arrives: escaped text, no syntax spans
+      expect(leftMovedSpan.innerHTML).toBe("const a = 1 &lt; 2;");
+      expect(rightMovedSpan.innerHTML).toBe("const a = 1 &lt; 2;");
+      expect(document.querySelector('[class*="hljs-"]')).toBeNull();
+      expect(hlSpy).not.toHaveBeenCalled();
+
+      // Seed server highlight for both blobs
+      act(() => {
+        client.setQueryData(highlightKey(fixtureRef, "", "base1", "src/utils.ts"), {
+          blob: "src-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-comment">// src lead</span>',
+            '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
+            '<span class="hljs-comment">// src trail</span>',
+          ],
+        });
+        client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/helpers.ts"), {
+          blob: "tgt-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-comment">// tgt lead</span>',
+            '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
+            '<span class="hljs-comment">// tgt trail</span>',
+          ],
+        });
+      });
+
+      await waitFor(() =>
+        expect(leftMovedSpan.querySelector(".hljs-keyword")?.textContent).toBe("const"),
+      );
+      expect(rightMovedSpan.querySelector(".hljs-keyword")?.textContent).toBe("const");
+
+      // Leading and trailing context rows also take their server HTML by line number
+      const leftLead = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:1"] td.code[data-side="LEFT"]',
+      )!;
+      const rightTrail = document.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:3"] td.code[data-side="RIGHT"]',
+      )!;
+      expect(leftLead.querySelector(".hljs-comment")?.textContent).toBe("// src lead");
+      expect(rightTrail.querySelector(".hljs-comment")?.textContent).toBe("// tgt trail");
+      expect(hlSpy).not.toHaveBeenCalled();
+    });
+
+    it("layers intraline diff marks (renderPairHtml) over server-highlighted HTML on edited lines", async () => {
+      const move: CodeMove = {
+        id: "move-hl-edited",
+        kind: "edited",
+        source: { path: "src/foo.ts", startLine: 1, endLine: 1 },
+        target: { path: "src/bar.ts", startLine: 1, endLine: 1 },
+      };
+      const comparison: MoveComparisonResponse = {
+        base: "base1",
+        head: "head1",
+        move,
+        sourceLines: ["const val = 1;"],
+        targetLines: ["const val = 2;"],
+      };
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+
+      const { client } = renderComparison(move, comparison);
+      act(() => {
+        client.setQueryData(highlightKey(fixtureRef, "", "base1", "src/foo.ts"), {
+          blob: "foo-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-keyword">const</span> val = <span class="hljs-number">1</span>;',
+          ],
+        });
+        client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/bar.ts"), {
+          blob: "bar-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-keyword">const</span> val = <span class="hljs-number">2</span>;',
+          ],
+        });
+      });
+
+      const leftCell = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:1"] td.code[data-side="LEFT"]',
+      )!;
+      const rightCell = document.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="RIGHT"]',
+      )!;
+
+      await waitFor(() =>
+        expect(leftCell.querySelector(".hljs-keyword")?.textContent).toBe("const"),
+      );
+      expect(rightCell.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(leftCell.querySelector(".hljs-number mark.intraline")?.textContent).toBe("1");
+      expect(rightCell.querySelector(".hljs-number mark.intraline")?.textContent).toBe("2");
+    });
+
+    it("cuts mid-line move slices (prefix/moved/suffix) out of server HTML by plain-text offset and preserves exact text", async () => {
+      const move: CodeMove = {
+        id: "move-hl-partial",
+        kind: "edited",
+        source: {
+          path: "src/utils.ts",
+          startLine: 1,
+          endLine: 1,
+          startColumn: 13, // "const msg = " is prefix (12 chars)
+          endColumn: 25, // '"hello <world"' is moved (13 chars); '";' is suffix (2 chars)
+        },
+        target: {
+          path: "src/helpers.ts",
+          startLine: 1,
+          endLine: 1,
+          startColumn: 13,
+          endColumn: 24, // '"hello <mars"' is moved (12 chars); '";' is suffix (2 chars)
+        },
+      };
+      const srcLine = 'const msg = "hello <world";';
+      const tgtLine = 'const msg = "hello <mars";';
+      const comparison: MoveComparisonResponse = {
+        base: "base1",
+        head: "head1",
+        move,
+        sourceLines: [srcLine],
+        targetLines: [tgtLine],
+      };
+
+      vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise(() => {}));
+
+      const { client } = renderComparison(move, comparison);
+      act(() => {
+        client.setQueryData(highlightKey(fixtureRef, "", "base1", "src/utils.ts"), {
+          blob: "src-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-keyword">const</span> msg = <span class="hljs-string">"hello &lt;world";</span>',
+          ],
+        });
+        client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/helpers.ts"), {
+          blob: "tgt-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hljs-keyword">const</span> msg = <span class="hljs-string">"hello &lt;mars";</span>',
+          ],
+        });
+      });
+
+      const leftCell = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:1"] td.code[data-side="LEFT"]',
+      )!;
+      const rightCell = document.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="RIGHT"]',
+      )!;
+
+      await waitFor(() =>
+        expect(
+          leftCell.querySelector('[data-surviving-text="prefix"] .hljs-keyword')?.textContent,
+        ).toBe("const"),
+      );
+
+      const leftPrefix = leftCell.querySelector<HTMLElement>('[data-surviving-text="prefix"]')!;
+      const leftMoved = leftCell.querySelector<HTMLElement>("[data-moved-slice]")!;
+      const leftSuffix = leftCell.querySelector<HTMLElement>('[data-surviving-text="suffix"]')!;
+
+      // Notice the `.hljs-string` span started at `"hello` (inside moved) and ended at `";` (inside suffix):
+      // Both `moved` and `suffix` receive their own balanced `.hljs-string` span from `sliceHtml`!
+      expect(leftMoved.querySelector(".hljs-string")).toBeTruthy();
+      expect(leftSuffix.querySelector(".hljs-string")?.textContent).toBe('";');
+      // Intraline mark on the edited part ("world" vs "mars") is inside the moved slice's `.hljs-string`
+      expect(leftMoved.querySelector(".hljs-string mark.intraline")).toBeTruthy();
+      expect(leftPrefix.querySelector("mark")).toBeNull();
+      expect(leftSuffix.querySelector("mark")).toBeNull();
+
+      // Concatenated plain text of prefix + moved + suffix equals the source/target text
+      expect(
+        (leftPrefix.textContent ?? "") +
+          (leftMoved.textContent ?? "") +
+          (leftSuffix.textContent ?? ""),
+      ).toBe(srcLine);
+
+      const rightPrefix = rightCell.querySelector<HTMLElement>('[data-surviving-text="prefix"]')!;
+      const rightMoved = rightCell.querySelector<HTMLElement>("[data-moved-slice]")!;
+      const rightSuffix = rightCell.querySelector<HTMLElement>('[data-surviving-text="suffix"]')!;
+      expect(
+        (rightPrefix.textContent ?? "") +
+          (rightMoved.textContent ?? "") +
+          (rightSuffix.textContent ?? ""),
+      ).toBe(tgtLine);
     });
   });
 });

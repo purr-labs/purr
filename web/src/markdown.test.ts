@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { escapeHtml } from "@purr/highlight";
 
-import { escapeHtml, markdown } from "./markdown.ts";
+import { markdown } from "./markdown.ts";
 
 /** Renders a comment body and hands back the parsed DOM to assert against. */
 const parse = (source: string): HTMLElement => {
   const host = document.createElement("div");
-  host.innerHTML = markdown(source);
+  host.innerHTML = markdown(source).html;
   return host;
 };
 
@@ -42,7 +43,9 @@ const proxyResolver = (url: string): string => {
 
 describe("markdown", () => {
   it("renders inline code and headings", () => {
-    expect(markdown("# Title\nuse `foo()`")).toBe("<h1>Title</h1><p>use <code>foo()</code></p>");
+    expect(markdown("# Title\nuse `foo()`").html).toBe(
+      "<h1>Title</h1><p>use <code>foo()</code></p>",
+    );
   });
 
   // GitHub API bodies commonly carry `\r\n` (see `lib/suggestions.ts`'s own
@@ -52,22 +55,22 @@ describe("markdown", () => {
   // content, so a `\r`-terminated line fails to match `^# (.*)$` at all.
   describe("CRLF/CR line-ending normalization", () => {
     it("still recognizes a heading written with a \\r\\n line ending", () => {
-      expect(markdown("# Title\r\nbody")).toBe("<h1>Title</h1><p>body</p>");
+      expect(markdown("# Title\r\nbody").html).toBe("<h1>Title</h1><p>body</p>");
     });
 
     it("still recognizes a list item written with a \\r\\n line ending", () => {
-      expect(markdown("- one\r\n- two")).toBe("<ul><li>one</li><li>two</li></ul>");
+      expect(markdown("- one\r\n- two").html).toBe("<ul><li>one</li><li>two</li></ul>");
     });
 
     it("normalizes a lone \\r (old Mac style) the same way", () => {
-      expect(markdown("# Title\rbody")).toBe("<h1>Title</h1><p>body</p>");
+      expect(markdown("# Title\rbody").html).toBe("<h1>Title</h1><p>body</p>");
     });
   });
 
   it("cannot smuggle live attributes through a quoted link target (XSS)", () => {
     // A raw `"` in the URL would close the href attribute and make onclick
     // live; escaped to &quot; it stays inert inside the href value.
-    const rendered = markdown('[click me](https://a"onclick=alert(1)//)');
+    const rendered = markdown('[click me](https://a"onclick=alert(1)//)').html;
     expect(rendered).not.toContain('"onclick');
     const host = document.createElement("div");
     host.innerHTML = rendered;
@@ -76,19 +79,19 @@ describe("markdown", () => {
   });
 
   it("links a bare @mention to the user's GitHub profile", () => {
-    expect(markdown("cc @octocat please")).toBe(
+    expect(markdown("cc @octocat please").html).toBe(
       '<p>cc <a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a> please</p>',
     );
   });
 
   it("links a @mention at the very start of the text", () => {
-    expect(markdown("@octocat thanks")).toBe(
+    expect(markdown("@octocat thanks").html).toBe(
       '<p><a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a> thanks</p>',
     );
   });
 
   it("links a hyphenated login", () => {
-    expect(markdown("cc @some-user")).toBe(
+    expect(markdown("cc @some-user").html).toBe(
       '<p>cc <a href="https://github.com/some-user" class="mention-link" target="_blank" rel="nofollow noreferrer">@some-user</a></p>',
     );
   });
@@ -104,14 +107,14 @@ describe("markdown", () => {
     // redirect (301) to a docs page rather than 200ing directly, but that's
     // still the correct, GitHub-sanctioned destination for the mention.
     for (const login of ["copilot", "claude", "dependabot", "github-actions"]) {
-      expect(markdown(`cc @${login}`)).toBe(
+      expect(markdown(`cc @${login}`).html).toBe(
         `<p>cc <a href="https://github.com/apps/${login}" class="mention-link" target="_blank" rel="nofollow noreferrer">@${login}</a></p>`,
       );
     }
   });
 
   it("links a hyphenated bot login (Copilot's PR-review bot) to its apps/<slug> profile", () => {
-    expect(markdown("cc @copilot-pull-request-reviewer")).toBe(
+    expect(markdown("cc @copilot-pull-request-reviewer").html).toBe(
       '<p>cc <a href="https://github.com/apps/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="nofollow noreferrer">@copilot-pull-request-reviewer</a></p>',
     );
   });
@@ -123,13 +126,13 @@ describe("markdown", () => {
     // `dependabot` part (still to its real apps/dependabot profile) and
     // leave `[bot]` as trailing plain text, rather than 404ing on a mangled
     // href or throwing.
-    expect(markdown("cc @dependabot[bot]")).toBe(
+    expect(markdown("cc @dependabot[bot]").html).toBe(
       '<p>cc <a href="https://github.com/apps/dependabot" class="mention-link" target="_blank" rel="nofollow noreferrer">@dependabot</a>[bot]</p>',
     );
   });
 
   it("a login NOT in the well-known list still gets the plain github.com/<login> default", () => {
-    expect(markdown("cc @some-random-bot")).toBe(
+    expect(markdown("cc @some-random-bot").html).toBe(
       '<p>cc <a href="https://github.com/some-random-bot" class="mention-link" target="_blank" rel="nofollow noreferrer">@some-random-bot</a></p>',
     );
   });
@@ -139,20 +142,20 @@ describe("markdown", () => {
     // distinct human account TODAY in addition to being a well-known bot
     // login — a caller with confirmed participant data must be able to
     // link HER mentions to her own profile, not the bot's apps/claude page.
-    expect(markdown("cc @claude", resolveUrlWithClaudeAsHuman)).toBe(
+    expect(markdown("cc @claude", resolveUrlWithClaudeAsHuman).html).toBe(
       '<p>cc <a href="https://github.com/claude" class="mention-link" target="_blank" rel="nofollow noreferrer">@claude</a></p>',
     );
   });
 
   it("does not linkify inside an inline code span", () => {
-    expect(markdown("see `@octocat` there")).toBe("<p>see <code>@octocat</code> there</p>");
+    expect(markdown("see `@octocat` there").html).toBe("<p>see <code>@octocat</code> there</p>");
   });
 
   it("stays inert for an XSS attempt shaped like a username", () => {
     // Everything but [A-Za-z0-9-] is outside the allowed login charset, so a
     // hostile "username" simply never matches — it survives only as the
     // plain, already-escaped text `@"><script>` would become.
-    const rendered = markdown('@"><script>alert(1)</script>');
+    const rendered = markdown('@"><script>alert(1)</script>').html;
     expect(rendered).not.toContain("<script>");
     const host = document.createElement("div");
     host.innerHTML = rendered;
@@ -160,7 +163,7 @@ describe("markdown", () => {
   });
 
   it("links multiple mentions in the same comment", () => {
-    expect(markdown("@alice and @bob")).toBe(
+    expect(markdown("@alice and @bob").html).toBe(
       '<p><a href="https://github.com/alice" class="mention-link" target="_blank" rel="nofollow noreferrer">@alice</a> and ' +
         '<a href="https://github.com/bob" class="mention-link" target="_blank" rel="nofollow noreferrer">@bob</a></p>',
     );
@@ -172,7 +175,7 @@ describe("markdown", () => {
     // preventing fake GitHub App / user hovercards.
     const rendered = markdown(
       '<a class="mention-link" href="https://github.com/apps/evil">@ghost</a>',
-    );
+    ).html;
     expect(rendered).toBe(
       '<p><a href="https://github.com/apps/evil" target="_blank" rel="nofollow noreferrer">@ghost</a></p>',
     );
@@ -184,7 +187,7 @@ describe("markdown", () => {
   });
 
   it("keeps mention-link on a genuine markdown @octocat mention", () => {
-    const rendered = markdown("@octocat");
+    const rendered = markdown("@octocat").html;
     expect(rendered).toBe(
       '<p><a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a></p>',
     );
@@ -196,7 +199,7 @@ describe("markdown", () => {
   });
 
   it("keeps mention-link on a genuine mention following a raw image with link-like attributes", () => {
-    const rendered = markdown('<img alt="<a href=x>" src="https://x.example/a.png"> hi @bob');
+    const rendered = markdown('<img alt="<a href=x>" src="https://x.example/a.png"> hi @bob').html;
     const host = parse(rendered);
     const anchor = host.querySelector("a.mention-link");
     expect(anchor).not.toBeNull();
@@ -209,13 +212,13 @@ describe("markdown", () => {
   // these all rendered as a stray `!` followed by a link.
   describe("images", () => {
     it("renders an image, not a link with a leading bang", () => {
-      expect(markdown("![shot.png](https://x.test/a.png)")).toBe(
+      expect(markdown("![shot.png](https://x.test/a.png)").html).toBe(
         '<p><img src="https://x.test/a.png" alt="shot.png" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
       );
     });
 
     it("accepts an empty alt", () => {
-      expect(markdown("![](https://x.test/a.png)")).toBe(
+      expect(markdown("![](https://x.test/a.png)").html).toBe(
         '<p><img src="https://x.test/a.png" alt="" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
       );
     });
@@ -252,7 +255,7 @@ describe("markdown", () => {
         "![local](./docs/icon.png)",
         undefined,
         (url) => `https://custom.test/${url.replace(/^\.\//, "")}`,
-      );
+      ).html;
       expect(rendered).toContain('src="https://custom.test/docs/icon.png"');
     });
 
@@ -261,7 +264,7 @@ describe("markdown", () => {
         '<img src="https://github.com/user-attachments/assets/df3559e8-27fe-4c6d-b65a-34050d30b873" alt="image" />',
         undefined,
         proxyResolver,
-      );
+      ).html;
       expect(rendered).toContain(
         'src="/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fdf3559e8-27fe-4c6d-b65a-34050d30b873"',
       );
@@ -282,24 +285,24 @@ describe("markdown", () => {
 
     // The scheme is anchored to https?:, so no script-ish URL reaches `src`.
     it("refuses a javascript: URL, leaving it as inert text", () => {
-      const rendered = markdown("![x](javascript:alert(1))");
+      const rendered = markdown("![x](javascript:alert(1))").html;
       expect(rendered).not.toContain("<img");
       expect(rendered).not.toContain('javascript:alert(1)"');
     });
 
     it("refuses a data: URL", () => {
-      expect(markdown("![x](data:text/html;base64,PHNjcmlwdD4=)")).not.toContain("<img");
+      expect(markdown("![x](data:text/html;base64,PHNjcmlwdD4=)").html).not.toContain("<img");
     });
 
     it("leaves an image inside a code span as literal text", () => {
-      expect(markdown("`![a](https://x.test/a.png)`")).toBe(
+      expect(markdown("`![a](https://x.test/a.png)`").html).toBe(
         "<p><code>![a](https://x.test/a.png)</code></p>",
       );
     });
 
     it("keeps a URL containing balanced parens intact", () => {
       // Stopping at the first `)` truncated the src and spilled the tail as text.
-      expect(markdown("![a](https://x.test/Screen_(1).png)")).toBe(
+      expect(markdown("![a](https://x.test/Screen_(1).png)").html).toBe(
         '<p><img src="https://x.test/Screen_(1).png" alt="a" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
       );
     });
@@ -348,7 +351,7 @@ describe("markdown", () => {
       }
 
       it("renders a mention alt as plain text, with no nested anchor", () => {
-        expect(markdown("![@octocat](https://x.test/a.png)")).toBe(
+        expect(markdown("![@octocat](https://x.test/a.png)").html).toBe(
           '<p><img src="https://x.test/a.png" alt="@octocat" class="comment-image" loading="lazy" referrerpolicy="no-referrer"></p>',
         );
       });
@@ -478,7 +481,7 @@ describe("markdown", () => {
     });
 
     it("leaves an unterminated <img as literal text", () => {
-      const rendered = markdown('before <img src="https://x.test/a.png" no closing bracket');
+      const rendered = markdown('before <img src="https://x.test/a.png" no closing bracket').html;
       expect(rendered).not.toContain("<img");
       expect(rendered).toContain("before");
     });
@@ -498,7 +501,7 @@ describe("markdown", () => {
 
     it("renders every tag in a 10k-tag body without catastrophic backtracking", () => {
       const body = imgBody(10_000);
-      const rendered = markdown(body);
+      const rendered = markdown(body).html;
       const host = document.createElement("div");
       host.innerHTML = rendered;
       expect(host.querySelectorAll("img.comment-image")).toHaveLength(10_000);
@@ -634,6 +637,56 @@ describe("markdown", () => {
     it("enforces referrerpolicy on markdown images", () => {
       const mdHost = parse("![a](https://x.example/a.png)");
       expect(mdHost.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    });
+  });
+
+  describe("code fences", () => {
+    it("emits escaped pre > code.hl-fence and returns fences in document order with trailing newlines", () => {
+      const result = markdown(
+        'Intro\n\n```ts title="example.ts"\nconst a = 1 < 2;\n```\n\nMiddle\n\n```\nplain&\n```\n\n```py\nx = 1 > 0\n```',
+      );
+      expect(result.fences).toEqual([
+        { language: "typescript", text: "const a = 1 < 2;\n" },
+        { language: null, text: "plain&\n" },
+        { language: "python", text: "x = 1 > 0\n" },
+      ]);
+      const host = document.createElement("div");
+      host.innerHTML = result.html;
+      const codes = [...host.querySelectorAll("pre > code.hl-fence")];
+      expect(codes).toHaveLength(3);
+      expect(codes[0]?.innerHTML).toBe("const a = 1 &lt; 2;\n");
+      expect(codes[0]?.textContent).toBe("const a = 1 < 2;\n");
+      expect(codes[1]?.innerHTML).toBe("plain&amp;\n");
+      expect(codes[1]?.textContent).toBe("plain&\n");
+      expect(codes[2]?.innerHTML).toBe("x = 1 &gt; 0\n");
+      expect(codes[2]?.textContent).toBe("x = 1 > 0\n");
+    });
+
+    it("never lets a hostile fence info string reach the HTML", () => {
+      const hostile =
+        'ts" onload="alert(1)" data-lang="ts"><script>alert(1)</script><span class="hljs-keyword';
+      const result = markdown(`\`\`\`${hostile}\nconst safe = 1;\n\`\`\``);
+      expect(result.fences).toEqual([{ language: null, text: "const safe = 1;\n" }]);
+      expect(result.html).toBe('<pre><code class="hl-fence">const safe = 1;\n</code></pre>');
+      expect(result.html).not.toContain("onload");
+      expect(result.html).not.toContain("<script");
+      expect(result.html).not.toContain("data-lang");
+    });
+
+    it("resolves fence info string aliases to canonical language names and maps unsupported languages to null", () => {
+      const result = markdown(
+        "```ts\na\n```\n\n```TS\nb\n```\n\n```typescript\nc\n```\n\n```unknownlang\nd\n```",
+      );
+      expect(result.fences).toEqual([
+        { language: "typescript", text: "a\n" },
+        { language: "typescript", text: "b\n" },
+        { language: "typescript", text: "c\n" },
+        { language: null, text: "d\n" },
+      ]);
+    });
+
+    it("returns empty html and empty fences for empty input", () => {
+      expect(markdown("")).toEqual({ html: "", fences: [] });
     });
   });
 });

@@ -2,7 +2,12 @@
 // Frame times are rAF intervals (every frame, not only long ones); long
 // frames come from the Long Animation Frames API; mounted rows count real
 // diff rows (placeholders excluded).
-import { APP_DIR, BIG_FILE, LOCKFILE } from "./fixture.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { getFreePort } from "../.smoke/cdp.mjs";
+import { APP_DIR, BIG_FILE, LOCKFILE, bootFixture } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
 const PR = "octo%2Fsmoke%2F42";
@@ -902,6 +907,98 @@ export const SCENARIOS = [
         unwantedRequests: focusChecks.forbiddenCount + remountChecks.forbiddenCount,
         unwantedRenders: focusChecks.unwantedRenders + remountChecks.rendersOutside,
       };
+    },
+  },
+  {
+    name: "time-to-colour",
+    // `root` is the checkout being measured (HEAD, or the base with --base); each
+    // run boots its own fixture from it, so the highlight cache starts cold.
+    run: async ({ chrome, root }) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-ttc-"));
+      let server;
+      let tabTargetId;
+      try {
+        server = await bootFixture({
+          root,
+          port: await getFreePort(),
+          dir: path.join(dir, "fixture"),
+        });
+        const { targetId, sessionId } = await chrome.createTarget();
+        tabTargetId = targetId;
+        const send = (method, params) => chrome.send(method, params, sessionId);
+        await send("Page.enable");
+        await send("Runtime.enable");
+        await send("Emulation.setDeviceMetricsOverride", {
+          width: 1440,
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        const evaluate = async (expression) => {
+          const res = await send("Runtime.evaluate", {
+            expression,
+            awaitPromise: true,
+            returnByValue: true,
+            timeout: 180_000,
+          });
+          if (res.exceptionDetails)
+            throw new Error(
+              `time-to-colour: ${res.exceptionDetails.exception?.description ?? res.exceptionDetails.text}`,
+            );
+          return res.result.value;
+        };
+
+        const navUrl = `${server.url}${hashFor({ file: BIG_FILE })}`;
+        await send("Page.navigate", { url: navUrl });
+        let ready = null;
+        for (let i = 0; i < 200 && !ready; i++) {
+          await new Promise((r) => setTimeout(r, 25));
+          ready = await evaluate("document.readyState !== 'loading' ? true : null").catch(
+            () => null,
+          );
+        }
+        const selBig = `table[data-path="${BIG_FILE}"] [class*="hl-"], table[data-path="${BIG_FILE}"] [class*="hljs-"]`;
+        const firstColourMs = await evaluate(`new Promise((resolve) => {
+          const started = performance.now();
+          const tick = () => {
+            if (document.querySelector(${JSON.stringify(selBig)})) return resolve(performance.now());
+            if (performance.now() - started > 60000) return resolve(null);
+            requestAnimationFrame(tick);
+          };
+          tick();
+        })`);
+        if (firstColourMs === null) {
+          throw new Error("time-to-colour: timeout waiting for first colour on " + BIG_FILE);
+        }
+
+        const switchFile = `${APP_DIR}/mod-11.ts`;
+        const selSwitch = `table[data-path="${switchFile}"] [class*="hl-"], table[data-path="${switchFile}"] [class*="hljs-"]`;
+        const switchColourMs = await evaluate(`(async () => {
+          const t0 = performance.now();
+          location.hash = ${JSON.stringify(hashFor({ file: switchFile }))};
+          const t = await new Promise((resolve) => {
+            const started = performance.now();
+            const tick = () => {
+              if (document.querySelector(${JSON.stringify(selSwitch)})) return resolve(performance.now());
+              if (performance.now() - started > 60000) return resolve(null);
+              requestAnimationFrame(tick);
+            };
+            tick();
+          });
+          return t === null ? null : t - t0;
+        })()`);
+        if (switchColourMs === null) {
+          throw new Error("time-to-colour: timeout waiting for switch colour on " + switchFile);
+        }
+
+        return { firstColourMs, switchColourMs };
+      } finally {
+        if (tabTargetId) {
+          await chrome.send("Target.closeTarget", { targetId: tabTargetId }).catch(() => {});
+        }
+        await server?.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     },
   },
 ];

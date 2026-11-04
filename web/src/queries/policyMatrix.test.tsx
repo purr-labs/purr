@@ -37,7 +37,14 @@ import {
   diffSnippetQuery,
   excerptQuery,
 } from "./diff.ts";
-import { highlightBulkQuery, highlightDisabledQuery, highlightQuery } from "./highlight.ts";
+import {
+  highlightBulkQuery,
+  highlightDisabledQuery,
+  highlightQuery,
+  repoHighlightBulkQuery,
+  repoHighlightQuery,
+} from "./highlight.ts";
+import { highlightSnippetQuery } from "./highlightSnippets.ts";
 import { historyQuery } from "./history.ts";
 import { identityQuery } from "./identity.ts";
 import { keyArea, type SearchParams } from "./keys.ts";
@@ -301,8 +308,22 @@ const rows: PolicyRow[] = [
     def: highlightBulkQuery(fixtureRef, [{ blob: "blob", rev: "rev", path: "src/file.ts" }]),
   },
   {
+    name: "repoHighlightQuery",
+    def: repoHighlightQuery("octo", "purr", "blob", "rev", "src/file.ts"),
+  },
+  {
+    name: "repoHighlightBulkQuery",
+    def: repoHighlightBulkQuery("octo", "purr", [
+      { blob: "blob", rev: "rev", path: "src/file.ts" },
+    ]),
+  },
+  {
     name: "highlightDisabledQuery",
     def: highlightDisabledQuery(),
+  },
+  {
+    name: "highlightSnippetQuery",
+    def: highlightSnippetQuery({ kind: "pr", pr: fixtureRef }, "typescript", "const x = 1;\n"),
   },
 ];
 

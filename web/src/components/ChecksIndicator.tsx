@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   CheckAnnotationLevel,
   CheckAnnotationsPayload,
@@ -18,6 +18,7 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { markdown } from "../markdown.ts";
+import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useImageUrlResolver } from "../queries.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { positionStyle } from "../ui/surface.ts";
@@ -84,18 +85,23 @@ const CheckRunDetails = ({
     .filter((part): part is string => part !== null && part.trim() !== "")
     .join("\n\n");
   const resolveImageUrl = useImageUrlResolver();
-  const html = useMemo(
-    () => ({ __html: markdown(content, undefined, resolveImageUrl) }),
+  const rendered = useMemo(
+    () => markdown(content, undefined, resolveImageUrl),
     [content, resolveImageUrl],
   );
+  const html = useMemo(() => ({ __html: rendered.html }), [rendered.html]);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const fenceHighlighters = useFenceHighlight(bodyRef, rendered.fences, html);
   if (!content) return null;
   return (
     <details className={styles["checks-details"]}>
       <summary className={styles["checks-details-summary"]}>Details</summary>
       <div
+        ref={bodyRef}
         className={cx(styles["checks-details-body"], "comment-body")}
         dangerouslySetInnerHTML={html}
       />
+      {fenceHighlighters}
     </details>
   );
 };

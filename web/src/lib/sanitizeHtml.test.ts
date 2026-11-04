@@ -141,10 +141,15 @@ describe("sanitizeHtml", () => {
     // Accepting `class` freely would let a comment borrow purr's own styling to
     // spoof interface chrome. Only classes purr itself emits are permitted.
     it("keeps the classes purr emits", () => {
-      for (const cls of ["comment-image", "task-list-item"]) {
+      for (const cls of ["comment-image", "task-list-item", "hl-fence", "hljs", "hljs-keyword"]) {
         const host = parse(`<span class="${cls}">x</span>`);
         expect(host.querySelector("span")?.getAttribute("class")).toBe(cls);
       }
+    });
+
+    it("rejects hl-* classes other than hl-fence in PR 2", () => {
+      const host = parse('<span class="hl-keyword hl-fence">x</span>');
+      expect(host.querySelector("span")?.getAttribute("class")).toBe("hl-fence");
     });
 
     it("drops author-supplied mention-link class", () => {

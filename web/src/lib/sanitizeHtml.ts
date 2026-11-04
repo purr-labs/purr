@@ -143,6 +143,7 @@ const ALLOWED_EXACT_CLASSES = new Set([
   "task-list-item",
   "task-list-item-checkbox",
   "contains-task-list",
+  "hl-fence",
   "hljs",
 ]);
 

@@ -21,7 +21,7 @@ import { markdown } from "./markdown.ts";
 
 const parse = (source: string): HTMLElement => {
   const host = document.createElement("div");
-  host.innerHTML = markdown(source);
+  host.innerHTML = markdown(source).html;
   return host;
 };
 
@@ -131,8 +131,8 @@ describe("markdown — GFM constructs", () => {
     });
 
     it("returns markup with no leading or trailing whitespace", () => {
-      expect(markdown("hello")).toBe(markdown("hello").trim());
-      expect(markdown("hello")).not.toMatch(/\n$/);
+      expect(markdown("hello").html).toBe(markdown("hello").html.trim());
+      expect(markdown("hello").html).not.toMatch(/\n$/);
     });
 
     it("links a bare www. URL — markdown-it ships this off by default", () => {
@@ -204,7 +204,7 @@ describe("markdown — GFM constructs", () => {
     it("resolves the src of a RAW HTML image exactly once", () => {
       // The decorator and the markdown `image` renderer rule must not both
       // apply `resolveImageUrl` to the same element.
-      const html = markdown(
+      const { html } = markdown(
         '<img src="https://github.com/user-attachments/assets/1" alt="a">',
         undefined,
         (url) => `/api/asset-proxy?url=${encodeURIComponent(url)}`,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import hljs from "highlight.js/lib/core";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
@@ -845,5 +846,197 @@ describe("commit tabs", () => {
     expect(tabs).toHaveLength(2);
     expect(tabs[0]).toEqual(before);
     expect(tabs[1]?.oid).toBe(a.oid);
+  });
+});
+
+describe("CommitViewer server-side syntax highlighting", () => {
+  afterEach(() => queryClient.clear());
+
+  const diffWithBlobs: DiffResponse = {
+    files: [
+      {
+        path: "src/blame.ts",
+        oldPath: "src/blame.ts",
+        oldBlob: "old-blob-sha",
+        newBlob: "new-blob-sha",
+        displayPath: "src/blame.ts",
+        status: "modified",
+        binary: false,
+        additions: 1,
+        deletions: 1,
+        hunks: [
+          {
+            header: "class BlameGutter",
+            oldStart: 1,
+            newStart: 1,
+            lines: [
+              {
+                type: "context",
+                text: "const shared = 1 < 2;",
+                oldNumber: 1,
+                newNumber: 1,
+              },
+              { type: "del", text: "const oldVal = true;", oldNumber: 2, newNumber: null },
+              { type: "add", text: "const newVal = false;", oldNumber: null, newNumber: 2 },
+            ],
+          },
+        ],
+      },
+    ],
+    revs: { left: "parent-commit-sha", right: commitRef.oid },
+    whitespaceOnly: false,
+  };
+
+  it("renders escaped text before server highlight resolves, then server HTML in unified and split views (PR session)", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, view: "unified" });
+    const hlSpy = vi.spyOn(hljs, "highlight");
+    const leftGate = Promise.withResolvers<Response>();
+    const rightGate = Promise.withResolvers<Response>();
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        if (url.includes("/highlight?")) {
+          const rev = new URL(url, "http://localhost").searchParams.get("rev");
+          return rev === "parent-commit-sha" ? leftGate.promise : rightGate.promise;
+        }
+        if (url.includes("/diff")) {
+          return Promise.resolve(new Response(JSON.stringify(diffWithBlobs), { status: 200 }));
+        }
+        return Promise.resolve(new Response(JSON.stringify(commitDetail), { status: 200 }));
+      }),
+    );
+
+    const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
+    await waitFor(() => expect(screen.getByText("@@ -1 +1 @@ class BlameGutter")).toBeTruthy());
+
+    // 1. Unified view before highlight arrives: escaped text, no hljs spans
+    const unifiedRows = container.querySelectorAll("tbody tr");
+    expect(unifiedRows).toHaveLength(4); // 1 hunk header + 3 lines
+    expect(unifiedRows[1]!.querySelectorAll("td")[2]!.innerHTML).toBe("const shared = 1 &lt; 2;");
+    expect(unifiedRows[2]!.querySelectorAll("td")[2]!.innerHTML).toBe("const oldVal = true;");
+    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.innerHTML).toBe("const newVal = false;");
+    expect(container.querySelector('[class*="hljs-"]')).toBeNull();
+    expect(hlSpy).not.toHaveBeenCalled();
+
+    // PR-scoped highlight route was requested for both parent and commit
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith("/api/pr/octo/purr/1/highlight?rev=parent-commit-sha&path=src%2Fblame.ts"),
+      ),
+    ).toBe(true);
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith(`/api/pr/octo/purr/1/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`),
+      ),
+    ).toBe(true);
+
+    // 2. Resolve server highlights for both sides
+    await act(async () => {
+      leftGate.resolve(
+        new Response(
+          JSON.stringify({
+            blob: "old-blob-sha",
+            language: "typescript",
+            lines: [
+              '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
+              '<span class="hljs-keyword">const</span> oldVal = <span class="hljs-literal">true</span>;',
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+      rightGate.resolve(
+        new Response(
+          JSON.stringify({
+            blob: "new-blob-sha",
+            language: "typescript",
+            lines: [
+              '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
+              '<span class="hljs-keyword">const</span> newVal = <span class="hljs-literal">false</span>;',
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".hljs-literal")?.textContent,
+      ).toBe("true"),
+    );
+    expect(
+      unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".hljs-literal")?.textContent,
+    ).toBe("false");
+
+    // 3. Switch to split view: left and right cells take their side's server HTML
+    act(() => {
+      useUi.setState({ view: "split" });
+    });
+
+    const splitRows = container.querySelectorAll("tbody tr");
+    expect(splitRows).toHaveLength(3); // 1 hunk header + 1 context pair + 1 del/add pair
+    const leftCode = splitRows[2]!.querySelector<HTMLElement>('td[data-side="LEFT"]:nth-child(2)')!;
+    const rightCode = splitRows[2]!.querySelector<HTMLElement>(
+      'td[data-side="RIGHT"]:nth-child(4)',
+    )!;
+    expect(leftCode.querySelector(".hljs-literal")?.textContent).toBe("true");
+    expect(rightCode.querySelector(".hljs-literal")?.textContent).toBe("false");
+    expect(hlSpy).not.toHaveBeenCalled();
+  });
+
+  it("requests the repo-scoped highlight route when opened on a repo session (pr is null)", async () => {
+    resetUi({ pr: null, view: "split" });
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        if (url.includes("/highlight?")) {
+          const rev = new URL(url, "http://localhost").searchParams.get("rev");
+          const isLeft = rev === "parent-commit-sha";
+          return new Response(
+            JSON.stringify({
+              blob: isLeft ? "old-blob-sha" : "new-blob-sha",
+              language: "typescript",
+              lines: [
+                '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
+                isLeft
+                  ? '<span class="hljs-keyword">const</span> oldVal = <span class="hljs-literal">true</span>;'
+                  : '<span class="hljs-keyword">const</span> newVal = <span class="hljs-literal">false</span>;',
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diff")) {
+          return new Response(JSON.stringify(diffWithBlobs), { status: 200 });
+        }
+        return new Response(JSON.stringify(commitDetail), { status: 200 });
+      }),
+    );
+
+    const { container } = renderWithData(<CommitViewer commit={commitRef} />);
+    await waitFor(() => expect(container.querySelector(".hljs-literal")?.textContent).toBe("true"));
+
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith("/api/repos/octo/purr/highlight?rev=parent-commit-sha&path=src%2Fblame.ts"),
+      ),
+    ).toBe(true);
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith(`/api/repos/octo/purr/highlight?rev=${commitRef.oid}&path=src%2Fblame.ts`),
+      ),
+    ).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
   });
 });

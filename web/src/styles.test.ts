@@ -900,6 +900,14 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
     expect(strong).toMatch(/color:\s*var\(--text\)/);
   });
 
+  it("keeps .hljs-section, .hljs-strong and .hljs-emphasis colour-only inside .hl-fence", () => {
+    const fenceMetrics = ruleBody(
+      ".hl-fence .hljs-section,\n.hl-fence .hljs-strong,\n.hl-fence .hljs-emphasis",
+    );
+    expect(fenceMetrics).toMatch(/font-weight:\s*normal/);
+    expect(fenceMetrics).toMatch(/font-style:\s*normal/);
+  });
+
   it("colors .hljs-addition/.hljs-deletion with the diff hue+background pair", () => {
     const addition = ruleBody(".hljs-addition");
     expect(addition).toMatch(/color:\s*var\(--green\)/);

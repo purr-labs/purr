@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import hljs from "highlight.js/lib/core";
 import type { BlobPayload } from "@purr/api-types";
 
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
@@ -553,5 +554,139 @@ describe("BlobPane blame", () => {
       ).toBe(true),
     );
     scrolled.mockRestore();
+  });
+});
+
+describe("BlobPane server-side syntax highlighting", () => {
+  it("renders escaped text before the server highlight resolves, then renders server HTML, and never runs highlight.js", async () => {
+    const pr = { owner: "octo", repo: "purr", number: 1 };
+    resetUi({ pr });
+    const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
+    const hlSpy = vi.spyOn(hljs, "highlight");
+
+    const gate = Promise.withResolvers<Response>();
+    const requestedUrls: string[] = [];
+    const blobWithHtmlChars: BlobPayload = {
+      ...blobData,
+      lines: ["const a = 1 < 2;", "const b = 2;", "const c = 3;"],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        if (url.includes("/highlight?")) return gate.promise;
+        if (url.includes("/diff")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify(blobWithHtmlChars), { status: 200 }));
+      }),
+    );
+
+    const { container } = renderWithData(<BlobPane panelId={panelId} />, { session });
+    await waitFor(() => expect(screen.queryByRole("table")).toBeTruthy());
+
+    const rows = container.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(3);
+    const firstCodeCell = rows[0]!.querySelectorAll("td")[1]!;
+    // Before highlight resolves: escaped plain text, no syntax spans
+    expect(firstCodeCell.querySelector('[class*="hljs-"]')).toBeNull();
+    expect(firstCodeCell.innerHTML).toBe("const a = 1 &lt; 2;");
+    expect(hlSpy).not.toHaveBeenCalled();
+
+    // Verify PR-scoped highlight route was requested
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith(`/api/pr/octo/purr/1/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`),
+      ),
+    ).toBe(true);
+
+    // Resolve server highlight
+    await act(async () => {
+      gate.resolve(
+        new Response(
+          JSON.stringify({
+            blob: "resolved-blob-oid",
+            language: "typescript",
+            lines: [
+              '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
+              '<span class="hljs-keyword">const</span> b = <span class="hljs-number">2</span>;',
+              '<span class="hljs-keyword">const</span> c = <span class="hljs-number">3</span>;',
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+
+    await waitFor(() =>
+      expect(firstCodeCell.querySelector(".hljs-keyword")?.textContent).toBe("const"),
+    );
+    expect(firstCodeCell.textContent).toBe("const a = 1 < 2;");
+    expect(rows[1]!.querySelectorAll("td")[1]!.querySelector(".hljs-number")?.textContent).toBe(
+      "2",
+    );
+    expect(rows[2]!.querySelectorAll("td")[1]!.querySelector(".hljs-number")?.textContent).toBe(
+      "3",
+    );
+    expect(hlSpy).not.toHaveBeenCalled();
+  });
+
+  it("requests the repo-scoped highlight route when opened on a repo session (no PR)", async () => {
+    resetUi({
+      pr: null,
+      activeCommit: { owner: "octo", repo: "purr", oid: blobData.rev, tab: "tab-1" },
+    });
+    const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        requestedUrls.push(url);
+        if (url.includes("/highlight?")) {
+          return new Response(
+            JSON.stringify({
+              blob: "repo-blob-oid",
+              language: "typescript",
+              lines: [
+                '<span class="hljs-keyword">const</span> a = 1;',
+                '<span class="hljs-keyword">const</span> b = 2;',
+                '<span class="hljs-keyword">const</span> c = 3;',
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diff")) {
+          return new Response(
+            JSON.stringify({ files: [], revs: { left: "x", right: "y" }, whitespaceOnly: false }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(blobData), { status: 200 });
+      }),
+    );
+
+    const { container } = renderWithData(<BlobPane panelId={panelId} />);
+    await waitFor(() =>
+      expect(container.querySelector("tbody tr td .hljs-keyword")?.textContent).toBe("const"),
+    );
+
+    expect(
+      requestedUrls.some((u) =>
+        u.startsWith(`/api/repos/octo/purr/highlight?rev=${blobData.rev}&path=src%2Fwidget.ts`),
+      ),
+    ).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
   });
 });

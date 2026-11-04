@@ -25,6 +25,7 @@
 // comment renderer) is the right place for that; a draft preview isn't.
 
 import {
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
@@ -35,7 +36,8 @@ import {
   type Ref,
 } from "react";
 
-import { markdown } from "../markdown.ts";
+import { markdown, type MarkdownFence } from "../markdown.ts";
+import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
 import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
@@ -44,6 +46,9 @@ import { SuggestionBody } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 type Tab = "write" | "preview";
+
+const PREVIEW_HIGHLIGHT_DELAY_MS = 500;
+const EMPTY_FENCES: readonly MarkdownFence[] = [];
 
 /** Composes any number of refs (callback or object) onto one node — same
  * pattern as `Tooltip.tsx`'s `composeRefs`, duplicated locally rather than
@@ -222,11 +227,24 @@ export const MarkdownEditor = ({
   const [, bumpRevision] = useState(0);
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const actions =
     suggestion && suggestion.length > 0
       ? [...TOOLBAR_ACTIONS, suggestAction(suggestion)]
       : TOOLBAR_ACTIONS;
   const liveText = nodeRef.current?.value ?? defaultValue;
+  const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
+  const renderedPreview = useMemo(
+    () =>
+      isPlainPreview
+        ? markdown(liveText, resolveMentionUrl, resolveImageUrl, repo)
+        : { html: "", fences: EMPTY_FENCES },
+    [isPlainPreview, liveText, resolveMentionUrl, resolveImageUrl, repo],
+  );
+  const previewHtml = useMemo(() => ({ __html: renderedPreview.html }), [renderedPreview.html]);
+  const fenceHighlighters = useFenceHighlight(previewRef, renderedPreview.fences, previewHtml, {
+    delayMs: PREVIEW_HIGHLIGHT_DELAY_MS,
+  });
 
   const applyToolbar = (action: ToolbarAction): void => {
     const node = nodeRef.current;
@@ -370,17 +388,20 @@ export const MarkdownEditor = ({
                 text={liveText}
                 removed={suggestion ?? []}
                 className="md-editor-preview comment-body"
+                delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}
               />
             ) : (
-              <div
-                className="md-editor-preview comment-body"
-                // See the module doc above: `markdown()` is the same pipeline
-                // every posted comment renders through — no new sink.
-                dangerouslySetInnerHTML={{
-                  __html: markdown(liveText, resolveMentionUrl, resolveImageUrl, repo),
-                }}
-                onClick={handlePreviewClick}
-              />
+              <>
+                <div
+                  ref={previewRef}
+                  className="md-editor-preview comment-body"
+                  // See the module doc above: `markdown()` is the same pipeline
+                  // every posted comment renders through — no new sink.
+                  dangerouslySetInnerHTML={previewHtml}
+                  onClick={handlePreviewClick}
+                />
+                {fenceHighlighters}
+              </>
             )
           ) : (
             <div className="md-editor-preview md-editor-preview-empty">Nothing to preview</div>

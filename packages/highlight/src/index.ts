@@ -170,6 +170,41 @@ const LANGUAGES: Record<string, string> = {
   toml: "ini",
 };
 
+const FENCE_ALIASES: Record<string, string> = {
+  ...LANGUAGES,
+  typescript: "typescript",
+  javascript: "javascript",
+  jsonc: "json",
+  xhtml: "xml",
+  svg: "xml",
+  markdown: "markdown",
+  mkdown: "markdown",
+  mkd: "markdown",
+  python: "python",
+  py3: "python",
+  python3: "python",
+  ruby: "ruby",
+  golang: "go",
+  rust: "rust",
+  kotlin: "kotlin",
+  kts: "kotlin",
+  "c++": "cpp",
+  "h++": "cpp",
+  csharp: "csharp",
+  "c#": "csharp",
+  "php-template": "php-template",
+  shell: "bash",
+  console: "bash",
+  makefile: "makefile",
+  make: "makefile",
+  mak: "makefile",
+  dockerfile: "dockerfile",
+  docker: "dockerfile",
+  containerfile: "dockerfile",
+  gql: "graphql",
+  ini: "ini",
+};
+
 /** Files known by their whole name, not their extension. */
 const FILE_NAMES: Record<string, string> = {
   makefile: "makefile",
@@ -223,6 +258,16 @@ export const languageFor = (path: string | null): string | null => {
   if (dot === -1) return null;
   const ext = base.slice(dot + 1);
   return Object.hasOwn(LANGUAGES, ext) ? (LANGUAGES[ext] ?? null) : null;
+};
+
+/**
+ * Resolves a Markdown code fence's info string (its first whitespace-separated
+ * token) to purr's language name, or `null` when unknown.
+ */
+export const languageForFence = (info: string): string | null => {
+  const token = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (!token) return null;
+  return Object.hasOwn(FENCE_ALIASES, token) ? (FENCE_ALIASES[token] ?? null) : null;
 };
 
 /** Returns highlighted HTML for one line of code; plain escaped text on failure. */

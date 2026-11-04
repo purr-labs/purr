@@ -8,11 +8,11 @@ import {
   stepToLaterCommit,
   viewFileAtCommit,
 } from "../actions.ts";
-import { highlight, languageFor } from "../highlight.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
+import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { fetchNextCommit, useCommitDetail, useCommitDiff, useLineHistoryStep } from "../queries.ts";
 import { setHideWhitespace, useUi } from "../store.ts";
@@ -180,7 +180,27 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
   const currentFile =
     diffQuery.data?.files.find((f: DiffFile) => f.path === selectedPath) ??
     diffQuery.data?.files[0];
-  const language = selectedPath ? languageFor(selectedPath) : null;
+  const currentFileGenerated = useMemo(
+    () =>
+      detail?.files.find((f) => f.path === currentFile?.path || f.path === selectedPath)
+        ?.generated ?? false,
+    [detail?.files, currentFile?.path, selectedPath],
+  );
+  const highlightRepo = useMemo(
+    () => ({
+      owner: commit.owner,
+      repo: commit.repo,
+      generated: currentFileGenerated,
+    }),
+    [commit.owner, commit.repo, currentFileGenerated],
+  );
+  const highlighted = useFileHighlight(
+    currentFile ?? null,
+    diffQuery.data?.revs ?? null,
+    false,
+    undefined,
+    highlightRepo,
+  );
 
   const splitTableRef = useRef<HTMLTableElement | null>(null);
   useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && view === "split"));
@@ -452,7 +472,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                             className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
                             data-side="LEFT"
                             dangerouslySetInnerHTML={{
-                              __html: pair.left ? highlight(pair.left.text, language) : "",
+                              __html: pair.left
+                                ? lineHtml(highlighted.left, pair.left.oldNumber, pair.left.text)
+                                : "",
                             }}
                           />
                           <td
@@ -465,7 +487,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                             className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
                             data-side="RIGHT"
                             dangerouslySetInnerHTML={{
-                              __html: pair.right ? highlight(pair.right.text, language) : "",
+                              __html: pair.right
+                                ? lineHtml(highlighted.right, pair.right.newNumber, pair.right.text)
+                                : "",
                             }}
                           />
                         </tr>
@@ -508,7 +532,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                           <td
                             className={styles.codeCell}
                             dangerouslySetInnerHTML={{
-                              __html: highlight(line.text, language),
+                              __html: isDel
+                                ? lineHtml(highlighted.left, line.oldNumber, line.text)
+                                : lineHtml(highlighted.right, line.newNumber, line.text),
                             }}
                           />
                         </tr>

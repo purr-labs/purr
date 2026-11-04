@@ -63,8 +63,11 @@ import {
   excerptPrefix,
   fileBlameKey,
   fileBlamePrefix,
+  highlightBulkKey,
+  highlightBulkKeySides,
   highlightKey,
   highlightPrefix,
+  highlightSnippetKey,
   historyKey,
   historyPrefix,
   identityPrefix,
@@ -115,6 +118,10 @@ import {
   repoCommitDiffKey,
   repoFileBlameKey,
   repoFileBlamePrefix,
+  repoHighlightBulkKey,
+  repoHighlightBulkPrefix,
+  repoHighlightKey,
+  repoHighlightPrefix,
   repoNextCommitKey,
   reviewKey,
   reviewPrefix,
@@ -644,6 +651,52 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "p1",
     ]);
     expect(highlightPrefix).toEqual(["global", "highlight"]);
+    expect(repoHighlightKey("owner", "repo", "b1", "r1", "p1")).toEqual([
+      "repo",
+      "owner",
+      "repo",
+      "highlight",
+      "b1",
+      "r1",
+      "p1",
+    ]);
+    expect(repoHighlightPrefix("owner", "repo")).toEqual(["repo", "owner", "repo", "highlight"]);
+    expect(repoHighlightBulkPrefix("owner", "repo")).toEqual([
+      "repo",
+      "owner",
+      "repo",
+      "highlight",
+      "bulk",
+    ]);
+    expect(repoHighlightBulkKey("owner", "repo", [{ rev: "r1", path: "p1" }])).toEqual([
+      "repo",
+      "owner",
+      "repo",
+      "highlight",
+      "bulk",
+      ["r1:p1"],
+      "account",
+    ]);
+    expect(highlightBulkKeySides(highlightBulkKey(pr, [{ rev: "r1", path: "p1" }]))).toEqual([
+      "r1:p1",
+    ]);
+    expect(
+      highlightBulkKeySides(repoHighlightBulkKey("owner", "repo", [{ rev: "r1", path: "p1" }])),
+    ).toEqual(["r1:p1"]);
+    expect(
+      highlightSnippetKey(
+        "/api/pr/owner/repo/42/highlight/snippets",
+        "typescript",
+        "const x = 1;\n",
+      ),
+    ).toEqual([
+      "global",
+      "highlight",
+      "snippet",
+      "/api/pr/owner/repo/42/highlight/snippets",
+      "typescript",
+      "const x = 1;\n",
+    ]);
     expect(
       commentAnchorKey(
         pr,
@@ -1370,6 +1423,31 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
+      name: "repoHighlightKey",
+      key: repoHighlightKey("o", "r", "b", "rev", "p"),
+      expectedArea: "highlight",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
+      name: "highlightSnippetKey",
+      key: highlightSnippetKey(
+        "/api/pr/owner/repo/42/highlight/snippets",
+        "typescript",
+        "const x = 1;\n",
+      ),
+      expectedArea: "highlight",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
+      name: "repoHighlightPrefix",
+      key: repoHighlightPrefix("o", "r"),
+      expectedArea: "highlight",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
       name: "commentAnchorKey",
       key: commentAnchorKey(
         pr,
@@ -1913,6 +1991,10 @@ describe("every accessor output starts with its hierarchy root", () => {
     repoFileBlamePrefix("o", "r"),
     lineBeforeKey({ owner: "o", repo: "r", rev: "1", path: "a", line: 1, history: "h" }),
     repoBlobKey("o", "r", "a", "1"),
+    repoHighlightKey("o", "r", "b", "1", "a"),
+    repoHighlightPrefix("o", "r"),
+    repoHighlightBulkPrefix("o", "r"),
+    repoHighlightBulkKey("o", "r", [{ rev: "1", path: "a" }]),
     repoNextCommitKey("o", "r", "o1"),
     repoCommitDetailKey("o", "r", "o1"),
     repoCommitDiffKey("o", "r", "o1", "a", false),
@@ -2354,6 +2436,11 @@ describe("every decoder round-trips every accessor output", () => {
       name: "repoCommitDiffKey",
       key: repoCommitDiffKey("o", "r", "o1", "a", false),
       expected: { family: "commitDiff", prKey: null, scope: null, snapshotId: null },
+    },
+    {
+      name: "repoHighlightKey",
+      key: repoHighlightKey("o", "r", "b", "rev", "a"),
+      expected: { family: "highlight", prKey: null, scope: null, snapshotId: null },
     },
 
     // Live Global-scoped

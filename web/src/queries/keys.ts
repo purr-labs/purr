@@ -1142,15 +1142,36 @@ export const highlightBulkKey = (
     "bulk",
     sides.map((side) => `${side.rev}:${side.path}`),
   ] as const);
+export const repoHighlightKey = (
+  owner: string,
+  repo: string,
+  blob: string,
+  rev: string,
+  path: string,
+) => ["repo", owner, repo, "highlight", blob, rev, path] as const;
+export const repoHighlightPrefix = (owner: string, repo: string) =>
+  ["repo", owner, repo, "highlight"] as const;
+export const repoHighlightBulkPrefix = (owner: string, repo: string) =>
+  ["repo", owner, repo, "highlight", "bulk"] as const;
+export const repoHighlightBulkKey = (
+  owner: string,
+  repo: string,
+  sides: readonly { rev: string; path: string }[],
+) =>
+  accountKey([
+    "repo",
+    owner,
+    repo,
+    "highlight",
+    "bulk",
+    sides.map((side) => `${side.rev}:${side.path}`),
+  ] as const);
 export const highlightBulkKeySides = (queryKey: readonly unknown[]): readonly string[] | null => {
-  if (
-    queryKey[3] !== "bulk" ||
-    !Array.isArray(queryKey[4]) ||
-    accountOfKey(queryKey) !== getAccountRevision()
-  )
-    return null;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- highlightBulkKey stores readonly string[] at index 4
-  return queryKey[4] as readonly string[];
+  if (accountOfKey(queryKey) !== getAccountRevision()) return null;
+  const bulkIdx = queryKey[3] === "bulk" ? 3 : queryKey[4] === "bulk" ? 4 : -1;
+  if (bulkIdx === -1 || !Array.isArray(queryKey[bulkIdx + 1])) return null;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- highlightBulkKey/repoHighlightBulkKey stores readonly string[] after "bulk"
+  return queryKey[bulkIdx + 1] as readonly string[];
 };
 
 export interface CommentAnchorFile {
@@ -1263,3 +1284,6 @@ export const commentAnchorDisabledKey = () => ["pr", "none", "comment-anchor"] a
 export const highlightDisabledKey = () => ["global", "highlight", "none"] as const;
 export const activityDisabledKey = () => ["global", "activity", "none"] as const;
 export const identityDisabledKey = () => ["global", "identity", "none"] as const;
+
+export const highlightSnippetKey = (route: string, language: string, text: string) =>
+  ["global", "highlight", "snippet", route, language, text] as const;

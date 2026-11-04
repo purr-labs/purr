@@ -35,7 +35,7 @@ const issue = (n: number, owner = "faux-org", repo = "demo"): string =>
 
 /** The href purr's real renderer produces for `body`. */
 const hrefFor = (body: string): string => {
-  const html = markdown(body, undefined, undefined, { owner: "faux-org", repo: "demo" });
+  const { html } = markdown(body, undefined, undefined, { owner: "faux-org", repo: "demo" });
   return /href="([^"]*)"/.exec(html)?.[1] ?? "";
 };
 

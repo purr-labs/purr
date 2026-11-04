@@ -283,6 +283,8 @@ import type {
   UiStateSessionResult,
   UserProfilePayload,
   HighlightBulkPayload,
+  HighlightSnippetsBody,
+  HighlightSnippetsPayload,
   DiffBulkPayload,
   DiffShapePayload,
   MovedSinceReviewPayload,
@@ -318,6 +320,8 @@ import { accountIdentity, getUsagePayload, recordDisclosure, setOptOut } from ".
 import {
   MAX_DIFF_BULK_PATHS,
   MAX_HIGHLIGHT_BULK_SIDES,
+  MAX_HIGHLIGHT_SNIPPETS,
+  MAX_HIGHLIGHT_SNIPPETS_CHARS,
   SINGLE_WHILE_PENDING_REFUSAL,
   SNAPSHOT_BOUND_ROUTES,
   SNAPSHOT_SPECIAL_ROUTES,
@@ -868,9 +872,77 @@ const prCommitRefsCacheOf = createWeakOwnerMemo<
 
 /** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
 const resolveRev = async (dir: string, rev: string): Promise<string | null> =>
-  (await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`])))?.trim() ??
-  (await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev])))?.trim() ??
+  (
+    await git.gitOrNull(
+      ...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", `${rev}^{commit}`]),
+    )
+  )?.trim() ??
+  (
+    await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", rev]))
+  )?.trim() ??
   null;
+
+const resolveHighlightRev = async (
+  dir: string,
+  raw: string,
+  session?: Session,
+): Promise<string> => {
+  const target =
+    session && raw === "head" ? session.head : session && raw === "base" ? session.base : raw;
+  const resolved = await resolveRev(dir, target);
+  if (!resolved) throw new BadRequest(`unknown revision: ${raw}`);
+  return resolved;
+};
+
+const asHighlightBulkSides = (body: unknown): { rev: string; path: string }[] => {
+  if (!isRecord(body) || !Array.isArray(body.sides)) {
+    throw new BadRequest("expected { sides: [{ rev, path }] }");
+  }
+  if (body.sides.length > MAX_HIGHLIGHT_BULK_SIDES) {
+    throw new BadRequest(`at most ${MAX_HIGHLIGHT_BULK_SIDES} sides per request`);
+  }
+  return (body.sides as unknown[]).map((side) => {
+    if (!isRecord(side)) throw new BadRequest("each side must be { rev, path }");
+    return {
+      rev: requireString(side.rev, "rev"),
+      path: requireRepoPath(side.path, "path"),
+    };
+  });
+};
+
+export const asHighlightSnippetsBody = (body: unknown): HighlightSnippetsBody => {
+  if (!isRecord(body) || !Array.isArray(body.snippets)) {
+    throw new BadRequest("expected { snippets: [{ language, text }] }");
+  }
+  if (body.snippets.length > MAX_HIGHLIGHT_SNIPPETS) {
+    throw new BadRequest(`at most ${MAX_HIGHLIGHT_SNIPPETS} snippets per request`);
+  }
+  const snippets: { language: string; text: string }[] = [];
+  let totalChars = 0;
+  for (const item of body.snippets as unknown[]) {
+    if (!isRecord(item)) throw new BadRequest("each snippet must be { language, text }");
+    const language = requireString(item.language, "language");
+    const text = requireString(item.text, "text");
+    totalChars += text.length;
+    if (totalChars > MAX_HIGHLIGHT_SNIPPETS_CHARS) {
+      throw new BadRequest(`at most ${MAX_HIGHLIGHT_SNIPPETS_CHARS} characters per request`);
+    }
+    snippets.push({ language, text });
+  }
+  return { snippets };
+};
+
+const requestSignal = (res: ServerResponse): AbortSignal => {
+  const controller = new AbortController();
+  if (res.closed || res.destroyed) {
+    controller.abort();
+  } else {
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+  }
+  return controller.signal;
+};
 
 export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
   const map = await parentMapOf(session);
@@ -2285,7 +2357,7 @@ type PrRouteHandler = (
   req: IncomingMessage,
   gh?: GitHub,
   lease?: Lease,
-  opts?: { rebuilt?: boolean },
+  opts?: { rebuilt?: boolean; signal?: AbortSignal },
 ) => unknown;
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: mutation routes set
@@ -3657,6 +3729,48 @@ export const startServer = async ({
   const highlightSides = createHighlightSides(highlightService, undefined, {
     scope: serverDisposerScope,
   });
+  const highlightOneSide = async (
+    dir: string,
+    url: URL,
+    session?: Session,
+  ): Promise<HighlightPayload> => {
+    const path = requireRepoPath(url.searchParams.get("path"));
+    const rev = requireString(url.searchParams.get("rev"), "rev");
+    const resolved = await resolveHighlightRev(dir, rev, session);
+    const [side] = await highlightSides.highlight(dir, [{ rev: resolved, path }]);
+    if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
+    return side;
+  };
+  const highlightBulkSides = async (
+    dir: string,
+    body: unknown,
+    session?: Session,
+  ): Promise<HighlightBulkPayload> => {
+    const rawSides = asHighlightBulkSides(body);
+    if (session) {
+      await ensureScopeRevs(
+        session,
+        rawSides.map((s) => s.rev),
+        scopeDeps,
+      );
+    }
+    const uniqueRevs = [...new Set(rawSides.map((s) => s.rev))];
+    const resolvedByRev = new Map<string, string>();
+    await Promise.all(
+      uniqueRevs.map(async (rev) => {
+        resolvedByRev.set(rev, await resolveHighlightRev(dir, rev, session));
+      }),
+    );
+    const sides = rawSides.map((s) => ({ rev: resolvedByRev.get(s.rev)!, path: s.path }));
+    return { sides: await highlightSides.highlight(dir, sides) };
+  };
+  const highlightSnippetsRoute = async (
+    body: unknown,
+    signal?: AbortSignal,
+  ): Promise<HighlightSnippetsPayload> => {
+    const { snippets } = asHighlightSnippetsBody(body);
+    return { snippets: await highlightService.highlightSnippets(snippets, signal) };
+  };
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
@@ -5491,36 +5605,30 @@ export const startServer = async ({
     },
 
     // One blob's syntax highlighting, whole-file and per line (see
-    // src/highlightService.ts). Same validation as `lines`: a PR rev, a PR
-    // path. Generated, binary, unsupported and oversized files answer
-    // `lines: null`; the diff never waits for this.
-    "GET highlight": async (entry, ref, url): Promise<HighlightPayload> => {
-      const path = await requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-      const [side] = await highlightSides.highlight(entry.session.dir, [{ rev, path }]);
-      if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
-      return side;
-    },
+    // src/highlightService.ts). Accepts any revision the repository resolves
+    // and any repo-relative path, like `GET blob`. Generated, binary,
+    // unsupported and oversized files answer `lines: null`.
+    "GET highlight": (entry, _ref, url): Promise<HighlightPayload> =>
+      highlightOneSide(entry.session.dir, url, entry.session),
 
     // Many sides in one request (the idle prefetch's batch), validated as the
     // GET validates one.
-    "POST highlight/bulk": async (entry, ref, url, body): Promise<HighlightBulkPayload> => {
-      if (!isRecord(body) || !Array.isArray(body.sides)) {
-        throw new BadRequest("expected { sides: [{ rev, path }] }");
-      }
-      if (body.sides.length > MAX_HIGHLIGHT_BULK_SIDES) {
-        throw new BadRequest(`at most ${MAX_HIGHLIGHT_BULK_SIDES} sides per request`);
-      }
-      const sides: { rev: string; path: string }[] = [];
-      for (const side of body.sides as unknown[]) {
-        if (!isRecord(side)) throw new BadRequest("each side must be { rev, path }");
-        sides.push({
-          rev: await requireKnownRev(entry.session, requireString(side.rev, "rev")),
-          path: await requireKnownPath(entry, requireString(side.path, "path")),
-        });
-      }
-      return { sides: await highlightSides.highlight(entry.session.dir, sides) };
-    },
+    "POST highlight/bulk": (entry, _ref, _url, body): Promise<HighlightBulkPayload> =>
+      highlightBulkSides(entry.session.dir, body, entry.session),
+
+    // Markdown code fences highlighted through the worker pool.
+    "POST highlight/snippets": (
+      _entry,
+      _ref,
+      _url,
+      body,
+      _scopes,
+      _op,
+      _req,
+      _gh,
+      _lease,
+      opts,
+    ): Promise<HighlightSnippetsPayload> => highlightSnippetsRoute(body, opts?.signal),
 
     "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
@@ -7642,11 +7750,17 @@ export const startServer = async ({
         };
         return sendJson(res, 200, payload);
       }
-      const reposMatch = req.method === "GET" ? REPOS_PATH.exec(url.pathname) : null;
+      const reposMatch =
+        req.method === "GET" || req.method === "POST" ? REPOS_PATH.exec(url.pathname) : null;
       if (reposMatch?.[1] && reposMatch[2] && reposMatch[3]) {
         const [, ownerRaw, repoRaw, tail] = reposMatch;
         if (!isValidRepoSegment(ownerRaw) || !isValidRepoSegment(repoRaw)) {
           throw new BadRequest(`invalid repo: ${ownerRaw}/${repoRaw}`);
+        }
+        if (req.method === "POST" && tail === "highlight/snippets") {
+          const payload = await highlightSnippetsRoute(body, requestSignal(res));
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, payload);
         }
         const owner = ownerRaw.toLowerCase();
         const repo = repoRaw.toLowerCase();
@@ -7683,6 +7797,17 @@ export const startServer = async ({
         }
         if (!dir) {
           return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
+        }
+
+        if (req.method === "POST") {
+          if (tail === "highlight/bulk") {
+            return sendJson(res, 200, await highlightBulkSides(dir, body));
+          }
+          return sendJson(res, 404, { error: `unknown route: ${tail}` });
+        }
+
+        if (tail === "highlight") {
+          return sendJson(res, 200, await highlightOneSide(dir, url));
         }
 
         if (tail === "blob") {
@@ -7958,6 +8083,11 @@ export const startServer = async ({
         res.writeHead(204);
         return res.end();
       }
+      if (scoped && req.method === "POST" && scoped.tail === "highlight/snippets") {
+        const payload = await highlightSnippetsRoute(body, requestSignal(res));
+        if (res.headersSent || res.writableEnded) return;
+        return sendJson(res, 200, payload);
+      }
       const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
@@ -8023,7 +8153,7 @@ export const startServer = async ({
             req,
             admission?.github,
             admission?.lease,
-            rebuiltEntry ? { rebuilt: true } : undefined,
+            { ...(rebuiltEntry ? { rebuilt: true } : {}), signal: requestSignal(res) },
           )) ?? {
             ok: true,
           };
