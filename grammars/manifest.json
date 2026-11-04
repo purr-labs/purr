@@ -1,0 +1,1335 @@
+{
+  "schemaVersion": 1,
+  "package": "@purr-labs/purr-grammars",
+  "description": "Tree-sitter grammar and query build manifest for web-tree-sitter 0.27.1",
+  "runtime": {
+    "package": "web-tree-sitter",
+    "version": "0.27.1",
+    "languageVersion": 15,
+    "minCompatibleVersion": 13
+  },
+  "toolchain": {
+    "dockerBaseImage": "ubuntu:24.04@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852",
+    "treeSitterCli": {
+      "version": "0.27.1",
+      "url": "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.1/tree-sitter-linux-x64.gz",
+      "sha256": "d01042f94ba3d6827ddc9788e235f75d8366431be42bdf90ade534d960c98b7d",
+      "license": "MIT"
+    },
+    "wasiSdk": {
+      "version": "34.0",
+      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz",
+      "sha256": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+      "license": "Apache-2.0 WITH LLVM-exception"
+    },
+    "binaryen": {
+      "version": "version_132",
+      "url": "https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz",
+      "sha256": "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572",
+      "license": "Apache-2.0"
+    }
+  },
+  "sources": [
+    {
+      "id": "tree-sitter/tree-sitter-typescript",
+      "repo": "https://github.com/tree-sitter/tree-sitter-typescript",
+      "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-typescript.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-javascript",
+      "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+      "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-json",
+      "repo": "https://github.com/tree-sitter/tree-sitter-json",
+      "commit": "254c42a6476413b776221e03982ac8ae159eeb72",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-json.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-css",
+      "repo": "https://github.com/tree-sitter/tree-sitter-css",
+      "commit": "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-css.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-scss",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-scss",
+      "commit": "5da5ba71a558b007b352c505bfcd9095ae337022",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-scss.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-html",
+      "repo": "https://github.com/tree-sitter/tree-sitter-html",
+      "commit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-html.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-xml",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-xml",
+      "commit": "5000ae8f22d11fbe93939b05c1e37cf21117162d",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-xml.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-markdown",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+      "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-python",
+      "repo": "https://github.com/tree-sitter/tree-sitter-python",
+      "commit": "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-python.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-ruby",
+      "repo": "https://github.com/tree-sitter/tree-sitter-ruby",
+      "commit": "ad907a69da0c8a4f7a943a7fe012712208da6dee",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-ruby.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-go",
+      "repo": "https://github.com/tree-sitter/tree-sitter-go",
+      "commit": "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-go.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-rust",
+      "repo": "https://github.com/tree-sitter/tree-sitter-rust",
+      "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-rust.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-java",
+      "repo": "https://github.com/tree-sitter/tree-sitter-java",
+      "commit": "e10607b45ff745f5f876bfa3e94fbcc6b44bdc11",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-java.LICENSE"
+    },
+    {
+      "id": "fwcd/tree-sitter-kotlin",
+      "repo": "https://github.com/fwcd/tree-sitter-kotlin",
+      "commit": "d6af96d2e23ef0a8ff5ab512864378cf08fba311",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/fwcd__tree-sitter-kotlin.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-c",
+      "repo": "https://github.com/tree-sitter/tree-sitter-c",
+      "commit": "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-cpp",
+      "repo": "https://github.com/tree-sitter/tree-sitter-cpp",
+      "commit": "c009222808634c1014f82438d4883753516a2c24",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-cpp.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-c-sharp",
+      "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
+      "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c-sharp.LICENSE"
+    },
+    {
+      "id": "alex-pinkus/tree-sitter-swift",
+      "repo": "https://github.com/alex-pinkus/tree-sitter-swift",
+      "commit": "31d17fe7e818a2048c808b5c6fdc2dc792f4f5b5",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/alex-pinkus__tree-sitter-swift.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-php",
+      "repo": "https://github.com/tree-sitter/tree-sitter-php",
+      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+    },
+    {
+      "id": "tree-sitter/tree-sitter-bash",
+      "repo": "https://github.com/tree-sitter/tree-sitter-bash",
+      "commit": "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-bash.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-make",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-make",
+      "commit": "70613f3d812cbabbd7f38d104d60a409c4008b43",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-make.LICENSE"
+    },
+    {
+      "id": "camdencheek/tree-sitter-dockerfile",
+      "repo": "https://github.com/camdencheek/tree-sitter-dockerfile",
+      "commit": "971acdd908568b4531b0ba28a445bf0bb720aba5",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/camdencheek__tree-sitter-dockerfile.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-yaml",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
+      "commit": "a1c4812a73ec5e089de8e441fdea3a921e8d5079",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-yaml.LICENSE"
+    },
+    {
+      "id": "tree-sitter-grammars/tree-sitter-toml",
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-toml",
+      "commit": "64b56832c2cffe41758f28e05c756a3a98d16f41",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-toml.LICENSE"
+    },
+    {
+      "id": "nvim-treesitter/nvim-treesitter",
+      "repo": "https://github.com/nvim-treesitter/nvim-treesitter",
+      "commit": "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/nvim-treesitter__nvim-treesitter.LICENSE"
+    },
+    {
+      "id": "justinmk/tree-sitter-ini",
+      "repo": "https://github.com/justinmk/tree-sitter-ini",
+      "commit": "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/justinmk__tree-sitter-ini.LICENSE"
+    },
+    {
+      "id": "DerekStride/tree-sitter-sql",
+      "repo": "https://github.com/DerekStride/tree-sitter-sql",
+      "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE"
+    },
+    {
+      "id": "bkegley/tree-sitter-graphql",
+      "repo": "https://github.com/bkegley/tree-sitter-graphql",
+      "commit": "5e66e961eee421786bdda8495ed1db045e06b5fe",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/bkegley__tree-sitter-graphql.LICENSE"
+    }
+  ],
+  "grammars": {
+    "typescript": {
+      "id": "typescript",
+      "purrNames": ["typescript", "ts", "mts", "cts"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-typescript",
+      "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+      "pinnedRef": "HEAD of default branch (master); 5 commits ahead of tag v0.23.2",
+      "subdir": "typescript",
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-typescript.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "((identifier) @variable.builtin\n (#match? @variable.builtin \"^(arguments|module|console|window|document)$\")\n (#is-not? local))\n\n((identifier) @function.builtin\n (#eq? @function.builtin \"require\")\n (#is-not? local))\n\n",
+              "to": "",
+              "reason": "Remove (#is-not? local) patterns which rely on locals.scm and otherwise capture shadowed identifiers as built-ins."
+            }
+          ]
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-typescript",
+          "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-typescript.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "\n; Parse Ember/Glimmer/Handlebars/HTMLBars/etc. template literals\n; e.g.: await render(hbs`<SomeComponent />`)\n(call_expression\n  function: ((identifier) @_name\n             (#eq? @_name \"hbs\"))\n  arguments: ((template_string) @glimmer\n              (#offset! @glimmer 0 1 0 -1)))",
+              "to": "",
+              "reason": "Remove Glimmer @glimmer pattern that uses (#offset! ...) which web-tree-sitter 0.27.1 does not evaluate."
+            }
+          ]
+        }
+      ],
+      "notes": "Extends tree-sitter-javascript; concatenates javascript/queries/highlights.scm and typescript/queries/highlights.scm."
+    },
+    "tsx": {
+      "id": "tsx",
+      "purrNames": ["tsx"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-typescript",
+      "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+      "pinnedRef": "HEAD of default branch (master); 5 commits ahead of tag v0.23.2",
+      "subdir": "tsx",
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-typescript.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "((identifier) @variable.builtin\n (#match? @variable.builtin \"^(arguments|module|console|window|document)$\")\n (#is-not? local))\n\n((identifier) @function.builtin\n (#eq? @function.builtin \"require\")\n (#is-not? local))\n\n",
+              "to": "",
+              "reason": "Remove (#is-not? local) patterns which rely on locals.scm and otherwise capture shadowed identifiers as built-ins."
+            }
+          ]
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights-jsx.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE"
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-typescript",
+          "commit": "75b3874edb2dc714fb1fd77a32013d0f8699989f",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-typescript.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "\n; Parse Ember/Glimmer/Handlebars/HTMLBars/etc. template literals\n; e.g.: await render(hbs`<SomeComponent />`)\n(call_expression\n  function: ((identifier) @_name\n             (#eq? @_name \"hbs\"))\n  arguments: ((template_string) @glimmer\n              (#offset! @glimmer 0 1 0 -1)))",
+              "to": "",
+              "reason": "Remove Glimmer @glimmer pattern that uses (#offset! ...) which web-tree-sitter 0.27.1 does not evaluate."
+            }
+          ]
+        }
+      ],
+      "notes": "Combines javascript/queries/highlights.scm, javascript/queries/highlights-jsx.scm, and typescript/queries/highlights.scm."
+    },
+    "javascript": {
+      "id": "javascript",
+      "purrNames": ["javascript", "js", "jsx", "mjs", "cjs"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+      "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+      "pinnedRef": "HEAD of default branch (master); 2 commits ahead of tag v0.25.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "((identifier) @variable.builtin\n (#match? @variable.builtin \"^(arguments|module|console|window|document)$\")\n (#is-not? local))\n\n((identifier) @function.builtin\n (#eq? @function.builtin \"require\")\n (#is-not? local))\n\n",
+              "to": "",
+              "reason": "Remove (#is-not? local) patterns which rely on locals.scm and otherwise capture shadowed identifiers as built-ins."
+            }
+          ]
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights-jsx.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-javascript",
+          "commit": "58404d8cf191d69f2674a8fd507bd5776f46cb11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-javascript.LICENSE",
+          "replacements": [
+            {
+              "from": "\n; Parse Ember/Glimmer/Handlebars/HTMLBars/etc. template literals\n; e.g.: await render(hbs`<SomeComponent />`)\n(call_expression\n  function: ((identifier) @_name\n             (#eq? @_name \"hbs\"))\n  arguments: ((template_string) @glimmer\n              (#offset! @glimmer 0 1 0 -1)))",
+              "to": "",
+              "reason": "Remove Glimmer @glimmer pattern that uses (#offset! ...) which web-tree-sitter 0.27.1 does not evaluate."
+            }
+          ]
+        }
+      ],
+      "notes": "Includes JSX syntax and concatenates queries/highlights.scm and queries/highlights-jsx.scm."
+    },
+    "json": {
+      "id": "json",
+      "purrNames": ["json"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-json",
+      "commit": "254c42a6476413b776221e03982ac8ae159eeb72",
+      "pinnedRef": "HEAD of default branch (master); 9 commits ahead of tag v0.24.8",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-json.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-json",
+          "commit": "254c42a6476413b776221e03982ac8ae159eeb72",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-json.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Distinguishes object keys (@string.special.key) from string values (@string), numbers, booleans, null, and comments."
+    },
+    "css": {
+      "id": "css",
+      "purrNames": ["css"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-css",
+      "commit": "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+      "pinnedRef": "Tag v0.25.0 (HEAD of master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-css.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-css",
+          "commit": "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+          "refDescription": "Tag v0.25.0 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-css.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers selectors, properties, functions, at-rules, numbers, units, strings, and comments."
+    },
+    "scss": {
+      "id": "scss",
+      "purrNames": ["scss"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-scss",
+      "commit": "5da5ba71a558b007b352c505bfcd9095ae337022",
+      "pinnedRef": "HEAD of default branch (master); 15 commits ahead of tag v1.0.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-scss.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-css",
+          "commit": "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+          "refDescription": "Tag v0.25.0 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-css.LICENSE"
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-scss",
+          "commit": "5da5ba71a558b007b352c505bfcd9095ae337022",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-scss.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Extends tree-sitter-css; concatenates css/queries/highlights.scm and scss/queries/highlights.scm."
+    },
+    "html": {
+      "id": "html",
+      "purrNames": ["html", "htm"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-html",
+      "commit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+      "pinnedRef": "HEAD of default branch (master); 7 commits ahead of tag v0.23.2",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-html.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-html",
+          "commit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-html.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-html",
+          "commit": "73a3947324f6efddf9e17c0ea58d454843590cc0",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-html.LICENSE"
+        }
+      ],
+      "notes": "Injects javascript into <script> and css into <style>."
+    },
+    "xml": {
+      "id": "xml",
+      "purrNames": ["xml"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-xml",
+      "commit": "5000ae8f22d11fbe93939b05c1e37cf21117162d",
+      "pinnedRef": "HEAD of default branch (master); 9 commits ahead of tag v0.7.0",
+      "subdir": "xml",
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-xml.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-xml",
+          "commit": "5000ae8f22d11fbe93939b05c1e37cf21117162d",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/xml/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-xml.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers XML prolog, DOCTYPE, elements, attributes, entities, CDATA, processing instructions, and comments."
+    },
+    "markdown": {
+      "id": "markdown",
+      "purrNames": ["markdown", "md"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+      "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+      "pinnedRef": "Tag v0.5.4 (HEAD of split_parser)",
+      "subdir": "tree-sitter-markdown",
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+          "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+          "refDescription": "Tag v0.5.4 (HEAD of split_parser)",
+          "path": "tree-sitter-markdown/queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+          "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+          "refDescription": "Tag v0.5.4 (HEAD of split_parser)",
+          "path": "tree-sitter-markdown/queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE"
+        }
+      ],
+      "notes": "Block-level Markdown grammar; injects markdown_inline into (inline) nodes and fenced code languages into (code_fence_content)."
+    },
+    "markdown_inline": {
+      "id": "markdown_inline",
+      "purrNames": ["markdown_inline"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+      "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+      "pinnedRef": "Tag v0.5.4 (HEAD of split_parser)",
+      "subdir": "tree-sitter-markdown-inline",
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+          "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+          "refDescription": "Tag v0.5.4 (HEAD of split_parser)",
+          "path": "tree-sitter-markdown-inline/queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
+          "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f",
+          "refDescription": "Tag v0.5.4 (HEAD of split_parser)",
+          "path": "tree-sitter-markdown-inline/queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-markdown.LICENSE"
+        }
+      ],
+      "notes": "Inline Markdown grammar injected into markdown (inline) nodes."
+    },
+    "python": {
+      "id": "python",
+      "purrNames": ["python", "py"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-python",
+      "commit": "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
+      "pinnedRef": "HEAD of default branch (master); 1 commit ahead of tag v0.25.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-python.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-python",
+          "commit": "26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-python.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers decorators, builtins, types, functions, methods, parameters, keywords, strings, interpolations, numbers, and comments."
+    },
+    "ruby": {
+      "id": "ruby",
+      "purrNames": ["ruby", "rb", "gemfile", "rakefile"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-ruby",
+      "commit": "ad907a69da0c8a4f7a943a7fe012712208da6dee",
+      "pinnedRef": "HEAD of default branch (master); 4 commits ahead of tag v0.23.1",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-ruby.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-ruby",
+          "commit": "ad907a69da0c8a4f7a943a7fe012712208da6dee",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-ruby.LICENSE",
+          "replacements": [
+            {
+              "from": "((identifier) @function.method\n (#is-not? local))\n\n",
+              "to": "",
+              "reason": "Remove ((identifier) @function.method (#is-not? local)) which relies on locals.scm / #is-not? and otherwise matches every identifier in Ruby as @function.method."
+            }
+          ]
+        }
+      ],
+      "injections": [],
+      "notes": "Covers methods, symbols, constants, instance/class/global variables, regexes, heredocs, string interpolation, keywords, and comments."
+    },
+    "go": {
+      "id": "go",
+      "purrNames": ["go"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-go",
+      "commit": "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
+      "pinnedRef": "HEAD of default branch (master); 2 commits ahead of tag v0.25.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-go.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-go",
+          "commit": "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-go.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers functions, methods, builtin types/functions, keywords, strings, runes, numbers, and comments."
+    },
+    "rust": {
+      "id": "rust",
+      "purrNames": ["rust", "rs"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-rust",
+      "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
+      "pinnedRef": "Tag v0.24.2 (HEAD of master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-rust.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-rust",
+          "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
+          "refDescription": "Tag v0.24.2 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-rust.LICENSE",
+          "replacements": [
+            {
+              "from": "((identifier) @constant\n (#match? @constant \"^[A-Z][A-Z\\\\d_]+$'\"))",
+              "to": "((identifier) @constant\n (#match? @constant \"^[A-Z][A-Z\\\\d_]+$\"))",
+              "reason": "Remove stray trailing single quote after $ in constant #match? regex."
+            }
+          ]
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-rust",
+          "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
+          "refDescription": "Tag v0.24.2 (HEAD of master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-rust.LICENSE"
+        }
+      ],
+      "notes": "Covers types, traits, lifetimes, macros, attributes, functions, methods, constants, strings, and comments."
+    },
+    "java": {
+      "id": "java",
+      "purrNames": ["java"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-java",
+      "commit": "e10607b45ff745f5f876bfa3e94fbcc6b44bdc11",
+      "pinnedRef": "HEAD of default branch (master); 6 commits ahead of tag v0.23.5",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-java.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-java",
+          "commit": "e10607b45ff745f5f876bfa3e94fbcc6b44bdc11",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-java.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers classes, interfaces, annotations, methods, constructors, fields, constants, keywords, literals, and comments."
+    },
+    "kotlin": {
+      "id": "kotlin",
+      "purrNames": ["kotlin", "kt"],
+      "repo": "https://github.com/fwcd/tree-sitter-kotlin",
+      "commit": "d6af96d2e23ef0a8ff5ab512864378cf08fba311",
+      "pinnedRef": "HEAD of default branch (main); 166 commits ahead of tag 0.3.8",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/fwcd__tree-sitter-kotlin.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/fwcd/tree-sitter-kotlin",
+          "commit": "d6af96d2e23ef0a8ff5ab512864378cf08fba311",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/fwcd__tree-sitter-kotlin.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Canonical Kotlin grammar with upstream highlights.scm."
+    },
+    "c": {
+      "id": "c",
+      "purrNames": ["c"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-c",
+      "commit": "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+      "pinnedRef": "Tag v0.24.2 (HEAD of master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-c",
+          "commit": "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+          "refDescription": "Tag v0.24.2 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers preprocessor directives, types, structs, enums, functions, constants, fields, strings, numbers, and comments."
+    },
+    "cpp": {
+      "id": "cpp",
+      "purrNames": ["cpp", "h", "cc", "cxx", "hh", "hpp", "hxx"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-cpp",
+      "commit": "c009222808634c1014f82438d4883753516a2c24",
+      "pinnedRef": "HEAD of default branch (master); 41 commits ahead of tag v0.23.4",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-cpp.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-c",
+          "commit": "b780e47fc780ddc8da13afa35a3f4ed5c157823d",
+          "refDescription": "Tag v0.24.2 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c.LICENSE"
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-cpp",
+          "commit": "c009222808634c1014f82438d4883753516a2c24",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-cpp.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-cpp",
+          "commit": "c009222808634c1014f82438d4883753516a2c24",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-cpp.LICENSE"
+        }
+      ],
+      "notes": "Extends tree-sitter-c; concatenates c/queries/highlights.scm and cpp/queries/highlights.scm."
+    },
+    "csharp": {
+      "id": "csharp",
+      "purrNames": ["csharp", "cs"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
+      "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
+      "pinnedRef": "HEAD of default branch (master); 5 commits ahead of tag v0.23.5",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c-sharp.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-c-sharp",
+          "commit": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-c-sharp.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers LINQ, attributes, generics, classes, records, methods, properties, keywords, interpolated strings, and comments."
+    },
+    "swift": {
+      "id": "swift",
+      "purrNames": ["swift"],
+      "repo": "https://github.com/alex-pinkus/tree-sitter-swift",
+      "commit": "31d17fe7e818a2048c808b5c6fdc2dc792f4f5b5",
+      "pinnedRef": "Tag 0.7.3-with-generated-files",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/alex-pinkus__tree-sitter-swift.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/alex-pinkus/tree-sitter-swift",
+          "commit": "31d17fe7e818a2048c808b5c6fdc2dc792f4f5b5",
+          "refDescription": "Tag 0.7.3-with-generated-files",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/alex-pinkus__tree-sitter-swift.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/alex-pinkus/tree-sitter-swift",
+          "commit": "31d17fe7e818a2048c808b5c6fdc2dc792f4f5b5",
+          "refDescription": "Tag 0.7.3-with-generated-files",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/alex-pinkus__tree-sitter-swift.LICENSE"
+        }
+      ],
+      "notes": "Pinned to 0.7.3-with-generated-files before commit 35245fbfee2fccf16273c6f4299438fb76875970 added fprintf/exit calls to src/scanner.c."
+    },
+    "php": {
+      "id": "php",
+      "purrNames": ["php", "php-template"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-php",
+      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+      "pinnedRef": "Tag v0.25.1 (HEAD of master)",
+      "subdir": "php",
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-php",
+          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-php",
+          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+        },
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-php",
+          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/injections-text.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+        }
+      ],
+      "notes": "Parses PHP embedded in HTML templates; concatenates queries/injections.scm and queries/injections-text.scm."
+    },
+    "php_only": {
+      "id": "php_only",
+      "purrNames": ["php_only"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-php",
+      "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+      "pinnedRef": "Tag v0.25.1 (HEAD of master)",
+      "subdir": "php_only",
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-php",
+          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-php",
+          "commit": "58d5643086ae60e93a3746cca648363ee97c8761",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-php.LICENSE"
+        }
+      ],
+      "notes": "Pure PHP grammar without HTML template tags."
+    },
+    "bash": {
+      "id": "bash",
+      "purrNames": ["bash", "sh", "zsh", ".bashrc", ".bash_profile", ".zshrc", ".profile", ".env"],
+      "repo": "https://github.com/tree-sitter/tree-sitter-bash",
+      "commit": "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+      "pinnedRef": "Tag v0.25.1 (HEAD of master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-bash.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter/tree-sitter-bash",
+          "commit": "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
+          "refDescription": "Tag v0.25.1 (HEAD of master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter__tree-sitter-bash.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers .sh, .bash, .zsh, and .env files."
+    },
+    "make": {
+      "id": "make",
+      "purrNames": ["make", "makefile", "mk", "gnumakefile"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-make",
+      "commit": "70613f3d812cbabbd7f38d104d60a409c4008b43",
+      "pinnedRef": "HEAD of default branch (main); 9 commits ahead of tag v1.1.1",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-make.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-make",
+          "commit": "70613f3d812cbabbd7f38d104d60a409c4008b43",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-make.LICENSE"
+        }
+      ],
+      "injections": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-make",
+          "commit": "70613f3d812cbabbd7f38d104d60a409c4008b43",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "queries/injections.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-make.LICENSE"
+        }
+      ],
+      "notes": "Injects bash into recipe shell commands."
+    },
+    "dockerfile": {
+      "id": "dockerfile",
+      "purrNames": ["dockerfile"],
+      "repo": "https://github.com/camdencheek/tree-sitter-dockerfile",
+      "commit": "971acdd908568b4531b0ba28a445bf0bb720aba5",
+      "pinnedRef": "HEAD of default branch (main); 2 commits ahead of tag v0.2.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/camdencheek__tree-sitter-dockerfile.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/camdencheek/tree-sitter-dockerfile",
+          "commit": "971acdd908568b4531b0ba28a445bf0bb720aba5",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/camdencheek__tree-sitter-dockerfile.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Built from camdencheek/tree-sitter-dockerfile."
+    },
+    "yaml": {
+      "id": "yaml",
+      "purrNames": ["yaml", "yml"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
+      "commit": "a1c4812a73ec5e089de8e441fdea3a921e8d5079",
+      "pinnedRef": "HEAD of default branch (master); 2 commits ahead of tag v0.7.2",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-yaml.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
+          "commit": "a1c4812a73ec5e089de8e441fdea3a921e8d5079",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-yaml.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers mapping keys (@property), strings, booleans, null, numbers, tags, anchors/aliases (@label), directives, and comments."
+    },
+    "toml": {
+      "id": "toml",
+      "purrNames": ["toml"],
+      "repo": "https://github.com/tree-sitter-grammars/tree-sitter-toml",
+      "commit": "64b56832c2cffe41758f28e05c756a3a98d16f41",
+      "pinnedRef": "Tag v0.7.0 (HEAD of master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 14,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/tree-sitter-grammars__tree-sitter-toml.LICENSE",
+      "highlights": [
+        {
+          "source": "nvim-treesitter",
+          "repo": "https://github.com/nvim-treesitter/nvim-treesitter",
+          "commit": "0195cd62fa89950f34c0e0d648ea7897ab85d4d3",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "runtime/queries/toml/highlights.scm",
+          "license": "Apache-2.0",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/nvim-treesitter__nvim-treesitter.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Uses nvim-treesitter runtime/queries/toml/highlights.scm (Apache-2.0) to avoid upstream (pair (bare_key)) @property capture placement bug."
+    },
+    "ini": {
+      "id": "ini",
+      "purrNames": ["ini"],
+      "repo": "https://github.com/justinmk/tree-sitter-ini",
+      "commit": "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
+      "pinnedRef": "HEAD of default branch (master); 4 commits ahead of tag v1.4.0",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 15,
+      "license": "Apache-2.0",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/justinmk__tree-sitter-ini.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/justinmk/tree-sitter-ini",
+          "commit": "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/highlights.scm",
+          "license": "Apache-2.0",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/justinmk__tree-sitter-ini.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers section names, setting names, setting values, and comments."
+    },
+    "sql": {
+      "id": "sql",
+      "purrNames": ["sql"],
+      "repo": "https://github.com/DerekStride/tree-sitter-sql",
+      "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
+      "pinnedRef": "HEAD of default branch (main); 78 commits ahead of tag v0.3.11",
+      "subdir": null,
+      "generate": true,
+      "abiVersion": 15,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/DerekStride/tree-sitter-sql",
+          "commit": "49a4357df5e89832c2d2808074e6c22a1ad7d857",
+          "refDescription": "HEAD of default branch (main)",
+          "path": "queries/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/DerekStride__tree-sitter-sql.LICENSE",
+          "replacements": [
+            {
+              "from": "((literal) @number\n   (#match? @number \"^[-+]?%d+$\"))\n\n((literal) @float\n  (#match? @float \"^[-+]?%d*\\.%d*$\"))",
+              "to": "((literal) @number\n   (#match? @number \"^[-+]?\\\\d+$\"))\n\n((literal) @float\n  (#match? @float \"^[-+]?\\\\d*\\\\.\\\\d*$\"))",
+              "reason": "Rewrite Lua pattern %d to standard RegExp \\d in #match? predicates."
+            }
+          ]
+        }
+      ],
+      "injections": [],
+      "notes": "Generates src/parser.c deterministically with tree-sitter generate --abi 15 --js-runtime native before building .wasm."
+    },
+    "graphql": {
+      "id": "graphql",
+      "purrNames": ["graphql", "gql"],
+      "repo": "https://github.com/bkegley/tree-sitter-graphql",
+      "commit": "5e66e961eee421786bdda8495ed1db045e06b5fe",
+      "pinnedRef": "HEAD of default branch (master)",
+      "subdir": null,
+      "generate": false,
+      "abiVersion": 13,
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "bundledLicensePath": "LICENSES/bkegley__tree-sitter-graphql.LICENSE",
+      "highlights": [
+        {
+          "source": "upstream",
+          "repo": "https://github.com/bkegley/tree-sitter-graphql",
+          "commit": "5e66e961eee421786bdda8495ed1db045e06b5fe",
+          "refDescription": "HEAD of default branch (master)",
+          "path": "queries/graphql/highlights.scm",
+          "license": "MIT",
+          "licenseFile": "LICENSE",
+          "bundledLicensePath": "LICENSES/bkegley__tree-sitter-graphql.LICENSE"
+        }
+      ],
+      "injections": [],
+      "notes": "Covers operations, fragments, fields, arguments, directives, types, scalars, and comments."
+    }
+  }
+}

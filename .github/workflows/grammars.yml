@@ -1,0 +1,106 @@
+# Builds and verifies @purr-labs/purr-grammars from pinned upstream commits in
+# an offline Docker container. Pull requests and pushes touching grammars/**,
+# this workflow, package.json, or bun.lock run build + verify + reproducibility
+# check. Manual workflow_dispatch on main runs the same reproducible build and
+# verification, then publishes the package to GitHub Packages under @purr-labs
+# using the automatic GITHUB_TOKEN.
+name: grammars
+
+on:
+  push:
+    paths:
+      - "grammars/**"
+      - ".github/workflows/grammars.yml"
+      - "package.json"
+      - "bun.lock"
+  pull_request:
+    paths:
+      - "grammars/**"
+      - ".github/workflows/grammars.yml"
+      - "package.json"
+      - "bun.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: build, verify & check reproducibility
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Build grammars and verify reproducibility
+        run: bun grammars/build.ts --check-reproducible --out grammars/dist
+
+      - name: Verify built grammars and injection scenarios
+        run: bun grammars/verify.ts grammars/dist
+
+      - name: Run grammar pipeline tests
+        env:
+          PURR_GRAMMARS_BUILD_DIR: grammars/dist
+        run: bun test grammars/grammars.test.ts
+
+  publish:
+    name: build, verify & publish (@purr-labs/purr-grammars)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require refs/heads/main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::grammars publish is restricted to refs/heads/main (current ref: $REF)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Build grammars and verify reproducibility
+        run: bun grammars/build.ts --check-reproducible --out grammars/dist
+
+      - name: Verify built grammars and injection scenarios
+        run: bun grammars/verify.ts grammars/dist
+
+      - name: Run grammar pipeline tests
+        env:
+          PURR_GRAMMARS_BUILD_DIR: grammars/dist
+        run: bun test grammars/grammars.test.ts
+
+      - name: Publish @purr-labs/purr-grammars to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npmrc="$(mktemp)"
+          trap 'rm -f "$npmrc"' EXIT
+          chmod 600 "$npmrc"
+          printf '@purr-labs:registry=https://npm.pkg.github.com/\n//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$npmrc"
+          npm publish ./grammars/dist --userconfig "$npmrc" --registry https://npm.pkg.github.com
