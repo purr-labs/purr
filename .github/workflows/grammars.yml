@@ -29,6 +29,9 @@ jobs:
     name: build, verify & check reproducibility
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     defaults:
       run:
         shell: bash
@@ -42,6 +45,9 @@ jobs:
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          # bunfig.toml reads @purr-labs packages from GitHub Packages.
+          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
 
       - name: Build grammars and verify reproducibility
         run: bun grammars/build.ts --check-reproducible --out grammars/dist
@@ -83,6 +89,9 @@ jobs:
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          # bunfig.toml reads @purr-labs packages from GitHub Packages.
+          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
 
       - name: Build grammars and verify reproducibility
         run: bun grammars/build.ts --check-reproducible --out grammars/dist

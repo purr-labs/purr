@@ -22,8 +22,8 @@ const cache = new Map<string, PairHtml>();
  * A plain space (or any other printable separator) joining the key
  * parts could let two DIFFERENT (oldText, newText) pairs collide onto the
  * same key, e.g. ("a b", "c") and ("a", "b c") would both join to "a b c".
- * A NUL character can't appear in a diff line's text (git blobs, and hljs's
- * own tokenizer upstream, already treat an embedded NUL as binary), so it's
+ * A NUL character can't appear in a diff line's text (git blobs, and syntax
+ * tokenizers upstream, already treat an embedded NUL as binary), so it's
  * a safe, unambiguous delimiter here.
  */
 const KEY_SEP = String.fromCharCode(0);

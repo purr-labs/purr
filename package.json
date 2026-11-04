@@ -26,6 +26,7 @@
     "build:desktop": "cd desktop && tauri build",
     "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
     "build:desktop:server": "bun scripts/build-desktop-sidecar.ts",
+    "build:grammars": "bun grammars/build.ts",
     "package:desktop": "bun scripts/package-desktop-release.ts",
     "start": "bun --use-system-ca bin/purr.ts",
     "dev:server": "bun --use-system-ca bin/purr.ts",
@@ -52,6 +53,7 @@
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "semver": "^7.8.5",
+    "web-tree-sitter": "0.27.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7",
     "zustand": "^5.0.15"
@@ -68,7 +70,6 @@
     "@types/react-dom": "^19.2.5",
     "@types/semver": "^7.8.0",
     "@vitejs/plugin-react": "^6.1.1",
-    "highlight.js": "11.12.0",
     "jsdom": "^30.0.1",
     "miniflare": "^4.20260730.0",
     "oxc-parser": "0.153.0",
@@ -77,8 +78,7 @@
     "oxlint-tsgolint": "7.0.2001",
     "typescript": "7.0.2",
     "vite": "^8.2.2",
-    "vitest": "^4.1.11",
-    "web-tree-sitter": "0.27.1"
+    "vitest": "^4.1.11"
   },
   "overrides": {
     "tinypool": "^2.1.2"

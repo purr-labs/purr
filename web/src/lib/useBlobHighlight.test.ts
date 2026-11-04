@@ -38,10 +38,8 @@ describe("highlightSides", () => {
 
 describe("lineHtml", () => {
   it("returns 1-based indexed server HTML when present and escapes plain text otherwise", () => {
-    const lines = ['<span class="hljs-keyword">const</span> a = 1;'];
-    expect(lineHtml(lines, 1, "const a = 1;")).toBe(
-      '<span class="hljs-keyword">const</span> a = 1;',
-    );
+    const lines = ['<span class="hl-keyword">const</span> a = 1;'];
+    expect(lineHtml(lines, 1, "const a = 1;")).toBe('<span class="hl-keyword">const</span> a = 1;');
     expect(lineHtml(lines, 2, "a < b & c")).toBe("a &lt; b &amp; c");
     expect(lineHtml(null, 1, "<script>")).toBe("&lt;script&gt;");
     expect(lineHtml(lines, null, "<script>")).toBe("&lt;script&gt;");
@@ -70,7 +68,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
     client.setQueryData(highlightKey(fixtureRef, "new-blob", "right-rev", "a.ts"), {
       blob: "new-blob",
       language: "typescript",
-      lines: ['<span class="hljs-keyword">export</span>'],
+      lines: ['<span class="hl-keyword">export</span>'],
     });
     const prHook = renderHook(
       () =>
@@ -81,7 +79,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
       { wrapper },
     );
     await waitFor(() =>
-      expect(prHook.result.current.right).toEqual(['<span class="hljs-keyword">export</span>']),
+      expect(prHook.result.current.right).toEqual(['<span class="hl-keyword">export</span>']),
     );
     prHook.unmount();
 
@@ -90,7 +88,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
     client.setQueryData(repoHighlightKey("octo", "purr", "old-blob", "left-rev", "a.ts"), {
       blob: "old-blob",
       language: "typescript",
-      lines: ['<span class="hljs-comment">// old</span>'],
+      lines: ['<span class="hl-comment">// old</span>'],
     });
     const repoHook = renderHook(
       () =>
@@ -101,7 +99,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
       { wrapper },
     );
     await waitFor(() =>
-      expect(repoHook.result.current.left).toEqual(['<span class="hljs-comment">// old</span>']),
+      expect(repoHook.result.current.left).toEqual(['<span class="hl-comment">// old</span>']),
     );
     repoHook.unmount();
   });
@@ -115,7 +113,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
     client.setQueryData(repoHighlightKey("octo", "purr", "", "rev-1", "a.ts"), {
       blob: "resolved-server-blob",
       language: "typescript",
-      lines: ['<span class="hljs-keyword">let</span> x = 1;'],
+      lines: ['<span class="hl-keyword">let</span> x = 1;'],
     });
 
     const hook = renderHook(
@@ -124,7 +122,7 @@ describe("useBlobHighlight & useFileHighlight across PR and repo sessions", () =
       { wrapper },
     );
     await waitFor(() =>
-      expect(hook.result.current).toEqual(['<span class="hljs-keyword">let</span> x = 1;']),
+      expect(hook.result.current).toEqual(['<span class="hl-keyword">let</span> x = 1;']),
     );
     hook.unmount();
   });

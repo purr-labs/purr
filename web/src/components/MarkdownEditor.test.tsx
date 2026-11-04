@@ -472,7 +472,7 @@ describe("MarkdownEditor suggest-a-change", () => {
         ),
         {
           status: "ok",
-          lines: ['<span class="hljs-keyword">const</span> cached = 1;'],
+          lines: ['<span class="hl-keyword">const</span> cached = 1;'],
         },
       );
 
@@ -507,9 +507,9 @@ describe("MarkdownEditor suggest-a-change", () => {
       const codes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
       expect(codes).toHaveLength(2);
       // Cached fence applies synchronously on render (0ms)
-      expect(codes[0]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(codes[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
       // Missing fence is still escaped and has not been requested yet
-      expect(codes[1]?.querySelector(".hljs-keyword")).toBeNull();
+      expect(codes[1]?.querySelector(".hl-keyword")).toBeNull();
       expect(requestedBodies).toHaveLength(0);
 
       // At 499ms: still not requested
@@ -533,7 +533,7 @@ describe("MarkdownEditor suggest-a-change", () => {
       expect(
         document
           .querySelectorAll(".md-editor-preview pre > code.hl-fence")[0]
-          ?.querySelector(".hljs-keyword")?.textContent,
+          ?.querySelector(".hl-keyword")?.textContent,
       ).toBe("const");
       expect(requestedBodies).toHaveLength(0);
 
@@ -572,7 +572,7 @@ describe("MarkdownEditor suggest-a-change", () => {
           new Response(
             JSON.stringify({
               snippets: [
-                { status: "ok", lines: ['<span class="hljs-keyword">const</span> draft3 = 4;'] },
+                { status: "ok", lines: ['<span class="hl-keyword">const</span> draft3 = 4;'] },
               ],
             }),
             { status: 200, headers: { "content-type": "application/json" } },
@@ -583,8 +583,8 @@ describe("MarkdownEditor suggest-a-change", () => {
       });
 
       const finalCodes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
-      expect(finalCodes[0]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
-      expect(finalCodes[1]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(finalCodes[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(finalCodes[1]?.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(finalCodes[1]?.textContent).toBe("const draft3 = 4;\n");
     });
   });

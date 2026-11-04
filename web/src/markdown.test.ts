@@ -664,7 +664,7 @@ describe("markdown", () => {
 
     it("never lets a hostile fence info string reach the HTML", () => {
       const hostile =
-        'ts" onload="alert(1)" data-lang="ts"><script>alert(1)</script><span class="hljs-keyword';
+        'ts" onload="alert(1)" data-lang="ts"><script>alert(1)</script><span class="hl-keyword';
       const result = markdown(`\`\`\`${hostile}\nconst safe = 1;\n\`\`\``);
       expect(result.fences).toEqual([{ language: null, text: "const safe = 1;\n" }]);
       expect(result.html).toBe('<pre><code class="hl-fence">const safe = 1;\n</code></pre>');

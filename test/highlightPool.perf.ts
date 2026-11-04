@@ -10,11 +10,13 @@ import { createDisposerScope } from "../src/cache.ts";
 import { HighlightService } from "../src/highlightService.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
-// placeholder: set from the highlight.js baseline (spec §9)
-const WALL_TIME_BOUND_MS = 30_000;
+// Bounds from spec §9, measured on one machine on 2026-11-04 (medians of five
+// runs). highlight.js, the baseline, ran this corpus in ~800 ms and kept
+// 176 MB settled RSS; tree-sitter runs it in ~900 ms and keeps ~257 MB.
+const WALL_TIME_BOUND_MS = 1_500;
 
-// placeholder: set from the highlight.js baseline (spec §9)
-const RSS_BOUND_BYTES = 1024 * 1024 * 1024; // 1 GB
+// Settled RSS at most 150 MB above highlight.js's median (176 MB).
+const RSS_BOUND_BYTES = 326 * 1024 * 1024;
 
 const WORDS = [
   "widget",
@@ -183,55 +185,84 @@ const buildCorpus = (): CorpusItem[] => [
 
 const mb = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(1);
 
-void test("highlight pool processes fixed corpus within time and memory bounds", async (t) => {
-  const dir = tmpDir(t, "purr-highlight-pool-perf-");
-  const scope = createDisposerScope();
-  const service = new HighlightService({ cacheDir: dir, scope });
-  t.after(async () => {
-    await service.stop();
-    scope.dispose();
-  });
+const median = (values: number[]): number => {
+  const sorted = values.toSorted((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)]!;
+};
 
+/** Settles the process and returns what it keeps: the lowest RSS over a few full-GC rounds. */
+const settledRss = async (): Promise<number> => {
+  let rssBytes = Number.POSITIVE_INFINITY;
+  for (let round = 0; round < 3; round++) {
+    // @ts-expect-error Bun test runner
+    Bun.gc(true);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    rssBytes = Math.min(rssBytes, process.memoryUsage().rss);
+  }
+  return rssBytes;
+};
+
+/** RSS settles noisily (about ±50 MB per run on one machine), so bounds apply to medians. */
+const RUNS = 3;
+
+void test("highlight pool processes fixed corpus within time and memory bounds", async (t) => {
   const corpus = buildCorpus();
   const hasOver512Kb = corpus.some((item) => Buffer.byteLength(item.content, "utf8") > 512 * 1024);
   assert.ok(hasOver512Kb, "corpus must include at least one file > 512 KB");
 
-  // Peak RSS while the pool works (sampled), and RSS once the run has settled:
-  // results released, a full GC, and a short wait for retired workers to exit.
-  // The settled figure is what the pool keeps; the peak is transient.
-  let peakRssBytes = process.memoryUsage().rss;
-  const sampler = setInterval(() => {
-    peakRssBytes = Math.max(peakRssBytes, process.memoryUsage().rss);
-  }, 10);
-  const t0 = performance.now();
-  const results = await Promise.all(
-    corpus.map((item) => service.highlight(item.blob, item.language, async () => item.content)),
-  );
-  const wallTimeMs = performance.now() - t0;
-  clearInterval(sampler);
+  const wallTimes: number[] = [];
+  const peaks: number[] = [];
+  const settled: number[] = [];
+  for (let run = 0; run < RUNS; run++) {
+    // A fresh pool and cache per run, so every run highlights cold.
+    const scope = createDisposerScope();
+    const service = new HighlightService({
+      cacheDir: tmpDir(t, "purr-highlight-pool-perf-"),
+      scope,
+    });
+    try {
+      // Peak RSS while the pool works (sampled); the settled figure is what it keeps.
+      let peakRssBytes = process.memoryUsage().rss;
+      const sampler = setInterval(() => {
+        peakRssBytes = Math.max(peakRssBytes, process.memoryUsage().rss);
+      }, 10);
+      const t0 = performance.now();
+      const results = await Promise.all(
+        corpus.map((item) => service.highlight(item.blob, item.language, async () => item.content)),
+      );
+      wallTimes.push(performance.now() - t0);
+      clearInterval(sampler);
+      peaks.push(peakRssBytes);
 
-  for (let i = 0; i < corpus.length; i++) {
-    const lines = results[i];
-    const item = corpus[i]!;
-    assert.ok(lines !== undefined && lines !== null, `expected highlighted lines for ${item.blob}`);
-    assert.ok(lines.length > 0, `expected non-empty lines for ${item.blob}`);
+      for (let i = 0; i < corpus.length; i++) {
+        const lines = results[i];
+        const item = corpus[i]!;
+        assert.ok(
+          lines !== undefined && lines !== null,
+          `expected highlighted lines for ${item.blob}`,
+        );
+        assert.ok(lines.length > 0, `expected non-empty lines for ${item.blob}`);
+      }
+      results.length = 0;
+      settled.push(await settledRss());
+    } finally {
+      await service.stop();
+      scope.dispose();
+    }
   }
-  results.length = 0;
-  // @ts-expect-error Bun test runner
-  Bun.gc(true);
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  const rssBytes = process.memoryUsage().rss;
 
+  const wallTimeMs = median(wallTimes);
+  const rssBytes = median(settled);
   t.diagnostic(
-    `corpus=${corpus.length} files wallTime=${wallTimeMs.toFixed(0)}ms peakRss=${mb(peakRssBytes)}MB settledRss=${mb(rssBytes)}MB`,
+    `corpus=${corpus.length} files runs=${RUNS} medians: wallTime=${wallTimeMs.toFixed(0)}ms peakRss=${mb(median(peaks))}MB settledRss=${mb(rssBytes)}MB`,
   );
 
   assert.ok(
     wallTimeMs < WALL_TIME_BOUND_MS,
-    `wall time ${wallTimeMs.toFixed(0)}ms exceeded bound ${WALL_TIME_BOUND_MS}ms`,
+    `median wall time ${wallTimeMs.toFixed(0)}ms exceeded bound ${WALL_TIME_BOUND_MS}ms`,
   );
   assert.ok(
     rssBytes < RSS_BOUND_BYTES,
-    `settled process RSS ${mb(rssBytes)}MB exceeded bound ${mb(RSS_BOUND_BYTES)}MB`,
+    `median settled process RSS ${mb(rssBytes)}MB exceeded bound ${mb(RSS_BOUND_BYTES)}MB`,
   );
 });

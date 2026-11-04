@@ -1,6 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
-import hljs from "highlight.js/lib/core";
 import { Profiler, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -121,27 +120,27 @@ describe("server-side diff row highlighting", () => {
     const session = makeSession();
     const { base, head } = { base: session.base, head: session.head };
     render(<DiffPane />, { wrapper });
-    expect(cell().querySelector('[class*="hljs-"]')).toBeNull();
+    expect(cell().querySelector('[class*="hl-"]')).toBeNull();
     expect(cell().textContent).toContain("const value = 2;");
     act(() => {
       client.setQueryData(highlightKey(fixtureRef, "h", head, "src/widget.ts"), {
         blob: "h",
         language: "typescript",
         lines: [
-          '<span class="hljs-comment">// one</span>',
-          '<span class="hljs-keyword">const</span> value = 2;',
+          '<span class="hl-comment">// one</span>',
+          '<span class="hl-keyword">const</span> value = 2;',
         ],
       });
       client.setQueryData(highlightKey(fixtureRef, "b", base, "src/widget.ts"), {
         blob: "b",
         language: "typescript",
         lines: [
-          '<span class="hljs-comment">// one</span>',
-          '<span class="hljs-keyword">const</span> value = 1;',
+          '<span class="hl-comment">// one</span>',
+          '<span class="hl-keyword">const</span> value = 1;',
         ],
       });
     });
-    await vi.waitFor(() => expect(cell().querySelector(".hljs-keyword")).toBeTruthy());
+    await vi.waitFor(() => expect(cell().querySelector(".hl-keyword")).toBeTruthy());
     // Intraline marks still merge in.
     expect(cell().querySelector("mark")).toBeTruthy();
   });
@@ -155,7 +154,7 @@ describe("server-side diff row highlighting", () => {
       <Profiler
         id="pane"
         onRender={() => {
-          if (recording) commits.push(cell().querySelector(".hljs-keyword") !== null);
+          if (recording) commits.push(cell().querySelector(".hl-keyword") !== null);
         }}
       >
         <DiffPane />
@@ -168,8 +167,8 @@ describe("server-side diff row highlighting", () => {
         blob: "h",
         language: "typescript",
         lines: [
-          '<span class="hljs-comment">// one</span>',
-          '<span class="hljs-keyword">const</span> value = 2;',
+          '<span class="hl-comment">// one</span>',
+          '<span class="hl-keyword">const</span> value = 2;',
         ],
       });
       // The query cache notifies its observers on a timer.
@@ -246,14 +245,25 @@ describe("server-side diff row highlighting", () => {
     expect(seen.filter((text) => !text.includes("new readme"))).toEqual([]);
   });
 
-  it("never runs highlight.js for a diff row", () => {
-    const spy = vi.spyOn(hljs, "highlight");
+  it("uses the server's HTML for a diff row", async () => {
+    const session = makeSession();
     render(<DiffPane />, { wrapper });
-    expect(spy).not.toHaveBeenCalled();
+    expect(cell().textContent).toContain("const value = 2;");
+    act(() => {
+      client.setQueryData(highlightKey(fixtureRef, "h", session.head, "src/widget.ts"), {
+        blob: "h",
+        language: "typescript",
+        lines: [
+          '<span class="hl-comment">// one</span>',
+          '<span class="hl-keyword">const</span> value = 2;',
+        ],
+      });
+    });
+    await vi.waitFor(() => expect(cell().querySelector(".hl-keyword")).toBeTruthy());
   });
 });
 
-const keyword = (text: string): string => `<span class="hljs-keyword">${text}</span>`;
+const keyword = (text: string): string => `<span class="hl-keyword">${text}</span>`;
 const codeOf = (key: string): HTMLElement =>
   document.querySelector<HTMLElement>(
     `tr[data-${key.startsWith("LEFT") ? "left" : "right"}-key="${key}"] td.code`,
@@ -316,11 +326,11 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     serve({ [session.base]: "base-blob", [session.head]: "some-other-blob" });
     render(<DiffPane />, { wrapper });
     // The base side's payload names the diff's own old blob: its row takes it.
-    await vi.waitFor(() => expect(codeOf("LEFT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await vi.waitFor(() => expect(codeOf("LEFT:2").querySelector(".hl-keyword")).toBeTruthy());
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
-    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeNull();
+    expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeNull();
     expect(codeOf("RIGHT:2").textContent).toContain("const value = 2;");
   });
 
@@ -342,7 +352,7 @@ describe("server highlighting is used only for the blob the diff shows", () => {
       </Profiler>,
       { wrapper },
     );
-    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeTruthy());
     seen.length = 0;
     await act(async () => {
       useUi.setState({ scope: "c1oid" });
@@ -369,14 +379,14 @@ describe("server highlighting is used only for the blob the diff shows", () => {
       <Profiler
         id="pane"
         onRender={() => {
-          if (recording) colored.push(codeOf("RIGHT:2").querySelector(".hljs-keyword") !== null);
+          if (recording) colored.push(codeOf("RIGHT:2").querySelector(".hl-keyword") !== null);
         }}
       >
         <DiffPane />
       </Profiler>,
       { wrapper },
     );
-    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeTruthy());
     recording = true;
     // The push reaches the session and the view first; the file's diff (still
     // the old head's rows and blobs) refetches after.
@@ -450,14 +460,14 @@ describe("server highlighting is used only for the blob the diff shows", () => {
       return new Response(JSON.stringify({}), { status: 200 });
     });
     render(<DiffPane />, { wrapper });
-    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy();
+    expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeTruthy();
     await act(async () => {
       await client.invalidateQueries({ queryKey: diffPrefix(fixtureRef) });
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     // The new rows are up while their highlighting is still on its way.
     expect(codeOf("RIGHT:2").textContent).toContain("const value = 3;");
-    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeNull();
+    expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeNull();
     await act(async () => {
       release.highlighting?.();
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -474,7 +484,7 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     const session = makeSession();
     serve({ [session.base]: "base-blob", [session.head]: "head-blob", c1oid: "c1-blob" });
     render(<DiffPane />, { wrapper });
-    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hl-keyword")).toBeTruthy());
     await act(async () => {
       useUi.setState({ scope: "c1oid" });
       await new Promise((resolve) => setTimeout(resolve, 50));

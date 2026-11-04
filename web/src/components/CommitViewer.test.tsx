@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import hljs from "highlight.js/lib/core";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
@@ -889,7 +888,6 @@ describe("CommitViewer server-side syntax highlighting", () => {
 
   it("renders escaped text before server highlight resolves, then server HTML in unified and split views (PR session)", async () => {
     resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, view: "unified" });
-    const hlSpy = vi.spyOn(hljs, "highlight");
     const leftGate = Promise.withResolvers<Response>();
     const rightGate = Promise.withResolvers<Response>();
     const requestedUrls: string[] = [];
@@ -914,14 +912,13 @@ describe("CommitViewer server-side syntax highlighting", () => {
     const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
     await waitFor(() => expect(screen.getByText("@@ -1 +1 @@ class BlameGutter")).toBeTruthy());
 
-    // 1. Unified view before highlight arrives: escaped text, no hljs spans
+    // 1. Unified view before highlight arrives: escaped text, no syntax spans
     const unifiedRows = container.querySelectorAll("tbody tr");
     expect(unifiedRows).toHaveLength(4); // 1 hunk header + 3 lines
     expect(unifiedRows[1]!.querySelectorAll("td")[2]!.innerHTML).toBe("const shared = 1 &lt; 2;");
     expect(unifiedRows[2]!.querySelectorAll("td")[2]!.innerHTML).toBe("const oldVal = true;");
     expect(unifiedRows[3]!.querySelectorAll("td")[2]!.innerHTML).toBe("const newVal = false;");
-    expect(container.querySelector('[class*="hljs-"]')).toBeNull();
-    expect(hlSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('[class*="hl-"]')).toBeNull();
 
     // PR-scoped highlight route was requested for both parent and commit
     expect(
@@ -943,8 +940,8 @@ describe("CommitViewer server-side syntax highlighting", () => {
             blob: "old-blob-sha",
             language: "typescript",
             lines: [
-              '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
-              '<span class="hljs-keyword">const</span> oldVal = <span class="hljs-literal">true</span>;',
+              '<span class="hl-keyword">const</span> shared = 1 &lt; 2;',
+              '<span class="hl-keyword">const</span> oldVal = <span class="hl-attr">true</span>;',
             ],
           }),
           { status: 200 },
@@ -956,8 +953,8 @@ describe("CommitViewer server-side syntax highlighting", () => {
             blob: "new-blob-sha",
             language: "typescript",
             lines: [
-              '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
-              '<span class="hljs-keyword">const</span> newVal = <span class="hljs-literal">false</span>;',
+              '<span class="hl-keyword">const</span> shared = 1 &lt; 2;',
+              '<span class="hl-keyword">const</span> newVal = <span class="hl-attr">false</span>;',
             ],
           }),
           { status: 200 },
@@ -967,12 +964,12 @@ describe("CommitViewer server-side syntax highlighting", () => {
 
     await waitFor(() =>
       expect(
-        unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".hljs-literal")?.textContent,
+        unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".hl-attr")?.textContent,
       ).toBe("true"),
     );
-    expect(
-      unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".hljs-literal")?.textContent,
-    ).toBe("false");
+    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".hl-attr")?.textContent).toBe(
+      "false",
+    );
 
     // 3. Switch to split view: left and right cells take their side's server HTML
     act(() => {
@@ -985,9 +982,8 @@ describe("CommitViewer server-side syntax highlighting", () => {
     const rightCode = splitRows[2]!.querySelector<HTMLElement>(
       'td[data-side="RIGHT"]:nth-child(4)',
     )!;
-    expect(leftCode.querySelector(".hljs-literal")?.textContent).toBe("true");
-    expect(rightCode.querySelector(".hljs-literal")?.textContent).toBe("false");
-    expect(hlSpy).not.toHaveBeenCalled();
+    expect(leftCode.querySelector(".hl-attr")?.textContent).toBe("true");
+    expect(rightCode.querySelector(".hl-attr")?.textContent).toBe("false");
   });
 
   it("requests the repo-scoped highlight route when opened on a repo session (pr is null)", async () => {
@@ -1008,10 +1004,10 @@ describe("CommitViewer server-side syntax highlighting", () => {
               blob: isLeft ? "old-blob-sha" : "new-blob-sha",
               language: "typescript",
               lines: [
-                '<span class="hljs-keyword">const</span> shared = 1 &lt; 2;',
+                '<span class="hl-keyword">const</span> shared = 1 &lt; 2;',
                 isLeft
-                  ? '<span class="hljs-keyword">const</span> oldVal = <span class="hljs-literal">true</span>;'
-                  : '<span class="hljs-keyword">const</span> newVal = <span class="hljs-literal">false</span>;',
+                  ? '<span class="hl-keyword">const</span> oldVal = <span class="hl-attr">true</span>;'
+                  : '<span class="hl-keyword">const</span> newVal = <span class="hl-attr">false</span>;',
               ],
             }),
             { status: 200 },
@@ -1025,7 +1021,7 @@ describe("CommitViewer server-side syntax highlighting", () => {
     );
 
     const { container } = renderWithData(<CommitViewer commit={commitRef} />);
-    await waitFor(() => expect(container.querySelector(".hljs-literal")?.textContent).toBe("true"));
+    await waitFor(() => expect(container.querySelector(".hl-attr")?.textContent).toBe("true"));
 
     expect(
       requestedUrls.some((u) =>

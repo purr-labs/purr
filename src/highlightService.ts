@@ -3,7 +3,8 @@
 // and on disk. A blob's content never changes, so neither does its output.
 // Both caches are bounded: memory by entries and bytes, disk by bytes (written
 // atomically and swept least-recently-used first, see src/diskCache.ts).
-// See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §3.
+// See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §3 and
+// docs/superpowers/specs/2026-11-03-tree-sitter-highlighting-design.md §4.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
@@ -11,7 +12,7 @@ import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
 import { MAX_HIGHLIGHT_SNIPPET_CHARS, type HighlightSnippetResult } from "@purr/api-types";
-import { HIGHLIGHTER_VERSION, languageForFence } from "@purr/highlight";
+import { languageForFence } from "@purr/highlight";
 
 import {
   defaultDiskCacheDeps,
@@ -20,8 +21,9 @@ import {
   writeFileAtomic,
   type DiskCacheDeps,
 } from "./diskCache.ts";
+import { HIGHLIGHTER_VERSION, type GrammarId } from "./highlight/policy.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
-import type { HighlightJob, HighlightResult } from "./highlightWorker.ts";
+import type { HighlightJob, HighlightResult, HighlightWarmMessage } from "./highlightWorker.ts";
 import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 
 /** Entries kept in memory (blobs, not lines). */
@@ -51,6 +53,11 @@ interface QueuedSnippetJob {
   waiters: Set<SnippetWaiter>;
 }
 
+interface WorkerJobOutcome {
+  lines: string[] | null;
+  failed: boolean;
+}
+
 const snippetKey = (language: string, text: string): string =>
   createHash("sha256")
     .update(language)
@@ -62,8 +69,12 @@ const snippetKey = (language: string, text: string): string =>
 
 interface Slot {
   worker: Worker;
+  generation: number;
   busy: boolean;
+  retiring: boolean;
+  recycling?: Promise<void>;
   jobId?: number;
+  loadedGrammars: GrammarId[];
 }
 
 export class HighlightService {
@@ -88,9 +99,10 @@ export class HighlightService {
   private snippetQueueChars = 0;
   private readonly maxSnippetQueueChars: number;
   private readonly slots: Slot[] = [];
-  private readonly queue: { job: HighlightJob; resolve: (lines: string[] | null) => void }[] = [];
+  private readonly queue: { job: HighlightJob; resolve: (outcome: WorkerJobOutcome) => void }[] =
+    [];
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting syntax highlight requests
-  private readonly waiting = new Map<number, (lines: string[] | null, crashed?: boolean) => void>();
+  private readonly waiting = new Map<number, (outcome: WorkerJobOutcome) => void>();
   private nextId = 1;
   private stopping = false;
   private readonly poolSize: number;
@@ -143,6 +155,10 @@ export class HighlightService {
     }
   }
 
+  private makeJob(text: string, language: string): HighlightJob {
+    return { id: this.nextId++, text, language };
+  }
+
   /**
    * Boots the workers now rather than on the first highlight. The app calls
    * this at launch so the first diff does not wait for a worker to start; a
@@ -152,52 +168,118 @@ export class HighlightService {
     if (this.stopping || this.slots.length > 0) return;
     for (let index = 0; index < this.poolSize; index++) {
       const worker = this.createWorker(this.workerUrl);
-      const slot: Slot = { worker, busy: false };
-      this.wireWorker(slot, worker);
+      const slot: Slot = {
+        worker,
+        generation: 1,
+        busy: false,
+        retiring: false,
+        loadedGrammars: [],
+      };
+      this.wireWorker(slot, worker, slot.generation);
       this.slots.push(slot);
     }
   }
 
-  private wireWorker(slot: Slot, worker: Worker): void {
+  private wireWorker(slot: Slot, worker: Worker, generation: number): void {
     worker.unref();
 
-    let handled = false;
     const onCrash = () => {
-      if (handled) return;
-      handled = true;
+      if (slot.generation !== generation) return;
+      slot.generation += 1;
 
       if (slot.jobId !== undefined) {
         const resolve = this.waiting.get(slot.jobId);
         if (resolve) {
           this.waiting.delete(slot.jobId);
-          resolve(null, true);
+          resolve({ lines: null, failed: true });
         }
         slot.jobId = undefined;
       }
       slot.busy = false;
+      slot.retiring = false;
 
       if (!this.stopping) {
         const nextWorker = this.createWorker(this.workerUrl);
         slot.worker = nextWorker;
-        this.wireWorker(slot, nextWorker);
+        this.wireWorker(slot, nextWorker, slot.generation);
         this.pump();
       }
     };
 
     worker.on("message", (result: HighlightResult) => {
-      slot.busy = false;
+      if (slot.generation !== generation) return;
       slot.jobId = undefined;
+      if (result.loadedGrammars) {
+        slot.loadedGrammars = result.loadedGrammars;
+      }
+      const failed = typeof result.error === "string";
+      const outcome: WorkerJobOutcome = {
+        lines: failed ? null : (result.lines ?? null),
+        failed,
+      };
+
+      if (result.retire) {
+        // §4.5:
+        // 1. resolve that job with its result;
+        // 2. mark the slot retiring, so it is not free;
+        // 3. terminate the worker and start its replacement under a new generation;
+        // 4. only then pump the queue.
+        const grammarsToWarm = slot.loadedGrammars;
+        slot.loadedGrammars = [];
+        slot.retiring = true;
+        slot.busy = false;
+        slot.generation += 1;
+        const resolve = this.waiting.get(result.id);
+        if (resolve) {
+          this.waiting.delete(result.id);
+          resolve(outcome);
+        }
+        const recycling = this.recycleSlot(slot, worker, grammarsToWarm).finally(() => {
+          if (slot.recycling === recycling) {
+            slot.recycling = undefined;
+          }
+        });
+        slot.recycling = recycling;
+        return;
+      }
+
+      slot.busy = false;
       worker.unref();
       const resolve = this.waiting.get(result.id);
       if (resolve) {
         this.waiting.delete(result.id);
-        resolve(result.lines, false);
+        resolve(outcome);
       }
       this.pump();
     });
 
     worker.on("error", onCrash);
     worker.on("exit", onCrash);
+  }
+
+  private async recycleSlot(
+    slot: Slot,
+    oldWorker: Worker,
+    grammarsToWarm: readonly GrammarId[],
+  ): Promise<void> {
+    await oldWorker.terminate().catch(() => undefined);
+    if (this.stopping) {
+      slot.retiring = false;
+      return;
+    }
+    const nextWorker = this.createWorker(this.workerUrl);
+    slot.worker = nextWorker;
+    slot.retiring = false;
+    this.wireWorker(slot, nextWorker, slot.generation);
+    if (grammarsToWarm.length > 0) {
+      const warmMessage: HighlightWarmMessage = {
+        type: "warm",
+        grammars: [...grammarsToWarm],
+      };
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
+      nextWorker.postMessage(warmMessage);
+    }
+    this.pump();
   }
 
   /**
@@ -222,9 +304,10 @@ export class HighlightService {
     const job = this.fromDisk(key).then(async (cached) => {
       if (cached !== undefined) return cached;
       const text = await load().catch(() => null);
-      return text === null
-        ? this.store(key, null)
-        : this.store(key, await this.compute(text, language));
+      if (text === null) return this.store(key, null);
+      const outcome = await this.compute(text, language);
+      if (outcome.failed) return null;
+      return this.store(key, outcome.lines);
     });
     this.inFlight.set(key, job);
     // The caller handles the job's own rejection; this derived promise must not
@@ -269,7 +352,7 @@ export class HighlightService {
       }
       entry = {
         key,
-        job: { id: this.nextId++, text, language },
+        job: this.makeJob(text, language),
         dispatched: false,
         waiters: new Set(),
       };
@@ -311,7 +394,7 @@ export class HighlightService {
     this.stopping = true;
     while (this.queue.length > 0) {
       const item = this.queue.shift();
-      item?.resolve(null);
+      item?.resolve({ lines: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
       const entry = this.snippetQueue.shift();
@@ -324,11 +407,20 @@ export class HighlightService {
       }
       entry.waiters.clear();
     }
+    for (const [id, resolve] of this.waiting) {
+      this.waiting.delete(id);
+      resolve({ lines: null, failed: true });
+    }
     this.snippetQueueChars = 0;
     this.memory.clear();
     this.snippetCache.clear();
     this.ownScope?.dispose();
-    await Promise.all(this.slots.map((slot) => slot.worker.terminate()));
+    await Promise.all(
+      this.slots.map((slot) => {
+        slot.generation += 1;
+        return slot.recycling ?? slot.worker.terminate();
+      }),
+    );
   }
 
   private async fromDisk(key: string): Promise<string[] | null | undefined> {
@@ -393,10 +485,10 @@ export class HighlightService {
     }
   }
 
-  private compute(text: string, language: string): Promise<string[] | null> {
-    if (this.stopping) return Promise.resolve(null);
+  private compute(text: string, language: string): Promise<WorkerJobOutcome> {
+    if (this.stopping) return Promise.resolve({ lines: null, failed: true });
     return new Promise((resolve) => {
-      this.queue.push({ job: { id: this.nextId++, text, language }, resolve });
+      this.queue.push({ job: this.makeJob(text, language), resolve });
       this.pump();
     });
   }
@@ -405,13 +497,13 @@ export class HighlightService {
     if (this.stopping) return;
     this.warm();
     for (const slot of this.slots) {
-      if (slot.busy) continue;
+      if (slot.busy || slot.retiring) continue;
       const nextBlob = this.queue.shift();
       if (nextBlob) {
         slot.busy = true;
         slot.jobId = nextBlob.job.id;
         slot.worker.ref();
-        this.waiting.set(nextBlob.job.id, (lines) => nextBlob.resolve(lines));
+        this.waiting.set(nextBlob.job.id, (outcome) => nextBlob.resolve(outcome));
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
         slot.worker.postMessage(nextBlob.job);
         continue;
@@ -423,7 +515,7 @@ export class HighlightService {
       slot.busy = true;
       slot.jobId = nextSnippet.job.id;
       slot.worker.ref();
-      this.waiting.set(nextSnippet.job.id, (lines, crashed) => {
+      this.waiting.set(nextSnippet.job.id, ({ lines, failed }) => {
         this.snippetInFlight.delete(nextSnippet.key);
         if (this.stopping || nextSnippet.waiters.size === 0) {
           for (const waiter of nextSnippet.waiters) {
@@ -433,9 +525,9 @@ export class HighlightService {
           nextSnippet.waiters.clear();
           return;
         }
-        // A crashed worker is transient: answer `busy` (retried, never cached), not
-        // `plain`, which the client would keep for good.
-        const result: HighlightSnippetResult = crashed
+        // A crashed worker or engine failure is transient: answer `busy` (retried,
+        // never cached), not `plain`, which the client would keep for good.
+        const result: HighlightSnippetResult = failed
           ? { status: "busy" }
           : lines === null
             ? { status: "plain" }

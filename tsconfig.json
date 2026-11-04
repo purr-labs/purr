@@ -3,7 +3,9 @@
     "target": "esnext",
     "module": "nodenext",
     "moduleResolution": "nodenext",
-    "lib": ["esnext"],
+    // DOM for the fetch types the server uses (RequestInfo, BodyInit); they
+    // used to arrive implicitly through highlight.js's type declarations.
+    "lib": ["esnext", "dom"],
     "types": ["node"],
     "strict": true,
     "noUncheckedIndexedAccess": true,

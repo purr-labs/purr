@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import hljs from "highlight.js/lib/core";
 import type { BlobPayload } from "@purr/api-types";
 
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
@@ -558,11 +557,10 @@ describe("BlobPane blame", () => {
 });
 
 describe("BlobPane server-side syntax highlighting", () => {
-  it("renders escaped text before the server highlight resolves, then renders server HTML, and never runs highlight.js", async () => {
+  it("renders escaped text before the server highlight resolves, then renders server HTML", async () => {
     const pr = { owner: "octo", repo: "purr", number: 1 };
     resetUi({ pr });
     const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
-    const hlSpy = vi.spyOn(hljs, "highlight");
 
     const gate = Promise.withResolvers<Response>();
     const requestedUrls: string[] = [];
@@ -597,9 +595,8 @@ describe("BlobPane server-side syntax highlighting", () => {
     expect(rows).toHaveLength(3);
     const firstCodeCell = rows[0]!.querySelectorAll("td")[1]!;
     // Before highlight resolves: escaped plain text, no syntax spans
-    expect(firstCodeCell.querySelector('[class*="hljs-"]')).toBeNull();
+    expect(firstCodeCell.querySelector('[class*="hl-"]')).toBeNull();
     expect(firstCodeCell.innerHTML).toBe("const a = 1 &lt; 2;");
-    expect(hlSpy).not.toHaveBeenCalled();
 
     // Verify PR-scoped highlight route was requested
     expect(
@@ -616,9 +613,9 @@ describe("BlobPane server-side syntax highlighting", () => {
             blob: "resolved-blob-oid",
             language: "typescript",
             lines: [
-              '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
-              '<span class="hljs-keyword">const</span> b = <span class="hljs-number">2</span>;',
-              '<span class="hljs-keyword">const</span> c = <span class="hljs-number">3</span>;',
+              '<span class="hl-keyword">const</span> a = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+              '<span class="hl-keyword">const</span> b = <span class="hl-attr">2</span>;',
+              '<span class="hl-keyword">const</span> c = <span class="hl-attr">3</span>;',
             ],
           }),
           { status: 200 },
@@ -627,16 +624,11 @@ describe("BlobPane server-side syntax highlighting", () => {
     });
 
     await waitFor(() =>
-      expect(firstCodeCell.querySelector(".hljs-keyword")?.textContent).toBe("const"),
+      expect(firstCodeCell.querySelector(".hl-keyword")?.textContent).toBe("const"),
     );
     expect(firstCodeCell.textContent).toBe("const a = 1 < 2;");
-    expect(rows[1]!.querySelectorAll("td")[1]!.querySelector(".hljs-number")?.textContent).toBe(
-      "2",
-    );
-    expect(rows[2]!.querySelectorAll("td")[1]!.querySelector(".hljs-number")?.textContent).toBe(
-      "3",
-    );
-    expect(hlSpy).not.toHaveBeenCalled();
+    expect(rows[1]!.querySelectorAll("td")[1]!.querySelector(".hl-attr")?.textContent).toBe("2");
+    expect(rows[2]!.querySelectorAll("td")[1]!.querySelector(".hl-attr")?.textContent).toBe("3");
   });
 
   it("requests the repo-scoped highlight route when opened on a repo session (no PR)", async () => {
@@ -659,9 +651,9 @@ describe("BlobPane server-side syntax highlighting", () => {
               blob: "repo-blob-oid",
               language: "typescript",
               lines: [
-                '<span class="hljs-keyword">const</span> a = 1;',
-                '<span class="hljs-keyword">const</span> b = 2;',
-                '<span class="hljs-keyword">const</span> c = 3;',
+                '<span class="hl-keyword">const</span> a = 1;',
+                '<span class="hl-keyword">const</span> b = 2;',
+                '<span class="hl-keyword">const</span> c = 3;',
               ],
             }),
             { status: 200 },
@@ -679,7 +671,7 @@ describe("BlobPane server-side syntax highlighting", () => {
 
     const { container } = renderWithData(<BlobPane panelId={panelId} />);
     await waitFor(() =>
-      expect(container.querySelector("tbody tr td .hljs-keyword")?.textContent).toBe("const"),
+      expect(container.querySelector("tbody tr td .hl-keyword")?.textContent).toBe("const"),
     );
 
     expect(

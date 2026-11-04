@@ -1,0 +1,667 @@
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  Language,
+  Parser,
+  Query,
+  type Node,
+  type ParseCallback,
+  type Point,
+  type Range,
+} from "web-tree-sitter";
+
+import { escapeHtml, languageForFence, type RoleClass } from "@purr/highlight";
+
+import {
+  grammarForLanguage,
+  MAX_HIGHLIGHT_CHARS,
+  MAX_HIGHLIGHT_LINE,
+  resolveCapturePolicy,
+  type GrammarId,
+} from "./policy.ts";
+
+/**
+ * Markdown documents larger than this threshold skip `markdown_inline`
+ * injections: block structure (headings, lists, quotes, fenced code) keeps its
+ * colour while inline emphasis and links stay plain text (§4.4).
+ */
+export const MARKDOWN_INLINE_MAX_CHARS = 256 * 1024;
+
+/** UTF-16 code units returned per parse callback read. */
+const PARSE_CHUNK_CHARS = 4096;
+
+export interface EngineOptions {
+  grammarsDir: string;
+  runtimeWasm?: string;
+}
+
+export interface HighlightEngine {
+  highlightLines(text: string, language: string | null): Promise<string[] | null>;
+  loadedGrammars(): GrammarId[];
+  warmGrammars(ids: readonly GrammarId[]): Promise<void>;
+}
+
+export interface HighlightSpan {
+  start: number;
+  end: number;
+  length: number;
+  cls: RoleClass | null;
+  index: number;
+  injected?: boolean;
+  /**
+   * True when this span resets host styling over an injected range: clears host
+   * captures on that range without competing against injected captures by node
+   * length.
+   */
+  reset?: boolean;
+}
+
+interface LoadedGrammar {
+  id: GrammarId;
+  lang: Language;
+  query: Query;
+  injectionsQuery?: Query;
+}
+
+const createParseCallback =
+  (code: string): ParseCallback =>
+  (index) => {
+    if (index >= code.length) return undefined;
+    let end = Math.min(code.length, index + PARSE_CHUNK_CHARS);
+    if (end < code.length) {
+      const unit = code.charCodeAt(end - 1);
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        end += 1;
+      }
+    }
+    return code.slice(index, end);
+  };
+
+const resolveInjectedGrammarId = (rawLang: string): GrammarId | null => {
+  const normalized = rawLang.trim().toLowerCase();
+  if (normalized === "markdown_inline") return "markdown_inline";
+  return grammarForLanguage(languageForFence(normalized) ?? normalized);
+};
+
+/**
+ * Encodes a non-reset span's precedence into a single float64 integer key so
+ * heap comparisons are a single numeric `<` check (§2.2):
+ * 1. Narrowest node (shortest original length) wins.
+ * 2. On equal width, injected captures beat host captures.
+ * 3. On equal layer, a styled capture beats an unstyled one.
+ * 4. On equal styledness, the later pattern/capture wins.
+ */
+const PRIO_INDEX_STRIDE = 0x100000;
+
+const spanPriority = (sp: HighlightSpan): number =>
+  (sp.length * 4 + (sp.injected ? 0 : 2) + (sp.cls ? 0 : 1)) * PRIO_INDEX_STRIDE - sp.index;
+
+interface PriorityHeap {
+  spans: HighlightSpan[];
+  prios: number[];
+}
+
+const heapPush = (heap: PriorityHeap, sp: HighlightSpan, prio: number): void => {
+  const { spans, prios } = heap;
+  let idx = spans.length;
+  spans.push(sp);
+  prios.push(prio);
+  while (idx > 0) {
+    const parent = (idx - 1) >> 1;
+    const parentPrio = prios[parent]!;
+    if (prio >= parentPrio) break;
+    spans[idx] = spans[parent]!;
+    prios[idx] = parentPrio;
+    idx = parent;
+  }
+  spans[idx] = sp;
+  prios[idx] = prio;
+};
+
+const heapPop = (heap: PriorityHeap): void => {
+  const { spans, prios } = heap;
+  const lastSpan = spans.pop();
+  const lastPrio = prios.pop();
+  const len = spans.length;
+  if (len === 0 || !lastSpan || lastPrio === undefined) return;
+  let idx = 0;
+  while (true) {
+    const left = (idx << 1) + 1;
+    if (left >= len) break;
+    const right = left + 1;
+    const leftPrio = prios[left]!;
+    let bestChild = left;
+    let childPrio = leftPrio;
+    if (right < len) {
+      const rightPrio = prios[right]!;
+      if (rightPrio < leftPrio) {
+        bestChild = right;
+        childPrio = rightPrio;
+      }
+    }
+    if (childPrio >= lastPrio) break;
+    spans[idx] = spans[bestChild]!;
+    prios[idx] = childPrio;
+    idx = bestChild;
+  }
+  spans[idx] = lastSpan;
+  prios[idx] = lastPrio;
+};
+
+const numHeapPush = (heap: number[], value: number): void => {
+  let idx = heap.length;
+  heap.push(value);
+  while (idx > 0) {
+    const parent = (idx - 1) >> 1;
+    const parentVal = heap[parent]!;
+    if (value >= parentVal) break;
+    heap[idx] = parentVal;
+    idx = parent;
+  }
+  heap[idx] = value;
+};
+
+const numHeapPop = (heap: number[]): void => {
+  const last = heap.pop();
+  const len = heap.length;
+  if (len === 0 || last === undefined) return;
+  let idx = 0;
+  while (true) {
+    const left = (idx << 1) + 1;
+    if (left >= len) break;
+    const right = left + 1;
+    const bestChild = right < len && heap[right]! < heap[left]! ? right : left;
+    const childVal = heap[bestChild]!;
+    if (childVal >= last) break;
+    heap[idx] = childVal;
+    idx = bestChild;
+  }
+  heap[idx] = last;
+};
+
+/**
+ * Resolves overlapping spans on a single line into flat `<span>` markup with
+ * adjacent same-role spans merged, via an $O(N \log N)$ sweep over sorted
+ * boundary coordinates.
+ */
+export const renderLine = (lineText: string, spans: readonly HighlightSpan[]): string => {
+  const lineLen = lineText.length;
+  const spanCount = spans.length;
+  if (spanCount === 0 || lineLen === 0) return escapeHtml(lineText);
+
+  const rawPoints = new Int32Array(spanCount * 2 + 2);
+  let rawLen = 0;
+  rawPoints[rawLen++] = 0;
+  rawPoints[rawLen++] = lineLen;
+
+  let alreadySorted = true;
+  let hasResets = false;
+  let prevStart = -Infinity;
+  for (let i = 0; i < spanCount; i++) {
+    const sp = spans[i]!;
+    const s = sp.start;
+    const e = sp.end;
+    if (s < prevStart) alreadySorted = false;
+    prevStart = s;
+    if (sp.reset) hasResets = true;
+    if (s > 0 && s < lineLen) rawPoints[rawLen++] = s;
+    if (e > 0 && e < lineLen) rawPoints[rawLen++] = e;
+  }
+
+  const pointsSlice = rawPoints.subarray(0, rawLen);
+  pointsSlice.sort();
+
+  const sortedSpans = alreadySorted ? spans : spans.toSorted((a, b) => a.start - b.start);
+
+  const allHeap: PriorityHeap = { spans: [], prios: [] };
+  const injectedHeap: PriorityHeap = { spans: [], prios: [] };
+  const resetEnds: number[] = [];
+  let spanCursor = 0;
+  let html = "";
+  let openCls: RoleClass | null = null;
+  let runStart = 0;
+  let p1 = pointsSlice[0]!;
+
+  for (let i = 1; i < rawLen; i++) {
+    const p2 = pointsSlice[i]!;
+    if (p2 <= p1) continue;
+
+    while (spanCursor < spanCount) {
+      const sp = sortedSpans[spanCursor]!;
+      if (sp.start > p1) break;
+      spanCursor++;
+      if (sp.end >= p2) {
+        if (sp.reset) {
+          numHeapPush(resetEnds, sp.end);
+        } else {
+          const prio = spanPriority(sp);
+          heapPush(allHeap, sp, prio);
+          if (hasResets && sp.injected) {
+            heapPush(injectedHeap, sp, prio);
+          }
+        }
+      }
+    }
+
+    if (hasResets) {
+      while (resetEnds.length > 0 && resetEnds[0]! < p2) {
+        numHeapPop(resetEnds);
+      }
+      while (injectedHeap.spans.length > 0 && injectedHeap.spans[0]!.end < p2) {
+        heapPop(injectedHeap);
+      }
+    }
+    while (allHeap.spans.length > 0 && allHeap.spans[0]!.end < p2) {
+      heapPop(allHeap);
+    }
+
+    const best =
+      hasResets && resetEnds.length > 0
+        ? (injectedHeap.spans[0] ?? null)
+        : (allHeap.spans[0] ?? null);
+    const activeCls = best?.cls ?? null;
+
+    if (activeCls !== openCls) {
+      if (p1 > runStart) {
+        html += escapeHtml(lineText.slice(runStart, p1));
+      }
+      if (openCls) html += "</span>";
+      if (activeCls) html += `<span class="${activeCls}">`;
+      openCls = activeCls;
+      runStart = p1;
+    }
+    p1 = p2;
+  }
+
+  if (lineLen > runStart) {
+    html += escapeHtml(lineText.slice(runStart, lineLen));
+  }
+  if (openCls) html += "</span>";
+  return html;
+};
+
+export interface SpanCollector {
+  readonly lineSpans: HighlightSpan[][];
+  pushSpan: (
+    startPos: Point,
+    endPos: Point,
+    origLength: number,
+    cls: RoleClass | null,
+    injected: boolean,
+    reset?: boolean,
+  ) => void;
+  applyCapture: (
+    name: string,
+    node: Node,
+    grammarId: GrammarId,
+    includedRanges?: readonly Range[],
+  ) => void;
+  resetParents: () => void;
+}
+
+export const createSpanCollector = (rawLines: readonly string[]): SpanCollector => {
+  const lineSpans: HighlightSpan[][] = Array.from({ length: rawLines.length }, () => []);
+  let nextSpanIndex = 0;
+  // oxlint-disable-next-line purr/no-adhoc-state -- index: per-pass deduplication of spanned parent node ids
+  const spannedParentIds = new Set<number>();
+
+  const pushSpan = (
+    startPos: Point,
+    endPos: Point,
+    origLength: number,
+    cls: RoleClass | null,
+    injected: boolean,
+    reset = false,
+  ): void => {
+    if (origLength <= 0) return;
+    const startRow = startPos.row;
+    const endRow = endPos.row;
+    const idx = nextSpanIndex++;
+
+    if (startRow === endRow) {
+      const rowSpans = lineSpans[startRow];
+      const rawLine = rawLines[startRow];
+      const lineLen = rawLine ? rawLine.length : 0;
+      const s = Math.max(0, Math.min(startPos.column, lineLen));
+      const e = Math.max(0, Math.min(endPos.column, lineLen));
+      if (rowSpans && s < e) {
+        rowSpans.push({
+          start: s,
+          end: e,
+          length: origLength,
+          cls,
+          index: idx,
+          injected,
+          reset,
+        });
+      }
+    } else {
+      for (let r = startRow; r <= endRow && r < lineSpans.length; r++) {
+        const rawLine = rawLines[r];
+        const lineLen = rawLine ? rawLine.length : 0;
+        const s = r === startRow ? Math.max(0, Math.min(startPos.column, lineLen)) : 0;
+        const e = r === endRow ? Math.max(0, Math.min(endPos.column, lineLen)) : lineLen;
+        const rowSpans = lineSpans[r];
+        if (rowSpans && s < e) {
+          rowSpans.push({
+            start: s,
+            end: e,
+            length: origLength,
+            cls,
+            index: idx,
+            injected,
+            reset,
+          });
+        }
+      }
+    }
+  };
+
+  const pushHostNode = (node: Node, cls: RoleClass | null): void => {
+    const origLength = node.endIndex - node.startIndex;
+    pushSpan(node.startPosition, node.endPosition, origLength, cls, false, false);
+  };
+
+  /**
+   * Clips an injected capture node to the injection's `includedRanges`, so a
+   * capture crossing a gap between combined ranges (e.g. `${name}` in a TS
+   * `html` template or `<?php ... ?>` inside an HTML attribute) never styles
+   * the gap between ranges.
+   */
+  const pushInjectedNode = (
+    node: Node,
+    cls: RoleClass | null,
+    includedRanges: readonly Range[],
+  ): void => {
+    const nodeStart = node.startIndex;
+    const nodeEnd = node.endIndex;
+    const origLength = nodeEnd - nodeStart;
+    if (origLength <= 0) return;
+
+    let lo = 0;
+    let hi = includedRanges.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (includedRanges[mid]!.endIndex <= nodeStart) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+
+    for (let i = lo; i < includedRanges.length; i++) {
+      const r = includedRanges[i]!;
+      if (r.startIndex >= nodeEnd) break;
+      const startPos = nodeStart >= r.startIndex ? node.startPosition : r.startPosition;
+      const endPos = nodeEnd <= r.endIndex ? node.endPosition : r.endPosition;
+      pushSpan(startPos, endPos, origLength, cls, true, false);
+    }
+  };
+
+  const applyCapture = (
+    name: string,
+    node: Node,
+    grammarId: GrammarId,
+    includedRanges?: readonly Range[],
+  ): void => {
+    const policy = resolveCapturePolicy(name, grammarId, node);
+    if (policy.skip) return;
+    if (policy.spanParent && policy.role) {
+      const parent = node.parent;
+      if (parent && !spannedParentIds.has(parent.id)) {
+        spannedParentIds.add(parent.id);
+        if (includedRanges) {
+          pushInjectedNode(parent, policy.role, includedRanges);
+        } else {
+          pushHostNode(parent, policy.role);
+        }
+      }
+    }
+    if (includedRanges) {
+      pushInjectedNode(node, policy.role, includedRanges);
+    } else {
+      pushHostNode(node, policy.role);
+    }
+  };
+
+  return {
+    lineSpans,
+    pushSpan,
+    applyCapture,
+    resetParents: () => {
+      spannedParentIds.clear();
+    },
+  };
+};
+
+export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): HighlightEngine => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: loaded tree-sitter grammars for this worker
+  const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: in-flight grammar load promises for this worker
+  const loadingLanguages = new Map<GrammarId, Promise<LoadedGrammar>>();
+  let parserPromise: Promise<Parser> | null = null;
+
+  const getParser = (): Promise<Parser> => {
+    if (!parserPromise) {
+      parserPromise = (async () => {
+        try {
+          const wasmPath =
+            runtimeWasm ??
+            fileURLToPath(import.meta.resolve("web-tree-sitter/web-tree-sitter.wasm"));
+          await Parser.init({ locateFile: () => wasmPath });
+          return new Parser();
+        } catch (err) {
+          parserPromise = null;
+          throw err;
+        }
+      })();
+    }
+    return parserPromise;
+  };
+
+  const loadGrammar = (id: GrammarId): Promise<LoadedGrammar> => {
+    const existing = loadedLanguages.get(id);
+    if (existing) return Promise.resolve(existing);
+    const inflight = loadingLanguages.get(id);
+    if (inflight) return inflight;
+
+    const loadPromise = (async (): Promise<LoadedGrammar> => {
+      try {
+        await getParser();
+        const dir = join(grammarsDir, id);
+        const wasmPath = join(dir, `${id}.wasm`);
+        const highlightsPath = join(dir, "highlights.scm");
+        const injectionsPath = join(dir, "injections.scm");
+
+        const [wasmBytes, highlightsSource] = await Promise.all([
+          readFile(wasmPath),
+          readFile(highlightsPath, "utf8"),
+        ]);
+        const lang = await Language.load(wasmBytes);
+        const query = new Query(lang, highlightsSource);
+        let injectionsQuery: Query | undefined;
+        try {
+          if (existsSync(injectionsPath)) {
+            const injectionsSource = await readFile(injectionsPath, "utf8");
+            injectionsQuery = new Query(lang, injectionsSource);
+          }
+        } catch (err) {
+          query.delete();
+          throw err;
+        }
+        const loaded: LoadedGrammar = { id, lang, query, injectionsQuery };
+        loadedLanguages.set(id, loaded);
+        return loaded;
+      } finally {
+        loadingLanguages.delete(id);
+      }
+    })();
+
+    loadingLanguages.set(id, loadPromise);
+    return loadPromise;
+  };
+
+  const highlightCode = async (
+    code: string,
+    hostGrammar: LoadedGrammar,
+    skipMarkdownInline: boolean,
+  ): Promise<string[]> => {
+    const parser = await getParser();
+    const parseInput = createParseCallback(code);
+    const rawLines = code.endsWith("\n") ? code.slice(0, -1).split("\n") : code.split("\n");
+    const { lineSpans, pushSpan, applyCapture, resetParents } = createSpanCollector(rawLines);
+
+    const combinedByLang = new Map<GrammarId, Range[]>();
+    const singleInjections: { targetId: GrammarId; ranges: Range[] }[] = [];
+
+    parser.setLanguage(hostGrammar.lang);
+    const tree = parser.parse(parseInput);
+    if (!tree) throw new Error(`Failed to parse ${hostGrammar.id}`);
+
+    try {
+      const captures = hostGrammar.query.captures(tree.rootNode);
+      for (const c of captures) {
+        applyCapture(c.name, c.node, hostGrammar.id);
+      }
+
+      if (hostGrammar.injectionsQuery) {
+        const matches = hostGrammar.injectionsQuery.matches(tree.rootNode);
+        for (const m of matches) {
+          let rawLang = m.setProperties?.["injection.language"] ?? undefined;
+          let contentNode: Node | null = null;
+          for (const c of m.captures) {
+            if (c.name === "injection.language" && !rawLang) {
+              rawLang = c.node.text;
+            } else if (c.name === "injection.content") {
+              contentNode = c.node;
+            }
+          }
+          if (!rawLang || !contentNode) continue;
+          if (contentNode.startIndex >= contentNode.endIndex) continue;
+
+          const targetId = resolveInjectedGrammarId(rawLang);
+          if (!targetId) continue;
+          if (
+            hostGrammar.id === "markdown" &&
+            targetId === "markdown_inline" &&
+            skipMarkdownInline
+          ) {
+            continue;
+          }
+
+          const range: Range = {
+            startIndex: contentNode.startIndex,
+            endIndex: contentNode.endIndex,
+            startPosition: {
+              row: contentNode.startPosition.row,
+              column: contentNode.startPosition.column,
+            },
+            endPosition: {
+              row: contentNode.endPosition.row,
+              column: contentNode.endPosition.column,
+            },
+          };
+
+          const isCombined = Boolean(m.setProperties && "injection.combined" in m.setProperties);
+          if (isCombined) {
+            let list = combinedByLang.get(targetId);
+            if (!list) {
+              list = [];
+              combinedByLang.set(targetId, list);
+            }
+            list.push(range);
+          } else {
+            singleInjections.push({ targetId, ranges: [range] });
+          }
+        }
+      }
+    } finally {
+      tree.delete();
+    }
+
+    const injections: { targetId: GrammarId; ranges: Range[] }[] = [];
+    for (const [targetId, ranges] of combinedByLang) {
+      const sorted = ranges.toSorted((a, b) => a.startIndex - b.startIndex);
+      const validRanges: Range[] = [];
+      let lastEnd = -1;
+      for (const r of sorted) {
+        if (r.startIndex >= lastEnd && r.startIndex < r.endIndex) {
+          validRanges.push(r);
+          lastEnd = r.endIndex;
+        }
+      }
+      if (validRanges.length > 0) {
+        injections.push({ targetId, ranges: validRanges });
+      }
+    }
+    injections.push(...singleInjections);
+
+    if (injections.length > 0) {
+      const needed = new Set<GrammarId>(injections.map((item) => item.targetId));
+      await Promise.all(Array.from(needed, (id) => loadGrammar(id)));
+
+      for (const { targetId, ranges } of injections) {
+        const injectedGrammar = loadedLanguages.get(targetId)!;
+
+        if (targetId !== "markdown_inline") {
+          for (const r of ranges) {
+            pushSpan(r.startPosition, r.endPosition, r.endIndex - r.startIndex, null, true, true);
+          }
+        }
+
+        parser.setLanguage(injectedGrammar.lang);
+        const injectedTree = parser.parse(parseInput, null, { includedRanges: ranges });
+        if (!injectedTree) throw new Error(`Failed to parse injected ${targetId}`);
+        resetParents();
+        try {
+          const injCaptures = injectedGrammar.query.captures(injectedTree.rootNode);
+          for (const c of injCaptures) {
+            applyCapture(c.name, c.node, targetId, ranges);
+          }
+        } finally {
+          injectedTree.delete();
+        }
+      }
+    }
+
+    return rawLines.map((lineText, r) => renderLine(lineText, lineSpans[r] ?? []));
+  };
+
+  return {
+    loadedGrammars: (): GrammarId[] => Array.from(loadedLanguages.keys()),
+    warmGrammars: async (ids: readonly GrammarId[]): Promise<void> => {
+      if (ids.length === 0) return;
+      await getParser();
+      const results = await Promise.allSettled(ids.map((id) => loadGrammar(id)));
+      const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (rejected) throw rejected.reason;
+    },
+    highlightLines: async (text: string, language: string | null): Promise<string[] | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      const grammarId = grammarForLanguage(language);
+      if (!grammarId || grammarId === "markdown_inline") return null;
+
+      const hostGrammar = await loadGrammar(grammarId);
+
+      const source = text.endsWith("\n") ? text.slice(0, -1) : text;
+      const raw = source.split("\n");
+      const long = new Set<number>();
+      const input = raw
+        .map((line, index) => {
+          if (line.length <= MAX_HIGHLIGHT_LINE) return line;
+          long.add(index);
+          return "";
+        })
+        .join("\n");
+
+      const skipMarkdownInline = text.length > MARKDOWN_INLINE_MAX_CHARS;
+      const lines = await highlightCode(input, hostGrammar, skipMarkdownInline);
+
+      return raw.map((line, index) =>
+        long.has(index) ? escapeHtml(line) : (lines[index] ?? escapeHtml(line)),
+      );
+    },
+  };
+};

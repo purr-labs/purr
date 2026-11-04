@@ -1,6 +1,6 @@
 // The large-diff tiers (lib/largeDiff.ts): big/generated files collapse
 // behind a "Load diff" gate, jumps auto-load them, huge loaded diffs render
-// plain (no hljs, no intraline), and file navigation never skips them.
+// plain (no syntax, no intraline), and file navigation never skips them.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -347,8 +347,8 @@ describe("highlighting at any size", () => {
           "",
           "",
           "",
-          '<span class="hljs-keyword">const</span> same = 2;',
-          '<span class="hljs-keyword">const</span> fresh = 3;',
+          '<span class="hl-keyword">const</span> same = 2;',
+          '<span class="hl-keyword">const</span> fresh = 3;',
         ],
       },
     );
@@ -361,13 +361,13 @@ describe("highlighting at any size", () => {
           "",
           "",
           "",
-          '<span class="hljs-keyword">const</span> gone = 1;',
-          '<span class="hljs-keyword">const</span> same = 2;',
+          '<span class="hl-keyword">const</span> gone = 1;',
+          '<span class="hl-keyword">const</span> same = 2;',
         ],
       },
     );
     renderPane();
     expect(screen.queryByText("Syntax highlighting disabled for this large diff")).toBeNull();
-    expect(document.querySelector('.diff-table [class*="hljs-"]')).toBeTruthy();
+    expect(document.querySelector('.diff-table [class*="hl-"]')).toBeTruthy();
   });
 });

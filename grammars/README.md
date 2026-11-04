@@ -20,6 +20,7 @@ Building produces the package contents in `grammars/dist/` (or `--out <dir>`):
 
 ```bash
 # Build all 30 grammars and run build-time verification into grammars/dist
+# (also `bun run build:grammars` from the repository root)
 bun grammars/build.ts
 
 # Verify an existing build directory (licences, checksums, grammar load, queries, predicates, injections)

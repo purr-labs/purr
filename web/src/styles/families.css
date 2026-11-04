@@ -356,7 +356,7 @@
  * derived emph tint fails that pin gets a small per-family override block
  * below (same idiom as the non-colorblind derivation overrides above), not
  * a change to these shared percentages. That does NOT cover every pixel
- * this recolors: syntax-highlighted (hljs) text inside `mark.intraline` is
+ * this recolors: syntax-highlighted (role class) text inside `mark.intraline` is
  * a separate legibility fix (see that rule's own comment) precisely
  * because it ISN'T one of the pairs above — a bare `--text`-on-background
  * check can't see color set by a syntax class.

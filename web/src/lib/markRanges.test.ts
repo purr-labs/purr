@@ -18,24 +18,22 @@ describe("markRanges", () => {
     expect(markRanges("foo, bar", [seg(3, 4)])).toBe('foo<mark class="intraline">,</mark> bar');
   });
 
-  it("wraps a range that falls entirely inside one hljs span", () => {
-    const html = '<span class="hljs-string">"hello world"</span>';
+  it("wraps a range that falls entirely inside one syntax span", () => {
+    const html = '<span class="hl-string">"hello world"</span>';
     // "hello world" plain text is: "hello world" (13 chars incl quotes) —
     // mark just the word "world" (offsets 7..12 of the *plain text*).
     const out = markRanges(html, [seg(7, 12)]);
-    expect(out).toBe(
-      '<span class="hljs-string">"hello <mark class="intraline">world</mark>"</span>',
-    );
+    expect(out).toBe('<span class="hl-string">"hello <mark class="intraline">world</mark>"</span>');
   });
 
   it("wraps a range that spans across a span boundary without breaking it", () => {
     // Plain text: "foo bar" (indices 0..6) where "foo " is inside a span and
     // "bar" is not. Marking [2, 6) covers "o ba" — split into two <mark>s
     // (one inside the span, one outside) rather than one straddling both.
-    const html = '<span class="hljs-keyword">foo </span>bar';
+    const html = '<span class="hl-keyword">foo </span>bar';
     const out = markRanges(html, [seg(2, 6)]);
     expect(out).toBe(
-      '<span class="hljs-keyword">fo<mark class="intraline">o </mark></span><mark class="intraline">ba</mark>r',
+      '<span class="hl-keyword">fo<mark class="intraline">o </mark></span><mark class="intraline">ba</mark>r',
     );
   });
 
@@ -115,16 +113,14 @@ describe("markRanges", () => {
     // offset, then immediately closing it again on hitting the tag right
     // after, produced an empty `<mark></mark>` followed by a second, truly
     // nested one — double-opened, invalid HTML. This is the common case in
-    // practice: a changed WORD is very often also its own hljs `<span>`
+    // practice: a changed WORD is very often also its own syntax `<span>`
     // (e.g. `true` → `false`, both keyword tokens), so the segment's start
     // lines up with the span's start.
 
     it("does not double-open when the segment starts right where a span starts (reviewer's exact repro)", () => {
-      const html = 'foo<span class="hljs-keyword">bar</span> baz';
+      const html = 'foo<span class="hl-keyword">bar</span> baz';
       const out = markRanges(html, [seg(3, 6)]);
-      expect(out).toBe(
-        'foo<span class="hljs-keyword"><mark class="intraline">bar</mark></span> baz',
-      );
+      expect(out).toBe('foo<span class="hl-keyword"><mark class="intraline">bar</mark></span> baz');
       // Exactly one open, one close — no empty `<mark></mark>` and no doubly
       // nested pair.
       expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
@@ -132,34 +128,34 @@ describe("markRanges", () => {
     });
 
     it("does not double-open for a segment starting at a tag boundary mid-line", () => {
-      const html = 'a=<span class="hljs-number">1</span>, b=<span class="hljs-number">2</span>;';
+      const html = 'a=<span class="hl-attr">1</span>, b=<span class="hl-attr">2</span>;';
       // Plain text is "a=1, b=2;" (indices 0..9) — mark just the "2" at
       // index 7, whose start coincides exactly with the second span's
       // opening tag.
       const out = markRanges(html, [seg(7, 8)]);
       expect(out).toBe(
-        'a=<span class="hljs-number">1</span>, b=<span class="hljs-number"><mark class="intraline">2</mark></span>;',
+        'a=<span class="hl-attr">1</span>, b=<span class="hl-attr"><mark class="intraline">2</mark></span>;',
       );
       expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
       expect(out.match(/<\/mark>/g)).toHaveLength(1);
     });
 
     it("does not double-open for a segment starting at a tag boundary at position 0", () => {
-      const html = '<span class="hljs-keyword">abc</span>def';
+      const html = '<span class="hl-keyword">abc</span>def';
       const out = markRanges(html, [seg(0, 3)]);
-      expect(out).toBe('<span class="hljs-keyword"><mark class="intraline">abc</mark></span>def');
+      expect(out).toBe('<span class="hl-keyword"><mark class="intraline">abc</mark></span>def');
       expect(out.match(/<mark class="intraline">/g)).toHaveLength(1);
       expect(out.match(/<\/mark>/g)).toHaveLength(1);
     });
 
     it("round-trips through the DOM as balanced markup with no empty marks", () => {
       const cases: Array<{ html: string; segments: Segment[] }> = [
-        { html: 'foo<span class="hljs-keyword">bar</span> baz', segments: [seg(3, 6)] },
+        { html: 'foo<span class="hl-keyword">bar</span> baz', segments: [seg(3, 6)] },
         {
-          html: 'a=<span class="hljs-number">1</span>, b=<span class="hljs-number">2</span>;',
+          html: 'a=<span class="hl-attr">1</span>, b=<span class="hl-attr">2</span>;',
           segments: [seg(7, 8)],
         },
-        { html: '<span class="hljs-keyword">abc</span>def', segments: [seg(0, 3)] },
+        { html: '<span class="hl-keyword">abc</span>def', segments: [seg(0, 3)] },
         {
           html: '<span class="a">ab</span><span class="b">cd</span>',
           segments: [seg(1, 3)],
@@ -194,7 +190,7 @@ const decodeHtml = (fragment: string): string => {
 
 describe("sliceHtml", () => {
   it("returns empty string for empty or reversed ranges", () => {
-    const html = '<span class="hljs-keyword">const</span> x = 1;';
+    const html = '<span class="hl-keyword">const</span> x = 1;';
     expect(sliceHtml(html, 0, 0)).toBe("");
     expect(sliceHtml(html, 5, 5)).toBe("");
     expect(sliceHtml(html, 5, 2)).toBe("");
@@ -204,52 +200,50 @@ describe("sliceHtml", () => {
   it("cuts prefix, moved, and suffix across span boundaries as balanced HTML", () => {
     // Plain text: 'const arr = [{ foo: 1 }];' (25 chars)
     const html =
-      '<span class="hljs-keyword">const</span> arr = [{ <span class="hljs-attr">foo</span>: <span class="hljs-number">1</span> }];';
+      '<span class="hl-keyword">const</span> arr = [{ <span class="hl-attr">foo</span>: <span class="hl-attr">1</span> }];';
     const prefix = sliceHtml(html, 0, 12); // "const arr = "
     const moved = sliceHtml(html, 12, 23); // "[{ foo: 1 }"
     const suffix = sliceHtml(html, 23, 25); // "];"
 
-    expect(prefix).toBe('<span class="hljs-keyword">const</span> arr = ');
-    expect(moved).toBe(
-      '[{ <span class="hljs-attr">foo</span>: <span class="hljs-number">1</span> }',
-    );
+    expect(prefix).toBe('<span class="hl-keyword">const</span> arr = ');
+    expect(moved).toBe('[{ <span class="hl-attr">foo</span>: <span class="hl-attr">1</span> }');
     expect(suffix).toBe("];");
   });
 
   it("closes and re-opens a span when slicing mid-token without emitting empty spans", () => {
     // Plain text: '"hello world"' (13 chars)
-    const html = '<span class="hljs-string">"hello world"</span>';
+    const html = '<span class="hl-string">"hello world"</span>';
     const prefix = sliceHtml(html, 0, 6); // '"hello'
     const moved = sliceHtml(html, 6, 12); // ' world'
     const suffix = sliceHtml(html, 12, 13); // '"'
 
-    expect(prefix).toBe('<span class="hljs-string">"hello</span>');
-    expect(moved).toBe('<span class="hljs-string"> world</span>');
-    expect(suffix).toBe('<span class="hljs-string">"</span>');
+    expect(prefix).toBe('<span class="hl-string">"hello</span>');
+    expect(moved).toBe('<span class="hl-string"> world</span>');
+    expect(suffix).toBe('<span class="hl-string">"</span>');
   });
 
   it("preserves nested spans across mid-span split boundaries", () => {
-    const html = '<span class="hljs-meta"><span class="hljs-keyword">import</span> x</span>';
+    const html = '<span class="hl-tag"><span class="hl-keyword">import</span> x</span>';
     expect(sliceHtml(html, 0, 3)).toBe(
-      '<span class="hljs-meta"><span class="hljs-keyword">imp</span></span>',
+      '<span class="hl-tag"><span class="hl-keyword">imp</span></span>',
     );
     expect(sliceHtml(html, 3, 6)).toBe(
-      '<span class="hljs-meta"><span class="hljs-keyword">ort</span></span>',
+      '<span class="hl-tag"><span class="hl-keyword">ort</span></span>',
     );
-    expect(sliceHtml(html, 6, 8)).toBe('<span class="hljs-meta"> x</span>');
+    expect(sliceHtml(html, 6, 8)).toBe('<span class="hl-tag"> x</span>');
   });
 
   it("counts HTML entities as one plain-text character and keeps them escaped", () => {
     // Plain text: 'a < b && c > \'d\'' (16 chars)
-    const html = 'a &lt; b &amp;&amp; <span class="hljs-string">&#39;d&#x27;</span>';
+    const html = 'a &lt; b &amp;&amp; <span class="hl-string">&#39;d&#x27;</span>';
     // Plain text of html: "a < b && 'd'" (12 chars)
     const prefix = sliceHtml(html, 0, 3); // "a <"
     const moved = sliceHtml(html, 3, 10); // " b && '"
     const suffix = sliceHtml(html, 10, 12); // "d'"
 
     expect(prefix).toBe("a &lt;");
-    expect(moved).toBe(' b &amp;&amp; <span class="hljs-string">&#39;</span>');
-    expect(suffix).toBe('<span class="hljs-string">d&#x27;</span>');
+    expect(moved).toBe(' b &amp;&amp; <span class="hl-string">&#39;</span>');
+    expect(suffix).toBe('<span class="hl-string">d&#x27;</span>');
     expect(decodeHtml(prefix) + decodeHtml(moved) + decodeHtml(suffix)).toBe("a < b && 'd'");
   });
 });

@@ -22,7 +22,6 @@ import type {
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
-import { highlight } from "@purr/highlight";
 import {
   highlightKey,
   marksKey,
@@ -2213,18 +2212,18 @@ describe("DiffPane whole-block intraline", () => {
 
 describe("DiffPane split view highlighting parity", () => {
   const baseLines = [
-    highlight('import SampleText from "../SampleText";', "typescript"),
-    highlight("return <SampleText kind={kind} />;", "typescript"),
-    highlight("const label = `count: ${total + 1}`;", "typescript"),
-    highlight("// trailing comment /* nested */", "typescript"),
-    highlight("type Props = { kind?: string };", "typescript"),
+    '<span class="hl-keyword">import</span> SampleText <span class="hl-keyword">from</span> <span class="hl-string">"../SampleText"</span>;',
+    '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">SampleText</span> <span class="hl-attr">kind</span>={kind} /&gt;;',
+    '<span class="hl-keyword">const</span> label = <span class="hl-string">`count: ${total + 1}`</span>;',
+    '<span class="hl-comment">// trailing comment /* nested */</span>',
+    '<span class="hl-keyword">type</span> <span class="hl-fn">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
   ];
   const headLines = [
-    highlight('import { SampleText } from "../SampleText";', "typescript"),
-    highlight('return <SampleText kind="plain" />;', "typescript"),
-    highlight("const label = `count: ${total + 1}`;", "typescript"),
-    highlight("// trailing comment /* nested */", "typescript"),
-    highlight("type Props = { kind?: string };", "typescript"),
+    '<span class="hl-keyword">import</span> { SampleText } <span class="hl-keyword">from</span> <span class="hl-string">"../SampleText"</span>;',
+    '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">SampleText</span> <span class="hl-attr">kind</span>=<span class="hl-string">"plain"</span> /&gt;;',
+    '<span class="hl-keyword">const</span> label = <span class="hl-string">`count: ${total + 1}`</span>;',
+    '<span class="hl-comment">// trailing comment /* nested */</span>',
+    '<span class="hl-keyword">type</span> <span class="hl-fn">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
   ];
 
   const renderInView = (view: "unified" | "split"): void => {
@@ -2237,7 +2236,7 @@ describe("DiffPane split view highlighting parity", () => {
 
   it("emits token-identical highlight HTML in split and unified views for the same line", () => {
     // The invariant behind the reported bug: same text + same language must
-    // produce the same hljs token spans whichever view renders it.
+    // produce the same role token spans whichever view renders it.
     renderInView("unified");
     const unified = highlightedByText();
     cleanup();
@@ -2246,7 +2245,7 @@ describe("DiffPane split view highlighting parity", () => {
     for (const line of HIGHLIGHT_LINES) {
       expect(split.get(line.text), line.text).toBe(unified.get(line.text));
       // Highlighting really happened — imports/JSX/templates all tokenize.
-      expect(unified.get(line.text), line.text).toContain("hljs-");
+      expect(unified.get(line.text), line.text).toContain("hl-");
     }
   });
 });

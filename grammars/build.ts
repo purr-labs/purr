@@ -16,6 +16,8 @@ import {
   verifyGrammars,
 } from "./verify.ts";
 
+/** The toolchain's platform (tree-sitter CLI, wasi-sdk and binaryen are x86-64 Linux builds). */
+const DOCKER_PLATFORM = "linux/amd64";
 const HERE = import.meta.dirname;
 const MANIFEST_PATH = join(HERE, "manifest.json");
 const DOCKERFILE_PATH = join(HERE, "Dockerfile");
@@ -125,7 +127,9 @@ const buildDockerImage = (options: {
   const iidFile = join(iidTmpDir, "iid");
   try {
     const t0 = performance.now();
-    const args = ["docker", "build"];
+    // The toolchain is x86-64 Linux; on an arm64 host (Apple Silicon) Docker
+    // runs it under emulation rather than pulling the arm64 base image.
+    const args = ["docker", "build", "--platform", DOCKER_PLATFORM];
     if (options.noCache) {
       args.push("--no-cache");
     }
@@ -338,6 +342,8 @@ export const buildOnce = async (
         [
           "docker",
           "run",
+          "--platform",
+          DOCKER_PLATFORM,
           "--rm",
           "--network",
           "none",

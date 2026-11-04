@@ -31,12 +31,14 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
 import pkg from "../package.json" with { type: "json" };
+import { GRAMMAR_IDS } from "../src/highlight/policy.ts";
+import { resolveGrammarsDir, resolveRuntimeWasm } from "../src/highlightWorker.ts";
 
 // The Bun the app ships is the release `packageManager` in package.json names,
 // the same Bun CI builds and tests on; moving to a new Bun is that one line.
@@ -143,6 +145,27 @@ export const bundle = async (
   for (const output of result.outputs)
     if (/Worker\.ts["'`]/.test(await output.text()))
       throw new Error(`${output.path} still refers to a worker's .ts file`);
+  if (entrypoints.some((entry) => entry.endsWith("highlightWorker.ts"))) {
+    await copyGrammars(outdir);
+  }
+};
+
+/**
+ * Copies the `web-tree-sitter.wasm` runtime and every grammar directory
+ * (`GRAMMAR_IDS`) into `${outdir}/grammars/`, using the same resolution order
+ * as `src/highlightWorker.ts` (§8).
+ */
+export const copyGrammars = async (outdir: string): Promise<void> => {
+  const sourceGrammarsDir = resolveGrammarsDir();
+  const runtimeWasmPath = resolveRuntimeWasm();
+  const targetGrammarsDir = join(outdir, "grammars");
+  await mkdir(targetGrammarsDir, { recursive: true });
+  await Promise.all([
+    copyFile(runtimeWasmPath, join(targetGrammarsDir, "web-tree-sitter.wasm")),
+    ...GRAMMAR_IDS.map((id) =>
+      cp(join(sourceGrammarsDir, id), join(targetGrammarsDir, id), { recursive: true }),
+    ),
+  ]);
 };
 
 const bundleServer = async (): Promise<void> => {

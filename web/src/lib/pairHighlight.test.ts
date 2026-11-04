@@ -46,8 +46,8 @@ describe("renderPairHtml", () => {
 
   it("treats unified's del-row lookup and add-row lookup of the same pair as the same cache entry", () => {
     const intralineSpy = vi.spyOn(intralineModule, "computeIntraline");
-    const oldBase = '<span class="hljs-keyword">const</span> x = 1;';
-    const newBase = '<span class="hljs-keyword">const</span> x = 2;';
+    const oldBase = '<span class="hl-keyword">const</span> x = 1;';
+    const newBase = '<span class="hl-keyword">const</span> x = 2;';
     const fromDelRow = renderPairHtml("const x = 1;", "const x = 2;", oldBase, newBase);
     const fromAddRow = renderPairHtml("const x = 1;", "const x = 2;", oldBase, newBase);
     expect(fromDelRow).toBe(fromAddRow);
@@ -64,8 +64,8 @@ describe("renderPairHtml", () => {
     const asHighlighted = renderPairHtml(
       "true",
       "false",
-      '<span class="hljs-literal">true</span>',
-      '<span class="hljs-literal">false</span>',
+      '<span class="hl-attr">true</span>',
+      '<span class="hl-attr">false</span>',
     );
     const asPlain = renderPairHtml("true", "false", "true", "false");
     expect(asHighlighted).not.toEqual(asPlain);

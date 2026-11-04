@@ -19,7 +19,7 @@ const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
 /**
  * Wraps `segments` (char offsets into the PLAIN TEXT the HTML renders) in
  * `<mark class="{className}">` without disturbing any existing markup — used
- * to layer intraline emphasis on top of hljs's already-highlighted HTML.
+ * to layer intraline emphasis on top of already-highlighted HTML.
  *
  * Walks `html` tracking a running plain-text offset: tags (`<...>`) are
  * copied verbatim and don't advance the offset; HTML entities (`&amp;`,
@@ -34,7 +34,7 @@ const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
  * written. Earlier drafts instead opened eagerly at a segment's start
  * offset and then immediately closed again on hitting a tag — which,
  * for a segment starting exactly at a tag boundary (e.g. a changed word
- * that's also its own hljs `<span>`), produced an empty `<mark></mark>`
+ * that's also its own syntax `<span>`), produced an empty `<mark></mark>`
  * followed by a second, truly-nested one: doubly-opened, invalid HTML.
  * Deferring the open until the next real text unit (whatever comes first,
  * inside this tag's content or the next) avoids that entirely and also

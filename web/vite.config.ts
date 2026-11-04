@@ -78,13 +78,11 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       output: {
-        // dockview and highlight.js are the two largest deps and change far
-        // less often than app code; splitting them into their own chunks
-        // keeps the main bundle under the 500kB warning and lets browsers
-        // cache them across app deploys.
+        // dockview is the largest dep and changes far less often than app code;
+        // splitting it into its own chunk keeps the main bundle under the
+        // 500kB warning and lets browsers cache it across app deploys.
         manualChunks: (id: string) => {
           if (id.includes("node_modules/dockview")) return "dockview";
-          if (id.includes("node_modules/highlight.js")) return "highlight";
           return undefined;
         },
       },

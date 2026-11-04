@@ -23,7 +23,7 @@ import {
   type HighlightPayload,
   type HighlightSnippetsPayload,
 } from "@purr/api-types";
-import { highlightLines } from "@purr/highlight";
+import { escapeHtml } from "@purr/highlight";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -167,14 +167,14 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   assert.equal(opened.status, 200, await opened.clone().text());
 
   // 1. GET …/highlight?rev=<head>&path=<a .ts path in the PR> answers 200 with lines.length equal
-  // to the file's line count at head and lines[0] containing hljs-.
+  // to the file's line count at head and lines[0] containing hl-.
   const ok = await fetch(`${pr}/highlight?rev=${headOid}&path=src%2Fapp.ts`);
   assert.equal(ok.status, 200, await ok.clone().text());
   const payload = await json<HighlightPayload>(ok);
   assert.equal(payload.language, "typescript");
   assert.ok(payload.blob.length > 0);
   assert.equal(payload.lines?.length, 3);
-  assert.match(payload.lines?.[0] ?? "", /hljs-/);
+  assert.match(payload.lines?.[0] ?? "", /hl-/);
 
   // 2. For a path the fixture marks generated (package-lock.json), lines is null.
   const genRes = await fetch(`${pr}/highlight?rev=${headOid}&path=package-lock.json`);
@@ -196,7 +196,7 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
   const outsidePayload = await json<HighlightPayload>(outsideRes);
   assert.equal(outsidePayload.language, "python");
   assert.equal(outsidePayload.lines?.length, 2);
-  assert.match(outsidePayload.lines?.[0] ?? "", /hljs-keyword/);
+  assert.match(outsidePayload.lines?.[0] ?? "", /hl-keyword/);
 
   // Invalid revision or invalid path answers 400; missing file at valid rev answers 404.
   assert.equal((await fetch(`${pr}/highlight?rev=not-a-rev&path=src%2Fapp.ts`)).status, 400);
@@ -284,12 +284,12 @@ void test("GET .../highlight and POST .../highlight/bulk: any-rev validation, re
     assert.equal(snipPayload.snippets[0]?.status, "ok");
     if (snipPayload.snippets[0]?.status === "ok") {
       assert.equal(snipPayload.snippets[0].lines.length, 1);
-      assert.match(snipPayload.snippets[0].lines[0] ?? "", /hljs-keyword/);
+      assert.match(snipPayload.snippets[0].lines[0] ?? "", /hl-keyword/);
     }
     assert.equal(snipPayload.snippets[1]?.status, "ok");
     if (snipPayload.snippets[1]?.status === "ok") {
       assert.equal(snipPayload.snippets[1].lines.length, 2);
-      assert.match(snipPayload.snippets[1].lines[0] ?? "", /hljs-keyword/);
+      assert.match(snipPayload.snippets[1].lines[0] ?? "", /hl-keyword/);
     }
     assert.deepEqual(snipPayload.snippets[2], { status: "plain" });
     assert.deepEqual(snipPayload.snippets[3], { status: "plain" });
@@ -366,7 +366,7 @@ void test("POST .../highlight/snippets: aborting the HTTP request drops still-qu
           flush: () => {
             const result: HighlightResult = {
               id: job.id,
-              lines: highlightLines(job.text, job.language),
+              lines: [escapeHtml(job.text.trimEnd())],
             };
             emitter.emit("message", result);
           },

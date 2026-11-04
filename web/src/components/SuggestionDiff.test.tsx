@@ -153,9 +153,7 @@ describe("SuggestionBody", () => {
         if (url.includes("/highlight/snippets")) {
           return new Response(
             JSON.stringify({
-              snippets: [
-                { status: "ok", lines: ['<span class="hljs-keyword">const</span> x = 1;'] },
-              ],
+              snippets: [{ status: "ok", lines: ['<span class="hl-keyword">const</span> x = 1;'] }],
             }),
             { status: 200, headers: { "content-type": "application/json" } },
           );
@@ -172,7 +170,7 @@ describe("SuggestionBody", () => {
     expect(fence).not.toBeNull();
     expect(fence.textContent).toBe("const x = 1;\n");
     await waitFor(() => {
-      expect(fence.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(fence.querySelector(".hl-keyword")?.textContent).toBe("const");
     });
     expect(rowsOf("add")).toEqual(["z"]);
   });

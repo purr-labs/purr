@@ -235,12 +235,12 @@ describe("reader place: documents and intents", TIMEOUT, () => {
         language: "typescript",
         lines: Array.from(
           { length: ROWS },
-          (_, i) => `<span class="hljs-keyword">const</span> line ${i + 1}`,
+          (_, i) => `<span class="hl-keyword">const</span> line ${i + 1}`,
         ),
       },
     );
     await settle(100);
-    expect(document.querySelector(".diff-table .hljs-keyword")).toBeTruthy();
+    expect(document.querySelector(".diff-table .hl-keyword")).toBeTruthy();
     expect(topOf('tr[data-right-key="RIGHT:35"]')).toBe(before);
   });
 });

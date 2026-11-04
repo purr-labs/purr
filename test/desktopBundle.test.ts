@@ -7,14 +7,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { execFile, execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, parse } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import { bundle } from "../scripts/build-desktop-sidecar.ts";
+import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { GRAMMAR_IDS, LANGUAGE_GRAMMARS } from "../src/highlight/policy.ts";
+import { resolveGrammarsDir, type HighlightResult } from "../src/highlightWorker.ts";
+
+const execFileAsync = promisify(execFile);
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
@@ -70,3 +76,223 @@ void test("the bundle step fails when a worker URL is not rewritten", async (t) 
     /exactly one rewrite per worker/,
   );
 });
+
+const assertNoNodeModulesInReach = (startDir: string): void => {
+  let cur = startDir;
+  const { root } = parse(cur);
+  while (true) {
+    assert.equal(
+      existsSync(join(cur, "node_modules")),
+      false,
+      `unexpected node_modules in reach at ${cur}`,
+    );
+    if (cur === root) break;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+};
+
+const runWorkerSmoke = async (
+  workerPath: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ ts: HighlightResult; md: HighlightResult }> => {
+  const script = `
+    import { Worker } from "node:worker_threads";
+    import { pathToFileURL } from "node:url";
+
+    const worker = new Worker(pathToFileURL(process.argv[1]));
+    const results = new Map();
+    await new Promise((resolve, reject) => {
+      worker.on("error", reject);
+      worker.on("exit", (code) => {
+        if (results.size < 2) reject(new Error("worker exited early: " + code));
+      });
+      worker.on("message", (msg) => {
+        results.set(msg.id, msg);
+        if (results.size === 2) resolve(undefined);
+      });
+      worker.postMessage({
+        id: 1,
+        language: "typescript",
+        text: "export const answer: number = 42;\\n",
+      });
+      worker.postMessage({
+        id: 2,
+        language: "markdown",
+        text: "# Heading\\n\\nParagraph with **bold**.\\n\\n\`\`\`ts\\nconst inside: string = \\"ok\\";\\n\`\`\`\\n",
+      });
+    });
+    await worker.terminate();
+    process.stdout.write(JSON.stringify({ ts: results.get(1), md: results.get(2) }));
+  `;
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    ["--input-type=module", "-e", script, workerPath],
+    { cwd, env },
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- parsing JSON output of child smoke script
+  return JSON.parse(stdout) as { ts: HighlightResult; md: HighlightResult };
+};
+
+const assertSmokeResults = (out: { ts: HighlightResult; md: HighlightResult }): void => {
+  assert.equal(out.ts.error, undefined);
+  assert.deepEqual(out.ts.lines, [
+    '<span class="hl-keyword">export</span> <span class="hl-keyword">const</span> answer: <span class="hl-builtin">number</span> = <span class="hl-attr">42</span>;',
+  ]);
+
+  assert.equal(out.md.error, undefined);
+  assert.ok(out.md.lines);
+  assert.equal(
+    out.md.lines[0],
+    '<span class="hl-section">#</span> <span class="hl-section">Heading</span>',
+  );
+  assert.match(out.md.lines[2] ?? "", /\*\*<span class="hl-strong">bold<\/span>\*\*/);
+  assert.equal(
+    out.md.lines[5],
+    '<span class="hl-keyword">const</span> inside: <span class="hl-builtin">string</span> = <span class="hl-string">&quot;ok&quot;</span>;',
+  );
+};
+
+void test(
+  "desktop highlight bundle contains web-tree-sitter.wasm and every grammar the language table names (§8a)",
+  { timeout: 30_000 },
+  async (t) => {
+    const out = tmpDir(t, "purr-desktop-hl-bundle-");
+    await bundle(["src/highlightService.ts", "src/highlightWorker.ts"], out);
+
+    assert.ok(existsSync(join(out, "highlightWorker.mjs")));
+    assert.ok(existsSync(join(out, "grammars", "web-tree-sitter.wasm")));
+
+    const expectedGrammars = new Set<string>([...GRAMMAR_IDS, ...Object.values(LANGUAGE_GRAMMARS)]);
+    for (const id of expectedGrammars) {
+      const dir = join(out, "grammars", id);
+      assert.ok(existsSync(dir), `missing bundled grammar directory ${id}`);
+      assert.ok(existsSync(join(dir, `${id}.wasm`)), `missing bundled wasm for ${id}`);
+      assert.ok(
+        existsSync(join(dir, "highlights.scm")),
+        `missing bundled highlights.scm for ${id}`,
+      );
+    }
+  },
+);
+
+void test(
+  "bundled highlight worker runs from an unrelated directory with no node_modules in reach and highlights TS and Markdown with fenced code (§8b)",
+  { timeout: 30_000 },
+  async (t) => {
+    const builtDir = tmpDir(t, "purr-desktop-hl-built-");
+    await bundle(["src/highlightService.ts", "src/highlightWorker.ts"], builtDir);
+
+    const isolatedBundleDir = tmpDir(t, "purr-desktop-hl-copy-");
+    cpSync(builtDir, isolatedBundleDir, { recursive: true });
+    const unrelatedCwd = tmpDir(t, "purr-desktop-hl-cwd-");
+
+    assertNoNodeModulesInReach(isolatedBundleDir);
+    assertNoNodeModulesInReach(unrelatedCwd);
+
+    // Strip PURR_GRAMMARS_DIR so the bundled worker must load ./grammars and
+    // ./grammars/web-tree-sitter.wasm from its own bundle directory.
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.PURR_GRAMMARS_DIR;
+
+    const results = await runWorkerSmoke(
+      join(isolatedBundleDir, "highlightWorker.mjs"),
+      unrelatedCwd,
+      env,
+    );
+    assertSmokeResults(results);
+  },
+);
+
+const canResolveDefaultGrammarsDir = (): boolean => {
+  const prev = process.env.PURR_GRAMMARS_DIR;
+  delete process.env.PURR_GRAMMARS_DIR;
+  try {
+    resolveGrammarsDir();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (prev !== undefined) process.env.PURR_GRAMMARS_DIR = prev;
+  }
+};
+
+void test(
+  "source highlightWorker.ts runs under bun and highlights TS and Markdown with fenced code (§8c)",
+  { timeout: 30_000 },
+  async (t) => {
+    const unrelatedCwd = tmpDir(t, "purr-source-hl-cwd-");
+    const sourceWorkerPath = fileURLToPath(new URL("../src/highlightWorker.ts", import.meta.url));
+    const hasDefaultGrammarsDir = canResolveDefaultGrammarsDir();
+
+    if (!hasDefaultGrammarsDir && !process.env.PURR_GRAMMARS_DIR) {
+      t.skip("neither default grammars directory nor PURR_GRAMMARS_DIR is available");
+      return;
+    }
+
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (hasDefaultGrammarsDir) {
+      // When a default grammars directory (@purr-labs/purr-grammars or
+      // grammars/dist) is present, remove the PURR_GRAMMARS_DIR override so the
+      // source worker resolves grammars through its default lookup.
+      delete env.PURR_GRAMMARS_DIR;
+    } else {
+      env.PURR_GRAMMARS_DIR = testGrammarsDir();
+    }
+
+    const results = await runWorkerSmoke(sourceWorkerPath, unrelatedCwd, env);
+    assertSmokeResults(results);
+
+    // Also verify the package-backed checkout path (PURR_GRAMMARS_DIR unset,
+    // @purr-labs/purr-grammars resolved from node_modules via import.meta.resolve).
+    const pkgCheckout = tmpDir(t, "purr-source-hl-pkg-checkout-");
+    const srcCopy = join(pkgCheckout, "src");
+    mkdirSync(srcCopy, { recursive: true });
+    cpSync(
+      fileURLToPath(new URL("../src/highlightWorker.ts", import.meta.url)),
+      join(srcCopy, "highlightWorker.ts"),
+    );
+    cpSync(
+      fileURLToPath(new URL("../src/highlight", import.meta.url)),
+      join(srcCopy, "highlight"),
+      {
+        recursive: true,
+      },
+    );
+    const nmScope = join(pkgCheckout, "node_modules", "@purr-labs");
+    const nmPurr = join(pkgCheckout, "node_modules", "@purr");
+    mkdirSync(nmScope, { recursive: true });
+    mkdirSync(nmPurr, { recursive: true });
+    const grammarsSource = testGrammarsDir();
+    const fakeGrammarsPkg = join(nmScope, "purr-grammars");
+    mkdirSync(fakeGrammarsPkg, { recursive: true });
+    writeFileSync(
+      join(fakeGrammarsPkg, "package.json"),
+      JSON.stringify({ name: "@purr-labs/purr-grammars", version: "0.1.0", type: "module" }),
+    );
+    for (const id of GRAMMAR_IDS) {
+      symlinkSync(join(grammarsSource, id), join(fakeGrammarsPkg, id), "dir");
+    }
+    symlinkSync(
+      fileURLToPath(new URL("../packages/highlight", import.meta.url)),
+      join(nmPurr, "highlight"),
+      "dir",
+    );
+    symlinkSync(
+      dirname(fileURLToPath(import.meta.resolve("web-tree-sitter/package.json"))),
+      join(pkgCheckout, "node_modules", "web-tree-sitter"),
+      "dir",
+    );
+
+    const noOverrideEnv: NodeJS.ProcessEnv = { ...process.env };
+    delete noOverrideEnv.PURR_GRAMMARS_DIR;
+    const pkgResults = await runWorkerSmoke(
+      join(srcCopy, "highlightWorker.ts"),
+      unrelatedCwd,
+      noOverrideEnv,
+    );
+    assertSmokeResults(pkgResults);
+  },
+);

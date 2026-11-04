@@ -8,6 +8,7 @@
 // `markdown.ts` was written to defend against — none of these assertions may be
 // weakened, and a failure here is a live vulnerability, not a cosmetic diff.
 
+import { ROLE_CLASSES } from "@purr/highlight";
 import { describe, expect, it } from "vitest";
 
 import { sanitizeHtml } from "./sanitizeHtml.ts";
@@ -141,15 +142,15 @@ describe("sanitizeHtml", () => {
     // Accepting `class` freely would let a comment borrow purr's own styling to
     // spoof interface chrome. Only classes purr itself emits are permitted.
     it("keeps the classes purr emits", () => {
-      for (const cls of ["comment-image", "task-list-item", "hl-fence", "hljs", "hljs-keyword"]) {
+      for (const cls of ["comment-image", "task-list-item", "hl-fence", ...ROLE_CLASSES]) {
         const host = parse(`<span class="${cls}">x</span>`);
         expect(host.querySelector("span")?.getAttribute("class")).toBe(cls);
       }
     });
 
-    it("rejects hl-* classes other than hl-fence in PR 2", () => {
-      const host = parse('<span class="hl-keyword hl-fence">x</span>');
-      expect(host.querySelector("span")?.getAttribute("class")).toBe("hl-fence");
+    it("rejects legacy hljs classes and unknown classes", () => {
+      const host = parse('<span class="hljs hljs-keyword hl-fake">x</span>');
+      expect(host.querySelector("span")?.getAttribute("class") ?? "").toBe("");
     });
 
     it("drops author-supplied mention-link class", () => {

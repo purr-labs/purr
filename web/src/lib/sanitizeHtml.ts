@@ -13,11 +13,12 @@
 //     paths starting with `/` (preserving `/api/asset-proxy` attachment routing).
 //   - data: URIs are explicitly refused even on <img>, overriding DOMPurify's
 //     permissive default for images to avoid script smuggling or payload injection.
-//   - Class names are filtered by value: only classes emitted by purr or highlight.js
+//   - Class names are filtered by value: only classes emitted by purr or role classes
 //     are kept. An attacker cannot borrow purr interface classes (e.g. `toolbar-btn`
 //     or `danger-zone`) to spoof host UI chrome in rendered comment bodies.
 //   - Inputs are restricted to task-list checkboxes: any non-checkbox input is dropped.
 
+import { ROLE_CLASSES } from "@purr/highlight";
 import DOMPurify from "dompurify";
 import type {
   Config,
@@ -131,30 +132,29 @@ const ADD_URI_SAFE_ATTR: string[] = [
  *
  * Accepting classes freely would allow hostile comments to mimic purr's own UI
  * affordances (like destructive buttons or toolbar chrome). Only these exact
- * tokens and highlight.js syntax classes (`hljs`, `hljs-*`) are permitted.
+ * tokens, `hl-fence`, and syntax role classes from `@purr/highlight` are permitted.
  *
  * `mention-link` is intentionally excluded so comment authors cannot forge
  * hovercard triggers (I2). Genuine mentions have `mention-link` re-applied by
  * markdown.ts's per-element decorator after validating text and href against
  * the mention resolver.
  */
-const ALLOWED_EXACT_CLASSES = new Set([
+const ALLOWED_EXACT_CLASSES = new Set<string>([
   "comment-image",
   "task-list-item",
   "task-list-item-checkbox",
   "contains-task-list",
   "hl-fence",
-  "hljs",
+  ...ROLE_CLASSES,
 ]);
 
 /**
  * Checks whether an individual class token is permitted.
  *
- * Allows purr's known semantic classes and any highlight.js syntax token class
- * (e.g. `hljs-keyword`, `hljs-string`, `hljs-title`).
+ * Allows purr's known semantic classes, `hl-fence`, and the syntax role classes
+ * from `@purr/highlight`.
  */
-const isAllowedClass = (className: string): boolean =>
-  ALLOWED_EXACT_CLASSES.has(className) || /^hljs-[a-zA-Z0-9_-]+$/.test(className);
+const isAllowedClass = (className: string): boolean => ALLOWED_EXACT_CLASSES.has(className);
 
 /**
  * Validates URLs for `href` and `src` attributes.

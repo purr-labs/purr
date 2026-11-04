@@ -36,8 +36,8 @@
   --blame-2: #7c3aed;
   --blame-3: #c026d3;
   --blame-4: #94a3b8;
-  /* Syntax hues (see "syntax" section below) — highlight.js's GitHub Light
-     theme, ported onto seven semantic roles instead of hljs classes. */
+  /* Syntax hues (see "syntax" section below) — ported onto seven semantic
+     roles. */
   --hl-keyword: #d73a49;
   --hl-fn: #6f42c1;
   --hl-attr: #005cc5;

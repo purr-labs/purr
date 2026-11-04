@@ -485,7 +485,7 @@ describe("DiffPane find in pane", () => {
         language: "typescript",
         lines: [
           "needle in context",
-          '<span class="hljs-keyword">needle</span> added',
+          '<span class="hl-keyword">needle</span> added',
           "another needle here",
         ],
       });
@@ -493,7 +493,7 @@ describe("DiffPane find in pane", () => {
 
     await waitFor(() => {
       const cellAfter = document.querySelector('tr[data-right-key="RIGHT:2"] td.code')!;
-      expect(cellAfter.querySelector(".hljs-keyword")).toBeTruthy();
+      expect(cellAfter.querySelector(".hl-keyword")).toBeTruthy();
       expect(cellAfter.querySelector("mark.find-match")?.textContent).toBe("needle");
     });
   });

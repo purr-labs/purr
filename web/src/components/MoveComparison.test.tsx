@@ -9,7 +9,6 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import hljs from "highlight.js/lib/core";
 import type { ReactElement, ReactNode } from "react";
 import type {
   BlobLinesPayload,
@@ -2692,8 +2691,7 @@ describe("MoveComparison", () => {
   });
 
   describe("server-side syntax highlighting in MoveComparison", () => {
-    it("renders escaped plain text before server highlight resolves, then renders server HTML on moved and context rows without calling highlight.js", async () => {
-      const hlSpy = vi.spyOn(hljs, "highlight");
+    it("renders escaped plain text before server highlight resolves, then renders server HTML on moved and context rows", async () => {
       const move: CodeMove = {
         id: "move-hl-1",
         kind: "exact",
@@ -2742,8 +2740,7 @@ describe("MoveComparison", () => {
       // Before server highlight arrives: escaped text, no syntax spans
       expect(leftMovedSpan.innerHTML).toBe("const a = 1 &lt; 2;");
       expect(rightMovedSpan.innerHTML).toBe("const a = 1 &lt; 2;");
-      expect(document.querySelector('[class*="hljs-"]')).toBeNull();
-      expect(hlSpy).not.toHaveBeenCalled();
+      expect(document.querySelector('[class*="hl-"]')).toBeNull();
 
       // Seed server highlight for both blobs
       act(() => {
@@ -2751,26 +2748,26 @@ describe("MoveComparison", () => {
           blob: "src-blob",
           language: "typescript",
           lines: [
-            '<span class="hljs-comment">// src lead</span>',
-            '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
-            '<span class="hljs-comment">// src trail</span>',
+            '<span class="hl-comment">// src lead</span>',
+            '<span class="hl-keyword">const</span> a = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+            '<span class="hl-comment">// src trail</span>',
           ],
         });
         client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/helpers.ts"), {
           blob: "tgt-blob",
           language: "typescript",
           lines: [
-            '<span class="hljs-comment">// tgt lead</span>',
-            '<span class="hljs-keyword">const</span> a = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
-            '<span class="hljs-comment">// tgt trail</span>',
+            '<span class="hl-comment">// tgt lead</span>',
+            '<span class="hl-keyword">const</span> a = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+            '<span class="hl-comment">// tgt trail</span>',
           ],
         });
       });
 
       await waitFor(() =>
-        expect(leftMovedSpan.querySelector(".hljs-keyword")?.textContent).toBe("const"),
+        expect(leftMovedSpan.querySelector(".hl-keyword")?.textContent).toBe("const"),
       );
-      expect(rightMovedSpan.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(rightMovedSpan.querySelector(".hl-keyword")?.textContent).toBe("const");
 
       // Leading and trailing context rows also take their server HTML by line number
       const leftLead = document.querySelector<HTMLElement>(
@@ -2779,9 +2776,8 @@ describe("MoveComparison", () => {
       const rightTrail = document.querySelector<HTMLElement>(
         'tr[data-right-key="RIGHT:3"] td.code[data-side="RIGHT"]',
       )!;
-      expect(leftLead.querySelector(".hljs-comment")?.textContent).toBe("// src lead");
-      expect(rightTrail.querySelector(".hljs-comment")?.textContent).toBe("// tgt trail");
-      expect(hlSpy).not.toHaveBeenCalled();
+      expect(leftLead.querySelector(".hl-comment")?.textContent).toBe("// src lead");
+      expect(rightTrail.querySelector(".hl-comment")?.textContent).toBe("// tgt trail");
     });
 
     it("layers intraline diff marks (renderPairHtml) over server-highlighted HTML on edited lines", async () => {
@@ -2806,16 +2802,12 @@ describe("MoveComparison", () => {
         client.setQueryData(highlightKey(fixtureRef, "", "base1", "src/foo.ts"), {
           blob: "foo-blob",
           language: "typescript",
-          lines: [
-            '<span class="hljs-keyword">const</span> val = <span class="hljs-number">1</span>;',
-          ],
+          lines: ['<span class="hl-keyword">const</span> val = <span class="hl-attr">1</span>;'],
         });
         client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/bar.ts"), {
           blob: "bar-blob",
           language: "typescript",
-          lines: [
-            '<span class="hljs-keyword">const</span> val = <span class="hljs-number">2</span>;',
-          ],
+          lines: ['<span class="hl-keyword">const</span> val = <span class="hl-attr">2</span>;'],
         });
       });
 
@@ -2826,12 +2818,10 @@ describe("MoveComparison", () => {
         'tr[data-right-key="RIGHT:1"] td.code[data-side="RIGHT"]',
       )!;
 
-      await waitFor(() =>
-        expect(leftCell.querySelector(".hljs-keyword")?.textContent).toBe("const"),
-      );
-      expect(rightCell.querySelector(".hljs-keyword")?.textContent).toBe("const");
-      expect(leftCell.querySelector(".hljs-number mark.intraline")?.textContent).toBe("1");
-      expect(rightCell.querySelector(".hljs-number mark.intraline")?.textContent).toBe("2");
+      await waitFor(() => expect(leftCell.querySelector(".hl-keyword")?.textContent).toBe("const"));
+      expect(rightCell.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(leftCell.querySelector(".hl-attr mark.intraline")?.textContent).toBe("1");
+      expect(rightCell.querySelector(".hl-attr mark.intraline")?.textContent).toBe("2");
     });
 
     it("cuts mid-line move slices (prefix/moved/suffix) out of server HTML by plain-text offset and preserves exact text", async () => {
@@ -2871,14 +2861,14 @@ describe("MoveComparison", () => {
           blob: "src-blob",
           language: "typescript",
           lines: [
-            '<span class="hljs-keyword">const</span> msg = <span class="hljs-string">"hello &lt;world";</span>',
+            '<span class="hl-keyword">const</span> msg = <span class="hl-string">"hello &lt;world";</span>',
           ],
         });
         client.setQueryData(highlightKey(fixtureRef, "", "head1", "src/helpers.ts"), {
           blob: "tgt-blob",
           language: "typescript",
           lines: [
-            '<span class="hljs-keyword">const</span> msg = <span class="hljs-string">"hello &lt;mars";</span>',
+            '<span class="hl-keyword">const</span> msg = <span class="hl-string">"hello &lt;mars";</span>',
           ],
         });
       });
@@ -2892,7 +2882,7 @@ describe("MoveComparison", () => {
 
       await waitFor(() =>
         expect(
-          leftCell.querySelector('[data-surviving-text="prefix"] .hljs-keyword')?.textContent,
+          leftCell.querySelector('[data-surviving-text="prefix"] .hl-keyword')?.textContent,
         ).toBe("const"),
       );
 
@@ -2900,12 +2890,12 @@ describe("MoveComparison", () => {
       const leftMoved = leftCell.querySelector<HTMLElement>("[data-moved-slice]")!;
       const leftSuffix = leftCell.querySelector<HTMLElement>('[data-surviving-text="suffix"]')!;
 
-      // Notice the `.hljs-string` span started at `"hello` (inside moved) and ended at `";` (inside suffix):
-      // Both `moved` and `suffix` receive their own balanced `.hljs-string` span from `sliceHtml`!
-      expect(leftMoved.querySelector(".hljs-string")).toBeTruthy();
-      expect(leftSuffix.querySelector(".hljs-string")?.textContent).toBe('";');
-      // Intraline mark on the edited part ("world" vs "mars") is inside the moved slice's `.hljs-string`
-      expect(leftMoved.querySelector(".hljs-string mark.intraline")).toBeTruthy();
+      // Notice the `.hl-string` span started at `"hello` (inside moved) and ended at `";` (inside suffix):
+      // Both `moved` and `suffix` receive their own balanced `.hl-string` span from `sliceHtml`!
+      expect(leftMoved.querySelector(".hl-string")).toBeTruthy();
+      expect(leftSuffix.querySelector(".hl-string")?.textContent).toBe('";');
+      // Intraline mark on the edited part ("world" vs "mars") is inside the moved slice's `.hl-string`
+      expect(leftMoved.querySelector(".hl-string mark.intraline")).toBeTruthy();
       expect(leftPrefix.querySelector("mark")).toBeNull();
       expect(leftSuffix.querySelector("mark")).toBeNull();
 

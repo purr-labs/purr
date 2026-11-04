@@ -1,44 +1,83 @@
 import { strict as assert } from "node:assert";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { escapeHtml, isDockerfile, languageFor, languageForFence } from "@purr/highlight";
 
 import {
-  escapeHtml,
-  highlight,
-  highlightLines,
-  languageFor,
-  languageForFence,
+  HIGHLIGHTER_VERSION,
+  MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINE,
-} from "@purr/highlight";
+} from "../src/highlight/policy.ts";
 
-void test("one self-contained HTML string per line, numbered like the blob", () => {
-  const lines = highlightLines("const a = 1;\nconst b = 2;\n", "typescript");
-  assert.equal(lines?.length, 2);
-  assert.ok(lines);
-  assert.match(lines[0]!, /hljs-keyword/);
-  assert.match(lines[1]!, /b/);
-});
-
-void test("a scope open across a line break is closed and reopened, so each line stands alone", () => {
-  const lines = highlightLines("/* one\ntwo\nthree */\nconst x = 1;\n", "typescript")!;
-  for (const line of lines.slice(0, 3)) {
-    assert.match(line, /^<span class="hljs-comment">.*<\/span>$/);
-    assert.equal((line.match(/<span/g) ?? []).length, (line.match(/<\/span>/g) ?? []).length);
-  }
-  assert.doesNotMatch(lines[3]!, /hljs-comment/);
-});
-
-void test("a line past the length cap renders as escaped text", () => {
-  const long = `const s = "${"x".repeat(MAX_HIGHLIGHT_LINE)}";`;
-  const lines = highlightLines(`const a = 1;\n${long}\nconst b = <T>2;\n`, "typescript")!;
-  assert.equal(lines[1], escapeHtml(long));
-  assert.match(lines[0]!, /hljs-keyword/);
-});
-
-void test("no language, no highlighting; snippets and paths as before", () => {
-  assert.equal(highlightLines("a\nb\n", null), null);
+void test("languageFor and escapeHtml handle null, markup characters, and unknown paths", () => {
   assert.equal(languageFor("src/a.tsx"), "tsx");
   assert.equal(languageFor("README"), null);
-  assert.equal(highlight("<b>", null), "&lt;b&gt;");
+  assert.equal(languageFor(null), null);
+  assert.equal(
+    escapeHtml("<b class=\"x\">'&'</b>"),
+    "&lt;b class=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/b&gt;",
+  );
+  assert.equal(MAX_HIGHLIGHT_LINE, 2000);
+  assert.equal(MAX_HIGHLIGHT_CHARS, 2_000_000);
+});
+
+const walkTs = (dir: string): string[] => {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkTs(full));
+    else if (entry.isFile() && entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+};
+
+void test("HIGHLIGHTER_VERSION embeds the installed web-tree-sitter version and grammars version", () => {
+  const wtsPkgPath = fileURLToPath(import.meta.resolve("web-tree-sitter/package.json"));
+  const wtsPkg: unknown = JSON.parse(readFileSync(wtsPkgPath, "utf8"));
+  assert.ok(
+    wtsPkg &&
+      typeof wtsPkg === "object" &&
+      "version" in wtsPkg &&
+      typeof wtsPkg.version === "string",
+  );
+  assert.equal(wtsPkg.version, "0.27.1");
+  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.1.0-roles-1`);
+});
+
+void test("only src/highlightWorker.ts in src/ imports src/highlight/engine.ts, and @purr/highlight is pure", () => {
+  const pkgJson: unknown = JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL("../packages/highlight/package.json", import.meta.url)),
+      "utf8",
+    ),
+  );
+  assert.ok(pkgJson && typeof pkgJson === "object");
+  assert.equal("dependencies" in pkgJson, false);
+  assert.equal("devDependencies" in pkgJson, false);
+
+  const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+
+  const importers: string[] = [];
+  for (const file of walkTs(srcDir)) {
+    const rel = file.slice(srcDir.length + 1).replace(/\\/g, "/");
+    if (rel === "highlight/engine.ts") continue;
+    const content = readFileSync(file, "utf8");
+    if (content.includes("highlight/engine") || content.includes("web-tree-sitter")) {
+      importers.push(rel);
+    }
+  }
+  assert.deepEqual(importers, ["highlightWorker.ts"]);
+
+  const webAssetsDir = fileURLToPath(new URL("../web/dist/assets", import.meta.url));
+  for (const name of readdirSync(webAssetsDir)) {
+    if (!name.endsWith(".js")) continue;
+    const js = readFileSync(join(webAssetsDir, name), "utf8");
+    assert.equal(js.includes("web-tree-sitter"), false, `${name} must not bundle web-tree-sitter`);
+    assert.equal(js.includes("registerLanguage"), false, `${name} must not bundle highlight.js`);
+  }
 });
 
 void test("languageFor ignores Object.prototype names", () => {
@@ -76,6 +115,8 @@ void test("languageFor knows files by name: Dockerfiles, Makefiles, dotfiles", (
     ["a.b/README", null],
   ];
   for (const [path, language] of cases) assert.equal(languageFor(path), language, path);
+  assert.equal(isDockerfile("Dockerfile"), true);
+  assert.equal(isDockerfile("Dockerfile.md"), false);
 });
 
 void test("languageFor knows C, C++, C#, Swift, PHP and the extra JS/TS/HTML/shell extensions", () => {
@@ -90,71 +131,12 @@ void test("languageFor knows C, C++, C#, Swift, PHP and the extra JS/TS/HTML/she
     ["eslint.config.cjs", "javascript"],
     ["vite.config.mts", "typescript"],
     ["a.cts", "typescript"],
-    ["page.htm", "xml"],
+    ["page.htm", "html"],
+    ["page.html", "html"],
+    ["Cargo.toml", "toml"],
     ["run.bash", "bash"],
   ];
   for (const [path, language] of cases) assert.equal(languageFor(path), language, path);
-});
-
-void test("a Dockerfile highlights its instructions and the shell inside RUN", () => {
-  const lines = highlightLines(
-    'FROM node:22 AS build\nRUN if [ -n "$X" ]; then echo hi; fi\n',
-    languageFor("Dockerfile"),
-  )!;
-  assert.match(lines[0]!, /<span class="hljs-keyword">FROM<\/span>/);
-  assert.match(lines[1]!, /<span class="hljs-keyword">RUN<\/span>/);
-  assert.match(lines[1]!, /<span class="hljs-keyword">then<\/span>/);
-});
-
-void test("a Makefile highlights its targets", () => {
-  const lines = highlightLines("build: deps\n\tgo build ./...\n", languageFor("Makefile"))!;
-  assert.match(lines[0]!, /^<span class="hljs-section">build: deps<\/span>$/);
-});
-
-void test("a PHP file highlights both its PHP and the HTML around it", () => {
-  const lines = highlightLines(
-    "<ul>\n<?php foreach ($items as $i): ?>\n  <li><?= $i ?></li>\n<?php endforeach; ?>\n</ul>\n",
-    languageFor("index.php"),
-  )!;
-  assert.match(lines[0]!, /<span class="hljs-name">ul<\/span>/);
-  assert.match(lines[1]!, /<span class="hljs-keyword">foreach<\/span>/);
-  assert.match(lines[2]!, /<span class="hljs-name">li<\/span>/);
-});
-
-void test("a .ts angle-bracket cast is a type, not a JSX tag, so the code after it still highlights", () => {
-  for (const cast of ["<Order['items']>[", "<A | B>value", "<typeof x>value", "<Item[]>list"]) {
-    const lines = highlightLines(`const a = ${cast};\nconst b = 1;\n`, languageFor("a.ts"))!;
-    assert.match(lines[1]!, /<span class="hljs-keyword">const<\/span>/, cast);
-  }
-});
-
-void test(".tsx and .js still highlight JSX, and .ts still highlights html`` templates", () => {
-  const tsx = highlightLines('const a = <div className="x">hi</div>;\n', languageFor("a.tsx"))!;
-  assert.match(tsx[0]!, /<span class="hljs-name">div<\/span>/);
-  const js = highlightLines('const a = <div className="x">hi</div>;\n', languageFor("a.js"))!;
-  assert.match(js[0]!, /<span class="hljs-name">div<\/span>/);
-  const ts = highlightLines("const t = html`<b>${x}</b>`;\n", languageFor("a.ts"))!;
-  assert.match(ts[0]!, /<span class="hljs-name">b<\/span>/);
-});
-
-void test("an apostrophe in a comment inside braces in a parameter list stays in the comment", () => {
-  const typed =
-    "function f(props: {\n  /** the reader's place */\n  a: number;\n}) {\n  return 1;\n}\nconst after = 2;\n";
-  const plain =
-    "function f(o = {\n  // the reader's place\n  a: 1,\n}) {\n  return o;\n}\nconst after = 2;\n";
-  for (const [path, code] of [
-    ["a.ts", typed],
-    ["a.tsx", typed],
-    ["a.js", plain],
-  ] as const) {
-    const lines = highlightLines(code, languageFor(path))!;
-    assert.match(lines[1]!, /<span class="hljs-comment">/, path);
-    assert.equal(
-      lines[6],
-      '<span class="hljs-keyword">const</span> after = <span class="hljs-number">2</span>;',
-      path,
-    );
-  }
 });
 
 void test("languageForFence resolves fence info strings, extensions, and common aliases", () => {
@@ -194,13 +176,13 @@ void test("languageForFence resolves fence info strings, extensions, and common 
     ["makefile", "makefile"],
     ["make", "makefile"],
     ["php", "php-template"],
-    ["toml", "ini"],
+    ["toml", "toml"],
     ["ini", "ini"],
     ["graphql", "graphql"],
     ["gql", "graphql"],
     ["json", "json"],
     ["jsonc", "json"],
-    ["html", "xml"],
+    ["html", "html"],
     ["xml", "xml"],
     ['  TS title="src/app.ts" linenos ', "typescript"],
     ["Python   extra", "python"],

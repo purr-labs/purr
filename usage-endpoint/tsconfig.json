@@ -4,7 +4,9 @@
   // types redefine the global `fetch`, so the root project, which keeps
   // `node:` types only, leaves this directory -- tests included -- to here.
   "extends": "../tsconfig.json",
-  "compilerOptions": { "types": ["node", "bun"] },
+  // No DOM lib (the root project declares it for its fetch types): Bun's
+  // RequestInit carries `duplex`, which DOM's lacks.
+  "compilerOptions": { "types": ["node", "bun"], "lib": ["esnext"] },
   "include": ["./**/*.ts"],
   "exclude": []
 }

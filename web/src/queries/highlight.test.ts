@@ -45,7 +45,7 @@ describe("syntax highlight query definitions and caching", () => {
           JSON.stringify({
             blob: "blob-1",
             language: "typescript",
-            lines: ['<span class="hljs-keyword">const</span> x = 1;'],
+            lines: ['<span class="hl-keyword">const</span> x = 1;'],
           }),
           { status: 200 },
         );
@@ -53,7 +53,7 @@ describe("syntax highlight query definitions and caching", () => {
     );
 
     const res = await queryClient.fetchQuery(def);
-    expect(res.lines).toEqual(['<span class="hljs-keyword">const</span> x = 1;']);
+    expect(res.lines).toEqual(['<span class="hl-keyword">const</span> x = 1;']);
     expect(urls).toEqual(["/api/repos/octo/purr/highlight?rev=rev-1&path=src%2Ffile.ts"]);
   });
 

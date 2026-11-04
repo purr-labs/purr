@@ -864,7 +864,7 @@ describe("red/green consumers keep a non-color (glyph/text) cue", () => {
 // The two swappable highlight.js stylesheets go away (design doc §3.4):
 // syntax colors are tokens now, ported onto seven semantic roles.
 describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", () => {
-  it("maps every highlight.js role class onto its --hl-* token", () => {
+  it("maps every role class onto its --hl-* token", () => {
     expect(css).toContain("var(--hl-keyword)");
     expect(css).toContain("var(--hl-fn)");
     expect(css).toContain("var(--hl-attr)");
@@ -874,45 +874,35 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
     expect(css).toContain("var(--hl-tag)");
   });
 
-  it("resets .hljs-subst (string interpolation) to plain text color, not the string hue", () => {
-    expect(ruleBody(".hljs-subst")).toMatch(/color:\s*var\(--text\)/);
+  it("colors markdown/yaml list markers via .hl-bullet", () => {
+    expect(ruleBody(".hl-bullet")).toMatch(/color:\s*var\(--yellow\)/);
   });
 
-  it("keyword-colors .hljs-variable.language_ (this/super/self) and .hljs-meta .hljs-keyword", () => {
-    expect(css).toMatch(
-      /\.hljs-variable\.language_,?\s*\n?\s*\.hljs-meta \.hljs-keyword\s*{[^}]*var\(--hl-keyword\)/,
-    );
-  });
-
-  it("colors markdown/yaml list markers via .hljs-bullet", () => {
-    expect(ruleBody(".hljs-bullet")).toMatch(/color:\s*var\(--yellow\)/);
-  });
-
-  it("bolds .hljs-section (reusing the attr role) and resets/styles emphasis/strong", () => {
-    const section = ruleBody(".hljs-section");
+  it("bolds .hl-section (reusing the attr role) and resets/styles emphasis/strong", () => {
+    const section = ruleBody(".hl-section");
     expect(section).toContain("var(--hl-attr)");
     expect(section).toMatch(/font-weight:\s*700/);
-    const emphasis = ruleBody(".hljs-emphasis");
+    const emphasis = ruleBody(".hl-emphasis");
     expect(emphasis).toMatch(/font-style:\s*italic/);
     expect(emphasis).toMatch(/color:\s*var\(--text\)/);
-    const strong = ruleBody(".hljs-strong");
+    const strong = ruleBody(".hl-strong");
     expect(strong).toMatch(/font-weight:\s*700/);
     expect(strong).toMatch(/color:\s*var\(--text\)/);
   });
 
-  it("keeps .hljs-section, .hljs-strong and .hljs-emphasis colour-only inside .hl-fence", () => {
+  it("keeps .hl-section, .hl-strong and .hl-emphasis colour-only inside .hl-fence", () => {
     const fenceMetrics = ruleBody(
-      ".hl-fence .hljs-section,\n.hl-fence .hljs-strong,\n.hl-fence .hljs-emphasis",
+      ".hl-fence .hl-section,\n.hl-fence .hl-strong,\n.hl-fence .hl-emphasis",
     );
     expect(fenceMetrics).toMatch(/font-weight:\s*normal/);
     expect(fenceMetrics).toMatch(/font-style:\s*normal/);
   });
 
-  it("colors .hljs-addition/.hljs-deletion with the diff hue+background pair", () => {
-    const addition = ruleBody(".hljs-addition");
+  it("colors .hl-addition/.hl-deletion with the diff hue+background pair", () => {
+    const addition = ruleBody(".hl-addition");
     expect(addition).toMatch(/color:\s*var\(--green\)/);
     expect(addition).toMatch(/background:\s*var\(--add-bg\)/);
-    const deletion = ruleBody(".hljs-deletion");
+    const deletion = ruleBody(".hl-deletion");
     expect(deletion).toMatch(/color:\s*var\(--red\)/);
     expect(deletion).toMatch(/background:\s*var\(--del-bg\)/);
   });

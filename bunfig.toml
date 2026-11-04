@@ -5,3 +5,9 @@ bun = true
 
 [test]
 preload = ["./test/helpers/noRealGitHub.ts"]
+
+# purr's tree-sitter grammars (@purr-labs/purr-grammars) live on GitHub
+# Packages, which needs a token even to read: a token with read:packages in
+# GITHUB_PACKAGES_TOKEN (CI passes the workflow's GITHUB_TOKEN).
+[install.scopes]
+"@purr-labs" = { token = "$GITHUB_PACKAGES_TOKEN", url = "https://npm.pkg.github.com/" }

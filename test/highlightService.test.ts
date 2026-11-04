@@ -1,24 +1,50 @@
 import { strict as assert } from "node:assert";
 import { EventEmitter } from "node:events";
-import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
 import { MAX_HIGHLIGHT_SNIPPET_CHARS } from "@purr/api-types";
-import { highlightLines } from "@purr/highlight";
+import { escapeHtml } from "@purr/highlight";
 
+import { withEnv } from "./helpers/env.ts";
+import { testGrammarsDir } from "./helpers/grammarsDir.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { CRASH_MARKER } from "./helpers/crashingHighlightWorker.ts";
 import { defaultDiskCacheDeps } from "../src/diskCache.ts";
+import { grammarForLanguage } from "../src/highlight/policy.ts";
 import { HighlightService, MAX_SNIPPET_QUEUE_CHARS } from "../src/highlightService.ts";
-import type { HighlightJob, HighlightResult } from "../src/highlightWorker.ts";
+import {
+  resolveGrammarsDir,
+  resolveRuntimeWasm,
+  WORKER_RETIRE_THRESHOLD_CHARS,
+  type HighlightJob,
+  type HighlightResult,
+  type HighlightWorkerData,
+} from "../src/highlightWorker.ts";
+
+const fakeHighlightLines = (text: string, language: string | null): string[] | null => {
+  if (!language || !grammarForLanguage(language)) return null;
+  const source = text.endsWith("\n") ? text.slice(0, -1) : text;
+  return source.split("\n").map((line) => `<span class="hl-keyword">${escapeHtml(line)}</span>`);
+};
 
 void test("highlights in a worker, caches in memory and on disk, and survives a restart", async (t) => {
   const cacheDir = tmpDir(t, "purr-highlight-");
   const first = new HighlightService({ cacheDir, poolSize: 1 });
   const lines = await first.highlight("abc123", "typescript", async () => "const a = 1;\n");
-  assert.match(lines?.[0] ?? "", /hljs-keyword/);
+  assert.match(lines?.[0] ?? "", /hl-keyword/);
   assert.equal(readdirSync(join(cacheDir, "highlight")).length, 1);
   await first.stop();
   const second = new HighlightService({ cacheDir, poolSize: 1 });
@@ -72,28 +98,35 @@ void test("a cache directory that cannot be written still answers", async (t) =>
   assert.equal(lines?.length, 1);
 });
 
-void test("recovers from a crashed worker without hanging", { timeout: 5000 }, async (t) => {
-  rmSync(CRASH_MARKER, { force: true });
-  t.after(() => rmSync(CRASH_MARKER, { force: true }));
-  const cacheDir = tmpDir(t, "purr-highlight-crash-");
-  const service = new HighlightService({
-    cacheDir,
-    poolSize: 1,
-    workerUrl: new URL("./helpers/crashingHighlightWorker.ts", import.meta.url),
-  });
-  t.after(() => service.stop());
-  const res1 = await service.highlight("k1", "typescript", async () => "const a = 1;\n");
-  assert.equal(res1, null);
-  assert.equal(await service.highlight("k1", "typescript", async () => "const a = 1;\n"), null);
-  assert.equal(
-    existsSync(join(cacheDir, "highlight"))
-      ? readdirSync(join(cacheDir, "highlight")).filter((f) => f.startsWith("k1")).length
-      : 0,
-    0,
-  );
-  const res2 = await service.highlight("k2", "typescript", async () => "const a = 1;\n");
-  assert.ok(Array.isArray(res2));
-});
+void test(
+  "recovers from a crashed worker without hanging and does not cache the crash failure",
+  { timeout: 5000 },
+  async (t) => {
+    rmSync(CRASH_MARKER, { force: true });
+    t.after(() => rmSync(CRASH_MARKER, { force: true }));
+    const cacheDir = tmpDir(t, "purr-highlight-crash-");
+    const service = new HighlightService({
+      cacheDir,
+      poolSize: 1,
+      workerUrl: new URL("./helpers/crashingHighlightWorker.ts", import.meta.url),
+    });
+    t.after(() => service.stop());
+    const res1 = await service.highlight("k1", "typescript", async () => "const a = 1;\n");
+    assert.equal(res1, null);
+    assert.equal(
+      existsSync(join(cacheDir, "highlight"))
+        ? readdirSync(join(cacheDir, "highlight")).filter((f) => f.startsWith("k1")).length
+        : 0,
+      0,
+    );
+    // Not cached in memory or on disk: retrying the same blob `k1` succeeds on the replacement worker.
+    const retry1 = await service.highlight("k1", "typescript", async () => "const a = 1;\n");
+    assert.ok(Array.isArray(retry1));
+    assert.match(retry1[0] ?? "", /hl-keyword/);
+    const res2 = await service.highlight("k2", "typescript", async () => "const a = 1;\n");
+    assert.ok(Array.isArray(res2));
+  },
+);
 
 void test(
   "a snippet whose worker crashes answers busy and is not cached",
@@ -234,7 +267,7 @@ void test("rejection in load does not trigger unhandled rejection from the detac
 
   const resGood = await service.highlight("good-job", "typescript", async () => "const a = 1;\n");
   assert.ok(Array.isArray(resGood));
-  assert.match(resGood?.[0] ?? "", /hljs-keyword/);
+  assert.match(resGood?.[0] ?? "", /hl-keyword/);
 });
 
 // Every test server builds a HighlightService, and most never highlight: its
@@ -264,14 +297,15 @@ void test("starts its workers on warm() or the first job, once", async (t) => {
   t.after(() => lazy.stop());
   assert.equal(built.length, 2);
   const lines = await lazy.highlight("lazy1", "typescript", async () => "const a = 1;\n");
-  assert.match(lines?.[0] ?? "", /hljs-keyword/);
+  assert.match(lines?.[0] ?? "", /hl-keyword/);
   assert.equal(built.length, 4, "the first job starts the pool");
   await lazy.highlight("lazy2", "typescript", async () => "let b = 2;\n");
   assert.equal(built.length, 4);
 });
 
 const fakeWorkerHarness = (
-  compute: (job: HighlightJob) => string[] | null = (job) => highlightLines(job.text, job.language),
+  compute: (job: HighlightJob) => string[] | null = (job) =>
+    fakeHighlightLines(job.text, job.language),
 ) => {
   const dispatched: HighlightJob[] = [];
   const pending: { job: HighlightJob; flush: () => void }[] = [];
@@ -322,7 +356,7 @@ const fakeWorkerHarness = (
 void test("snippets: highlights known languages as ok, unknown/oversized/worker-null as plain", async (t) => {
   const cacheDir = tmpDir(t, "purr-snippet-basic-");
   const harness = fakeWorkerHarness((job) =>
-    job.text === "NULL_FROM_WORKER" ? null : highlightLines(job.text, job.language),
+    job.text === "NULL_FROM_WORKER" ? null : fakeHighlightLines(job.text, job.language),
   );
   const service = new HighlightService({
     cacheDir,
@@ -344,12 +378,12 @@ void test("snippets: highlights known languages as ok, unknown/oversized/worker-
   assert.equal(results[0]?.status, "ok");
   if (results[0]?.status === "ok") {
     assert.equal(results[0].lines.length, 1);
-    assert.match(results[0].lines[0] ?? "", /hljs-keyword/);
+    assert.match(results[0].lines[0] ?? "", /hl-keyword/);
   }
   assert.equal(results[1]?.status, "ok");
   if (results[1]?.status === "ok") {
     assert.equal(results[1].lines.length, 2);
-    assert.match(results[1].lines[0] ?? "", /hljs-keyword/);
+    assert.match(results[1].lines[0] ?? "", /hl-keyword/);
   }
   assert.deepEqual(results[2], { status: "plain" });
   assert.deepEqual(results[3], { status: "plain" });
@@ -362,7 +396,7 @@ void test("snippets: highlights known languages as ok, unknown/oversized/worker-
 void test("snippets: cache hit avoids a second worker job for both ok and plain", async (t) => {
   const cacheDir = tmpDir(t, "purr-snippet-cache-");
   const harness = fakeWorkerHarness((job) =>
-    job.text === "WORKER_PLAIN" ? null : highlightLines(job.text, job.language),
+    job.text === "WORKER_PLAIN" ? null : fakeHighlightLines(job.text, job.language),
   );
   const service = new HighlightService({
     cacheDir,
@@ -462,7 +496,7 @@ void test("snippets: answers busy when snippet queue would exceed 2 MB, and neve
   const retryRes = await service.highlightSnippets([overflowSnippet]);
   assert.equal(retryRes[0]?.status, "ok");
   if (retryRes[0]?.status === "ok") {
-    assert.match(retryRes[0].lines[0] ?? "", /hljs-keyword/);
+    assert.match(retryRes[0].lines[0] ?? "", /hl-keyword/);
   }
 });
 
@@ -637,7 +671,7 @@ void test("sustained stream of distinct snippets alongside blob highlights keeps
   assert.equal(blobResults.length, totalWaves / 5);
   for (const lines of blobResults) {
     assert.ok(Array.isArray(lines) && lines.length === 1);
-    assert.match(lines[0] ?? "", /hljs-keyword/);
+    assert.match(lines[0] ?? "", /hl-keyword/);
   }
 
   // Queue drained back to 0 chars.
@@ -660,4 +694,505 @@ void test("sustained stream of distinct snippets alongside blob highlights keeps
     beforeNewest + 1,
     "oldest entry beyond 500 cap was evicted",
   );
+});
+
+const unresolvablePkg = (specifier: string): string => {
+  throw new Error(`cannot resolve ${specifier}`);
+};
+
+void test("grammars and runtime wasm resolution order: PURR_GRAMMARS_DIR -> bundled ./grammars -> @purr-labs/purr-grammars -> ../grammars/dist -> clear error", (t) => {
+  const root = tmpDir(t, "purr-grammars-resolve-");
+  const envDir = join(root, "env-grammars");
+  const bundleRoot = join(root, "bundle");
+  const bundledGrammars = join(bundleRoot, "grammars");
+  const pkgRoot = join(root, "pkg-grammars");
+  const repoDistDir = join(root, "grammars", "dist");
+  const fakeWorkerUrl = pathToFileURL(join(bundleRoot, "highlightWorker.mjs")).href;
+
+  mkdirSync(envDir, { recursive: true });
+  mkdirSync(bundledGrammars, { recursive: true });
+  mkdirSync(pkgRoot, { recursive: true });
+  mkdirSync(repoDistDir, { recursive: true });
+  writeFileSync(join(pkgRoot, "package.json"), '{"name":"@purr-labs/purr-grammars"}');
+
+  // 1. PURR_GRAMMARS_DIR wins over bundled ./grammars, package resolution, and ../grammars/dist
+  withEnv(t, { PURR_GRAMMARS_DIR: envDir });
+  assert.equal(
+    resolveGrammarsDir(fakeWorkerUrl, () => pathToFileURL(join(pkgRoot, "package.json")).href),
+    envDir,
+  );
+
+  // Non-existent PURR_GRAMMARS_DIR fails with a clear error naming the missing path
+  withEnv(t, { PURR_GRAMMARS_DIR: join(root, "missing-env-dir") });
+  assert.throws(() => resolveGrammarsDir(fakeWorkerUrl), /PURR_GRAMMARS_DIR does not exist/);
+
+  // 2. Without PURR_GRAMMARS_DIR, bundled ./grammars next to worker module wins over package resolution and ../grammars/dist
+  withEnv(t, { PURR_GRAMMARS_DIR: undefined });
+  assert.equal(
+    resolveGrammarsDir(fakeWorkerUrl, () => pathToFileURL(join(pkgRoot, "package.json")).href),
+    bundledGrammars,
+  );
+
+  // 3. Without PURR_GRAMMARS_DIR or bundled ./grammars, @purr-labs/purr-grammars via import.meta.resolve wins over ../grammars/dist
+  rmSync(bundledGrammars, { recursive: true, force: true });
+  const resolvePkgStub = (specifier: string): string => {
+    if (specifier === "@purr-labs/purr-grammars/package.json") {
+      return pathToFileURL(join(pkgRoot, "package.json")).href;
+    }
+    throw new Error(`cannot resolve ${specifier}`);
+  };
+  assert.equal(resolveGrammarsDir(fakeWorkerUrl, resolvePkgStub), pkgRoot);
+  assert.equal(testGrammarsDir(fakeWorkerUrl, resolvePkgStub), pkgRoot);
+
+  // 4. Without the package, falls back to ../grammars/dist relative to the worker module (`bun grammars/build.ts` default output)
+  assert.equal(resolveGrammarsDir(fakeWorkerUrl, unresolvablePkg), repoDistDir);
+  assert.equal(testGrammarsDir(fakeWorkerUrl, unresolvablePkg), repoDistDir);
+
+  // 5. When none is found, fails with a clear error naming how to fix it
+  rmSync(repoDistDir, { recursive: true, force: true });
+  assert.throws(
+    () => resolveGrammarsDir(fakeWorkerUrl, unresolvablePkg),
+    /install @purr-labs\/purr-grammars.*bun grammars\/build\.ts.*PURR_GRAMMARS_DIR/,
+  );
+
+  // 6. Runtime wasm: bundled ./grammars/web-tree-sitter.wasm if present, else web-tree-sitter/web-tree-sitter.wasm
+  mkdirSync(bundledGrammars, { recursive: true });
+  const bundledWasm = join(bundledGrammars, "web-tree-sitter.wasm");
+  writeFileSync(bundledWasm, "wasm");
+  assert.equal(resolveRuntimeWasm(fakeWorkerUrl), bundledWasm);
+
+  rmSync(bundledWasm, { force: true });
+  const resolvedWasm = resolveRuntimeWasm(fakeWorkerUrl);
+  assert.ok(resolvedWasm.endsWith("web-tree-sitter.wasm") && existsSync(resolvedWasm));
+});
+
+void test("failure protocol: engine rejection posts { id, error }; blob resolves null without caching and snippet answers busy without caching", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-engine-fail-");
+  const partialGrammars = tmpDir(t, "purr-partial-grammars-");
+  const realGrammars = testGrammarsDir();
+
+  // Provide typescript highlights.scm without its .wasm so engine.highlightLines rejects
+  const tsDir = join(partialGrammars, "typescript");
+  mkdirSync(tsDir, { recursive: true });
+  cpSync(join(realGrammars, "typescript", "highlights.scm"), join(tsDir, "highlights.scm"));
+  withEnv(t, { PURR_GRAMMARS_DIR: partialGrammars });
+
+  const service = new HighlightService({ cacheDir, poolSize: 1 });
+  t.after(() => service.stop());
+
+  // 1. Blob highlight resolves null when engine rejects, and is NOT cached in memory or on disk
+  let blobLoads = 0;
+  const loadTs = async () => {
+    blobLoads++;
+    return "const a: number = 1;\n";
+  };
+  const failedBlob = await service.highlight("blob-fail-1", "typescript", loadTs);
+  assert.equal(failedBlob, null);
+  assert.equal(blobLoads, 1);
+  assert.equal(
+    existsSync(join(cacheDir, "highlight")) ? readdirSync(join(cacheDir, "highlight")).length : 0,
+    0,
+    "failed blob highlight must not be written to disk cache",
+  );
+
+  // 2. Snippet highlight answers `busy` (never `plain`) when engine rejects, and is NOT cached
+  const failedSnippet = await service.highlightSnippet("ts", "const snip = 1;\n");
+  assert.deepEqual(failedSnippet, { status: "busy" });
+
+  // 3. Unsupported language (engine returns null without rejecting) stays cacheable null / plain
+  let unknownLoads = 0;
+  const unsupportedBlob1 = await service.highlight("blob-unknown", "not-a-lang", async () => {
+    unknownLoads++;
+    return "plain text\n";
+  });
+  assert.equal(unsupportedBlob1, null);
+  assert.equal(unknownLoads, 1);
+  const unsupportedBlob2 = await service.highlight("blob-unknown", "not-a-lang", async () => {
+    unknownLoads++;
+    return "plain text\n";
+  });
+  assert.equal(unsupportedBlob2, null);
+  assert.equal(unknownLoads, 1, "unsupported language null result is cached in memory");
+
+  // 4. Once the missing .wasm is linked in, both the blob and the snippet succeed on the same worker without restarting the service
+  symlinkSync(join(realGrammars, "typescript", "typescript.wasm"), join(tsDir, "typescript.wasm"));
+
+  const recoveredBlob = await service.highlight("blob-fail-1", "typescript", loadTs);
+  assert.equal(blobLoads, 2, "failed blob was not cached in memory so load() ran again");
+  assert.deepEqual(recoveredBlob, [
+    '<span class="hl-keyword">const</span> a: <span class="hl-builtin">number</span> = <span class="hl-attr">1</span>;',
+  ]);
+
+  const recoveredSnippet = await service.highlightSnippet("ts", "const snip = 1;\n");
+  assert.deepEqual(recoveredSnippet, {
+    status: "ok",
+    lines: ['<span class="hl-keyword">const</span> snip = <span class="hl-attr">1</span>;'],
+  });
+});
+
+void test("recycling (§4.5): two queued jobs across a recycle each get their own result on real workers, and large failed jobs also recycle", async (t) => {
+  assert.equal(WORKER_RETIRE_THRESHOLD_CHARS, 512 * 1024);
+  const cacheDir = tmpDir(t, "purr-highlight-recycle-real-");
+  const partialGrammars = tmpDir(t, "purr-recycle-fail-grammars-");
+  const realGrammars = testGrammarsDir();
+  symlinkSync(join(realGrammars, "markdown"), join(partialGrammars, "markdown"));
+  symlinkSync(join(realGrammars, "markdown_inline"), join(partialGrammars, "markdown_inline"));
+  symlinkSync(join(realGrammars, "typescript"), join(partialGrammars, "typescript"));
+  withEnv(t, { PURR_GRAMMARS_DIR: partialGrammars });
+
+  const createdWorkers: Worker[] = [];
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker: (url) => {
+      const w = new Worker(url, {
+        workerData: { retireThresholdChars: 60 } satisfies HighlightWorkerData,
+      });
+      createdWorkers.push(w);
+      return w;
+    },
+  });
+  t.after(() => service.stop());
+
+  const largeCode = `const largeValue = 100; // ${"x".repeat(80)}\n`;
+  assert.ok(largeCode.length > 60);
+  const smallCode = "const successorValue = 200;\n";
+  assert.ok(smallCode.length <= 60);
+
+  const [res1, res2] = await Promise.all([
+    service.highlight("recycle-blob-1", "typescript", async () => largeCode),
+    service.highlight("recycle-blob-2", "typescript", async () => smallCode),
+  ]);
+
+  // The service resolves the large job before it retires and replaces the
+  // worker (§4.5), so the replacement may appear a moment after both results.
+  for (let waited = 0; createdWorkers.length < 2 && waited < 2000; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(createdWorkers.length, 2, "large job retired worker 1 and started worker 2");
+  assert.match(
+    res1?.[0] ?? "",
+    /<span class="hl-keyword">const<\/span> largeValue = <span class="hl-attr">100<\/span>;/,
+  );
+  assert.deepEqual(res2, [
+    '<span class="hl-keyword">const</span> successorValue = <span class="hl-attr">200</span>;',
+  ]);
+
+  // A failed job whose input exceeds retireThresholdChars (e.g. a large Markdown doc that parsed
+  // the host tree before failing on a missing injected grammar) also retires its worker.
+  const largeFailingMd = `# Doc\n\n\`\`\`python\ndef f():\n    return 1\n\`\`\`\n${"filler\n".repeat(20)}`;
+  assert.ok(largeFailingMd.length > 60);
+  const failedLarge = await service.highlight(
+    "recycle-fail-md",
+    "markdown",
+    async () => largeFailingMd,
+  );
+  assert.equal(failedLarge, null);
+  const afterFail = await service.highlight(
+    "recycle-after-fail",
+    "typescript",
+    async () => smallCode,
+  );
+  assert.deepEqual(afterFail, [
+    '<span class="hl-keyword">const</span> successorValue = <span class="hl-attr">200</span>;',
+  ]);
+  assert.equal(createdWorkers.length, 3, "large failed job also retired its worker");
+});
+
+void test("recycling pre-warm: replacement worker loads retired worker's grammars before its first job, and warm-up with a missing grammar does not crash the worker", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-recycle-warm-");
+  const scratchGrammars = tmpDir(t, "purr-warm-grammars-");
+  const realGrammars = testGrammarsDir();
+  for (const id of ["typescript", "markdown", "markdown_inline", "python", "json"] as const) {
+    cpSync(join(realGrammars, id), join(scratchGrammars, id), { recursive: true });
+  }
+  withEnv(t, { PURR_GRAMMARS_DIR: scratchGrammars });
+
+  const resultsByWorker: HighlightResult[][] = [];
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker: (url) => {
+      const w = new Worker(url, {
+        workerData: { retireThresholdChars: 80 } satisfies HighlightWorkerData,
+      });
+      const bucket: HighlightResult[] = [];
+      resultsByWorker.push(bucket);
+      w.on("message", (msg: HighlightResult) => {
+        bucket.push(msg);
+      });
+      return w;
+    },
+  });
+  t.after(() => service.stop());
+
+  // 1. On Worker 1, highlight a large Markdown file with a fenced Python block (> 80 chars),
+  //    which loads markdown, markdown_inline, and python, and retires Worker 1.
+  //    Concurrently queue a small JSON job so it is dispatched to replacement Worker 2 during warm-up.
+  const largeMdWithPy = `# Title\n\nIntro **bold**.\n\n\`\`\`python\ndef compute():\n    return 42\n\`\`\`\n${"filler line\n".repeat(6)}`;
+  assert.ok(largeMdWithPy.length > 80);
+
+  const loaded1 = Promise.withResolvers<void>();
+  const p1 = service.highlight("warm-md-1", "markdown", async () => {
+    queueMicrotask(() => loaded1.resolve());
+    return largeMdWithPy;
+  });
+  await loaded1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const p2 = service.highlight("warm-json-2", "json", async () => '{"ok": true}\n');
+  const [mdLines, jsonLines] = await Promise.all([p1, p2]);
+
+  assert.ok(mdLines);
+  assert.match(
+    mdLines[5] ?? "",
+    /<span class="hl-keyword">def<\/span> <span class="hl-fn">compute<\/span>/,
+  );
+  assert.deepEqual(jsonLines, [
+    '{<span class="hl-string">&quot;ok&quot;</span>: <span class="hl-builtin">true</span>}',
+  ]);
+
+  assert.equal(resultsByWorker.length, 2, "Worker 1 retired and Worker 2 started");
+  const worker1Retire = resultsByWorker[0]?.[0];
+  assert.equal(worker1Retire?.retire, true);
+  assert.deepEqual(worker1Retire?.loadedGrammars?.toSorted(), [
+    "markdown",
+    "markdown_inline",
+    "python",
+  ]);
+
+  // Worker 2 was only asked to highlight `json`, yet its first result already has Worker 1's
+  // `markdown`, `markdown_inline`, and `python` grammars loaded from the warm-up message!
+  const worker2First = resultsByWorker[1]?.[0];
+  assert.ok(worker2First);
+  assert.deepEqual(
+    worker2First.loadedGrammars?.toSorted(),
+    ["json", "markdown", "markdown_inline", "python"],
+    "replacement worker pre-warmed all of the retired worker's grammars before/at its first job",
+  );
+
+  // 2. Now remove python's .wasm before triggering a second recycle on Worker 2:
+  //    Worker 3's warm-up will fail on `python` (must not crash Worker 3), still warm `typescript`
+  //    and `json`, succeed on a subsequent `typescript` job, and surface the failure on a `python` job.
+  rmSync(join(scratchGrammars, "python", "python.wasm"), { force: true });
+
+  const largeTs = `export const bigVal: number = 123; // ${"x".repeat(70)}\n`;
+  assert.ok(largeTs.length > 80);
+  const tsRes = await service.highlight("warm-ts-retire-2", "typescript", async () => largeTs);
+  assert.ok(tsRes);
+
+  // Next job runs on replacement Worker 3 after its warm-up encountered missing python.wasm:
+  const afterBrokenWarm = await service.highlight(
+    "warm-ts-on-w3",
+    "typescript",
+    async () => "const alive = 1;\n",
+  );
+  assert.deepEqual(afterBrokenWarm, [
+    '<span class="hl-keyword">const</span> alive = <span class="hl-attr">1</span>;',
+  ]);
+  assert.equal(
+    resultsByWorker.length,
+    3,
+    "Worker 3 handled the job without crashing on warm-up failure",
+  );
+  const worker3First = resultsByWorker[2]?.[0];
+  assert.ok(
+    worker3First?.loadedGrammars?.includes("json"),
+    "valid grammars in the same warm-up still loaded",
+  );
+  assert.equal(
+    worker3First?.loadedGrammars?.includes("python"),
+    false,
+    "missing grammar failed warm-up without crashing",
+  );
+
+  // And a subsequent job for the missing `python` grammar surfaces the load failure as today:
+  const pyFailBlob = await service.highlight(
+    "warm-py-fail-w3",
+    "python",
+    async () => "def broken():\n    return 0\n",
+  );
+  assert.equal(pyFailBlob, null);
+  const pyFailSnip = await service.highlightSnippet("python", "def broken():\n    return 0\n");
+  assert.deepEqual(pyFailSnip, { status: "busy" });
+});
+
+void test("recycling (§4.5): slot stays retiring (not free) while terminating, and retired worker exit/message/error cannot fail successor's job", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-recycle-gen-");
+  interface FakeWorkerInstance extends EventEmitter {
+    id: number;
+    dispatched: HighlightJob[];
+    terminateGate: PromiseWithResolvers<number>;
+    terminateCalled: boolean;
+  }
+  const workers: FakeWorkerInstance[] = [];
+
+  const createWorker = (): Worker => {
+    const emitter = new EventEmitter();
+    const id = workers.length + 1;
+    const terminateGate = Promise.withResolvers<number>();
+    const instance = Object.assign(emitter, {
+      id,
+      dispatched: [] as HighlightJob[],
+      terminateGate,
+      terminateCalled: false,
+      ref: () => instance,
+      unref: () => instance,
+      terminate: () => {
+        instance.terminateCalled = true;
+        return terminateGate.promise;
+      },
+      postMessage: (job: HighlightJob) => {
+        instance.dispatched.push(job);
+      },
+    });
+    workers.push(instance);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- controlled Worker double for recycling lifecycle test
+    return instance as unknown as Worker;
+  };
+
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker,
+  });
+  t.after(() => {
+    for (const w of workers) w.terminateGate.resolve(0);
+    return service.stop();
+  });
+
+  // Queue two blob jobs in deterministic order on a poolSize=1 service.
+  const loaded1 = Promise.withResolvers<void>();
+  const p1 = service.highlight("job1", "typescript", async () => {
+    queueMicrotask(() => loaded1.resolve());
+    return "const first = 1;\n";
+  });
+  await loaded1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loaded2 = Promise.withResolvers<void>();
+  const p2 = service.highlight("job2", "typescript", async () => {
+    queueMicrotask(() => loaded2.resolve());
+    return "const second = 2;\n";
+  });
+  await loaded2.promise;
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(workers.length, 1);
+  const worker1 = workers[0]!;
+  assert.equal(worker1.dispatched.length, 1);
+  const job1 = worker1.dispatched[0]!;
+
+  // Worker 1 finishes job 1 with `retire: true`.
+  worker1.emit("message", {
+    id: job1.id,
+    lines: ['<span class="hl-keyword">const</span> first = 1;'],
+    retire: true,
+  } satisfies HighlightResult);
+
+  // Step 1: job 1 resolves immediately with its result.
+  const res1 = await p1;
+  assert.deepEqual(res1, ['<span class="hl-keyword">const</span> first = 1;']);
+
+  // Step 2 & 3: while worker 1's terminate() is still pending, the slot is retiring (not free):
+  // job 2 must NOT have been dispatched to worker 1, and a newly queued job 3 must also wait.
+  assert.equal(worker1.terminateCalled, true);
+  assert.equal(worker1.dispatched.length, 1, "retiring worker must not receive queued job 2");
+  assert.equal(workers.length, 1, "replacement worker waits until old worker terminates");
+
+  // Emit late events from retired worker 1 while terminating: they must be ignored.
+  worker1.emit("exit", 1);
+  worker1.emit("error", new Error("late error from retired worker 1"));
+
+  // Now complete worker 1's termination: replacement worker 2 starts and pumps job 2.
+  worker1.terminateGate.resolve(0);
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(workers.length, 2, "replacement worker 2 started after terminate()");
+  const worker2 = workers[1]!;
+  assert.equal(worker2.dispatched.length, 1, "job 2 pumped onto replacement worker 2");
+  const job2 = worker2.dispatched[0]!;
+
+  // While job 2 is in flight on worker 2, retired worker 1 emits a late exit, error, and forged message for job 2:
+  // all must be ignored because worker 1's generation is retired.
+  worker1.emit("exit", 1);
+  worker1.emit("error", new Error("retired crash"));
+  worker1.emit("message", { id: job2.id, error: "forged failure from retired worker" });
+  assert.equal(workers.length, 2, "retired worker exit did not spawn a 3rd worker");
+
+  // Worker 2 finishes job 2 normally.
+  worker2.emit("message", {
+    id: job2.id,
+    lines: ['<span class="hl-keyword">const</span> second = 2;'],
+  } satisfies HighlightResult);
+
+  const res2 = await p2;
+  assert.deepEqual(res2, ['<span class="hl-keyword">const</span> second = 2;']);
+});
+
+void test("recycling (§4.5): stop() during a recycle settles queued jobs and does not spawn a replacement worker", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-recycle-stop-");
+  const terminateGate = Promise.withResolvers<number>();
+  let workerCount = 0;
+  let worker1Emitter: EventEmitter | null = null;
+  let firstJob: HighlightJob | null = null;
+
+  const createWorker = (): Worker => {
+    workerCount++;
+    const emitter = new EventEmitter();
+    worker1Emitter = emitter;
+    const instance = Object.assign(emitter, {
+      ref: () => instance,
+      unref: () => instance,
+      terminate: () => terminateGate.promise,
+      postMessage: (job: HighlightJob) => {
+        firstJob = job;
+      },
+    });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- controlled Worker double
+    return instance as unknown as Worker;
+  };
+
+  const service = new HighlightService({
+    cacheDir,
+    poolSize: 1,
+    createWorker,
+  });
+
+  const loaded1 = Promise.withResolvers<void>();
+  const p1 = service.highlight("stop-job1", "typescript", async () => {
+    queueMicrotask(() => loaded1.resolve());
+    return "const a = 1;\n";
+  });
+  await loaded1.promise;
+  await new Promise((r) => setImmediate(r));
+
+  const loaded2 = Promise.withResolvers<void>();
+  const p2 = service.highlight("stop-job2", "typescript", async () => {
+    queueMicrotask(() => loaded2.resolve());
+    return "const b = 2;\n";
+  });
+  const pSnip = service.highlightSnippet("ts", "const snip = 3;\n");
+  await loaded2.promise;
+  await new Promise((r) => setImmediate(r));
+
+  assert.ok(firstJob && worker1Emitter);
+  // Worker 1 completes job 1 with retire: true; recycle begins and awaits terminateGate.promise.
+  (worker1Emitter as EventEmitter).emit("message", {
+    id: (firstJob as HighlightJob).id,
+    lines: ['<span class="hl-keyword">const</span> a = 1;'],
+    retire: true,
+  } satisfies HighlightResult);
+
+  assert.deepEqual(await p1, ['<span class="hl-keyword">const</span> a = 1;']);
+
+  // Call stop() while recycle is in flight (awaiting terminateGate.promise).
+  const stopPromise = service.stop();
+  terminateGate.resolve(0);
+  await stopPromise;
+
+  const [res2, snipRes] = await Promise.all([p2, pSnip]);
+  assert.equal(res2, null);
+  assert.deepEqual(snipRes, { status: "plain" });
+  assert.equal(workerCount, 1, "no replacement worker was created after stop()");
 });

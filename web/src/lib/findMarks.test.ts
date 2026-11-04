@@ -19,30 +19,30 @@ const seg = (start: number, end: number): Segment => ({ start, end });
 
 describe("findMarkedHtml", () => {
   it("returns baseHtml untouched when segments is empty", () => {
-    const html = '<span class="hljs-string">"hello"</span>';
+    const html = '<span class="hl-string">"hello"</span>';
     expect(findMarkedHtml(html, [], -1)).toBe(html);
     expect(findMarkedHtml("plain text", [], 0)).toBe("plain text");
   });
 
-  it("marks matches inside hljs spans without intraline marks", () => {
-    const html = '<span class="hljs-string">"hello needle world"</span>';
+  it("marks matches inside syntax role spans without intraline marks", () => {
+    const html = '<span class="hl-string">"hello needle world"</span>';
     // Plain text is `"hello needle world"` (length 20).
     // "needle" is at start: 7, end: 13.
     const segments = [seg(7, 13)];
     const out = findMarkedHtml(html, segments, -1);
     expect(out).toBe(
-      '<span class="hljs-string">"hello <mark class="find-match">needle</mark> world"</span>',
+      '<span class="hl-string">"hello <mark class="find-match">needle</mark> world"</span>',
     );
   });
 
-  it("marks matches inside hljs spans with intraline marks", () => {
+  it("marks matches inside syntax role spans with intraline marks", () => {
     // Intraline marks wrap part of the text already
     const html =
-      '<span class="hljs-string">"hello <mark class="intraline">needle</mark> world"</span>';
+      '<span class="hl-string">"hello <mark class="intraline">needle</mark> world"</span>';
     const segments = [seg(7, 13)];
     const out = findMarkedHtml(html, segments, -1);
     expect(out).toBe(
-      '<span class="hljs-string">"hello <mark class="intraline"><mark class="find-match">needle</mark></mark> world"</span>',
+      '<span class="hl-string">"hello <mark class="intraline"><mark class="find-match">needle</mark></mark> world"</span>',
     );
   });
 
@@ -66,7 +66,7 @@ describe("findMarkedHtml", () => {
   });
 
   it("does no marking work for a repeated call (cached)", () => {
-    const html = '<span class="hljs-keyword">const</span> needle = 1;';
+    const html = '<span class="hl-keyword">const</span> needle = 1;';
     const segments = Object.freeze([seg(6, 12)]);
     markCalls.mockClear();
     const res1 = findMarkedHtml(html, segments, 6);

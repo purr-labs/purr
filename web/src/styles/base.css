@@ -1,98 +1,67 @@
-/* ---------- syntax (highlight.js classes → --hl-* tokens) ---------- */
+/* ---------- syntax (role classes → --hl-* tokens) ---------- */
 
-/* Ports highlight.js's GitHub theme class rules onto seven semantic roles
-   instead of two swappable stylesheets (github.min.css / github-dark.min
-   .css): every family above sets all seven --hl-* tokens, so picking a
-   family recolors code exactly like picking a mode used to. Every rule
-   below matches the original github/github-dark sheets' class list role for
-   role, with one acknowledged hue drift: the original dark sheet painted
-   `.hljs-section` its own blue (#1f6feb), distinct from `.hljs-attr`'s
-   (#79c0ff); reusing `--hl-attr` here (deliberately, for a 7-role budget
-   instead of 8) means the dark `.hljs-section` now follows `--hl-attr`'s
-   hue instead — a small, intentional narrowing, not a bug. */
-.hljs-keyword,
-.hljs-doctag,
-.hljs-type,
-.hljs-template-tag,
-.hljs-template-variable,
-.hljs-variable.language_,
-.hljs-meta .hljs-keyword {
+/* Role-class rules for server-highlighted tokens: every theme family sets the
+   seven semantic --hl-* tokens. Roles map onto these tokens and semantic
+   palette colors, with .hl-section sharing --hl-attr's hue. */
+.hl-keyword {
   color: var(--hl-keyword);
 }
-.hljs-title,
-.hljs-title.function_,
-.hljs-title.class_,
-.hljs-title.class_.inherited__ {
+.hl-fn {
   color: var(--hl-fn);
 }
-.hljs-attr,
-.hljs-attribute,
-.hljs-literal,
-.hljs-meta,
-.hljs-number,
-.hljs-operator,
-.hljs-selector-attr,
-.hljs-selector-class,
-.hljs-selector-id,
-.hljs-variable {
+.hl-attr {
   color: var(--hl-attr);
 }
-.hljs-string,
-.hljs-regexp,
-.hljs-meta .hljs-string {
+.hl-string {
   color: var(--hl-string);
 }
-/* Interpolations nested inside a string (`.hljs-subst`) reset to plain text
-   color rather than inheriting the string's hue — matches the original
-   github/github-dark sheets, where `${expr}` inside a template literal
-   reads as code, not as more string. */
-.hljs-subst {
-  color: var(--text);
-}
-.hljs-built_in,
-.hljs-symbol {
+.hl-builtin {
   color: var(--hl-builtin);
 }
-.hljs-comment,
-.hljs-code,
-.hljs-formula {
+.hl-comment {
   color: var(--hl-comment);
 }
-.hljs-name,
-.hljs-quote,
-.hljs-selector-tag,
-.hljs-selector-pseudo {
+.hl-tag {
   color: var(--hl-tag);
 }
-.hljs-bullet {
+.hl-bullet {
   color: var(--yellow);
 }
-.hljs-addition {
+.hl-quote {
+  color: var(--hl-tag);
+}
+.hl-code {
+  color: var(--hl-comment);
+}
+.hl-link {
+  color: var(--hl-attr);
+}
+.hl-addition {
   color: var(--green);
   background: var(--add-bg);
 }
-.hljs-deletion {
+.hl-deletion {
   color: var(--red);
   background: var(--del-bg);
 }
-.hljs-section {
+.hl-section {
   color: var(--hl-attr);
   font-weight: 700;
 }
-.hljs-emphasis {
+.hl-emphasis {
   color: var(--text);
   font-style: italic;
 }
-.hljs-strong {
+.hl-strong {
   color: var(--text);
   font-weight: 700;
 }
 /* Inside a Markdown code fence, syntax highlighting arrives after the comment
    has rendered inside a diff row, so it must change colours only, never font
    metrics or row height (spec §5.1). */
-.hl-fence .hljs-section,
-.hl-fence .hljs-strong,
-.hl-fence .hljs-emphasis {
+.hl-fence .hl-section,
+.hl-fence .hl-strong,
+.hl-fence .hl-emphasis {
   font-weight: normal;
   font-style: normal;
 }

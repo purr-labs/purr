@@ -39,9 +39,50 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  # Builds the tree-sitter grammars in Docker once on Linux and hands them to
+  # the platform builds via `grammars/dist`; this job goes away once
+  # `@purr-labs/purr-grammars` is published and added as a dependency.
+  grammars:
+    name: grammars
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
+
+      - run: bun grammars/build.ts --out grammars/dist
+
+      - run: bun grammars/verify.ts grammars/dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grammars-dist
+          path: grammars/dist
+          retention-days: 7
+          if-no-files-found: error
+
   build:
     name: build (${{ matrix.target }})
+    needs: grammars
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      # @purr-labs/purr-grammars installs from GitHub Packages (bunfig.toml).
+      packages: read
     strategy:
       # One failed platform makes the release unshippable, so stop the rest
       # rather than pay (macOS at 10x) for builds nobody will publish.
@@ -103,6 +144,13 @@ jobs:
       # 10x on macOS. Dependencies need no install scripts (the Tauri CLI
       # resolves its platform package without one).
       - run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: grammars-dist
+          path: grammars/dist
 
       # Refuse before paying for a build that cannot ship: with the updater
       # artifacts on, a missing signing key fails the build, and a placeholder
@@ -168,6 +216,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: purr-*
           path: release
           merge-multiple: true
 

@@ -353,19 +353,18 @@ tr.focus td.code {
    "light line, darker change" convention — so e.g. a single added comma
    pops instead of the whole line looking uniformly green.
    `color: inherit` here used to be the rule (the idea being it keeps
-   hljs's syntax colors legible on top) — it wasn't: an hljs span can sit on
-   EITHER side of the nesting (`<span class="hljs-name"><mark>…` or
-   `<mark><span class="hljs-string">…`), and hljs's own color rules are
+   syntax colors legible on top) — it wasn't: a syntax span can sit on
+   EITHER side of the nesting (`<span class="hl-tag"><mark>…` or
+   `<mark><span class="hl-string">…`), and syntax color rules are
    more specific than an inherited value either way, so the emphasized
-   text routinely rendered in an hljs color never checked against
+   text routinely rendered in a syntax color never checked against
    `--add-emph`/`--del-emph` (measured as low as ~1.9:1, confirmed live).
    Forcing `--text` on the mark AND every descendant is the fix GitHub
    itself uses: losing syntax color for the 2-5 emphasized characters is
    the right trade for staying legible against the emphasis background.
-   `!important` because hljs's own selectors are just as capable of
-   out-specificity-ing a plain descendant selector (e.g. two-class
-   selectors like `.hljs-variable.language_`) — this has to win
-   unconditionally, not selector-golf against hljs's own stylesheet. */
+   `!important` because syntax selectors are just as capable of
+   out-specificity-ing a plain descendant selector — this has to win
+   unconditionally, not selector-golf against syntax stylesheets. */
 mark.intraline {
   border-radius: 2px;
   padding: 0 1px;

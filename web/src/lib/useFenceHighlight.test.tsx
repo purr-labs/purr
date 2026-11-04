@@ -134,7 +134,7 @@ describe("useFenceHighlight", () => {
             {
               status: "ok",
               lines: [
-                '<span class="hljs-keyword">const</span> x = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;',
+                '<span class="hl-keyword">const</span> x = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
               ],
             },
           ],
@@ -144,10 +144,10 @@ describe("useFenceHighlight", () => {
     });
 
     await waitFor(() => {
-      expect(code.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(code.querySelector(".hl-keyword")?.textContent).toBe("const");
     });
     expect(code.innerHTML).toBe(
-      '<span class="hljs-keyword">const</span> x = <span class="hljs-number">1</span> &lt; <span class="hljs-number">2</span>;\n',
+      '<span class="hl-keyword">const</span> x = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;\n',
     );
     expect(code.textContent).toBe("const x = 1 < 2;\n");
   });
@@ -163,7 +163,7 @@ describe("useFenceHighlight", () => {
       vi.fn(async (url: string) => {
         urls.push(url);
         return jsonResponse({
-          snippets: [{ status: "ok", lines: ['<span class="hljs-keyword">let</span> y = 2;'] }],
+          snippets: [{ status: "ok", lines: ['<span class="hl-keyword">let</span> y = 2;'] }],
         });
       }),
     );
@@ -175,7 +175,7 @@ describe("useFenceHighlight", () => {
     );
 
     await waitFor(() => {
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("let");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("let");
     });
     expect(urls).toEqual(["/api/repos/octo/purr/highlight/snippets"]);
   });
@@ -189,7 +189,7 @@ describe("useFenceHighlight", () => {
             {
               status: "ok",
               lines: [
-                '<span class="hljs-keyword toolbar-btn" onclick="alert(1)">const</span> a = 1;<script>alert(1)</script>',
+                '<span class="hl-keyword toolbar-btn" onclick="alert(1)">const</span> a = 1;<script>alert(1)</script>',
               ],
             },
           ],
@@ -204,7 +204,7 @@ describe("useFenceHighlight", () => {
     );
 
     await waitFor(() => {
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
     });
     const code = container.querySelector("pre > code.hl-fence")!;
     expect(code.querySelector("script")).toBeNull();
@@ -260,7 +260,7 @@ describe("useFenceHighlight", () => {
           requestedBodies.push(parseSnippetsBody(init));
           return jsonResponse({
             snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">const</span> same = 1;'] },
+              { status: "ok", lines: ['<span class="hl-keyword">const</span> same = 1;'] },
             ],
           });
         }),
@@ -279,7 +279,7 @@ describe("useFenceHighlight", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelectorAll(".hljs-keyword")).toHaveLength(3);
+        expect(container.querySelectorAll(".hl-keyword")).toHaveLength(3);
       });
       // All three share the canonical "typescript" query key and trigger a single request
       expect(requestedBodies).toEqual([
@@ -292,7 +292,7 @@ describe("useFenceHighlight", () => {
           <TestMarkdownHost text={"```mts\nconst same = 1;\n```"} />
         </QueryClientProvider>,
       );
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(requestedBodies).toHaveLength(1);
     });
   });
@@ -319,7 +319,7 @@ describe("useFenceHighlight", () => {
         highlightSnippetKey(PR_SNIPPETS_PATH, "typescript", "const real = 1;\n"),
         {
           status: "ok",
-          lines: ['<span class="hljs-keyword">const</span> real = 1;'],
+          lines: ['<span class="hl-keyword">const</span> real = 1;'],
         },
       );
       const fetchSpy = vi.fn();
@@ -337,8 +337,8 @@ describe("useFenceHighlight", () => {
 
       const codes = [...container.querySelectorAll("pre > code.hl-fence")];
       expect(codes).toHaveLength(2);
-      expect(codes[0]?.querySelector(".hljs-keyword")).toBeNull();
-      expect(codes[1]?.querySelector(".hljs-keyword")).toBeNull();
+      expect(codes[0]?.querySelector(".hl-keyword")).toBeNull();
+      expect(codes[1]?.querySelector(".hl-keyword")).toBeNull();
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -361,13 +361,13 @@ describe("useFenceHighlight", () => {
       await act(async () => {
         gate.resolve(
           jsonResponse({
-            snippets: [{ status: "ok", lines: ['<span class="hljs-keyword">const</span> x = 1;'] }],
+            snippets: [{ status: "ok", lines: ['<span class="hl-keyword">const</span> x = 1;'] }],
           }),
         );
         await gate.promise;
       });
 
-      expect(code.querySelector(".hljs-keyword")).toBeNull();
+      expect(code.querySelector(".hl-keyword")).toBeNull();
       expect(code.textContent).toBe("const x = 999;\n");
     });
 
@@ -380,7 +380,7 @@ describe("useFenceHighlight", () => {
             requests++;
             return jsonResponse({
               snippets: [
-                { status: "ok", lines: ['<span class="hljs-keyword">const</span> real = 1;'] },
+                { status: "ok", lines: ['<span class="hl-keyword">const</span> real = 1;'] },
               ],
             });
           }
@@ -408,7 +408,7 @@ describe("useFenceHighlight", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelector("pre > code.hl-fence .hljs-keyword")?.textContent).toBe(
+        expect(container.querySelector("pre > code.hl-fence .hl-keyword")?.textContent).toBe(
           "const",
         );
       });
@@ -486,7 +486,7 @@ describe("useFenceHighlight", () => {
         sharedGate.resolve(
           jsonResponse({
             snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">const</span> shared = 1;'] },
+              { status: "ok", lines: ['<span class="hl-keyword">const</span> shared = 1;'] },
             ],
           }),
         );
@@ -495,7 +495,7 @@ describe("useFenceHighlight", () => {
       });
 
       const commentCode = container.querySelector('[data-testid="comment"] pre > code.hl-fence')!;
-      expect(commentCode.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(commentCode.querySelector(".hl-keyword")?.textContent).toBe("const");
     });
 
     it("does not garbage-collect a fence's query entry while the fence is displayed", async () => {
@@ -518,7 +518,7 @@ describe("useFenceHighlight", () => {
             requests++;
             return jsonResponse({
               snippets: [
-                { status: "ok", lines: ['<span class="hljs-keyword">const</span> gc = 1;'] },
+                { status: "ok", lines: ['<span class="hl-keyword">const</span> gc = 1;'] },
               ],
             });
           }
@@ -536,7 +536,7 @@ describe("useFenceHighlight", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5);
       });
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(requests).toBe(1);
 
       // Advance well past gcTime (25ms): the mounted FenceHighlighter observer keeps the entry alive
@@ -549,7 +549,7 @@ describe("useFenceHighlight", () => {
           <TestMarkdownHost text={mdText} tick={2} />
         </QueryClientProvider>,
       );
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(
         shortGcClient.getQueryData(
           highlightSnippetKey(PR_SNIPPETS_PATH, "typescript", "const gc = 1;\n"),
@@ -570,7 +570,7 @@ describe("useFenceHighlight", () => {
           requests++;
           return jsonResponse({
             snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">const</span> fast = 1;'] },
+              { status: "ok", lines: ['<span class="hl-keyword">const</span> fast = 1;'] },
             ],
           });
         }),
@@ -584,7 +584,7 @@ describe("useFenceHighlight", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+        expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       });
       expect(requests).toBe(1);
 
@@ -640,7 +640,7 @@ describe("useFenceHighlight", () => {
           <TestMarkdownHost text={mdText} memoize={false} tick={4} />
         </QueryClientProvider>,
       );
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(requests).toBe(1);
     });
 
@@ -690,7 +690,7 @@ describe("useFenceHighlight", () => {
         gate.resolve(
           jsonResponse({
             snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">const</span> inflight = 1;'] },
+              { status: "ok", lines: ['<span class="hl-keyword">const</span> inflight = 1;'] },
             ],
           }),
         );
@@ -698,7 +698,7 @@ describe("useFenceHighlight", () => {
       });
 
       await waitFor(() => {
-        expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+        expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
       });
       expect(requests).toBe(1);
     });
@@ -726,7 +726,7 @@ describe("useFenceHighlight", () => {
                   lines: [
                     snippet.text
                       .trimEnd()
-                      .replace(/^(const|def|fn)\b/, '<span class="hljs-keyword">$1</span>'),
+                      .replace(/^(const|def|fn)\b/, '<span class="hl-keyword">$1</span>'),
                   ],
                 },
               ],
@@ -748,7 +748,7 @@ describe("useFenceHighlight", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelectorAll(".hljs-keyword")).toHaveLength(3);
+        expect(container.querySelectorAll(".hl-keyword")).toHaveLength(3);
       });
       expect(requestedSnippets).toHaveLength(3);
 
@@ -768,10 +768,10 @@ describe("useFenceHighlight", () => {
       const codes = [...container.querySelectorAll("pre > code.hl-fence")];
       expect(codes).toHaveLength(3);
       // Fences 0 and 2 keep their colour synchronously while fence 1 is pending
-      expect(codes[0]?.querySelector(".hljs-keyword")?.textContent).toBe("const");
-      expect(codes[1]?.querySelector(".hljs-keyword")).toBeNull();
+      expect(codes[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(codes[1]?.querySelector(".hl-keyword")).toBeNull();
       expect(codes[1]?.textContent).toBe("def twoEdited(): pass\n");
-      expect(codes[2]?.querySelector(".hljs-keyword")?.textContent).toBe("fn");
+      expect(codes[2]?.querySelector(".hl-keyword")?.textContent).toBe("fn");
 
       // Only the edited fence was requested
       expect(requestedSnippets).toHaveLength(4);
@@ -784,7 +784,7 @@ describe("useFenceHighlight", () => {
         editGate.resolve(
           jsonResponse({
             snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">def</span> twoEdited(): pass'] },
+              { status: "ok", lines: ['<span class="hl-keyword">def</span> twoEdited(): pass'] },
             ],
           }),
         );
@@ -792,7 +792,7 @@ describe("useFenceHighlight", () => {
       });
 
       await waitFor(() => {
-        expect(codes[1]?.querySelector(".hljs-keyword")?.textContent).toBe("def");
+        expect(codes[1]?.querySelector(".hl-keyword")?.textContent).toBe("def");
       });
     });
 
@@ -840,28 +840,28 @@ describe("useFenceHighlight", () => {
       await act(async () => {
         tsGate.resolve(
           jsonResponse({
-            snippets: [{ status: "ok", lines: ['<span class="hljs-attr">x</span> = 1'] }],
+            snippets: [{ status: "ok", lines: ['<span class="hl-attr">x</span> = 1'] }],
           }),
         );
         await tsGate.promise;
       });
 
       const code = container.querySelector('[data-testid="changing"] pre > code.hl-fence')!;
-      expect(code.querySelector(".hljs-attr")).toBeNull();
+      expect(code.querySelector(".hl-attr")).toBeNull();
       expect(code.innerHTML).toBe("x = 1\n");
 
       // Resolve the py request: now writes into the py fence
       await act(async () => {
         pyGate.resolve(
           jsonResponse({
-            snippets: [{ status: "ok", lines: ['x = <span class="hljs-number">1</span>'] }],
+            snippets: [{ status: "ok", lines: ['x = <span class="hl-attr">1</span>'] }],
           }),
         );
         await pyGate.promise;
       });
 
       await waitFor(() => {
-        expect(code.querySelector(".hljs-number")?.textContent).toBe("1");
+        expect(code.querySelector(".hl-attr")?.textContent).toBe("1");
       });
 
       // Clearing the info string unmounts FenceHighlighter and resets the DOM back to plain escaped text
@@ -938,9 +938,7 @@ describe("useFenceHighlight", () => {
             return jsonResponse({ snippets: [{ status: "busy" }] });
           }
           return jsonResponse({
-            snippets: [
-              { status: "ok", lines: ['<span class="hljs-keyword">const</span> ok = 1;'] },
-            ],
+            snippets: [{ status: "ok", lines: ['<span class="hl-keyword">const</span> ok = 1;'] }],
           });
         }),
       );
@@ -956,7 +954,7 @@ describe("useFenceHighlight", () => {
       });
 
       expect(attempts).toBe(3);
-      expect(container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+      expect(container.querySelector(".hl-keyword")?.textContent).toBe("const");
     });
 
     it("caches plain results and leaves the fence escaped without re-requesting", async () => {
@@ -1011,8 +1009,8 @@ describe("useFenceHighlight", () => {
                 {
                   status: "ok",
                   lines: [
-                    '<span class="hljs-keyword">const</span> a = 1;',
-                    '<span class="hljs-keyword">const</span> b = 2;',
+                    '<span class="hl-keyword">const</span> a = 1;',
+                    '<span class="hl-keyword">const</span> b = 2;',
                   ],
                 },
               ],
@@ -1022,7 +1020,7 @@ describe("useFenceHighlight", () => {
             snippets: [
               {
                 status: "ok",
-                lines: ['<span class="hljs-keyword">const</span> c = 3;'],
+                lines: ['<span class="hl-keyword">const</span> c = 3;'],
               },
             ],
           });
@@ -1044,14 +1042,14 @@ describe("useFenceHighlight", () => {
       );
 
       await waitFor(() => {
-        expect(container.querySelectorAll(".hljs-keyword")).toHaveLength(3);
+        expect(container.querySelectorAll(".hl-keyword")).toHaveLength(3);
       });
       const codes = [...container.querySelectorAll("pre > code.hl-fence")];
       expect(codes[0]?.innerHTML).toBe(
-        '<span class="hljs-keyword">const</span> a = 1;\n<span class="hljs-keyword">const</span> b = 2;\n',
+        '<span class="hl-keyword">const</span> a = 1;\n<span class="hl-keyword">const</span> b = 2;\n',
       );
       expect(codes[0]?.textContent).toBe("const a = 1;\nconst b = 2;\n");
-      expect(codes[1]?.innerHTML).toBe('<span class="hljs-keyword">const</span> c = 3;');
+      expect(codes[1]?.innerHTML).toBe('<span class="hl-keyword">const</span> c = 3;');
       expect(codes[1]?.textContent).toBe("const c = 3;");
     });
 
@@ -1063,7 +1061,7 @@ describe("useFenceHighlight", () => {
             snippets: [
               {
                 status: "ok",
-                lines: ['<span class="hljs-keyword">const</span> altered = 999;'],
+                lines: ['<span class="hl-keyword">const</span> altered = 999;'],
               },
             ],
           }),
@@ -1085,7 +1083,7 @@ describe("useFenceHighlight", () => {
       });
 
       const code = container.querySelector("pre > code.hl-fence")!;
-      expect(code.querySelector(".hljs-keyword")).toBeNull();
+      expect(code.querySelector(".hl-keyword")).toBeNull();
       expect(code.innerHTML).toBe("const original = 1 &lt; 2;\n");
       expect(code.textContent).toBe("const original = 1 < 2;\n");
     });
@@ -1099,7 +1097,7 @@ describe("useFenceHighlight", () => {
           if (url.includes("/highlight/snippets")) {
             return jsonResponse({
               snippets: [
-                { status: "ok", lines: ['<span class="hljs-keyword">const</span> ci = 1;'] },
+                { status: "ok", lines: ['<span class="hl-keyword">const</span> ci = 1;'] },
               ],
             });
           }
@@ -1141,9 +1139,7 @@ describe("useFenceHighlight", () => {
       fireEvent.mouseEnter(container.querySelector(".checks-chip")!);
       await waitFor(() => {
         const popover = screen.getByRole("tooltip");
-        expect(popover.querySelector("pre > code.hl-fence .hljs-keyword")?.textContent).toBe(
-          "const",
-        );
+        expect(popover.querySelector("pre > code.hl-fence .hl-keyword")?.textContent).toBe("const");
       });
     });
   });
