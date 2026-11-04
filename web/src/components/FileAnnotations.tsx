@@ -31,6 +31,7 @@ interface FileAnnotationsContextValue {
   countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
   screenFor: (item: DependencyChangeItem) => DependencyScreen | null;
   ciFor: (path: string) => readonly AnnotationEvidencePayload[];
+  ciLoading: boolean;
   dependencyItemsFor: (path: string) => readonly DependencyChangeItem[];
   manifestInsightFor: (item: DependencyChangeItem) => DependencyInsightPayload | undefined;
 }
@@ -200,16 +201,27 @@ export const FileAnnotationsProvider = ({
     [showDependencyInsights, screenState],
   );
 
+  const ciLoading = Boolean(showCiAnnotations && annotationsData?.loading);
+
   const contextValue = useMemo(
     () => ({
       annotationsByPath,
       countsByPath,
       screenFor,
       ciFor,
+      ciLoading,
       dependencyItemsFor,
       manifestInsightFor,
     }),
-    [annotationsByPath, countsByPath, screenFor, ciFor, dependencyItemsFor, manifestInsightFor],
+    [
+      annotationsByPath,
+      countsByPath,
+      screenFor,
+      ciFor,
+      ciLoading,
+      dependencyItemsFor,
+      manifestInsightFor,
+    ],
   );
 
   return (
@@ -248,6 +260,11 @@ export const useDependencyScreenFor = (item: DependencyChangeItem): DependencySc
 export const useCiAnnotationsFor = (path: string): readonly AnnotationEvidencePayload[] => {
   const ctx = useContext(FileAnnotationsContext);
   return ctx?.ciFor(path) ?? EMPTY_CI;
+};
+
+export const useCiAnnotationsLoading = (): boolean => {
+  const ctx = useContext(FileAnnotationsContext);
+  return ctx?.ciLoading ?? false;
 };
 
 export const useDependencyItemsFor = (path: string): readonly DependencyChangeItem[] => {

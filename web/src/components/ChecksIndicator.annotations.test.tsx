@@ -135,6 +135,7 @@ describe("ChecksIndicator annotations", () => {
       ],
       runs: [],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -193,6 +194,7 @@ describe("ChecksIndicator annotations", () => {
       items: [{ annotation, sourceRev: HEAD, provenance: null }],
       runs: [],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -262,6 +264,7 @@ describe("ChecksIndicator annotations", () => {
       truncated: [
         { checkKey: "CI / lint", checkName: "CI / lint", workflowName: null, shown: 2, total: 15 },
       ],
+      loading: false,
     };
 
     client.setQueryData(
@@ -323,6 +326,7 @@ describe("ChecksIndicator annotations", () => {
       items: [{ annotation: annotationWithoutTitle, sourceRev: HEAD, provenance: null }],
       runs: [],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -378,6 +382,7 @@ describe("ChecksIndicator annotations", () => {
         },
       ],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -429,6 +434,7 @@ describe("ChecksIndicator annotations", () => {
         },
       ],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -492,6 +498,7 @@ describe("ChecksIndicator annotations", () => {
         },
       ],
       truncated: [],
+      loading: false,
     };
 
     client.setQueryData(
@@ -540,6 +547,7 @@ describe("ChecksIndicator annotations", () => {
       ],
       runs: [],
       truncated: [],
+      loading: false,
     };
     client.setQueryData(
       checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
@@ -594,6 +602,7 @@ describe("ChecksIndicator annotations", () => {
       ],
       runs: [],
       truncated: [],
+      loading: false,
     };
     const { container } = renderWithData(
       <ChecksIndicator rollup={rollup} session={session} annotationsData={annotationsData} />,
@@ -623,6 +632,7 @@ describe("ChecksIndicator annotations", () => {
       ],
       runs: [],
       truncated: [],
+      loading: false,
     };
     const render = (rollupCommit: string) =>
       renderWithData(
@@ -645,5 +655,39 @@ describe("ChecksIndicator annotations", () => {
     const same = render(HEAD);
     fireEvent.mouseEnter(same.container.querySelector<HTMLElement>(".checks-chip")!);
     expect(screen.getByText(/1 error/)).toBeTruthy();
+  });
+
+  it("shows 'Loading more checks…' while loading is true and hides it when loading is false", () => {
+    const session = makeTestSession();
+    const loadingAnnotations: CheckAnnotationsPayload = {
+      scope: "head",
+      view: HEAD,
+      head: HEAD,
+      items: [],
+      runs: [],
+      truncated: [],
+      loading: true,
+    };
+
+    const { container, rerender } = renderWithData(
+      <ChecksIndicator
+        rollup={defaultRollup}
+        session={session}
+        annotationsData={loadingAnnotations}
+      />,
+      { session },
+    );
+
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>(".checks-chip")!);
+    expect(screen.getByRole("status").textContent).toBe("Loading more checks…");
+
+    rerender(
+      <ChecksIndicator
+        rollup={defaultRollup}
+        session={session}
+        annotationsData={{ ...loadingAnnotations, loading: false }}
+      />,
+    );
+    expect(screen.queryByText("Loading more checks…")).toBeNull();
   });
 });

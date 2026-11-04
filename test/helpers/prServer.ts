@@ -124,6 +124,8 @@ export const startPrServer = async (
     baseOid: string;
     headOid: string;
     commits: { oid: string; headline: string }[];
+    totalCommits?: number;
+    commitsEndCursor?: string;
     state?: Record<string, unknown>;
     /** Reuse an earlier server's state directory (a "push" restarts on a new head). */
     stateDirectory?: string;
@@ -290,6 +292,8 @@ export const startPrServer = async (
           committedDate: `2026-09-01T00:0${i}:00Z`,
           authors: [{ login: "author" }],
         })),
+        ...(opts.totalCommits !== undefined ? { totalCommits: opts.totalCommits } : {}),
+        ...(opts.commitsEndCursor !== undefined ? { commitsEndCursor: opts.commitsEndCursor } : {}),
         files: opts.files ?? [],
         reviewDecision: null,
         statusCheckRollup: [],

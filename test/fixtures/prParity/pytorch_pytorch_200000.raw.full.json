@@ -21,79 +21,22 @@
         "deletions": 0,
         "changedFiles": 1,
         "commits": {
+          "totalCount": 3,
           "nodes": [
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Guilherme Leobas",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI3MTIxMTU=",
-                        "login": "guilhermeleobas"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "[INITIAL] Update",
-                "messageBody": "[ghstack-poisoned]",
-                "oid": "8e7490fd90104afdd8651757da1d0253977f7f7c",
-                "committedDate": "2026-10-07T01:47:02Z",
-                "authoredDate": "2026-10-07T01:47:02Z"
+                "oid": "8e7490fd90104afdd8651757da1d0253977f7f7c"
               }
             },
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Guilherme Leobas",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI3MTIxMTU=",
-                        "login": "guilhermeleobas"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "[UPDATE] Update",
-                "messageBody": "[ghstack-poisoned]",
-                "oid": "c1d1880273130372a63c6effbf7da814b4259c82",
-                "committedDate": "2026-10-11T02:33:44Z",
-                "authoredDate": "2026-10-11T02:33:44Z"
+                "oid": "c1d1880273130372a63c6effbf7da814b4259c82"
               }
             },
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Guilherme Leobas",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI3MTIxMTU=",
-                        "login": "guilhermeleobas"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "[UPDATE] Update",
-                "messageBody": "[ghstack-poisoned]",
-                "oid": "123c8cb3188c99b581fc7620de18de1206c93c96",
-                "committedDate": "2026-10-15T18:54:36Z",
-                "authoredDate": "2026-10-15T18:54:36Z"
+                "oid": "123c8cb3188c99b581fc7620de18de1206c93c96"
               }
-            }
-          ]
-        },
-        "files": {
-          "nodes": [
-            {
-              "additions": 3,
-              "deletions": 0,
-              "path": "test/dynamo/test_repros.py",
-              "changeType": "MODIFIED"
             }
           ]
         },

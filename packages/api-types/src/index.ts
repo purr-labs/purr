@@ -674,6 +674,8 @@ export interface CheckAnnotationsPayload {
     shown: number;
     total: number;
   }[];
+  /** True while more check suites or runs for this commit are still loading in the background. */
+  loading: boolean;
 }
 
 /**
@@ -1266,6 +1268,10 @@ export interface SessionPayload {
   head: string;
   pr: PrInfo;
   commits: CommitView[];
+  /** True while the server's background job is still draining remaining commit pages from GitHub. */
+  commitsLoading: boolean;
+  /** GitHub's total commit count for the PR (`commits.totalCount`). */
+  commitsTotal: number;
   headFiles: FileView[];
   summary: ReviewSummary;
   churn: ChurnPayload;
@@ -2423,6 +2429,8 @@ export interface PrQueueSummary {
 /** The GET /api/pr/:owner/:repo/:number/commit-checks response. */
 export interface CommitChecksPayload {
   checks: Record<string, ChecksRollupPayload>;
+  /** True while the server's background job is still draining remaining commit or context pages. */
+  loading: boolean;
 }
 
 export interface PrChecksPayload {

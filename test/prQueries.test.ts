@@ -37,34 +37,12 @@ const minimalRawPr = (): RawPullRequest => ({
   deletions: 2,
   changedFiles: 1,
   commits: {
+    totalCount: 1,
     nodes: [
       {
         commit: {
           oid: "1234567890abcdef1234567890abcdef12345678",
-          messageHeadline: "Commit 1",
-          messageBody: "Commit 1 body",
-          committedDate: "2026-10-01T12:00:00Z",
-          authoredDate: "2026-10-01T11:59:00Z",
-          authors: {
-            nodes: [
-              {
-                name: "The Octocat",
-                email: "octocat@github.com",
-                user: { id: "MDQ6VXNlcjE=", login: "octocat" },
-              },
-            ],
-          },
         },
-      },
-    ],
-  },
-  files: {
-    nodes: [
-      {
-        path: "README.md",
-        additions: 10,
-        deletions: 2,
-        changeType: "MODIFIED",
       },
     ],
   },
@@ -214,34 +192,13 @@ void test("mapGhPullRequest: maps full PR shape reproducing gh pr view --json", 
     name: "The Octocat",
   });
 
-  // Commits mapping (api/export_pr.go:154-177)
+  // Commits mapping
   assert.deepEqual(exported.commits, [
     {
       oid: "1234567890abcdef1234567890abcdef12345678",
-      messageHeadline: "Commit 1",
-      messageBody: "Commit 1 body",
-      committedDate: "2026-10-01T12:00:00Z",
-      authoredDate: "2026-10-01T11:59:00Z",
-      authors: [
-        {
-          name: "The Octocat",
-          email: "octocat@github.com",
-          id: "MDQ6VXNlcjE=",
-          login: "octocat",
-        },
-      ],
     },
   ]);
-
-  // Files mapping (api/export_pr.go:197)
-  assert.deepEqual(exported.files, [
-    {
-      path: "README.md",
-      additions: 10,
-      deletions: 2,
-      changeType: "MODIFIED",
-    },
-  ]);
+  assert.equal(exported.totalCommits, 1);
 
   // statusCheckRollup flattening (api/export_pr.go:76-107)
   assert.deepEqual(exported.statusCheckRollup, [
@@ -483,6 +440,16 @@ void test("mapGhPullRequest: reviewDecision defaults to empty string when null",
   assert.equal(exported.reviewDecision, "");
 });
 
+void test("mapGhPullRequest: omits totalCommits when commits.totalCount is absent", () => {
+  const raw = minimalRawPr();
+  raw.commits = {
+    nodes: [{ commit: { oid: "1234567890abcdef1234567890abcdef12345678" } }],
+  };
+  const exported = mapGhPullRequest(asEnvelope(raw));
+  assert.equal(exported.totalCommits, undefined);
+  assert.equal("totalCommits" in exported, false);
+});
+
 void test("mapGhPullRequest: empty statusCheckRollup nodes maps to null", () => {
   const raw = minimalRawPr();
   raw.statusCheckRollup = { nodes: [] };
@@ -527,7 +494,8 @@ void test("mapGhPullRequestStatus: maps exact PR_STATUS_FIELDS shape", () => {
 
 void test("query strings and follow-up query helpers generate expected structures", () => {
   assert.ok(PR_QUERY.includes("commits(first: 100)"));
-  assert.ok(PR_QUERY.includes("files(first: 100)"));
+  assert.ok(PR_QUERY.includes("totalCount"));
+  assert.ok(!PR_QUERY.includes("files(first: 100)"));
   assert.ok(PR_STATUS_QUERY.includes("mergeStateStatus"));
   assert.ok(PR_STATUS_QUERY.includes("mergeable"));
 
@@ -596,10 +564,11 @@ for (const name of FIXTURES) {
     const mappedFull = mapGhPullRequest(rawFull);
     const mappedStatus = mapGhPullRequestStatus(rawStatus);
 
-    // The live base tip is a GraphQL-only addition, absent from gh's JSON.
+    // The live base tip and commit totalCount are GraphQL-only additions, absent from gh's JSON.
     // Compare gh parity over the fields it actually supplies.
-    const { baseTip, ...ghParity } = mappedFull;
+    const { baseTip, totalCommits, ...ghParity } = mappedFull;
     assert.equal(baseTip, rawFull.data.repository.pullRequest.baseRef?.target?.oid ?? null);
+    assert.equal(totalCommits, rawFull.data.repository.pullRequest.commits?.totalCount ?? 0);
     assert.deepEqual(ghParity, ghFull, `mapGhPullRequest failed golden match on ${name}`);
     assert.deepEqual(
       mappedStatus,
@@ -607,14 +576,13 @@ for (const name of FIXTURES) {
       `mapGhPullRequestStatus failed golden match on ${name}`,
     );
 
-    // If large PR (nodejs_node_64533), assert unconditionally raw changedFiles > 100, mapped files.length === 100, commits.length === 100
+    // If large PR (nodejs_node_64533), assert unconditionally raw changedFiles > 100, mapped commits.length === 100
     if (name === "nodejs_node_64533") {
       const rawPr = rawFull.data.repository.pullRequest;
       assert.ok(
         rawPr.changedFiles > 100,
         `expected nodejs PR changedFiles > 100, got ${rawPr.changedFiles}`,
       );
-      assert.equal(mappedFull.files.length, 100, "expected mapped files truncated to 100");
       assert.equal(mappedFull.commits.length, 100, "expected mapped commits truncated to 100");
     }
 

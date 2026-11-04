@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
@@ -13,6 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import {
+  ANNOTATIONS_FAILURE_TTL_MS,
   annotationRollupFor,
   computeCompletedRunsFingerprint,
   createAnnotationsCache,
@@ -22,9 +24,10 @@ import {
 } from "../src/annotations.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { CheckSuiteWire } from "../src/github.ts";
-import { startServer } from "../src/server.ts";
+import { pollerOf, sessionsOf, startServer } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { resetForTests as resetEvents } from "../src/events.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -1071,6 +1074,7 @@ void test("Route GET annotations: returns empty without calling gh when no compl
     items: [],
     runs: [],
     truncated: [],
+    loading: false,
   });
   // Ensure no new gh calls were made
   assert.equal(gh.requests().length, callsBefore);
@@ -1350,7 +1354,7 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
       },
     },
   });
-  gh.respondWhen("commits(first:100)", commitChecksPayload);
+  gh.respondWhen("commits(first:100,after:$endCursor)", commitChecksPayload);
 
   // Open session with 2 commits and 1 completed check run on head
   const prPayload = rawPrResponse({
@@ -1850,4 +1854,1132 @@ void test("annotations: old loader completing after reset does not delete curren
     },
   });
   assert.equal(f0Fetches, 2, "old loader completing must not delete current F0 cache entry");
+});
+
+interface SseEventRecord {
+  name: string;
+  data: unknown;
+}
+
+const connectAnnotationsSse = async (
+  baseUrl: string,
+): Promise<{
+  events: SseEventRecord[];
+  close: () => void;
+  waitForEvent: (
+    eventName: string,
+    filter?: (data: unknown) => boolean,
+    timeoutMs?: number,
+  ) => Promise<unknown>;
+}> =>
+  new Promise((resolve) => {
+    const events: SseEventRecord[] = [];
+    let buffer = "";
+    const req = http.get(`${baseUrl}/api/events`, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() ?? "";
+        for (const block of blocks) {
+          let eventName = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event: ")) eventName = line.slice(7).trim();
+            else if (line.startsWith("data: ")) dataStr = line.slice(6).trim();
+          }
+          if (dataStr) {
+            try {
+              events.push({ name: eventName, data: JSON.parse(dataStr) });
+            } catch {
+              events.push({ name: eventName, data: dataStr });
+            }
+          }
+        }
+      });
+      resolve({
+        events,
+        close: () => req.destroy(),
+        waitForEvent: async (eventName, filter, timeoutMs = 2_000) => {
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const found = events.find((e) => e.name === eventName && (!filter || filter(e.data)));
+            if (found) return found.data;
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          throw new Error(`Timeout waiting for event ${eventName}: ${JSON.stringify(events)}`);
+        },
+      });
+    });
+  });
+
+const makeWireCheckRun = (
+  databaseId: number,
+  name: string,
+  title: string,
+  message: string,
+  line: number,
+) => ({
+  databaseId,
+  name,
+  detailsUrl: `https://github.com/octo/smoke/actions/runs/${databaseId}`,
+  conclusion: "FAILURE",
+  completedAt: "2026-09-01T00:00:30Z",
+  title,
+  summary: null,
+  text: null,
+  annotations: {
+    totalCount: 1,
+    nodes: [
+      {
+        path: "file.txt",
+        annotationLevel: "FAILURE",
+        title,
+        message,
+        rawDetails: null,
+        location: {
+          start: { line, column: 1 },
+          end: { line, column: 5 },
+        },
+      },
+    ],
+  },
+});
+
+void test("Route GET annotations: answers first page at once with loading:true, drains remaining suite and run pages in background, caches complete result and publishes event", async (t) => {
+  const root = tmpDir(t, "purr-annotations-bg-pages-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Page 1 of suites: hasNextPage:true, and Suite 1 also has checkRuns.pageInfo.hasNextPage:true
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-cursor-1" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: true, endCursor: "run-cursor-1" },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  // Page 2 of suites (gated so we can verify first route answer comes before page 2 finishes)
+  const suitesPage2 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "CS_suite_2",
+                workflowRun: { workflow: { name: "Nightly" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(2001, "job-2", "err-2", "second suite error", 2)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  // Page 2 of runs for CS_suite_1
+  const runsPage2 = JSON.stringify({
+    data: {
+      node: {
+        checkRuns: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [makeWireCheckRun(1002, "job-3", "err-3", "second run page error", 3)],
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  const suitePage2Gate = gh.respondWhenGated("suite-cursor-1", suitesPage2);
+  gh.respondWhen("run-cursor-1", runsPage2);
+
+  const countAnnotationGraphqlCalls = () =>
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" &&
+          (JSON.stringify(r.body ?? "").includes("checkSuites") ||
+            JSON.stringify(r.body ?? "").includes("CheckSuite")),
+      ).length;
+
+  // 1. First GET /annotations answers immediately from page 1 after ONE GitHub call with loading:true
+  const firstRes = await fetch(`${pr}/annotations`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await json<CheckAnnotationsPayload>(firstRes);
+  // Suite page 2 is held at a closed gate, so this answer did not wait for
+  // it; the background job may already have sent it.
+  assert.equal(firstBody.loading, true);
+  assert.deepEqual(
+    firstBody.runs.map((r) => [r.workflowName, r.checkName]),
+    [["CI", "job-1"]],
+  );
+  assert.deepEqual(
+    firstBody.items.map((i) => i.annotation.title),
+    ["err-1"],
+  );
+
+  // Wait for background job to reach the gated suite page 2 call
+  await suitePage2Gate.reached();
+
+  // Repeated GET /annotations while background drain is in flight serves cached page 1 (loading:true)
+  // and does NOT start a second background job
+  const whileLoadingRes = await fetch(`${pr}/annotations`);
+  assert.equal(whileLoadingRes.status, 200);
+  const whileLoadingBody = await json<CheckAnnotationsPayload>(whileLoadingRes);
+  assert.equal(whileLoadingBody.loading, true);
+  assert.equal(countAnnotationGraphqlCalls(), 2);
+
+  // 2. Release gate so background job drains suite page 2 and CS_suite_1's run page 2
+  suitePage2Gate.release();
+
+  const event = await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+  assert.deepEqual(event, {
+    owner: "octo",
+    repo: "smoke",
+    number: 1,
+    commit: headOid,
+  });
+
+  // 3. Subsequent GET /annotations answers from cache with all 3 runs and annotations, loading:false
+  const callsAfterDrain = countAnnotationGraphqlCalls();
+  assert.equal(callsAfterDrain, 3);
+
+  const finalRes = await fetch(`${pr}/annotations`);
+  assert.equal(finalRes.status, 200);
+  const finalBody = await json<CheckAnnotationsPayload>(finalRes);
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.runs.map((r) => [r.workflowName, r.checkName]),
+    [
+      ["CI", "job-1"],
+      ["CI", "job-3"],
+      ["Nightly", "job-2"],
+    ],
+  );
+  assert.deepEqual(
+    finalBody.items.map((i) => [i.annotation.checkKey, i.annotation.title, i.annotation.message]),
+    [
+      [checkKeyOf("CI", "job-1"), "err-1", "first run error"],
+      [checkKeyOf("CI", "job-3"), "err-3", "second run page error"],
+      [checkKeyOf("Nightly", "job-2"), "err-2", "second suite error"],
+    ],
+  );
+  assert.equal(countAnnotationGraphqlCalls(), callsAfterDrain);
+});
+
+void test("Route GET annotations: failed follow-up logs once, keeps first-page data, ends loading, and retries after failure TTL while successful drain stays cached", async (t) => {
+  const root = tmpDir(t, "purr-annotations-bg-fail-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  });
+
+  let currentTime = 1_000_000;
+  const annotationsCache = createAnnotationsCache({
+    account: gh.account,
+    scope: gh.scope,
+    now: () => currentTime,
+  });
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    annotationsCache,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-fail-cursor" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const suitesPage2 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "CS_suite_2",
+                workflowRun: { workflow: { name: "Nightly" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(2001, "job-2", "err-2", "second suite error", 2)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  const failGate = gh.respondWhenGated("suite-fail-cursor", {
+    status: 500,
+    body: { message: "follow-up exploded" },
+  });
+
+  const firstRes = await fetch(`${pr}/annotations`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await json<CheckAnnotationsPayload>(firstRes);
+  assert.equal(firstBody.loading, true);
+  assert.equal(firstBody.runs.length, 1);
+
+  await failGate.reached();
+  failGate.release();
+
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  // Within the failure TTL window: GET /annotations serves first-page data with loading:false
+  currentTime += ANNOTATIONS_FAILURE_TTL_MS - 1;
+  const afterRes = await fetch(`${pr}/annotations`);
+  assert.equal(afterRes.status, 200);
+  const afterBody = await json<CheckAnnotationsPayload>(afterRes);
+  assert.equal(afterBody.loading, false);
+  assert.deepEqual(
+    afterBody.runs.map((r) => r.checkName),
+    ["job-1"],
+  );
+  assert.deepEqual(
+    afterBody.items.map((i) => i.annotation.title),
+    ["err-1"],
+  );
+
+  // Another GET /annotations before expiry does not re-log or retry
+  const afterRes2 = await fetch(`${pr}/annotations`);
+  assert.equal(afterRes2.status, 200);
+  const afterBody2 = await json<CheckAnnotationsPayload>(afterRes2);
+  assert.equal(afterBody2.loading, false);
+
+  const drainErrors = errors.filter((msg) =>
+    msg.includes("loading remaining check annotations failed"),
+  );
+  assert.equal(drainErrors.length, 1, `expected 1 logged error, got: ${errors.join("\n")}`);
+
+  // Clear recorded SSE events before testing retry after failure TTL expires
+  sseClient.events.length = 0;
+
+  // Advance past ANNOTATIONS_FAILURE_TTL_MS: next GET triggers a new first page + drain
+  currentTime += 1;
+  gh.respondWhen("checkSuites", suitesPage1);
+  const retryGate = gh.respondWhenGated("suite-fail-cursor", suitesPage2);
+
+  const retryRes = await fetch(`${pr}/annotations`);
+  assert.equal(retryRes.status, 200);
+  const retryBody = await json<CheckAnnotationsPayload>(retryRes);
+  assert.equal(retryBody.loading, true);
+  assert.deepEqual(
+    retryBody.runs.map((r) => r.checkName),
+    ["job-1"],
+  );
+
+  await retryGate.reached();
+  retryGate.release();
+
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  const recoveredRes = await fetch(`${pr}/annotations`);
+  assert.equal(recoveredRes.status, 200);
+  const recoveredBody = await json<CheckAnnotationsPayload>(recoveredRes);
+  assert.equal(recoveredBody.loading, false);
+  assert.deepEqual(
+    recoveredBody.runs.map((r) => r.checkName),
+    ["job-1", "job-2"],
+  );
+  assert.deepEqual(
+    recoveredBody.items.map((i) => i.annotation.title),
+    ["err-1", "err-2"],
+  );
+
+  // A successful drain's entry stays cached normally well past ANNOTATIONS_FAILURE_TTL_MS
+  const requestsAfterRecovery = gh.requests().length;
+  currentTime += ANNOTATIONS_FAILURE_TTL_MS * 10;
+  const cachedRes = await fetch(`${pr}/annotations`);
+  assert.equal(cachedRes.status, 200);
+  const cachedBody = await json<CheckAnnotationsPayload>(cachedRes);
+  assert.equal(cachedBody.loading, false);
+  assert.deepEqual(
+    cachedBody.runs.map((r) => r.checkName),
+    ["job-1", "job-2"],
+  );
+  assert.equal(gh.requests().length, requestsAfterRecovery);
+});
+
+void test("Route GET annotations: session refresh mid-drain completes the drain for the replacement session, while an abandoned drain deletes the incomplete cache entry", async (t) => {
+  const root = tmpDir(t, "purr-annotations-bg-replaced-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+  const firstSession = sessionsOf(server)?.peek({ owner: "octo", repo: "smoke", number: 1 });
+  assert.ok(firstSession);
+
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-replaced-cursor" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const suitesPage2 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "CS_suite_2",
+                workflowRun: { workflow: { name: "Nightly" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(2001, "job-2", "err-2", "second suite error", 2)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  const page2Gate = gh.respondWhenGated("suite-replaced-cursor", suitesPage2);
+
+  const firstRes = await fetch(`${pr}/annotations`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await json<CheckAnnotationsPayload>(firstRes);
+  assert.equal(firstBody.loading, true);
+  assert.deepEqual(
+    firstBody.runs.map((r) => r.checkName),
+    ["job-1"],
+  );
+
+  // Wait for the background drain to pause at page 2
+  await page2Gate.reached();
+
+  // Replace the session via POST /refresh while the background drain is in flight
+  const refreshRes = await fetch(`${pr}/refresh`, { method: "POST" });
+  assert.equal(refreshRes.status, 200);
+  const secondSession = sessionsOf(server)?.peek({ owner: "octo", repo: "smoke", number: 1 });
+  assert.ok(secondSession);
+  assert.notEqual(secondSession, firstSession);
+
+  // Release page 2: because the commit and its completed-runs fingerprint are unchanged,
+  // the drain finishes for the replacement session and publishes check-annotations-updated.
+  page2Gate.release();
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  const afterRes = await fetch(`${pr}/annotations`);
+  assert.equal(afterRes.status, 200);
+  const afterBody = await json<CheckAnnotationsPayload>(afterRes);
+  assert.equal(afterBody.loading, false);
+  assert.deepEqual(
+    afterBody.runs.map((r) => r.checkName),
+    ["job-1", "job-2"],
+  );
+  assert.deepEqual(
+    afterBody.items.map((i) => i.annotation.title),
+    ["err-1", "err-2"],
+  );
+});
+
+void test("Route GET annotations: drain abandoned when session is dropped deletes incomplete cache entry so next GET refetches complete data, and drain re-acquires lease per page", async (t) => {
+  const root = tmpDir(t, "purr-annotations-bg-abandoned-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-drop-cursor" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const suitesPage2 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "CS_suite_2",
+                workflowRun: { workflow: { name: "Nightly" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(2001, "job-2", "err-2", "second suite error", 2)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  const droppedGate = gh.respondWhenGated("suite-drop-cursor", suitesPage2);
+
+  const firstRes = await fetch(`${pr}/annotations`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await json<CheckAnnotationsPayload>(firstRes);
+  assert.equal(firstBody.loading, true);
+
+  await droppedGate.reached();
+
+  // Drop the session completely while the drain is in flight so stillCurrent() is false
+  sessionsOf(server)!.drop({ owner: "octo", repo: "smoke", number: 1 });
+  droppedGate.release();
+  await gh.idle();
+
+  // Re-open session and fetch annotations again: the abandoned truncated entry was deleted
+  // (never left as loading:false), so the new GET refetches and drains to completion.
+  const reopenRes = await fetch(`${pr}/session`);
+  assert.equal(reopenRes.status, 200);
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  gh.respondWhen("suite-drop-cursor", suitesPage2);
+
+  const secondRes = await fetch(`${pr}/annotations`);
+  assert.equal(secondRes.status, 200);
+  const secondBody = await json<CheckAnnotationsPayload>(secondRes);
+  assert.equal(secondBody.loading, true);
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  const finalRes = await fetch(`${pr}/annotations`);
+  assert.equal(finalRes.status, 200);
+  const finalBody = await json<CheckAnnotationsPayload>(finalRes);
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.runs.map((r) => r.checkName),
+    ["job-1", "job-2"],
+  );
+
+  // Direct unit check on checkAnnotationsFor.drain: re-acquires getLease() on each follow-up page
+  const runsPage2 = JSON.stringify({
+    data: {
+      node: {
+        checkRuns: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [makeWireCheckRun(1002, "job-3", "err-3", "second run page error", 3)],
+        },
+      },
+    },
+  });
+  const suitesPage1WithRunPage = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "lease-suite-cursor" },
+            nodes: [
+              {
+                id: "CS_lease_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: true, endCursor: "lease-run-cursor" },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  gh.respondWhen("checkSuites", suitesPage1WithRunPage);
+  gh.respondWhen("lease-suite-cursor", suitesPage2);
+  gh.respondWhen("lease-run-cursor", runsPage2);
+
+  const origLease = gh.account.lease.bind(gh.account);
+  let leaseCalls = 0;
+  t.mock.method(gh.account, "lease", () => {
+    leaseCalls++;
+    return origLease();
+  });
+
+  const firstPage = await gh.github.checkAnnotationsFor("octo/smoke", headOid);
+  assert.equal(leaseCalls, 1);
+  assert.ok(firstPage.drain);
+  const drainedSuites = await firstPage.drain();
+  assert.equal(leaseCalls, 3, "drain must re-acquire lease on each suite page and run page");
+  assert.equal(drainedSuites.length, 2);
+  assert.equal(drainedSuites[0]?.checkRuns?.nodes.length, 2);
+});
+
+void test("Poller-driven retry: failed drain retries on next poller tick without client GET, failing retry logs once per streak and tries again on following tick, then publishes event and serves complete result", async (t) => {
+  const root = tmpDir(t, "purr-annotations-poller-retry-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    if (previousInterval !== undefined) process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    else delete process.env.PURR_POLL_INTERVAL_MS;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const errors: string[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  });
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-poll-cursor" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const suitesPage2 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                id: "CS_suite_2",
+                workflowRun: { workflow: { name: "Nightly" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(2001, "job-2", "err-2", "second suite error", 2)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("checkSuites", suitesPage1);
+  const initialFailGate = gh.respondWhenGated("suite-poll-cursor", {
+    status: 500,
+    body: { message: "initial drain boom" },
+  });
+  t.after(() => initialFailGate.release());
+
+  const firstRes = await fetch(`${pr}/annotations`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await json<CheckAnnotationsPayload>(firstRes);
+  assert.equal(firstBody.loading, true);
+
+  await initialFailGate.reached();
+
+  // Queue Tick 1 retry responses (which will also fail) before releasing initialFailGate
+  gh.respondWhen("checkSuites", suitesPage1);
+  const tick1FailGate = gh.respondWhenGated("suite-poll-cursor", {
+    status: 500,
+    body: { message: "tick 1 retry boom" },
+  });
+  t.after(() => tick1FailGate.release());
+
+  initialFailGate.release();
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  // During the window, GET /annotations serves the failure-kind first-page entry without hitting GitHub
+  const duringWindowRes = await fetch(`${pr}/annotations`);
+  assert.equal(duringWindowRes.status, 200);
+  const duringWindowBody = await json<CheckAnnotationsPayload>(duringWindowRes);
+  assert.equal(duringWindowBody.loading, false);
+  assert.deepEqual(
+    duringWindowBody.runs.map((r) => r.checkName),
+    ["job-1"],
+  );
+
+  // Wait for Poller Tick 1 to start its retry (no client GET needed)
+  await tick1FailGate.reached();
+
+  // Queue Tick 2 retry responses (which will succeed) before releasing tick1FailGate
+  gh.respondWhen("checkSuites", suitesPage1);
+  const tick2SuccessGate = gh.respondWhenGated("suite-poll-cursor", suitesPage2);
+  t.after(() => tick2SuccessGate.release());
+
+  tick1FailGate.release();
+
+  // Wait for Poller Tick 2 to reach the second page
+  await tick2SuccessGate.reached();
+
+  // Failure streak logged only once across initial drain failure + Tick 1 failure
+  const drainErrors = errors.filter((msg) =>
+    msg.includes("loading remaining check annotations failed"),
+  );
+  assert.equal(
+    drainErrors.length,
+    1,
+    `expected 1 logged error per streak, got: ${errors.join("\n")}`,
+  );
+
+  sseClient.events.length = 0;
+  tick2SuccessGate.release();
+
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  const finalRes = await fetch(`${pr}/annotations`);
+  assert.equal(finalRes.status, 200);
+  const finalBody = await json<CheckAnnotationsPayload>(finalRes);
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.runs.map((r) => r.checkName),
+    ["job-1", "job-2"],
+  );
+  assert.deepEqual(
+    finalBody.items.map((i) => i.annotation.title),
+    ["err-1", "err-2"],
+  );
+});
+
+void test("Poller-driven retry: session drop or account generation change clears pending retry", async (t) => {
+  const root = tmpDir(t, "purr-annotations-poller-clear-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondAlways(
+    "PurrPullRequest",
+    prJsonWithCheckRuns(headOid, [
+      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+    ]),
+  );
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+
+  const sseClient = await connectAnnotationsSse(base);
+  t.after(() => sseClient.close());
+
+  const suitesPage1 = JSON.stringify({
+    data: {
+      repository: {
+        object: {
+          checkSuites: {
+            pageInfo: { hasNextPage: true, endCursor: "suite-clear-cursor" },
+            nodes: [
+              {
+                id: "CS_suite_1",
+                workflowRun: { workflow: { name: "CI" } },
+                checkRuns: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [makeWireCheckRun(1001, "job-1", "err-1", "first run error", 1)],
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const countAnnotationCalls = () =>
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" &&
+          (JSON.stringify(r.body ?? "").includes("checkSuites") ||
+            JSON.stringify(r.body ?? "").includes("CheckSuite")),
+      ).length;
+
+  // 1. Session drop clears pending retry
+  await fetch(`${pr}/session`);
+  gh.respondWhen("checkSuites", suitesPage1);
+  gh.respondWhen("suite-clear-cursor", { status: 500, body: { message: "boom 1" } });
+
+  await fetch(`${pr}/annotations`);
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  sessionsOf(server)!.drop(ref);
+  await fetch(`${pr}/session`);
+  const callsAfterDrop = countAnnotationCalls();
+  await pollerOf(server)!.pollNow(ref);
+  assert.equal(countAnnotationCalls(), callsAfterDrop, "dropped session must clear pending retry");
+
+  // 2. Account generation change clears pending retry
+  sseClient.events.length = 0;
+  gh.respondWhen("checkSuites", suitesPage1);
+  gh.respondWhen("suite-clear-cursor", { status: 500, body: { message: "boom 2" } });
+
+  await fetch(`${pr}/annotations`);
+  await sseClient.waitForEvent(
+    "check-annotations-updated",
+    (data) =>
+      typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
+  );
+
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const callsAfterSwitch = countAnnotationCalls();
+  await pollerOf(server)!.pollNow(ref);
+  assert.equal(
+    countAnnotationCalls(),
+    callsAfterSwitch,
+    "account generation change must clear pending retry",
+  );
 });

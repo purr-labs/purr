@@ -734,7 +734,7 @@ void test("rebuild returns while last review and commit checks reads are held", 
     }),
   );
   const checksGate = gh.respondWhenGated(
-    "commits(first:100)",
+    "commits(first:100,after:$endCursor)",
     JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }),
   );
   t.after(() => {
@@ -929,7 +929,7 @@ void test("a checks refill is discarded when another rebuild replaces its sessio
   await sessions.open(server.ref);
   server.answerOpen();
   const gate = gh.respondWhenGated(
-    "commits(first:100)",
+    "commits(first:100,after:$endCursor)",
     JSON.stringify({
       data: {
         repository: {

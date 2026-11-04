@@ -404,6 +404,7 @@ export const loadSession = async (
     pr: data.pr,
     head: data.head,
     base: data.base,
+    ...(data.pr.commitsEndCursor ? { commitsPaging: "failed" } : {}),
     state,
     ledger,
     dir,

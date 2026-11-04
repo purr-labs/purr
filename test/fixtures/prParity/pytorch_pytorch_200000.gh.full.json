@@ -13,60 +13,16 @@
   "closedAt": null,
   "commits": [
     {
-      "authoredDate": "2026-10-07T01:47:02Z",
-      "authors": [
-        {
-          "email": "user@example.com",
-          "id": "MDQ6VXNlcjI3MTIxMTU=",
-          "login": "guilhermeleobas",
-          "name": "Guilherme Leobas"
-        }
-      ],
-      "committedDate": "2026-10-07T01:47:02Z",
-      "messageBody": "[ghstack-poisoned]",
-      "messageHeadline": "[INITIAL] Update",
       "oid": "8e7490fd90104afdd8651757da1d0253977f7f7c"
     },
     {
-      "authoredDate": "2026-10-11T02:33:44Z",
-      "authors": [
-        {
-          "email": "user@example.com",
-          "id": "MDQ6VXNlcjI3MTIxMTU=",
-          "login": "guilhermeleobas",
-          "name": "Guilherme Leobas"
-        }
-      ],
-      "committedDate": "2026-10-11T02:33:44Z",
-      "messageBody": "[ghstack-poisoned]",
-      "messageHeadline": "[UPDATE] Update",
       "oid": "c1d1880273130372a63c6effbf7da814b4259c82"
     },
     {
-      "authoredDate": "2026-10-15T18:54:36Z",
-      "authors": [
-        {
-          "email": "user@example.com",
-          "id": "MDQ6VXNlcjI3MTIxMTU=",
-          "login": "guilhermeleobas",
-          "name": "Guilherme Leobas"
-        }
-      ],
-      "committedDate": "2026-10-15T18:54:36Z",
-      "messageBody": "[ghstack-poisoned]",
-      "messageHeadline": "[UPDATE] Update",
       "oid": "123c8cb3188c99b581fc7620de18de1206c93c96"
     }
   ],
   "deletions": 0,
-  "files": [
-    {
-      "path": "test/dynamo/test_repros.py",
-      "additions": 3,
-      "deletions": 0,
-      "changeType": "MODIFIED"
-    }
-  ],
   "headRefName": "gh/guilhermeleobas/577/head",
   "headRefOid": "123c8cb3188c99b581fc7620de18de1206c93c96",
   "id": "PR_kwDOA-j9z88AAAABHB_8_w",

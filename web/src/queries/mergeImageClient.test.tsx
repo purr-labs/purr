@@ -165,6 +165,7 @@ it("null manifest lookup is not dispatched", async () => {
     items: [],
     runs: [],
     truncated: [],
+    loading: false,
   });
   const fetch = vi.fn(() => new Promise(() => {}));
   vi.stubGlobal("fetch", fetch);

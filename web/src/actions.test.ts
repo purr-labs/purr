@@ -6788,6 +6788,7 @@ describe("review inbox actions", () => {
         items: [],
         runs: [],
         truncated: [],
+        loading: false,
       } satisfies CheckAnnotationsPayload);
     };
     seed("head", head);

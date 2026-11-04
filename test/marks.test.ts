@@ -934,7 +934,7 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   const baseOid = base.oid;
   const headOid = head.oid;
 
-  const { pr } = await startPrServer(t, {
+  const { pr, refresh } = await startPrServer(t, {
     repoDir: root,
     baseOid,
     headOid,
@@ -1048,6 +1048,36 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.equal(garbageBaseRes.status, 400);
 
   // 10. The existing empty-tree / first-commit path: root commit (baseOid) has no parents in git
+  // Merge baseOid..headOid onto an unrelated base branch so baseOid (a root commit) is in base..head.
+  execFileSync("git", ["-C", root, "checkout", "-q", "--orphan", "unrelated-base"]);
+  const unrelatedBase = commitFile(root, "other.ts", "base\n", "unrelated base");
+  execFileSync("git", [
+    "-C",
+    root,
+    "merge",
+    "-q",
+    "--allow-unrelated-histories",
+    "-m",
+    "merge root history",
+    headOid,
+  ]);
+  const mergedHeadOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", [
+    "-C",
+    root,
+    "push",
+    "-qf",
+    "origin",
+    `${unrelatedBase.oid}:refs/heads/main`,
+  ]);
+  await refresh(mergedHeadOid, [
+    { oid: baseOid, headline: "initial" },
+    { oid: headOid, headline: "update" },
+    { oid: mergedHeadOid, headline: "merge root history" },
+  ]);
+
   // When scope is baseOid, revs.base resolves to EMPTY_TREE_SHA and expectedBase is baseOid^
   const emptyTreeRes = await postJson(`${pr}/marks/batch`, {
     scope: baseOid,

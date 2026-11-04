@@ -138,7 +138,7 @@ const renderDiff = ({
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
 
-  return render(<DiffPane />, { wrapper });
+  return Object.assign(render(<DiffPane />, { wrapper }), { client });
 };
 
 const annotatedSession = (): SessionPayload => {
@@ -269,6 +269,7 @@ describe("DiffPane CI check annotations rendering", () => {
         items: [{ annotation, sourceRev: HEAD, provenance: null }],
         runs: [],
         truncated: [],
+        loading: false,
       },
     });
 
@@ -365,6 +366,7 @@ describe("DiffPane CI check annotations rendering", () => {
         items: [{ annotation, sourceRev: HEAD, provenance: null }],
         runs: [],
         truncated: [],
+        loading: false,
       },
     });
 
@@ -460,6 +462,7 @@ describe("DiffPane CI check annotations rendering", () => {
         items: [{ annotation, sourceRev: HEAD, provenance: null }],
         runs: [],
         truncated: [],
+        loading: false,
       },
     });
 
@@ -541,6 +544,7 @@ describe("DiffPane CI check annotations rendering", () => {
         items: [{ annotation, sourceRev: HEAD, provenance: null }],
         runs: [],
         truncated: [],
+        loading: false,
       },
     });
 
@@ -582,6 +586,7 @@ describe("DiffPane CI check annotations rendering", () => {
         ],
         runs: [],
         truncated: [],
+        loading: false,
       },
     });
     expect(container.querySelector('[class*="annotation-range-"]')).toBeNull();
@@ -697,6 +702,7 @@ describe("DiffPane CI check annotations rendering", () => {
       ],
       runs: [],
       truncated: [],
+      loading: false,
     });
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -717,5 +723,49 @@ describe("DiffPane CI check annotations rendering", () => {
       String(call[0]).includes("/annotations"),
     );
     expect(annotationCalls.length).toBe(0);
+  });
+
+  it("shows 'Loading more checks…' in unplaced annotations block while loading is true and hides it when loading is false", async () => {
+    const lines = Array.from({ length: 10 }, (_, i) => ctx(i + 1, i + 1));
+    const diffFile = makeDiffFile(lines);
+    const session = annotatedSession();
+    const annotation = makeAnnotation({
+      id: "a1",
+      startLine: 50,
+      endLine: 50,
+      level: "FAILURE",
+      title: "UnrenderedError",
+      message: "Error on unrendered line 50",
+    });
+
+    const payload: CheckAnnotationsPayload = {
+      scope: "head",
+      view: HEAD,
+      head: HEAD,
+      items: [{ annotation, sourceRev: HEAD, provenance: null }],
+      runs: [],
+      truncated: [],
+      loading: true,
+    };
+
+    const { client } = renderDiff({
+      diffResponse: {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
+      session,
+      annotationsPayload: payload,
+    });
+
+    expect(screen.getByText("Loading more checks…")).toBeTruthy();
+
+    client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), {
+      ...payload,
+      loading: false,
+    });
+
+    expect(await screen.findByText(/1 CI check annotation on lines not in this view/)).toBeTruthy();
+    expect(screen.queryByText("Loading more checks…")).toBeNull();
   });
 });

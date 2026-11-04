@@ -232,7 +232,7 @@ void test("Freshness: event published when head completed-run fingerprint change
     },
   });
 
-  gh.respondWhen("commits(first:100)", commitChecksPayload);
+  gh.respondWhen("commits(first:100,after:$endCursor)", commitChecksPayload);
 
   // PR open with lint IN_PROGRESS (no completed runs)
   const running = prJson(headOid, commit1Oid, [
@@ -390,7 +390,7 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
   });
 
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  gh.respondWhen("commits(first:100,after:$endCursor)", initialCommitChecks);
   queueNext(prJson(headOid, commit1Oid, []));
 
   const server: Server = await startServer({
@@ -449,7 +449,7 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     },
   });
 
-  gh.respondAlways("commits(first:100)", updatedCommitChecks);
+  gh.respondAlways("commits(first:100,after:$endCursor)", updatedCommitChecks);
   gh.respond(...Array.from({ length: 15 }, () => prJson(headOid, commit1Oid, [])));
 
   // Open session
@@ -475,7 +475,8 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
       .requests()
       .filter(
         (r) =>
-          r.endpoint === "graphql" && JSON.stringify(r.body ?? "").includes("commits(first:100)"),
+          r.endpoint === "graphql" &&
+          JSON.stringify(r.body ?? "").includes("commits(first:100,after:$endCursor)"),
       ).length;
   const commitCheckCallsBefore = countCommitCheckRequests();
 
@@ -519,7 +520,7 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
   gh.respondWhen(
-    "commits(first:100)",
+    "commits(first:100,after:$endCursor)",
     JSON.stringify({
       data: {
         repository: {
@@ -554,7 +555,10 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
       },
     }),
   );
-  gh.respondAlways("commits(first:100)", { status: 500, body: { message: "boom" } });
+  gh.respondAlways("commits(first:100,after:$endCursor)", {
+    status: 500,
+    body: { message: "boom" },
+  });
   gh.respond(...Array.from({ length: 20 }, () => prJson(headOid, commit1Oid, [])));
 
   const errors: string[] = [];
@@ -637,7 +641,7 @@ void test("Freshness: nothing survives server.close()", async (t) => {
     },
   });
 
-  gh.respondWhen("commits(first:100)", commitChecksPayload);
+  gh.respondWhen("commits(first:100,after:$endCursor)", commitChecksPayload);
   // By content, not call order: the session build is the only PR lookup
   // asking for PurrPullRequest.
   gh.respondWhen("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
@@ -750,7 +754,7 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
   });
 
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  gh.respondWhen("commits(first:100,after:$endCursor)", initialCommitChecks);
   gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
 
   const server: Server = await startServer({
@@ -768,7 +772,7 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
 
   // Gate the re-read of commitChecksRollups
   const gate = gh.respondWhenGated(
-    "commits(first:100)",
+    "commits(first:100,after:$endCursor)",
     JSON.stringify({
       data: {
         repository: {
@@ -899,7 +903,7 @@ void test("a stale hook abandoned by a newer flight does not write session.commi
   });
 
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  gh.respondWhen("commits(first:100,after:$endCursor)", initialCommitChecks);
   gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
 
   const server: Server = await startServer({
@@ -958,7 +962,7 @@ void test("a stale hook abandoned by a newer flight does not write session.commi
     },
   });
 
-  const gate = gh.respondWhenGated("commits(first:100)", updatedCommitChecks);
+  const gate = gh.respondWhenGated("commits(first:100,after:$endCursor)", updatedCommitChecks);
 
   const sessionRes = await fetch(`${pr}/session`);
   assert.equal(sessionRes.status, 200);

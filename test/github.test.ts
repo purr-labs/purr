@@ -255,7 +255,6 @@ const fullPrJson = (omit?: string): string => {
     deletions: 1,
     changedFiles: 1,
     commits: [{ oid: "aaa" }],
-    files: [{ path: "f" }],
     reviewDecision: "APPROVED",
     statusCheckRollup: [{ __typename: "CheckRun" }],
     reviewRequests: [{ login: "alice" }],
@@ -281,7 +280,6 @@ const fakeGhPrView = (t: TestContext, json: string, omitField?: string): FakeGit
 
 const PULL_REQUEST_ARRAY_FIELDS = [
   "commits",
-  "files",
   "statusCheckRollup",
   "reviewRequests",
   "latestReviews",
@@ -865,6 +863,22 @@ void test("pullRequestFor drains extra review pages over HTTP GraphQL when hasNe
   assert.equal(pr.latestReviews.length, 2, "both reviews drained and merged");
   assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
   assert.deepEqual(pr.latestReviews[1]?.commit, { oid: "c2" });
+});
+
+void test("pullRequestFor reads the first page of commits and totalCount in one request without follow-up commit pages", async (t) => {
+  const gh = fakeGitHub(t);
+  const firstPage = rawPr({ id: "PR_LONG", number: 1, commits: [] });
+  firstPage.data.repository.pullRequest.commits = {
+    totalCount: 300,
+    nodes: [{ commit: { oid: "c1" } }, { commit: { oid: "c2" } }],
+  };
+  gh.respondWhen("query PurrPullRequest(", JSON.stringify(firstPage));
+
+  const pr = await gh.github.pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.commits, [{ oid: "c1" }, { oid: "c2" }]);
+  assert.equal(pr.totalCommits, 300);
+  const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(gqlRequests.length, 1);
 });
 
 void test("pullRequestStatusFor drains extra statusCheckRollup context pages over HTTP GraphQL when hasNextPage is true (exactly 2 requests, merged contexts)", async (t) => {

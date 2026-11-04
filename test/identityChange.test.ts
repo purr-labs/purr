@@ -64,11 +64,8 @@ const fakePullRequest = (repo: string, number: number): PullRequest => ({
   commits: [
     {
       oid: "1111111111111111111111111111111111111111",
-      messageHeadline: "Commit 1",
-      authoredDate: "2026-09-01T00:00:00Z",
     },
   ],
-  files: [{ path: "foo.ts", additions: 10, deletions: 2 }],
   reviewDecision: "APPROVED",
   statusCheckRollup: [],
   reviewRequests: [],
@@ -816,10 +813,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
     reviewCommitsBefore: undefined,
     owner: { scope: testScope, account },
   });
-  session.pr.commits = [
-    { oid: revOid, messageHeadline: "review commit", authoredDate: "2026-09-01T00:00:00Z" },
-    { oid: headOid, messageHeadline: "head commit", authoredDate: "2026-09-01T00:01:00Z" },
-  ];
+  session.pr.commits = [{ oid: revOid }, { oid: headOid }];
   session.ledger.attach(session);
   const revBefore = session.ledger.revision;
 
@@ -1070,9 +1064,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
       base: baseOid,
       head: headOid,
     });
-    sessionControl.pr.commits = [
-      { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
-    ];
+    sessionControl.pr.commits = [{ oid: headOid }];
     sessionControl.ledger.attach(sessionControl);
     const ghControl = fakeGitHub(t);
     ghControl.account = account;
@@ -1096,9 +1088,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
       base: baseOid,
       head: headOid,
     });
-    sessionGuarded.pr.commits = [
-      { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
-    ];
+    sessionGuarded.pr.commits = [{ oid: headOid }];
     sessionGuarded.ledger.attach(sessionGuarded);
     const ghGuarded = fakeGitHub(t);
     ghGuarded.account = account;
@@ -1239,9 +1229,7 @@ void test("the existing GET session viewer-refresh path no longer clears viewerS
     viewerLogin: "alice",
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
-  aliceSession.pr.commits = [
-    { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
-  ];
+  aliceSession.pr.commits = [{ oid: headOid }];
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,
@@ -1365,9 +1353,7 @@ void test("a description save (and every other writer) right after a mismatched 
     principal: { host: "github.com", userId: "U_alice", login: "alice" },
   });
   aliceSession.pr.body = "Original PR description";
-  aliceSession.pr.commits = [
-    { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
-  ];
+  aliceSession.pr.commits = [{ oid: headOid }];
 
   const fileDeps: sessionCache.SessionFileOps = {
     cacheDir: () => cacheDir,

@@ -20,7 +20,7 @@ import { useCloneHistory } from "./HistoryIndicator.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { HistoryIcon } from "./icons.tsx";
-import { Spinner } from "./Spinner.tsx";
+import { LoadingLine, Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { shallowNoteOf, ShallowNoteText, useShallowNote } from "./BaselineNote.tsx";
 
@@ -197,7 +197,9 @@ const SinceReviewEntry = ({
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
-  const commitChecks = useCommitChecks().data?.checks;
+  const commitChecksData = useCommitChecks().data;
+  const commitChecks = commitChecksData?.checks;
+  const commitChecksLoading = commitChecksData?.loading === true;
   const scope = useUi((state) => state.scope);
   const { clone, state: cloneState } = useCloneHistory(false);
   const baseRefName = session?.pr.baseRefName ?? "the base branch";
@@ -262,6 +264,24 @@ export const CommitRail = (): ReactNode => {
       </li>
       <SinceReviewEntry session={session} scope={scope} />
       <li className="sb-group group">Commits</li>
+      {session.commitsLoading && (
+        <li className="dir-label sb-dirlabel dirlabel">
+          <LoadingLine text="Loading more commits…" size="sm" className="loading-line-inline" />
+        </li>
+      )}
+      {!session.commitsLoading &&
+        commits.length > 0 &&
+        typeof session.commitsTotal === "number" &&
+        commits.length < session.commitsTotal && (
+          <li className="dir-label sb-dirlabel dirlabel">
+            GitHub lists {commits.length} of {session.commitsTotal} commits
+          </li>
+        )}
+      {commitChecksLoading && (
+        <li className="dir-label sb-dirlabel dirlabel">
+          <LoadingLine text="Loading more checks…" size="sm" className="loading-line-inline" />
+        </li>
+      )}
       {commits.map((commit, index) => {
         const shallow = shallowNoteOf(
           commit.baseline === "approximate" ? commit.baselineReason : undefined,

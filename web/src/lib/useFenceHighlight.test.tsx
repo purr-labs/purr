@@ -1130,6 +1130,7 @@ describe("useFenceHighlight", () => {
           },
         ],
         truncated: [],
+        loading: false,
       };
 
       const { container } = renderWithData(

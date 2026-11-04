@@ -428,6 +428,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         items: [],
         runs: [],
         truncated: [],
+        loading: false,
       });
       jumpToAnnotation(annotation);
       expect(useUi.getState().focusLine).not.toBe("RIGHT:9");
@@ -442,6 +443,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         items: [],
         runs: [],
         truncated: [],
+        loading: false,
       });
       const annotation: CheckAnnotationPayload = {
         id: "a",
@@ -717,6 +719,7 @@ describe("merge, dependencies, search, browse, and global queries", () => {
           items: [],
           runs: [],
           truncated: [],
+          loading: false,
         });
       }
 

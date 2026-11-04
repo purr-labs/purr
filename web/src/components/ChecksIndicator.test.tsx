@@ -217,6 +217,7 @@ describe("ChecksIndicator", () => {
         },
       ],
       truncated: [],
+      loading: false,
     };
     const { container } = render(
       <ChecksIndicator rollup={rollup} annotationsData={annotationsData} />,

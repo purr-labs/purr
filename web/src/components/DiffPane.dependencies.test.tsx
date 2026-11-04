@@ -166,6 +166,7 @@ const lockAnnotations: CheckAnnotationsPayload = {
   head: PKG_HEAD,
   runs: [],
   truncated: [],
+  loading: false,
   items: [
     {
       sourceRev: PKG_HEAD,

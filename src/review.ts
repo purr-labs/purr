@@ -31,9 +31,11 @@ import {
   type Principal,
 } from "./account/account.ts";
 import type {
+  CommitChecksCursor,
   DraftReviewThreadInput,
   GitHub,
   PullRequest,
+  PullRequestCommit,
   StatusCheckRollupItem,
   ViewerReview,
   ViewerReviewLookup,
@@ -334,6 +336,11 @@ export interface Session {
    */
   commitChecks?: Map<string, StatusCheckRollupItem[] | null>;
   commitChecksGeneration?: number;
+  commitChecksCursor?: CommitChecksCursor;
+  /** Background commit-checks drain state; present while pages remain to load or retry. */
+  commitChecksPaging?: "loading" | "failed";
+  /** Background commit-page drain state; present only while `pr.commitsEndCursor` is set. */
+  commitsPaging?: "loading" | "failed";
   /**
    * What `dir` is: purr's own cache clone or somebody else's, and how much
    * history it holds as of this build. Optional only so a test can build a
@@ -380,9 +387,23 @@ const buildSession = async (
   laneBusyWhen?: () => boolean,
   deps?: ReviewDeps & { github: GitHub },
   previous?: Session,
+  keepSnapshotId = false,
 ): Promise<Session> => {
   const gh = deps?.github;
   if (!gh) throw new Error("buildSession requires github in deps");
+  // When a previous session for the same head already holds more of the PR's
+  // commits than this first page (drained from GitHub, or listed by the
+  // clone), carry that list forward so a rebuild for the same head does not
+  // fall back to the first page again. Longer, not merely cursor-less: a
+  // session saved before paging existed has GitHub's first page and no cursor.
+  const effectivePr: PullRequest =
+    pr.commitsEndCursor &&
+    previous &&
+    !previous.pr.commitsEndCursor &&
+    previous.pr.commits.length > pr.commits.length &&
+    previous.pr.headRefOid === pr.headRefOid
+      ? { ...pr, commits: previous.pr.commits, commitsEndCursor: undefined }
+      : pr;
   // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
   // — and only when it will actually be used, so a full clone (which computes
   // its own) never pays for the call. `git merge-base` cannot answer on a
@@ -393,48 +414,54 @@ const buildSession = async (
   const unchanged =
     previous &&
     previous.baseIsMergeBase &&
-    pr.baseTip &&
-    previous.pr.baseTip === pr.baseTip &&
-    previous.pr.headRefOid === pr.headRefOid;
+    effectivePr.baseTip &&
+    previous.pr.baseTip === effectivePr.baseTip &&
+    previous.pr.headRefOid === effectivePr.headRefOid;
   const mergeBase = needsRemoteMergeBase
     ? unchanged
       ? previous.base
-      : await gh.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
+      : await gh.mergeBaseFor(repo, effectivePr.baseRefName, effectivePr.headRefOid)
     : null;
   const ownerScope = deps?.scope ?? gh.scope;
   const acct = deps?.account ?? gh.account;
   if (!ownerScope) throw new Error("buildSession requires an owner scope");
   if (!acct) throw new Error("buildSession requires an account");
-  const { head, base, history, baseIsMergeBase } = await git.fetchPullRequest(pr, {
-    dir,
-    managed,
-    mergeBase,
-    account: acct,
-    scope: ownerScope,
-    // Bounded ONLY while the clone's deepen job is in its finishing
-    // `--unshallow` — one fetch of all the remaining history — so a refresh or
-    // a second PR queued behind THAT reports what is happening instead of
-    // spinning silently for however long it takes. Waiting for an ordinary
-    // deepen step stays unbounded by the clock: the queue lets this caller in
-    // the moment that step ends, however long the step was.
-    //
-    // No predicate (no `Deepener` on this server, or the cwd's own clone) means
-    // no bound at all: the only thing that can be ahead is another foreground
-    // fetch, which is exactly what FIFO is for.
-    //
-    ...(laneBusyWhen === undefined
-      ? {}
-      : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
-  });
+  const { head, base, history, baseIsMergeBase, commits } = await git.fetchPullRequest(
+    effectivePr,
+    {
+      dir,
+      managed,
+      mergeBase,
+      account: acct,
+      scope: ownerScope,
+      // Bounded ONLY while the clone's deepen job is in its finishing
+      // `--unshallow` — one fetch of all the remaining history — so a refresh or
+      // a second PR queued behind THAT reports what is happening instead of
+      // spinning silently for however long it takes. Waiting for an ordinary
+      // deepen step stays unbounded by the clock: the queue lets this caller in
+      // the moment that step ends, however long the step was.
+      //
+      // No predicate (no `Deepener` on this server, or the cwd's own clone) means
+      // no bound at all: the only thing that can be ahead is another foreground
+      // fetch, which is exactly what FIFO is for.
+      //
+      ...(laneBusyWhen === undefined
+        ? {}
+        : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
+    },
+  );
+  const total = effectivePr.totalCommits ?? commits.length;
+  const commitsEndCursor = commits.length < total ? effectivePr.commitsEndCursor : undefined;
   const state = ledger.state;
   const owner: SessionOwner = { scope: ownerScope, account: acct };
   const session: Session = {
-    snapshotId: randomUUID(),
+    snapshotId: keepSnapshotId && previous ? previous.snapshotId : randomUUID(),
     repo,
-    pr,
+    pr: { ...effectivePr, commits, commitsEndCursor },
     head,
     base,
     baseIsMergeBase,
+    ...(commitsEndCursor ? { commitsPaging: "loading" } : {}),
     state,
     ledger,
     dir,
@@ -555,6 +582,8 @@ export interface OpenSessionForOptions {
   baseChangeDeps?: BaseChangeDeps;
   expectedPrId?: string;
   previous?: Session;
+  pr?: PullRequest;
+  keepSnapshotId?: boolean;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
@@ -572,6 +601,8 @@ export const openSessionFor = async ({
   baseChangeDeps: explicitBaseChangeDeps,
   expectedPrId,
   previous,
+  pr: explicitPr,
+  keepSnapshotId,
 }: OpenSessionForOptions): Promise<Session> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
@@ -584,15 +615,19 @@ export const openSessionFor = async ({
   };
   const gh = effectiveDeps.github;
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
+  const pr =
+    explicitPr ??
+    (await gh.pullRequestFor(repo, number, expectedPrId ? { expectedPrId } : undefined));
   return buildSession(
     repo,
-    await gh.pullRequestFor(repo, number, expectedPrId ? { expectedPrId } : undefined),
+    pr,
     dir,
     managed,
     ledger,
     laneBusyWhen,
     { ...effectiveDeps, github: gh },
     previous,
+    keepSnapshotId,
   );
 };
 
@@ -750,6 +785,7 @@ export const commitChecksPayload = async (
 ): Promise<CommitChecksPayload> => {
   const gen = currentGeneration !== undefined ? currentGeneration : session.account.generation();
   const checksMap = gen !== undefined ? validCommitChecks(session, gen) : session.commitChecks;
+  const loading = Boolean(checksMap && session.commitChecksPaging === "loading");
   const shapes = await commitShapes(session);
   const checks: Record<string, ChecksRollupPayload> = {};
   for (const s of shapes) {
@@ -763,7 +799,7 @@ export const commitChecksPayload = async (
       if (rollup) checks[oid] = rollup;
     }
   }
-  return { checks };
+  return { checks, loading };
 };
 
 /** A base..rev file's shape independent of reviewed state — everything
@@ -1856,28 +1892,145 @@ export const attachCommitChecks = async (
   deps?: ReviewDeps,
   previousGeneration?: number,
 ): Promise<void> => {
-  const sDeps = session.deps;
-  const effectiveDeps = deps ?? sDeps;
+  session.commitChecks = previous;
+  session.commitChecksGeneration = previousGeneration;
+  session.commitChecksCursor = undefined;
+  session.commitChecksPaging = undefined;
+  const effectiveDeps = deps ?? session.deps;
   const gh = effectiveDeps?.github;
   const conn = effectiveDeps?.connectivity ?? connectivity;
-  if (!conn.isOnline() || !gh) {
-    session.commitChecks = previous;
-    session.commitChecksGeneration = previousGeneration;
-    return;
-  }
+  if (!conn.isOnline() || !gh) return;
   const startGen = gh.account.generation();
   try {
-    const checks = await gh.commitChecksRollups(session.repo, session.pr.number);
+    const first = await gh.commitChecksRollups(session.repo, session.pr.number, {
+      firstPageOnly: true,
+    });
     if (gh.account.generation() === startGen) {
-      session.commitChecks = checks;
+      session.commitChecks = first.checks;
       session.commitChecksGeneration = startGen;
-    } else {
-      session.commitChecks = previous;
-      session.commitChecksGeneration = previousGeneration;
+      if (first.cursor) {
+        session.commitChecksCursor = first.cursor;
+        session.commitChecksPaging = "loading";
+      }
     }
   } catch {
-    session.commitChecks = previous;
-    session.commitChecksGeneration = previousGeneration;
+    // Keep previous map and generation on failure.
+  }
+};
+
+/**
+ * Drains the remaining commit and context pages of `session.commitChecks` in
+ * the background once the session is installed (or retries a failed drain on
+ * the next poller tick), swapping the complete map in only when the session is
+ * still current and its account generation and map are unchanged.
+ */
+export const drainCommitChecks = async (
+  session: Session,
+  options?: {
+    stillCurrent?: () => boolean;
+    onSettled?: (updated: boolean) => void;
+    label?: string;
+  },
+): Promise<void> => {
+  const paging = session.commitChecksPaging;
+  const gh = session.deps?.github;
+  if (!paging || !gh) return;
+  const wasLoading = paging === "loading";
+  const firstPageChecks = session.commitChecks;
+  const cursor = session.commitChecksCursor;
+  session.commitChecksCursor = undefined;
+  if (wasLoading && (!firstPageChecks || !cursor)) return;
+  const account = session.account ?? gh.account;
+  const startGen = wasLoading
+    ? (session.commitChecksGeneration ?? account.generation())
+    : account.generation();
+  const isStillValid = (): boolean =>
+    (options?.stillCurrent ? options.stillCurrent() : true) &&
+    account.generation() === startGen &&
+    session.commitChecks === firstPageChecks &&
+    session.commitChecksPaging === paging;
+
+  if (!isStillValid()) return;
+
+  try {
+    const fullChecks =
+      wasLoading && firstPageChecks && cursor
+        ? await gh.drainCommitChecksRollups(
+            session.repo,
+            session.pr.number,
+            firstPageChecks,
+            cursor,
+          )
+        : await gh.commitChecksRollups(session.repo, session.pr.number);
+    if (!isStillValid()) return;
+    session.commitChecks = fullChecks;
+    session.commitChecksGeneration = startGen;
+    session.commitChecksPaging = undefined;
+    options?.onSettled?.(true);
+  } catch (error) {
+    if (!isStillValid()) return;
+    session.commitChecksPaging = "failed";
+    if (wasLoading) {
+      console.error(
+        `purr: loading remaining per-commit checks failed for ${options?.label ?? `${session.repo}#${session.pr.number}`}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      options?.onSettled?.(false);
+    }
+  }
+};
+
+/**
+ * Drains the remaining pages of `session.pr.commits` from GitHub in the
+ * background when the local clone's `base..head` list could not be used and
+ * the first page was truncated (`session.commitsPaging === "loading"`).
+ *
+ * Returns the drained commit list when the drain succeeded and the session is
+ * still current (same session, same account generation, same `headRefOid`), or
+ * `null` when abandoned or failed. On failure, logs once and marks
+ * `session.commitsPaging = "failed"` via `publishOn` so the commit rail stops
+ * spinning and shows the partial-list note until the next poller tick retries.
+ */
+export const drainSessionCommits = async (
+  session: Session,
+  options?: {
+    stillCurrent?: () => boolean;
+    label?: string;
+  },
+): Promise<PullRequestCommit[] | null> => {
+  const cursor = session.pr.commitsEndCursor;
+  const gh = session.deps?.github;
+  if (session.commitsPaging !== "loading" || !cursor || !gh) {
+    return null;
+  }
+  const account = session.account ?? gh.account;
+  const startGen = account.generation();
+  const startHead = session.pr.headRefOid;
+  const firstPage = session.pr.commits;
+  const isStillValid = (): boolean =>
+    (options?.stillCurrent ? options.stillCurrent() : true) &&
+    account.generation() === startGen &&
+    session.pr.headRefOid === startHead &&
+    session.pr.commits === firstPage;
+
+  if (!isStillValid()) return null;
+
+  try {
+    const drained = await gh.drainPullRequestCommits(session.pr.id, firstPage, cursor);
+    if (!isStillValid()) return null;
+    return drained;
+  } catch (error) {
+    if (!isStillValid()) return null;
+    console.error(
+      `purr: loading remaining PR commits failed for ${options?.label ?? `${session.repo}#${session.pr.number}`}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    await publishOn(
+      session,
+      () => {
+        session.commitsPaging = "failed";
+      },
+      { stillCurrent: isStillValid },
+    );
+    return null;
   }
 };
 

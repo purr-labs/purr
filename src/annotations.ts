@@ -14,7 +14,15 @@ import type {
 
 import { checkKeyOf, computeChecksRollup, normalizeCheck, sanitizeCheckUrl } from "./checks.ts";
 import type { CheckRunAnnotationsWire, CheckSuiteWire, StatusCheckRollupItem } from "./github.ts";
-import { createCache, type Cache, type CacheAccount, type DisposerScope } from "./cache.ts";
+import {
+  createCache,
+  registerAccountScoped,
+  type Cache,
+  type CacheAccount,
+  type DisposerScope,
+} from "./cache.ts";
+import { refKey } from "./processStamps.ts";
+import type { PrRef } from "./sessions.ts";
 
 const isAnnotationLevel = (level: string): level is CheckAnnotationLevel =>
   level === "NOTICE" || level === "WARNING" || level === "FAILURE";
@@ -119,6 +127,7 @@ export interface CommitAnnotations {
     shown: number;
     total: number;
   }[];
+  loading?: boolean;
 }
 
 /**
@@ -221,24 +230,40 @@ export const computeCompletedRunsFingerprint = (checks: readonly CheckStatusPayl
     .join("\n");
 };
 
+export type AnnotationsFetchedPage = CommitAnnotations & {
+  drain?: () => Promise<CommitAnnotations>;
+};
+
 export interface AnnotationsCacheOptions {
   sessionKey: string;
   commit: string;
   checks: readonly CheckStatusPayload[];
-  fetcher: () => Promise<CommitAnnotations>;
+  fetcher: () => Promise<AnnotationsFetchedPage>;
+  stillCurrent?: () => boolean;
+  onSettled?: () => void;
 }
 
-/**
- * Server-owned per-commit cache for check annotations.
- * Entry is valid while the fingerprint of COMPLETED check runs in the commit's
- * rollup (checkKey + completedAt, sorted) is unchanged.
- * If the rollup has no completed CheckRun, returns empty payload without calling fetcher.
- * Concurrent requests for the same key share one in-flight promise.
- * Failures do not poison the cache and allow subsequent requests to retry.
- */
+export interface RetryAnnotationsOptions {
+  stillCurrent: () => boolean;
+  checksForCommit: (commit: string) => readonly CheckStatusPayload[];
+  fetcher: (commit: string) => Promise<AnnotationsFetchedPage>;
+  onSettled?: (commit: string) => void;
+}
+
+interface AnnotationsPagingEntry {
+  sessionKey: string;
+  commit: string;
+  fingerprint: string;
+  paging: "loading" | "failed";
+}
+
+export const ANNOTATIONS_FAILURE_TTL_MS = 10_000;
+
 export interface AnnotationsCacheDeps {
   account: CacheAccount;
   scope: DisposerScope;
+  now?: () => number;
+  failureTtlMs?: number;
 }
 
 /**
@@ -251,6 +276,7 @@ export interface AnnotationsCacheDeps {
  */
 export class AnnotationsCache {
   private readonly cache: Cache<string, CommitAnnotations>;
+  private annotationsPaging: Record<string, AnnotationsPagingEntry> = {};
 
   constructor(deps: AnnotationsCacheDeps) {
     this.cache = createCache<string, CommitAnnotations>(
@@ -258,12 +284,18 @@ export class AnnotationsCache {
         name: "annotations",
         invalidation: { on: "generation" },
         okTtlMs: Infinity,
-        failureTtlMs: 0,
+        failureTtlMs: deps.failureTtlMs ?? ANNOTATIONS_FAILURE_TTL_MS,
         maxEntries: 200,
       },
       deps,
       (k) => k,
     );
+    registerAccountScoped(deps.account, deps.scope, {
+      name: "annotations-paging",
+      reset: () => {
+        this.annotationsPaging = {};
+      },
+    });
   }
 
   async getAnnotations({
@@ -271,21 +303,179 @@ export class AnnotationsCache {
     commit,
     checks,
     fetcher,
+    stillCurrent,
+    onSettled,
   }: AnnotationsCacheOptions): Promise<CommitAnnotations> {
     const fingerprint = computeCompletedRunsFingerprint(checks);
     if (!fingerprint) {
       return { commit, annotations: [], runs: [], truncated: [] };
     }
 
-    const key = `${sessionKey}@${commit}#${fingerprint}`;
+    const commitKey = `${sessionKey}@${commit}`;
+    const key = `${commitKey}#${fingerprint}`;
+    let pendingDrain:
+      | {
+          initial: CommitAnnotations;
+          drain: () => Promise<CommitAnnotations>;
+        }
+      | undefined;
+
     const answer = await this.cache.get(key, async () => {
-      const payload = await fetcher();
-      return { kind: "ok", value: payload };
+      const fetched = await fetcher();
+      if (!fetched.drain) {
+        delete this.annotationsPaging[commitKey];
+        return { kind: "ok", value: fetched };
+      }
+      const { drain, ...firstPage } = fetched;
+      const initial: CommitAnnotations = { ...firstPage, loading: true };
+      pendingDrain = { initial, drain };
+      return { kind: "ok", value: initial };
     });
+
+    if (
+      pendingDrain &&
+      answer.isCurrent() &&
+      this.cache.peek(key)?.value === pendingDrain.initial
+    ) {
+      this.startDrain(commitKey, key, pendingDrain.initial, pendingDrain.drain, {
+        sessionKey,
+        commit,
+        fingerprint,
+        stillCurrent,
+        onSettled,
+      });
+    }
     return answer.value;
   }
 
+  private startDrain(
+    commitKey: string,
+    key: string,
+    initial: CommitAnnotations,
+    drain: () => Promise<CommitAnnotations>,
+    options: {
+      sessionKey: string;
+      commit: string;
+      fingerprint: string;
+      stillCurrent?: () => boolean;
+      onSettled?: () => void;
+    },
+  ): void {
+    const { sessionKey, commit, fingerprint, stillCurrent, onSettled } = options;
+    const prev = this.annotationsPaging[commitKey];
+    const alreadyFailed = prev?.fingerprint === fingerprint && prev.paging === "failed";
+    const entry: AnnotationsPagingEntry = {
+      sessionKey,
+      commit,
+      fingerprint,
+      paging: "loading",
+    };
+    this.annotationsPaging[commitKey] = entry;
+    const dropIfAbandoned = (): boolean => {
+      if ((stillCurrent ? stillCurrent() : true) && this.cache.peek(key)?.value === initial) {
+        return false;
+      }
+      if (this.cache.peek(key)?.value === initial) this.cache.delete(key);
+      if (this.annotationsPaging[commitKey] === entry) delete this.annotationsPaging[commitKey];
+      return true;
+    };
+
+    void (async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (dropIfAbandoned()) return;
+      try {
+        const complete = await drain();
+        if (dropIfAbandoned()) return;
+        delete this.annotationsPaging[commitKey];
+        this.cache.put(key, {
+          kind: "ok",
+          value: { ...complete, loading: false },
+        });
+        onSettled?.();
+      } catch (error) {
+        if (dropIfAbandoned()) return;
+        if (!alreadyFailed) {
+          console.error(
+            `purr: loading remaining check annotations failed for ${sessionKey}@${commit.slice(0, 7)}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        entry.paging = "failed";
+        this.cache.put(key, {
+          kind: "failure",
+          value: { ...initial, loading: false },
+        });
+        onSettled?.();
+      }
+    })();
+  }
+
+  async retryFailed(
+    ref: PrRef | string,
+    { stillCurrent, checksForCommit, fetcher, onSettled }: RetryAnnotationsOptions,
+  ): Promise<void> {
+    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    const pending = Object.entries(this.annotationsPaging).filter(
+      ([, entry]) => entry.sessionKey === sessionKey && entry.paging === "failed",
+    );
+    for (const [commitKey, entry] of pending) {
+      if (!stillCurrent()) return;
+      const { commit, fingerprint } = entry;
+      const cacheKey = `${commitKey}#${fingerprint}`;
+      if (computeCompletedRunsFingerprint(checksForCommit(commit)) !== fingerprint) {
+        if (this.annotationsPaging[commitKey] === entry) {
+          delete this.annotationsPaging[commitKey];
+        }
+        continue;
+      }
+      try {
+        const { drain, ...firstPage } = await fetcher(commit);
+        let complete: CommitAnnotations = firstPage;
+        if (drain) {
+          try {
+            complete = await drain();
+          } catch (drainError) {
+            if (stillCurrent() && this.annotationsPaging[commitKey] === entry) {
+              this.cache.put(cacheKey, {
+                kind: "failure",
+                value: { ...firstPage, loading: false },
+              });
+            }
+            throw drainError;
+          }
+        }
+        if (!stillCurrent() || this.annotationsPaging[commitKey] !== entry) {
+          return;
+        }
+        if (computeCompletedRunsFingerprint(checksForCommit(commit)) !== fingerprint) {
+          delete this.annotationsPaging[commitKey];
+          continue;
+        }
+        delete this.annotationsPaging[commitKey];
+        this.cache.put(cacheKey, {
+          kind: "ok",
+          value: { ...complete, loading: false },
+        });
+        onSettled?.(commit);
+      } catch {
+        if (!stillCurrent() || this.annotationsPaging[commitKey] !== entry) {
+          return;
+        }
+      }
+    }
+  }
+
+  forget(ref: PrRef | string): void {
+    const sessionKey = typeof ref === "string" ? ref : refKey(ref);
+    for (const [commitKey, entry] of Object.entries(this.annotationsPaging)) {
+      if (entry.sessionKey === sessionKey) {
+        delete this.annotationsPaging[commitKey];
+        this.cache.delete(`${commitKey}#${entry.fingerprint}`);
+      }
+    }
+  }
+
   clear(): void {
+    this.annotationsPaging = {};
     this.cache.clear();
   }
 }

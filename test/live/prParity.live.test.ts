@@ -54,11 +54,16 @@ void test("pr parity live test against real GitHub", async (t) => {
       `normalizePullRequestStatus did not match gh status normalizer for ${ref.ref}`,
     );
 
-    // Truncation assertion if large PR
+    // PR_QUERY selects only the first page of 100 commits (the session's full
+    // commit list comes from the local clone); totalCommits carries totalCount.
     const rawPr = rawFull.data?.repository?.pullRequest;
-    if (rawPr && rawPr.changedFiles > 100) {
-      assert.equal(mappedFull.files.length, 100, `expected files capped at 100 for ${ref.ref}`);
-      assert.equal(mappedFull.commits.length, 100, `expected commits capped at 100 for ${ref.ref}`);
+    if (rawPr && (rawPr.commits?.totalCount ?? 0) > 100) {
+      assert.equal(
+        mappedFull.commits.length,
+        100,
+        `expected PR_QUERY first-page commits capped at 100 for ${ref.ref}`,
+      );
+      assert.equal(mappedFull.totalCommits, rawPr.commits.totalCount);
     }
   }
 });

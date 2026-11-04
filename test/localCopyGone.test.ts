@@ -486,7 +486,7 @@ void test("a principal mismatch still behaves exactly as today in this commit", 
       s.dir = repoDir;
       s.base = baseOid;
       s.head = headOid;
-      s.pr.commits = [{ oid: headOid, messageHeadline: "pr commit 1" }];
+      s.pr.commits = [{ oid: headOid }];
       return s;
     },
   });

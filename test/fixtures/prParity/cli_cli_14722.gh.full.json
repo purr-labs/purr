@@ -13,36 +13,10 @@
   "closedAt": "2026-10-16T21:43:26Z",
   "commits": [
     {
-      "authoredDate": "2026-10-16T21:20:28Z",
-      "authors": [
-        {
-          "email": "user@example.com",
-          "id": "MDQ6VXNlcjM5ODAyNw==",
-          "login": "bdehamer",
-          "name": "Brian DeHamer"
-        },
-        {
-          "email": "user@example.com",
-          "id": "BOT_kgDODVMyew",
-          "login": "Copilot",
-          "name": "Copilot App"
-        }
-      ],
-      "committedDate": "2026-10-16T21:20:28Z",
-      "messageBody": "Co-authored-by: Copilot App <user@example.com>\nCopilot-Session: aff3b1ce-351f-4f9d-8a64-871bf103104e",
-      "messageHeadline": "Clarify release creation atomicity and immutability",
       "oid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a"
     }
   ],
   "deletions": 6,
-  "files": [
-    {
-      "path": "pkg/cmd/release/create/create.go",
-      "additions": 9,
-      "deletions": 6,
-      "changeType": "MODIFIED"
-    }
-  ],
   "headRefName": "bdehamer-release-create-atomicity-help",
   "headRefOid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a",
   "id": "PR_kwDODKw3uc8AAAABI7rK9Q",

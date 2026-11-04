@@ -120,6 +120,7 @@ import {
 import {
   FileAnnotationsProvider,
   useCiAnnotationsFor,
+  useCiAnnotationsLoading,
   useDependencyItemsFor,
   useFileAnnotations,
   useManifestInsightFor,
@@ -2706,6 +2707,7 @@ const UnplacedAnnotationsBlock = ({
   const session = useConsumerSession();
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const ciLoading = useCiAnnotationsLoading();
   const path = shown?.displayPath ?? "";
   const { list } = useFileAnnotations(path);
   const manifestInsightFor = useManifestInsightFor();
@@ -2756,6 +2758,15 @@ const UnplacedAnnotationsBlock = ({
             <Spinner size="sm" />
             {pending} annotation{plural(pending)} still locating…
           </span>
+        )}
+        {ciLoading && (
+          <>
+            {" · "}
+            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+              <Spinner size="sm" />
+              Loading more checks…
+            </span>
+          </>
         )}
       </summary>
       <p className="unplaced-threads-note">
@@ -5315,6 +5326,7 @@ const DependencyEntryName = ({ item }: { item: DependencyChangeItem }): ReactNod
 
 const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
   const { list, counts } = useFileAnnotations(path);
+  const ciLoading = useCiAnnotationsLoading();
 
   if (!counts.hasSummary) return null;
 
@@ -5330,7 +5342,18 @@ const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
 
   return (
     <details className="unplaced-threads collapsed-summary">
-      <summary>{summaryText}</summary>
+      <summary>
+        {summaryText}
+        {ciLoading && (
+          <>
+            {" · "}
+            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+              <Spinner size="sm" />
+              Loading more checks…
+            </span>
+          </>
+        )}
+      </summary>
       {list.map((entry) => {
         if (entry.kind === "ci") {
           return (

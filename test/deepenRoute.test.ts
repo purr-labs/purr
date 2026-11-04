@@ -321,6 +321,9 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     peekEntry: () => undefined,
     markGone: () => {},
     isGone: () => false,
+    retryCommitsDrain: () => Promise.resolve(),
+    retryCommitChecksDrain: () => Promise.resolve(),
+    onDrop: () => () => {},
   };
 
   const withoutDeepen = createStorageJanitorScoped();

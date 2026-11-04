@@ -787,7 +787,7 @@ describe("CommitRail per-commit checks glyph", () => {
 
     let sessionCalls = 0;
     let commitChecksCalls = 0;
-    let currentChecks: CommitChecksPayload = { checks: {} };
+    let currentChecks: CommitChecksPayload = { checks: {}, loading: false };
 
     vi.stubGlobal(
       "fetch",
@@ -816,6 +816,7 @@ describe("CommitRail per-commit checks glyph", () => {
           checks: [makeCheckStatus({ name: "ci", status: "COMPLETED", conclusion: "FAILURE" })],
         },
       },
+      loading: false,
     };
     handleCheckAnnotationsUpdated(
       JSON.stringify({
@@ -835,6 +836,114 @@ describe("CommitRail per-commit checks glyph", () => {
 
     // Zero session reads occurred during the checks refresh!
     expect(sessionCalls).toBe(0);
+  });
+
+  it("shows 'Loading more checks…' while commit checks are loading in the background and hides it once complete", async () => {
+    const c1 = "c1oid";
+    const session = makeSession({
+      commits: [
+        {
+          oid: c1,
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "fix",
+          body: "",
+          files: [],
+          fileCount: 0,
+          reviewedCount: 0,
+          left: "parent",
+          baseline: "exact",
+          resolution: "res",
+          churn: emptyChurn,
+          mode: "shown",
+        },
+      ],
+    });
+    seedSession(queryClient, fixtureRef, session);
+
+    let currentChecks: CommitChecksPayload = { checks: {}, loading: true };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/commit-checks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(currentChecks) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const { container } = renderWithData(<CommitRail />, { session, client: queryClient });
+    await waitFor(() => {
+      expect(screen.getByText("Loading more checks…")).toBeTruthy();
+    });
+    expect(container.querySelector(".loading-line")).not.toBeNull();
+
+    currentChecks = {
+      checks: {
+        [c1]: {
+          overall: "success",
+          checks: [makeCheckStatus({ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" })],
+        },
+      },
+      loading: false,
+    };
+    handleCheckAnnotationsUpdated(
+      JSON.stringify({
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        commit: c1,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading more checks…")).toBeNull();
+    });
+    const chip = container.querySelector(".checks-chip");
+    expect(chip?.textContent).toBe("✓ 1");
+  });
+
+  it("shows 'Loading more commits…' while commitsLoading is true, then shows 'GitHub lists N of M commits' only when the final list is shorter than commitsTotal", () => {
+    const commits = Array.from({ length: 2 }, (_, i) =>
+      makeCommit({ oid: `c${i + 1}oid`, subject: `commit ${i + 1}` }),
+    );
+    const loadingSession = makeSession({
+      commits,
+      commitsLoading: true,
+      commitsTotal: 312,
+    });
+    seedSession(queryClient, fixtureRef, loadingSession);
+
+    const { container, rerender } = renderWithData(<CommitRail />, {
+      session: loadingSession,
+      client: queryClient,
+    });
+    expect(screen.getByText("Loading more commits…")).toBeTruthy();
+    expect(container.querySelector(".loading-line")).not.toBeNull();
+    expect(screen.queryByText("GitHub lists 2 of 312 commits")).toBeNull();
+
+    // Final list shorter than commitsTotal (e.g. GitHub's 250 cap or a failed page): shows quiet note.
+    const cappedSession = makeSession({
+      commits,
+      commitsLoading: false,
+      commitsTotal: 312,
+    });
+    seedSession(queryClient, fixtureRef, cappedSession);
+    rerender(<CommitRail />);
+    expect(screen.queryByText("Loading more commits…")).toBeNull();
+    expect(screen.getByText("GitHub lists 2 of 312 commits")).toBeTruthy();
+
+    // Complete list (commits.length === commitsTotal): neither loading nor note is shown.
+    const completeSession = makeSession({
+      commits,
+      commitsLoading: false,
+      commitsTotal: 2,
+    });
+    seedSession(queryClient, fixtureRef, completeSession);
+    rerender(<CommitRail />);
+    expect(screen.queryByText("Loading more commits…")).toBeNull();
+    expect(screen.queryByText(/GitHub lists/)).toBeNull();
   });
 });
 

@@ -41,7 +41,6 @@ import type {
   GhReviewRequest,
   GhLatestReview,
   PullRequestCommit,
-  PullRequestFile,
   GhUser,
   GhMergeCommit,
   PullRequestListItem,
@@ -99,30 +98,16 @@ export interface RawPullRequest {
   deletions?: number;
   changedFiles?: number;
   commits?: {
+    totalCount?: number;
     nodes?: Array<{
       commit: {
         oid: string;
-        messageHeadline?: string;
-        messageBody?: string;
-        committedDate?: string;
-        authoredDate?: string;
-        authors?: {
-          nodes?: Array<{
-            name?: string;
-            email?: string;
-            user?: { id?: string; login?: string } | null;
-          }>;
-        };
       };
     }>;
-  };
-  files?: {
-    nodes?: Array<{
-      path: string;
-      additions?: number;
-      deletions?: number;
-      changeType?: string;
-    }>;
+    pageInfo?: {
+      hasNextPage: boolean;
+      endCursor: string | null;
+    };
   };
   reviewDecision?: string | null;
   statusCheckRollup?: {
@@ -276,32 +261,15 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
       deletions
       changedFiles
       commits(first: 100) {
+        totalCount
         nodes {
           commit {
-            authors(first: 100) {
-              nodes {
-                name
-                email
-                user {
-                  id
-                  login
-                }
-              }
-            }
-            messageHeadline
-            messageBody
             oid
-            committedDate
-            authoredDate
           }
         }
-      }
-      files(first: 100) {
-        nodes {
-          additions
-          deletions
-          path
-          changeType
+        pageInfo {
+          hasNextPage
+          endCursor
         }
       }
       reviewDecision
@@ -622,6 +590,31 @@ query PurrPullRequestReviews($id: ID!, $endCursor: String!) {
 `.trim();
 
 /**
+ * Follow-up query for paginating commits beyond the initial 100, oldest
+ * first like the first page. GitHub's PR `commits` connection ends at 250
+ * however far it is paged.
+ */
+export const PR_COMMITS_FOLLOW_UP_QUERY = `
+query PurrPullRequestCommits($id: ID!, $endCursor: String!) {
+  node(id: $id) {
+    ... on PullRequest {
+      commits(first: 100, after: $endCursor) {
+        nodes {
+          commit {
+            oid
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+    }
+  }
+}
+`.trim();
+
+/**
  * Follow-up query for paginating statusCheckRollup contexts beyond the initial 100.
  * Matches cli/cli v2.102.0 pkg/cmd/pr/shared/finder.go:497-505.
  */
@@ -684,6 +677,12 @@ export const reviewsFollowUpQuery = (id: string, endCursor: string): FollowUpQue
   variables: { id, endCursor },
 });
 
+/** Builds the commits pagination query descriptor. */
+export const commitsFollowUpQuery = (id: string, endCursor: string): FollowUpQueryDescriptor => ({
+  query: PR_COMMITS_FOLLOW_UP_QUERY,
+  variables: { id, endCursor },
+});
+
 /** Builds the statusCheckRollup contexts pagination query descriptor. */
 export const statusCheckRollupFollowUpQuery = (
   id: string,
@@ -739,40 +738,11 @@ const mapGhAuthor = (
 
 /**
  * Maps commits connection to PullRequestCommit[].
- * cli/cli api/export_pr.go:154-177.
  */
 const mapGhCommits = (commitsNode: RawPullRequest["commits"] | undefined): PullRequestCommit[] => {
   if (!commitsNode?.nodes) return [];
-  return commitsNode.nodes.map((n) => {
-    const c = n.commit;
-    const authors: GhUser[] = (c.authors?.nodes ?? []).map((a) => ({
-      name: a.name ?? "",
-      email: a.email ?? "",
-      id: a.user?.id ?? "",
-      login: a.user?.login ?? "",
-    }));
-    return {
-      oid: c.oid,
-      messageHeadline: c.messageHeadline ?? "",
-      messageBody: c.messageBody ?? "",
-      committedDate: c.committedDate ?? "",
-      authoredDate: c.authoredDate ?? "",
-      authors,
-    };
-  });
-};
-
-/**
- * Maps files connection to PullRequestFile[].
- * cli/cli api/export_pr.go:197.
- */
-const mapGhFiles = (filesNode: RawPullRequest["files"] | undefined): PullRequestFile[] => {
-  if (!filesNode?.nodes) return [];
-  return filesNode.nodes.map((f) => ({
-    additions: f.additions ?? 0,
-    deletions: f.deletions ?? 0,
-    path: f.path ?? "",
-    ...(f.changeType !== undefined ? { changeType: f.changeType } : {}),
+  return commitsNode.nodes.map((n) => ({
+    oid: n.commit.oid,
   }));
 };
 
@@ -1019,7 +989,10 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
     deletions: pr.deletions ?? 0,
     changedFiles: pr.changedFiles ?? 0,
     commits: mapGhCommits(pr.commits),
-    files: mapGhFiles(pr.files),
+    ...(typeof pr.commits?.totalCount === "number" ? { totalCommits: pr.commits.totalCount } : {}),
+    ...(pr.commits?.pageInfo?.hasNextPage && pr.commits.pageInfo.endCursor
+      ? { commitsEndCursor: pr.commits.pageInfo.endCursor }
+      : {}),
     reviewDecision: pr.reviewDecision ?? "",
     statusCheckRollup: mapGhStatusCheckRollup(pr.statusCheckRollup),
     reviewRequests: mapGhReviewRequests(pr.reviewRequests),

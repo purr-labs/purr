@@ -15,9 +15,10 @@ import {
 import { isAbsolute, join, relative } from "node:path";
 import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
 export { refKey } from "./processStamps.ts";
+import { publishCheckAnnotationsUpdated } from "./events.ts";
 
 import * as git from "./git.ts";
-import type { GitHub } from "./github.ts";
+import type { GitHub, PullRequest } from "./github.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
@@ -33,7 +34,7 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
-import type { Ledger } from "./ledger.ts";
+import { publishOn, type Ledger } from "./ledger.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
 import type {
   RestoredOutcome,
@@ -423,6 +424,12 @@ export interface SessionEntry {
   lastViewerRefreshGeneration?: number;
 }
 
+export interface RebuildOptions {
+  pr?: PullRequest;
+  /** Keep the serving session's snapshot id; honoured only together with `pr`. */
+  keepSnapshotId?: boolean;
+}
+
 export interface SessionManager {
   /** Opens (or returns the cached) session for `ref`. */
   open: (ref: PrRef) => Promise<SessionEntry>;
@@ -434,7 +441,7 @@ export interface SessionManager {
    * every other route, instead of stranding the PR behind a session that can
    * no longer be built. Invalidate-then-open would race that exact window.
    */
-  rebuild: (ref: PrRef) => Promise<SessionEntry>;
+  rebuild: (ref: PrRef, options?: RebuildOptions) => Promise<SessionEntry>;
   /** Drops the cached session so the next `open` rebuilds it from scratch. */
   invalidate: (ref: PrRef) => void;
   /**
@@ -456,6 +463,12 @@ export interface SessionManager {
   markGone: (ref: PrRef) => void;
   /** Check if the local copy of this PR has been marked gone */
   isGone: (ref: PrRef) => boolean;
+  /** Retries draining remaining PR commit pages after a prior page failure. */
+  retryCommitsDrain: (ref: PrRef) => Promise<void>;
+  /** Retries draining remaining per-commit check pages after a prior page failure. */
+  retryCommitChecksDrain: (ref: PrRef) => Promise<void>;
+  /** Subscribes to session evictions (`drop`, `invalidate`, `markGone`); returns unsubscribe. */
+  onDrop: (listener: (ref: PrRef) => void) => () => void;
 }
 
 /**
@@ -543,7 +556,12 @@ export const createOpenFn =
     scope: explicitScope,
     reviewDeps: explicitReviewDeps,
   }: OpenFnOptions = {}) =>
-  async (ref: PrRef, ledger: Ledger, previous?: Session): Promise<Session> => {
+  async (
+    ref: PrRef,
+    ledger: Ledger,
+    previous?: Session,
+    options?: RebuildOptions,
+  ): Promise<Session> => {
     const repo = `${ref.owner}/${ref.repo}`;
     const reviewDeps: review.ReviewDeps = {
       ...explicitReviewDeps,
@@ -637,6 +655,8 @@ export const createOpenFn =
       // into `clone_busy`.
       ...(deepen ? { laneBusyWhen: () => deepen.finishing(dir) } : {}),
       ...(previous ? { expectedPrId: previous.pr.id, previous } : {}),
+      ...(options?.pr ? { pr: options.pr } : {}),
+      ...(options?.pr && options.keepSnapshotId ? { keepSnapshotId: true } : {}),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
@@ -662,6 +682,8 @@ export const createOpenFn =
       previous.accountGeneration === buildGeneration &&
       session.account.generation() === buildGeneration &&
       genBeforeRead === buildGeneration;
+    // A rebuild for the same principal reuses the previous complete map unless the previous one was still paging, in which case it reads first page + background drain again.
+    const reuseCommitChecks = samePrincipal && !previous.commitChecksPaging;
     const warmFn = reviewDeps.warmMergeCommits ?? review.warmMergeCommits;
     await Promise.all([
       warmFn(session, scopeDeps),
@@ -674,7 +696,7 @@ export const createOpenFn =
         scopeDeps,
         { lookup: !samePrincipal, reviewDeps },
       ),
-      ...(samePrincipal
+      ...(reuseCommitChecks
         ? []
         : [
             review.attachCommitChecks(
@@ -691,9 +713,9 @@ export const createOpenFn =
           lookup: true,
           reviewDeps,
         }),
-        review.attachCommitChecks(session, undefined, reviewDeps),
+        ...(reuseCommitChecks ? [review.attachCommitChecks(session, undefined, reviewDeps)] : []),
       ]);
-    } else if (samePrincipal && previous) {
+    } else if (reuseCommitChecks) {
       session.commitChecks = previous.commitChecks;
       session.commitChecksGeneration = previous.commitChecksGeneration;
     }
@@ -804,12 +826,22 @@ export const createSessionManager = (
    * whose data survives a failed refetch (the last-review lookup) can carry
    * the old answer over instead of dropping it.
    */
-  openFn: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>,
+  openFn: (
+    ref: PrRef,
+    ledger: Ledger,
+    previous?: Session,
+    options?: RebuildOptions,
+  ) => Session | Promise<Session>,
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
   reviewDeps?: review.ReviewDeps,
-  onBackgroundRebuild?: (ref: PrRef, session: Session, stillCurrent: () => boolean) => void,
+  onBackgroundRebuild?: (
+    ref: PrRef,
+    session: Session,
+    stillCurrent: () => boolean,
+    refillChecks?: boolean,
+  ) => void,
 ): SessionManager => {
   const managerScope = reviewDeps?.scope ?? reviewDeps?.github?.scope;
   if (!managerScope) {
@@ -837,7 +869,102 @@ export const createSessionManager = (
   );
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: open PR session records
   const entries = new Map<string, OpenRecord>();
+  const dropListeners: Array<(ref: PrRef) => void> = [];
   const goneController = createGoneController();
+  const evict = (ref: PrRef): void => {
+    const existing = entries.get(refKey(ref));
+    if (existing?.managed?.entry.session) {
+      commitViewsCache.delete(existing.managed.entry.session);
+    }
+    entries.delete(refKey(ref));
+    for (const listener of dropListeners) listener(ref);
+  };
+  const runCommitChecksDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
+    if (!session.commitChecksPaging) return;
+    const stillCurrent = (): boolean =>
+      entries.get(key)?.managed?.entry.session === session &&
+      !entries.get(key)?.managed?.entry.viewerStale;
+    await review.drainCommitChecks(session, {
+      stillCurrent,
+      label: key,
+      onSettled: (updated) => {
+        if (updated) {
+          commitViewsCache.delete(session);
+        }
+        publishCheckAnnotationsUpdated({
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+          commit: session.head,
+        });
+      },
+    });
+  };
+  const runCommitsDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
+    if (session.commitsPaging !== "loading" || !session.pr.commitsEndCursor) return;
+    const stillCurrent = (): boolean =>
+      entries.get(key)?.managed?.entry.session === session &&
+      !entries.get(key)?.managed?.entry.viewerStale;
+    try {
+      const drained = await review.drainSessionCommits(session, {
+        stillCurrent,
+        label: key,
+      });
+      if (!drained || !stillCurrent()) return;
+      await rebuild(ref, {
+        pr: { ...session.pr, commits: drained, commitsEndCursor: undefined },
+        keepSnapshotId: true,
+      });
+    } catch {
+      // Rebuild failures leave the current session serving.
+    }
+  };
+  /**
+   * Background paging rule (shared by PR commits, per-commit checks, and check
+   * annotations): the request path reads the first page and marks paging
+   * `"loading"` when further pages remain; the background drain starts only
+   * once the session is the one served; a drain drops its result if the
+   * session, account generation, or head moved; a failed page logs once and
+   * marks paging `"failed"` for the poller's `retry*` hook; a viewer-stale
+   * session marks `"loading"` as `"failed"` so the poller retries after the
+   * viewer refresh.
+   */
+  const startDrains = (ref: PrRef, key: string, managed: ManagedEntry): void => {
+    if (entries.get(key)?.managed !== managed) return;
+    const { session } = managed.entry;
+    if (managed.entry.viewerStale) {
+      if (session.commitsPaging === "loading") session.commitsPaging = "failed";
+      if (session.commitChecksPaging === "loading") {
+        session.commitChecksPaging = "failed";
+        session.commitChecksCursor = undefined;
+      }
+      return;
+    }
+    void runCommitChecksDrain(ref, key, session);
+    void runCommitsDrain(ref, key, session);
+  };
+  const buildEntry = (
+    ref: PrRef,
+    session: Session,
+    reviewPayload?: ReviewPayload,
+    reviewPayloadStale?: boolean,
+    viewerStale?: boolean,
+  ): ManagedEntry => {
+    const managed = build(
+      session,
+      commitViewsCache,
+      reviewPayload,
+      reviewPayloadStale,
+      viewerStale,
+    );
+    const key = refKey(ref);
+    const existing = entries.get(key);
+    if (existing && !existing.managed) existing.managed = managed;
+    // An open serves this entry from here on; a rebuild serves it only after
+    // its swap, and starts the drains there.
+    startDrains(ref, key, managed);
+    return managed;
+  };
   const acquire = (ref: PrRef): Promise<Ledger> =>
     owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
@@ -899,11 +1026,14 @@ export const createSessionManager = (
 
         const isViewerStale = principalChanged || cached.viewerStale;
         if (!isViewerStale) {
+          session.accountGeneration = session.account.generation();
           // Viewed import is one per same-principal restore, possibly paginated,
           // and NOT budget-admitted. A follow-up is needed.
           void review.importViewedStates(session, reviewDeps);
         }
 
+        // No drains: a restored session carries no drain, and a commit list
+        // saved mid-drain is restored as failed for the poller to retry.
         return build(
           session,
           commitViewsCache,
@@ -942,32 +1072,33 @@ export const createSessionManager = (
         // Best-effort cache save
       }
     }
-    return build(
-      session,
-      commitViewsCache,
-      undefined,
-      undefined,
-      principalChanged ? true : undefined,
-    );
+    return buildEntry(ref, session, undefined, undefined, principalChanged ? true : undefined);
   };
   /** Builds `ref`'s session aside on its ledger and swaps it in on success. */
-  const rebuildOn = async (ref: PrRef, key: string, ledger: Ledger): Promise<SessionEntry> => {
+  const rebuildOn = async (
+    ref: PrRef,
+    key: string,
+    ledger: Ledger,
+    options?: RebuildOptions,
+  ): Promise<SessionEntry> => {
     const initialAccount = reviewDeps?.github?.account;
     const startGen = initialAccount?.generation();
     const initialAccountState = initialAccount?.state();
     const startPrincipal =
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
-    const session = owned(
-      await openFn(ref, ledger, entries.get(key)?.managed?.entry.session),
-      ledger,
-    );
+    const previousAtStart = entries.get(key)?.managed?.entry.session;
+
+    const session = owned(await openFn(ref, ledger, previousAtStart, options), ledger);
     if (reviewDeps) {
       session.deps = { ...reviewDeps, ...session.deps };
     }
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = entries.get(key)?.managed?.entry.session;
+    if (options?.pr && serving !== previousAtStart) {
+      return (entries.get(key)?.managed ?? build(session, commitViewsCache)).entry;
+    }
     if (serving) {
       commitViewsCache.delete(serving);
     }
@@ -1006,9 +1137,9 @@ export const createSessionManager = (
         // Best-effort cache save
       }
     }
-    const managed = build(
+    const managed = buildEntry(
+      ref,
       session,
-      commitViewsCache,
       undefined,
       undefined,
       accountChanged ? true : undefined,
@@ -1017,6 +1148,7 @@ export const createSessionManager = (
     // The swap is a publish (spec §2.1): the new session and the revision
     // move together, and the session it replaces is retired.
     await ledger.publish({
+      ...(options?.pr && previousAtStart ? { expectCurrent: previousAtStart } : {}),
       install: () => {
         const swapAccount = session.account ?? sessionAccount ?? initialAccount;
         const swapGen = swapAccount?.generation();
@@ -1040,18 +1172,32 @@ export const createSessionManager = (
         ledger.replace(session);
       },
     });
-    if (!managed.entry.viewerStale) {
+    startDrains(ref, key, managed);
+    if (!managed.entry.viewerStale && !options?.pr) {
       if (session.sideReadsDeferred) {
         const stillCurrent = () =>
           entries.get(key)?.managed?.entry.session === session &&
           session.account.generation() === startGen;
         void review.importViewedStates(session, reviewDeps, stillCurrent);
-        onBackgroundRebuild?.(ref, session, stillCurrent);
+        onBackgroundRebuild?.(ref, session, stillCurrent, !serving?.commitChecksPaging);
       } else {
         await review.importViewedStates(session, reviewDeps);
       }
     }
     return managed.entry;
+  };
+
+  const rebuild = async (ref: PrRef, options?: RebuildOptions): Promise<SessionEntry> => {
+    const key = refKey(ref);
+    const ledger = await acquire(ref);
+    const end = ledger.admit();
+    try {
+      const entry = await rebuildOn(ref, key, ledger, options);
+      goneController.clear(ref);
+      return entry;
+    } finally {
+      end();
+    }
   };
 
   return {
@@ -1090,24 +1236,34 @@ export const createSessionManager = (
     // flighted with `open`: a rebuild is only ever user-initiated (the
     // Refresh button), and last-write-wins on the swap is exactly the
     // refresh semantics — the freshest successful build is the session.
-    rebuild: async (ref) => {
+    rebuild,
+    retryCommitsDrain: async (ref) => {
       const key = refKey(ref);
-      const ledger = await acquire(ref);
-      const end = ledger.admit();
-      try {
-        const entry = await rebuildOn(ref, key, ledger);
-        goneController.clear(ref);
-        return entry;
-      } finally {
-        end();
-      }
+      const managed = entries.get(key)?.managed;
+      if (!managed || managed.entry.viewerStale) return;
+      const session = managed.entry.session;
+      if (session.commitsPaging !== "failed" || !session.pr.commitsEndCursor) return;
+      let started = false;
+      await publishOn(
+        session,
+        () => {
+          session.commitsPaging = "loading";
+          started = true;
+        },
+        { stillCurrent: () => session.commitsPaging === "failed" },
+      );
+      if (started) await runCommitsDrain(ref, key, session);
+    },
+    retryCommitChecksDrain: async (ref) => {
+      const key = refKey(ref);
+      const managed = entries.get(key)?.managed;
+      if (!managed || managed.entry.viewerStale) return;
+      const session = managed.entry.session;
+      if (session.commitChecksPaging !== "failed") return;
+      await runCommitChecksDrain(ref, key, session);
     },
     invalidate: (ref) => {
-      const existing = entries.get(refKey(ref));
-      if (existing?.managed?.entry.session) {
-        commitViewsCache.delete(existing.managed.entry.session);
-      }
-      entries.delete(refKey(ref));
+      evict(ref);
       if (cache?.delete) {
         try {
           void cache.delete(ref);
@@ -1116,22 +1272,19 @@ export const createSessionManager = (
         }
       }
     },
-    drop: (ref) => {
-      const existing = entries.get(refKey(ref));
-      if (existing?.managed?.entry.session) {
-        commitViewsCache.delete(existing.managed.entry.session);
-      }
-      entries.delete(refKey(ref));
-    },
+    drop: evict,
     markGone: (ref) => {
       goneController.markGone(ref);
-      const existing = entries.get(refKey(ref));
-      if (existing?.managed?.entry.session) {
-        commitViewsCache.delete(existing.managed.entry.session);
-      }
-      entries.delete(refKey(ref));
+      evict(ref);
     },
     isGone: (ref) => goneController.isGone(ref),
+    onDrop: (listener) => {
+      dropListeners.push(listener);
+      return () => {
+        const i = dropListeners.indexOf(listener);
+        if (i >= 0) dropListeners.splice(i, 1);
+      };
+    },
     invalidateViews: (ref) => {
       entries.get(refKey(ref))?.managed?.resetViews();
     },

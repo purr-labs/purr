@@ -55,6 +55,10 @@ import type { DiffFile, LineMapPayload } from "@purr/api-types";
 import { testLedger, testOwners, withLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createDisposerScope } from "../src/cache.ts";
+import { pollerOf, sessionsOf } from "../src/server.ts";
+import { startPrServer } from "./helpers/prServer.ts";
+import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
+import type { SessionPayload } from "@purr/api-types";
 
 const dummySession = (state: ReviewState): Session => {
   const scope = createDisposerScope();
@@ -802,6 +806,101 @@ void test("openSessionFor shares one review state across sessions of the PR", as
     connectivity: gh.connectivity,
   });
   assert.equal(a.state, b.state, "one state per PR");
+});
+
+void test("openSessionFor lists all 300 commits from the local clone when GitHub's first page has 100 nodes and totalCount 300", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  const root = tmpDir(t, "purr-review-300-commits-");
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+
+  const totalCommits = 300;
+  const stream: string[] = [];
+  for (let i = 0; i <= totalCommits; i++) {
+    const content = `line ${i}\n`;
+    const ref = i === 0 ? "refs/heads/main" : "refs/heads/feature";
+    const msg = `commit ${i}`;
+    stream.push(
+      `commit ${ref}`,
+      `mark :${i + 1}`,
+      `committer smoke <s@s> ${1700000000 + i} +0000`,
+      `data ${Buffer.byteLength(msg)}`,
+      msg,
+      ...(i === 1 ? ["from :1"] : []),
+      `M 100644 inline file.txt`,
+      `data ${Buffer.byteLength(content)}`,
+      content,
+    );
+  }
+  execFileSync("git", ["-C", originDir, "fast-import", "--quiet"], {
+    input: `${stream.join("\n")}\n`,
+  });
+  const baseOid = execFileSync("git", ["-C", originDir, "rev-parse", "refs/heads/main"], {
+    encoding: "utf8",
+  }).trim();
+  const headOid = execFileSync("git", ["-C", originDir, "rev-parse", "refs/heads/feature"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", ["-C", originDir, "update-ref", "refs/pull/1/head", headOid]);
+  const expectedOids = execFileSync(
+    "git",
+    ["-C", originDir, "rev-list", "--reverse", `${baseOid}..${headOid}`],
+    { encoding: "utf8" },
+  )
+    .trim()
+    .split("\n");
+  assert.equal(expectedOids.length, 300);
+
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+
+  const prJson = rawPrResponse({
+    id: "PR_smoke_300",
+    number: 1,
+    title: "300-commit PR",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    baseTip: baseOid,
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: expectedOids.slice(0, 100).map((oid) => ({ oid })),
+    totalCommits: 300,
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    updatedAt: "2026-09-01T00:00:00Z",
+  });
+
+  gh.respond(prJson);
+  const session = await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: cloneDir,
+    ledger: await testOwners().acquire("octo/smoke", 1),
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+
+  assert.equal(session.pr.commits.length, 300);
+  assert.deepEqual(
+    session.pr.commits.map((c) => c.oid),
+    expectedOids,
+  );
+  assert.equal(session.pr.commits.at(-1)?.oid, headOid);
+  const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(gqlRequests.length, 1, "opens with a single PR GraphQL request and no paging");
 });
 
 /**
@@ -2315,4 +2414,723 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
   assert.equal(remaining.drafts.length, 1);
   assert.equal(remaining.drafts[0]?.body, "A old private draft");
   assert.equal(remaining.reviewBody, "A body");
+});
+
+const fastImportLine = (
+  mark: number,
+  ref: string,
+  msg: string,
+  sec: number,
+  from: number[],
+  file: string,
+): string[] => {
+  const who = `scratch <s@s> ${sec} +0000`;
+  const content = `${msg}\n`;
+  const lines = [
+    `commit ${ref}`,
+    `mark :${mark}`,
+    `author ${who}`,
+    `committer ${who}`,
+    `data ${Buffer.byteLength(msg)}`,
+    msg,
+  ];
+  if (from.length > 0) lines.push(`from :${from[0]}`);
+  for (const m of from.slice(1)) lines.push(`merge :${m}`);
+  lines.push(`M 100644 inline ${file}`, `data ${Buffer.byteLength(content)}`, content);
+  return lines;
+};
+
+/**
+ * Reviewer probe shape: 50 base commits up to fork + 300 more on upstream, and
+ * 110 linear PR commits + a merged 2-commit sibling branch + a merge of the
+ * 300-commit advance + 3 trailing PR commits = 117 PR commits.
+ * Setting `main` at `fork` makes `local` (`fork..head`) have 417 commits
+ * (!== 117), forcing `prCommitsOf` into its GitHub `listed` fallback.
+ */
+const buildFallback117Repo = (
+  t: TestContext,
+  prefix: string,
+): {
+  cloneDir: string;
+  forkOid: string;
+  headOid: string;
+  order: string[];
+} => {
+  const root = tmpDir(t, prefix);
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+
+  const T = 1700000000;
+  const FORK = 50;
+  const UPSTREAM = FORK + 300;
+  const stream: string[] = [];
+  for (let i = 0; i < FORK; i++) {
+    stream.push(
+      ...fastImportLine(
+        i + 1,
+        "refs/heads/main",
+        `base${i + 1}`,
+        T - 200000 + i,
+        i === 0 ? [] : [i],
+        "base.txt",
+      ),
+    );
+  }
+  for (let i = FORK; i < UPSTREAM; i++) {
+    stream.push(
+      ...fastImportLine(
+        i + 1,
+        "refs/heads/upstream",
+        `up${i + 1}`,
+        T - 100000 + i,
+        [i],
+        "base.txt",
+      ),
+    );
+  }
+  // 110 linear PR commits off FORK (marks UPSTREAM + 1 .. UPSTREAM + 110)
+  for (let i = 1; i <= 110; i++) {
+    stream.push(
+      ...fastImportLine(
+        UPSTREAM + i,
+        "refs/heads/pr",
+        `c${i}`,
+        T + i,
+        [i === 1 ? FORK : UPSTREAM + i - 1],
+        "pr.txt",
+      ),
+    );
+  }
+  // 2-commit sibling branch off c1 (marks UPSTREAM + 111, UPSTREAM + 112)
+  stream.push(
+    ...fastImportLine(UPSTREAM + 111, "refs/heads/side", "s1", T + 111, [UPSTREAM + 1], "side.txt"),
+    ...fastImportLine(
+      UPSTREAM + 112,
+      "refs/heads/side",
+      "s2",
+      T + 112,
+      [UPSTREAM + 111],
+      "side.txt",
+    ),
+    // Merge sibling into c110 (mark UPSTREAM + 113)
+    ...fastImportLine(
+      UPSTREAM + 113,
+      "refs/heads/pr",
+      "Ms",
+      T + 113,
+      [UPSTREAM + 110, UPSTREAM + 112],
+      "ms.txt",
+    ),
+    // Merge upstream (300-commit advance) into Ms (mark UPSTREAM + 114)
+    ...fastImportLine(
+      UPSTREAM + 114,
+      "refs/heads/pr",
+      "Mb",
+      T + 114,
+      [UPSTREAM + 113, UPSTREAM],
+      "mb.txt",
+    ),
+    // 3 trailing commits (marks UPSTREAM + 115 .. UPSTREAM + 117)
+    ...fastImportLine(UPSTREAM + 115, "refs/heads/pr", "c111", T + 115, [UPSTREAM + 114], "pr.txt"),
+    ...fastImportLine(UPSTREAM + 116, "refs/heads/pr", "c112", T + 116, [UPSTREAM + 115], "pr.txt"),
+    ...fastImportLine(UPSTREAM + 117, "refs/heads/pr", "c113", T + 117, [UPSTREAM + 116], "pr.txt"),
+  );
+  execFileSync("git", ["-C", originDir, "fast-import", "--quiet"], {
+    input: `${stream.join("\n")}\n`,
+  });
+  const forkOid = execFileSync("git", ["-C", originDir, "rev-parse", "refs/heads/main"], {
+    encoding: "utf8",
+  }).trim();
+  const upstreamTip = execFileSync("git", ["-C", originDir, "rev-parse", "refs/heads/upstream"], {
+    encoding: "utf8",
+  }).trim();
+  const headOid = execFileSync("git", ["-C", originDir, "rev-parse", "refs/heads/pr"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", ["-C", originDir, "update-ref", "refs/pull/1/head", headOid]);
+  const order = execFileSync(
+    "git",
+    ["-C", originDir, "rev-list", "--reverse", `${upstreamTip}..${headOid}`],
+    { encoding: "utf8" },
+  )
+    .trim()
+    .split("\n");
+  assert.equal(order.length, 117);
+
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  return { cloneDir, forkOid, headOid, order };
+};
+
+const commitsFollowUpPage = (oids: string[], endCursor: string | null): string =>
+  JSON.stringify({
+    data: {
+      node: {
+        commits: {
+          nodes: oids.map((oid) => ({ commit: { oid } })),
+          pageInfo: { hasNextPage: endCursor !== null, endCursor },
+        },
+      },
+    },
+  });
+
+void test("commits background paging: serves first 100 commits immediately with commitsLoading:true, then drains 2 follow-up pages and rebuilds with all 117 commits", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-");
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 110), "COMMITS_CUR_2"),
+  );
+  t.after(() => page2Gate.release());
+  gh.respondWhen("COMMITS_CUR_2", commitsFollowUpPage(order.slice(110, 117), null));
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const initialBody = (await initialRes.json()) as SessionPayload;
+  assert.equal(initialBody.commitsLoading, true);
+  assert.equal(initialBody.commitsTotal, 117);
+  assert.equal(initialBody.commits.length, 100);
+  assert.deepEqual(
+    initialBody.commits.map((c) => c.oid),
+    order.slice(0, 100),
+  );
+
+  await page2Gate.reached();
+  sse.events.length = 0;
+  page2Gate.release();
+  await waitForEvent(sse.events, "review-published");
+
+  const finalRes = await fetch(`${server.pr}/session`);
+  assert.equal(finalRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as SessionPayload;
+  assert.equal(finalBody.commitsLoading, false);
+  assert.equal(finalBody.commitsTotal, 117);
+  assert.equal(finalBody.commits.length, 117);
+  assert.deepEqual(
+    finalBody.commits.map((c) => c.oid),
+    order,
+  );
+
+  // A subsequent rebuild for the same head reuses the drained commit list
+  // without falling back to the first 100 commits or re-draining.
+  server.answerOpen();
+  const rebuilt = await sessionsOf(server.server)!.rebuild(server.ref);
+  assert.equal(rebuilt.session.commitsPaging, undefined);
+  assert.deepEqual(
+    rebuilt.session.pr.commits.map((c) => c.oid),
+    order,
+  );
+});
+
+void test("commits background paging: a refresh over a saved first-page list without a cursor pages again", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-legacy-");
+  // One follow-up answer per drain: the open's, then the refresh's.
+  gh.respondWhen("COMMITS_CUR_1", commitsFollowUpPage(order.slice(100, 117), null));
+  gh.respondWhen("COMMITS_CUR_1", commitsFollowUpPage(order.slice(100, 117), null));
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+  assert.equal((await fetch(`${server.pr}/session`)).status, 200);
+  await waitForEvent(sse.events, "review-published");
+
+  // The shape a session saved before commit paging existed has: GitHub's first
+  // page, no cursor, no total.
+  const sessions = sessionsOf(server.server)!;
+  const saved = sessions.peek(server.ref)!;
+  saved.pr = {
+    ...saved.pr,
+    commits: order.slice(0, 100).map((oid) => ({ oid })),
+    commitsEndCursor: undefined,
+    totalCommits: undefined,
+  };
+  saved.commitsPaging = undefined;
+
+  sse.events.length = 0;
+  server.answerOpen();
+  const refreshed = await sessions.rebuild(server.ref);
+  assert.equal(refreshed.session.commitsPaging, "loading");
+  // The refresh publishes too; the drain's own rebuild publishes after it.
+  while (sessions.peek(server.ref)!.pr.commits.length < order.length) {
+    await waitForEvent(sse.events, "review-published");
+  }
+  assert.deepEqual(
+    sessions.peek(server.ref)!.pr.commits.map((c) => c.oid),
+    order,
+  );
+});
+
+void test("commits background paging: an account switch mid-drain ends loading and leaves the drain for the poller to retry", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-switch-");
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+  assert.equal((await fetch(`${server.pr}/session`)).status, 200);
+  await page2Gate.reached();
+
+  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  page2Gate.release();
+  await gh.idle();
+
+  const sessions = sessionsOf(server.server)!;
+  assert.equal(sessions.peek(server.ref)!.commitsPaging, "failed");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const during = (await (await fetch(`${server.pr}/session`)).json()) as SessionPayload;
+  assert.equal(during.commitsLoading, false);
+});
+
+void test("commits background paging: an account switch during the open hands the drain to the poller", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(
+    t,
+    "purr-commits-bg-switch-open-",
+  );
+  // The open awaits the last-review read: holding it puts the switch inside
+  // the build, before the swap.
+  const reviewGate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "author" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => reviewGate.release());
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+  const opened = fetch(`${server.pr}/session`);
+  await reviewGate.reached();
+  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  reviewGate.release();
+  await opened;
+
+  const session = sessionsOf(server.server)!.peek(server.ref)!;
+  assert.equal(session.commitsPaging, "failed");
+});
+
+void test("commits background paging: a replaced session drops the in-flight drain result", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-replace-");
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  await page2Gate.reached();
+
+  // Replace the session with a 2-commit PR response while page2Gate is held.
+  gh.respondWhen(
+    "query PurrPullRequest(",
+    rawPrResponse({
+      id: "PR_smoke1",
+      number: 1,
+      title: "Replaced PR",
+      body: "",
+      url: "https://github.com/octo/smoke/pull/1",
+      author: { login: "author" },
+      baseRefName: "main",
+      baseTip: forkOid,
+      headRefName: "feature",
+      headRefOid: order[1]!,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      commits: order.slice(0, 2).map((oid) => ({ oid })),
+      totalCommits: 2,
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:10:00Z",
+    }),
+  );
+  const sessions = sessionsOf(server.server)!;
+  const rebuilt = await sessions.rebuild(server.ref);
+  assert.equal(rebuilt.session.pr.commits.length, 2);
+
+  page2Gate.release();
+  await gh.idle();
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(sessions.peek(server.ref), rebuilt.session);
+  assert.deepEqual(
+    sessions.peek(server.ref)?.pr.commits.map((c) => c.oid),
+    order.slice(0, 2),
+  );
+});
+
+void test("commits background paging: an account generation change mid-drain drops the stale drain result", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-stale-");
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  await page2Gate.reached();
+
+  // Switch account generation while page2Gate is held.
+  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  page2Gate.release();
+  await gh.idle();
+  await new Promise((r) => setTimeout(r, 30));
+
+  const sessions = sessionsOf(server.server)!;
+  assert.equal(
+    sessions.peek(server.ref)?.pr.commits.length,
+    100,
+    "stale generation drain must not install commits",
+  );
+});
+
+void test("commits background paging: a failed follow-up page logs once, ends commitsLoading, keeps first page, and retries on the next poll", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-fail-");
+
+  const failGate = gh.respondWhenGated("COMMITS_CUR_1", "!error:HTTP 502 Bad Gateway");
+  t.after(() => failGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const errors: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => errors.push(args.map(String).join(" "));
+  t.after(() => {
+    console.error = origError;
+  });
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const initialBody = (await initialRes.json()) as SessionPayload;
+  assert.equal(initialBody.commitsLoading, true);
+
+  await failGate.reached();
+  sse.events.length = 0;
+  failGate.release();
+  await waitForEvent(sse.events, "review-published");
+
+  const commitErrors = errors.filter((e) => e.includes("loading remaining PR commits failed"));
+  assert.equal(commitErrors.length, 1, "failed page logs once");
+
+  const afterFailRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const afterFailBody = (await afterFailRes.json()) as SessionPayload;
+  assert.equal(afterFailBody.commitsLoading, false);
+  assert.equal(afterFailBody.commitsTotal, 117);
+  assert.equal(afterFailBody.commits.length, 100);
+
+  // Queue valid follow-up pages and trigger the next poller tick.
+  gh.respondAlways(
+    "PurrPullRequestStatus",
+    rawPrResponse({ id: "PR_smoke1", number: 1, headRefOid: headOid, state: "OPEN" }),
+  );
+  gh.respondWhen("COMMITS_CUR_1", commitsFollowUpPage(order.slice(100, 110), "COMMITS_CUR_2"));
+  gh.respondWhen("COMMITS_CUR_2", commitsFollowUpPage(order.slice(110, 117), null));
+
+  await pollerOf(server.server)!.pollNow(server.ref);
+
+  const afterPollRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const afterPollBody = (await afterPollRes.json()) as SessionPayload;
+  assert.equal(afterPollBody.commitsLoading, false);
+  assert.equal(afterPollBody.commitsTotal, 117);
+  assert.equal(afterPollBody.commits.length, 117);
+  assert.deepEqual(
+    afterPollBody.commits.map((c) => c.oid),
+    order,
+  );
+});
+
+void test("commits background paging: a PR with >250 commits ends with GitHub's 250 cap and commitsTotal from totalCount", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-cap-");
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 312,
+    commitsEndCursor: "COMMITS_CUR_1",
+  });
+
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  await page2Gate.reached();
+  sse.events.length = 0;
+  page2Gate.release();
+  await waitForEvent(sse.events, "review-published");
+
+  const finalRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as SessionPayload;
+  assert.equal(finalBody.commitsLoading, false);
+  assert.equal(finalBody.commits.length, 117);
+  assert.equal(finalBody.commitsTotal, 312);
+});
+
+void test("commits background paging: carry-over waits for the commit drain before settling so a rebase onto a commit past the first 100 carries over", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-carry-");
+
+  // Create a pre-rebase commit `oldOid` off `forkOid` in `cloneDir` with the
+  // same author, message ("c111"), and `pr.txt` blob ("c111\n") as `order[114]`
+  // (commit 115, which sits in the second page past the initial 100).
+  const oldStream = [...fastImportLine(1, "refs/heads/old-pr", "c111", 1699999000, [], "pr.txt")];
+  // Use `from <forkOid>` so `oldOid` is a 1-commit chain off `forkOid`.
+  oldStream.splice(6, 0, `from ${forkOid}`);
+  execFileSync("git", ["-C", cloneDir, "fast-import", "--quiet"], {
+    input: `${oldStream.join("\n")}\n`,
+  });
+  const oldOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "refs/heads/old-pr"], {
+    encoding: "utf8",
+  }).trim();
+  const c111Blob = execFileSync("git", ["-C", cloneDir, "rev-parse", `${oldOid}:pr.txt`], {
+    encoding: "utf8",
+  }).trim();
+  const c111Commit = order[114]!;
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+    state: {
+      heads: [oldOid],
+      marks: [
+        {
+          id: "m_c111",
+          path: "pr.txt",
+          oldBlob: "0".repeat(40),
+          newBlob: c111Blob,
+          oldRange: null,
+          newRange: [1, 1],
+          context: `pair:${forkOid}..${oldOid}`,
+          markedAt: oldOid,
+        },
+      ],
+    },
+  });
+
+  const sse = await openEvents(new URL(server.pr).origin);
+  t.after(() => sse.close());
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  await page2Gate.reached();
+
+  const sessions = sessionsOf(server.server)!;
+  assert.equal(
+    sessions.peek(server.ref)?.state.carryOvers?.length ?? 0,
+    0,
+    "carry-over must not settle while commitsPaging is loading",
+  );
+  assert.equal(sessions.peek(server.ref)?.state.marks[0]?.markedAt, oldOid);
+
+  sse.events.length = 0;
+  page2Gate.release();
+  await waitForEvent(sse.events, "review-records-updated");
+
+  const finalRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as SessionPayload;
+  assert.equal(finalBody.commits.length, 117);
+  assert.equal(
+    sessions.peek(server.ref)?.state.marks[0]?.markedAt,
+    c111Commit,
+    "mark carries over onto commit 115 (c111) once the full commit list is drained",
+  );
+  const entry = finalBody.summary.carryOver;
+  assert.ok(entry);
+  assert.deepEqual(
+    [entry.mode, entry.matched, entry.unmatched, entry.keptLines, entry.lostLines],
+    ["commits", 1, 0, 1, 0],
+  );
+});
+
+void test("commits background paging: a session restored from disk while commitsEndCursor is still set restores as failed and heals on the next poll", async (t) => {
+  const gh = fakeGitHub(t);
+  const { cloneDir, forkOid, headOid, order } = buildFallback117Repo(t, "purr-commits-bg-restore-");
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    commitsFollowUpPage(order.slice(100, 117), null),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: cloneDir,
+    baseOid: forkOid,
+    headOid,
+    commits: order.slice(0, 100).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+    totalCommits: 117,
+    commitsEndCursor: "COMMITS_CUR_1",
+    sessionCache: true,
+  });
+
+  const initialRes = await fetch(`${server.pr}/session`);
+  assert.equal(initialRes.status, 200);
+  await page2Gate.reached();
+
+  // Drop the in-memory session while the initial drain is still in flight so
+  // the next open restores the cached session from disk (whose saved `pr`
+  // still has `commitsEndCursor: "COMMITS_CUR_1"` and 100 commits).
+  const sessions = sessionsOf(server.server)!;
+  sessions.drop(server.ref);
+  page2Gate.release();
+  await gh.idle();
+
+  const restoredRes = await fetch(`${server.pr}/session`);
+  assert.equal(restoredRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const restoredBody = (await restoredRes.json()) as SessionPayload;
+  assert.equal(restoredBody.commits.length, 100);
+  assert.equal(restoredBody.commitsLoading, false);
+  assert.equal(restoredBody.commitsTotal, 117);
+  assert.equal(sessions.peek(server.ref)?.commitsPaging, "failed");
+
+  // Queue follow-up page and trigger a poller tick: the restored session
+  // retries the commit drain and rebuilds with all 117 commits.
+  gh.respondAlways(
+    "PurrPullRequestStatus",
+    rawPrResponse({ id: "PR_smoke1", number: 1, headRefOid: headOid, state: "OPEN" }),
+  );
+  gh.respondWhen("COMMITS_CUR_1", commitsFollowUpPage(order.slice(100, 117), null));
+
+  await pollerOf(server.server)!.pollNow(server.ref);
+
+  const healedRes = await fetch(`${server.pr}/session`);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const healedBody = (await healedRes.json()) as SessionPayload;
+  assert.equal(healedBody.commitsLoading, false);
+  assert.equal(healedBody.commitsTotal, 117);
+  assert.equal(healedBody.commits.length, 117);
+  assert.deepEqual(
+    healedBody.commits.map((c) => c.oid),
+    order,
+  );
+  assert.equal(sessions.peek(server.ref)?.commitsPaging, undefined);
 });

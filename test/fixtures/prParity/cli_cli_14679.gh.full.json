@@ -13,42 +13,10 @@
   "closedAt": null,
   "commits": [
     {
-      "authoredDate": "2026-10-14T04:56:26Z",
-      "authors": [
-        {
-          "email": "user@example.com",
-          "id": "MDQ6VXNlcjQ3Mzk0MjAw",
-          "login": "BagToad",
-          "name": "BagToad"
-        },
-        {
-          "email": "user@example.com",
-          "id": "BOT_kgDODVMyew",
-          "login": "Copilot",
-          "name": "Copilot App"
-        }
-      ],
-      "committedDate": "2026-10-14T04:56:26Z",
-      "messageBody": "`gh auth login --with-token` reads standard input until EOF. In an\ninteractive terminal it printed nothing and appeared to hang, and a\npasted token stayed visible on screen. It now fails fast with a flag\nerror that shows the redirect form and points to `gh auth login` for\npasting a token interactively.\n\nCo-authored-by: Copilot App <user@example.com>\nCopilot-Session: 27852a81-0ebb-4088-b113-49705d817080",
-      "messageHeadline": "Reject terminal stdin for auth login --with-token",
       "oid": "2de1e0886a0cf896165db70e7729b28bd5b0febc"
     }
   ],
   "deletions": 11,
-  "files": [
-    {
-      "path": "pkg/cmd/auth/login/login.go",
-      "additions": 5,
-      "deletions": 0,
-      "changeType": "MODIFIED"
-    },
-    {
-      "path": "pkg/cmd/auth/login/login_test.go",
-      "additions": 7,
-      "deletions": 11,
-      "changeType": "MODIFIED"
-    }
-  ],
   "headRefName": "bagtoad/auth-login-with-token-tty-error",
   "headRefOid": "2de1e0886a0cf896165db70e7729b28bd5b0febc",
   "id": "PR_kwDODKw3uc8AAAABIUZlvw",

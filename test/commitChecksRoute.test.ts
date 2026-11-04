@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import type { CommitChecksPayload } from "@purr/api-types";
 import { validCommitChecks, attachCommitChecks, type Session } from "../src/review.ts";
 import { pollerOf, sessionsOf } from "../src/server.ts";
@@ -148,6 +149,15 @@ void test("validCommitChecks: validates generation tag and presence", () => {
   assert.equal(validCommitChecks(session, 1), undefined);
 });
 
+const mockRollups = (
+  fn: () => Promise<Map<string, { name: string; status: string; conclusion: string }[] | null>>,
+) =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  (async (_repo: string, _num: number, opts?: { firstPageOnly?: boolean }) => {
+    const checks = await fn();
+    return opts?.firstPageOnly ? { checks, cursor: null } : checks;
+  }) as ReturnType<typeof fakeGitHub>["github"]["commitChecksRollups"];
+
 void test("attachCommitChecks: preserves previous generation on failed or offline read", async (t) => {
   const gh = fakeGitHub(t);
   const prevMap = new Map([["c1", []]]);
@@ -160,7 +170,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   } as unknown as Session;
 
   // 1. Successful read stamps current generation
-  gh.github.commitChecksRollups = async () => new Map([["c1", []]]);
+  gh.github.commitChecksRollups = mockRollups(async () => new Map([["c1", []]]));
   await attachCommitChecks(
     session,
     prevMap,
@@ -193,12 +203,12 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
   assert.equal(session.commitChecksGeneration, 5);
 
   // 4. In-flight generation change preserves previousGeneration
-  gh.github.commitChecksRollups = async () => {
+  gh.github.commitChecksRollups = mockRollups(async () => {
     gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return new Map([["c1", []]]);
-  };
+  });
   await attachCommitChecks(
     session,
     prevMap,
@@ -223,10 +233,10 @@ void test("poller refills commitChecks across generation change or when untagged
   const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
 
   let rollupsCalls = 0;
-  gh.github.commitChecksRollups = async () => {
+  gh.github.commitChecksRollups = mockRollups(async () => {
     rollupsCalls++;
     return new Map([[c1, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
-  };
+  });
 
   const statusPayload = JSON.stringify({
     data: {
@@ -394,10 +404,10 @@ void test("checks are fetched again after generation invalidation via pollNow", 
   await gh.account.lease();
 
   let calls = 0;
-  gh.github.commitChecksRollups = async () => {
+  gh.github.commitChecksRollups = mockRollups(async () => {
     calls++;
     return new Map([[head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
-  };
+  });
 
   await pollerOf(s.server)!.pollNow(s.ref);
   const res = await fetch(`${s.pr}/commit-checks`);
@@ -435,5 +445,932 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
     session.commitChecksGeneration,
     gh.account.generation(),
     "previous checks labeled current without reading them",
+  );
+});
+
+const listenSse = async (
+  prUrl: string,
+): Promise<{
+  events: { name: string; data: unknown }[];
+  waitFor: (eventName: string, timeoutMs?: number) => Promise<unknown>;
+  close: () => void;
+}> => {
+  const baseUrl = new URL(prUrl).origin;
+  return new Promise((resolve) => {
+    const events: { name: string; data: unknown }[] = [];
+    const waiters: { eventName: string; resolve: (data: unknown) => void }[] = [];
+    let buffer = "";
+    const req = http.get(`${baseUrl}/api/events`, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() ?? "";
+        for (const block of blocks) {
+          let eventName = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith("event: ")) eventName = line.slice(7).trim();
+            else if (line.startsWith("data: ")) dataStr = line.slice(6).trim();
+          }
+          if (dataStr) {
+            const parsed: unknown = JSON.parse(dataStr);
+            events.push({ name: eventName, data: parsed });
+            for (let i = waiters.length - 1; i >= 0; i--) {
+              if (waiters[i]?.eventName === eventName) {
+                const [w] = waiters.splice(i, 1);
+                w?.resolve(parsed);
+              }
+            }
+          }
+        }
+      });
+      resolve({
+        events,
+        waitFor: (eventName: string, timeoutMs = 5_000): Promise<unknown> => {
+          const existing = events.find((e) => e.name === eventName);
+          if (existing) return Promise.resolve(existing.data);
+          return new Promise((resolveWait, rejectWait) => {
+            const timer = setTimeout(() => {
+              rejectWait(new Error(`Timed out waiting for SSE event ${eventName}`));
+            }, timeoutMs);
+            waiters.push({
+              eventName,
+              resolve: (data) => {
+                clearTimeout(timer);
+                resolveWait(data);
+              },
+            });
+          });
+        },
+        close: () => req.destroy(),
+      });
+    });
+  });
+};
+
+void test("commitChecks background paging: build resolves after the first call with loading:true, then drains remaining commit and context pages in the background", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "purr-commit-checks-bg-");
+  const base = commitFile(root, "a.ts", "0\n", "base").oid;
+  const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
+  const c2 = commitFile(root, "a.ts", "2\n", "c2").oid;
+
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: true, endCursor: "COMMITS_CUR_1" },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_1",
+                    oid: c1,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: true, endCursor: "CTX_CUR_1" },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "check-1",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const ctxGate = gh.respondWhenGated(
+    "contexts(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        node: {
+          statusCheckRollup: {
+            contexts: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  __typename: "CheckRun",
+                  name: "check-2",
+                  status: "COMPLETED",
+                  conclusion: "FAILURE",
+                  detailsUrl: null,
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => ctxGate.release());
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_2",
+                    oid: c2,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "c2-check",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: root,
+    baseOid: base,
+    headOid: c2,
+    commits: [
+      { oid: c1, headline: "c1" },
+      { oid: c2, headline: "c2" },
+    ],
+  });
+
+  const sse = await listenSse(server.pr);
+  t.after(() => sse.close());
+
+  const commitChecksReqs = () =>
+    gh.requests().filter((r) => {
+      const q = JSON.stringify(r.body ?? "");
+      return (
+        q.includes("commits(first:100,after:$endCursor)") ||
+        q.includes("contexts(first:100,after:$endCursor)")
+      );
+    });
+
+  const sessionRes = await fetch(`${server.pr}/session`);
+  assert.equal(sessionRes.status, 200);
+  // The follow-up pages are held at closed gates, so the build answered
+  // without them; the background job may already have sent them.
+
+  const initialChecksRes = await fetch(`${server.pr}/commit-checks`);
+  assert.equal(initialChecksRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const initialBody = (await initialChecksRes.json()) as CommitChecksPayload;
+  assert.equal(initialBody.loading, true);
+  assert.deepEqual(
+    initialBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.equal(initialBody.checks[c2], undefined);
+
+  await ctxGate.reached();
+  ctxGate.release();
+  await sse.waitFor("check-annotations-updated");
+
+  assert.equal(commitChecksReqs().length, 3);
+  const session = sessionsOf(server.server)!.peek(server.ref)!;
+  assert.deepEqual(
+    session.commitChecks?.get(c1)?.map((c) => c.name),
+    ["check-1", "check-2"],
+  );
+  assert.deepEqual(
+    session.commitChecks?.get(c2)?.map((c) => c.name),
+    ["c2-check"],
+  );
+
+  const finalChecksRes = await fetch(`${server.pr}/commit-checks`);
+  assert.equal(finalChecksRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const finalBody = (await finalChecksRes.json()) as CommitChecksPayload;
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1", "check-2"],
+  );
+  assert.equal(finalBody.checks[c1]?.overall, "failure");
+  assert.deepEqual(
+    finalBody.checks[c2]?.checks.map((c) => c.name),
+    ["c2-check"],
+  );
+  assert.equal(finalBody.checks[c2]?.overall, "success");
+});
+
+void test("commitChecks background paging: a failed follow-up page ends loading with first-page data kept", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "purr-commit-checks-bg-fail-");
+  const base = commitFile(root, "a.ts", "0\n", "base").oid;
+  const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
+  const c2 = commitFile(root, "a.ts", "2\n", "c2").oid;
+
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: true, endCursor: "COMMITS_CUR_1" },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_1",
+                    oid: c1,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "check-1",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const failGate = gh.respondWhenGated("COMMITS_CUR_1", "!error:HTTP 502 Bad Gateway");
+  t.after(() => failGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: root,
+    baseOid: base,
+    headOid: c2,
+    commits: [
+      { oid: c1, headline: "c1" },
+      { oid: c2, headline: "c2" },
+    ],
+  });
+
+  const sse = await listenSse(server.pr);
+  t.after(() => sse.close());
+
+  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  assert.equal(sessionRes.status, 200);
+
+  const initialChecksRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const initialBody = (await initialChecksRes.json()) as CommitChecksPayload;
+  assert.equal(initialBody.loading, true);
+
+  await failGate.reached();
+  failGate.release();
+  await sse.waitFor("check-annotations-updated");
+
+  const finalChecksRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const finalBody = (await finalChecksRes.json()) as CommitChecksPayload;
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.equal(finalBody.checks[c2], undefined);
+});
+
+void test("commitChecks background paging: a session replaced mid-job keeps the new session's map without re-reading last-review or viewed queries on the build path", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "purr-commit-checks-bg-replace-");
+  const base = commitFile(root, "a.ts", "0\n", "base").oid;
+  const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
+  const c2 = commitFile(root, "a.ts", "2\n", "c2").oid;
+
+  const lastReviewResponse = JSON.stringify({
+    data: {
+      viewer: { login: "author" },
+      repository: {
+        pullRequest: {
+          baseRef: null,
+          reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
+          timelineItems: { nodes: [] },
+        },
+      },
+    },
+  });
+  const viewedStatesResponse = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+        },
+      },
+    },
+  });
+  gh.respondWhen("viewer{login}", lastReviewResponse);
+  gh.respondWhen("viewerViewedState", viewedStatesResponse);
+
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: true, endCursor: "COMMITS_CUR_1" },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_1",
+                    oid: c1,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "old-check-1",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const page2Gate = gh.respondWhenGated(
+    "COMMITS_CUR_1",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_2",
+                    oid: c2,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "old-check-2",
+                            status: "COMPLETED",
+                            conclusion: "FAILURE",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => page2Gate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: root,
+    baseOid: base,
+    headOid: c2,
+    commits: [
+      { oid: c1, headline: "c1" },
+      { oid: c2, headline: "c2" },
+    ],
+  });
+
+  const sse = await listenSse(server.pr);
+  t.after(() => sse.close());
+
+  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  assert.equal(sessionRes.status, 200);
+  await page2Gate.reached();
+
+  // Hold both last-review and Viewed-state queries closed: a same-principal
+  // refresh while the commit-checks drain is held must not re-read last review
+  // or await the Viewed import on the build path.
+  const reviewGate = gh.respondWhenGated("viewer{login}", lastReviewResponse);
+  const viewedGate = gh.respondWhenGated("viewerViewedState", viewedStatesResponse);
+  t.after(() => {
+    reviewGate.release();
+    viewedGate.release();
+  });
+
+  // Replace the session while the old session's background job is waiting on page2Gate
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: true, endCursor: "NEW_COMMITS_CUR_1" },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_1",
+                    oid: c1,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "new-check-1",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const newPage2Gate = gh.respondWhenGated(
+    "NEW_COMMITS_CUR_1",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => newPage2Gate.release());
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  const oldSession = sessions.peek(server.ref)!;
+  // The rebuild must not wait on the held last-review or Viewed reads.
+  const rebuilt = await Promise.race([
+    sessions.rebuild(server.ref),
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error("rebuild waited on last-review or viewed-states query")),
+        1000,
+      ),
+    ),
+  ]);
+  await newPage2Gate.reached();
+
+  page2Gate.release();
+  newPage2Gate.release();
+  reviewGate.release();
+  viewedGate.release();
+  await sse.waitFor("check-annotations-updated");
+  await gh.idle();
+
+  assert.equal(oldSession.commitChecks?.get(c2), undefined);
+  assert.equal(sessions.peek(server.ref), rebuilt.session);
+  assert.deepEqual(
+    rebuilt.session.commitChecks?.get(c1)?.map((c) => c.name),
+    ["new-check-1"],
+  );
+  assert.equal(rebuilt.session.commitChecks?.get(c2), undefined);
+
+  const checksRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const body = (await checksRes.json()) as CommitChecksPayload;
+  assert.equal(body.loading, false);
+  assert.deepEqual(
+    body.checks[c1]?.checks.map((c) => c.name),
+    ["new-check-1"],
+  );
+  assert.equal(body.checks[c2], undefined);
+});
+
+const withinMs = <T>(promise: Promise<T>, ms: number, message: string): Promise<T> =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error(message)), ms)),
+  ]);
+
+void test("commitChecks background paging: after a failed follow-up page, the next poll tick retries, installs the complete map, publishes check-annotations-updated, and stops re-reading once complete", async (t) => {
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_POLL_INTERVAL_MS = "30";
+  t.after(() => {
+    if (previousInterval !== undefined) process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    else delete process.env.PURR_POLL_INTERVAL_MS;
+  });
+
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "purr-commit-checks-bg-retry-");
+  const base = commitFile(root, "a.ts", "0\n", "base").oid;
+  const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
+  const c2 = commitFile(root, "a.ts", "2\n", "c2").oid;
+
+  const statusPayload = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          id: "PR_smoke1",
+          number: 1,
+          headRefOid: c2,
+          updatedAt: "2026-09-01T00:09:00Z",
+          statusCheckRollup: { contexts: { nodes: [] } },
+          reviewRequests: { nodes: [] },
+          latestReviews: { nodes: [] },
+          reviews: { nodes: [] },
+          assignees: { nodes: [] },
+          reviewDecision: null,
+          baseRefName: "main",
+          mergedAt: null,
+          mergedBy: null,
+          mergeCommit: null,
+          closedAt: null,
+          mergeStateStatus: "CLEAN",
+          mergeable: "MERGEABLE",
+          state: "OPEN",
+          isDraft: false,
+        },
+      },
+    },
+  });
+  gh.respondAlways("PurrPullRequestStatus", statusPayload);
+
+  const page1Json = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            pageInfo: { hasNextPage: true, endCursor: "COMMITS_CUR_1" },
+            nodes: [
+              {
+                commit: {
+                  id: "C_NODE_1",
+                  oid: c1,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "check-1",
+                          status: "COMPLETED",
+                          conclusion: "SUCCESS",
+                          detailsUrl: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const page2Json = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                commit: {
+                  id: "C_NODE_2",
+                  oid: c2,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "c2-check",
+                          status: "COMPLETED",
+                          conclusion: "FAILURE",
+                          detailsUrl: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100,after:$endCursor)", page1Json);
+  const failGate = gh.respondWhenGated("COMMITS_CUR_1", "!error:HTTP 502 Bad Gateway");
+  t.after(() => failGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: root,
+    baseOid: base,
+    headOid: c2,
+    commits: [
+      { oid: c1, headline: "c1" },
+      { oid: c2, headline: "c2" },
+    ],
+  });
+
+  const sse = await listenSse(server.pr);
+  t.after(() => sse.close());
+
+  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  assert.equal(sessionRes.status, 200);
+  await failGate.reached();
+
+  // Queue the poller retry's full 2-page read before releasing failGate.
+  const retryPage1Gate = gh.respondWhenGated("commits(first:100,after:$endCursor)", page1Json);
+  gh.respondWhen("COMMITS_CUR_1", page2Json);
+  t.after(() => retryPage1Gate.release());
+
+  failGate.release();
+  await sse.waitFor("check-annotations-updated", 1000);
+
+  const afterFailRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const afterFailBody = (await afterFailRes.json()) as CommitChecksPayload;
+  assert.equal(afterFailBody.loading, false);
+  assert.deepEqual(
+    afterFailBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.equal(afterFailBody.checks[c2], undefined);
+
+  // Next poll tick retries the incomplete map.
+  sse.events.length = 0;
+  await withinMs(retryPage1Gate.reached(), 1000, "poller did not retry incomplete commitChecks");
+  retryPage1Gate.release();
+  await sse.waitFor("check-annotations-updated", 1000);
+  await gh.idle();
+
+  const afterRetryRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const afterRetryBody = (await afterRetryRes.json()) as CommitChecksPayload;
+  assert.equal(afterRetryBody.loading, false);
+  assert.deepEqual(
+    afterRetryBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.deepEqual(
+    afterRetryBody.checks[c2]?.checks.map((c) => c.name),
+    ["c2-check"],
+  );
+  assert.equal(afterRetryBody.checks[c2]?.overall, "failure");
+
+  // Once complete with settled checks, a subsequent poll tick makes no extra commit-checks call.
+  const commitChecksReqs = () =>
+    gh
+      .requests()
+      .filter((r) => JSON.stringify(r.body ?? "").includes("commits(first:100,after:$endCursor)"));
+  const callsAfterComplete = commitChecksReqs().length;
+  const nextStatusTick = gh.respondWhenGated("PurrPullRequestStatus", statusPayload);
+  t.after(() => nextStatusTick.release());
+  await nextStatusTick.reached();
+  nextStatusTick.release();
+  await gh.idle();
+  assert.equal(
+    commitChecksReqs().length,
+    callsAfterComplete,
+    "complete map must not trigger an extra commit-checks read",
+  );
+});
+
+void test("commitChecks background paging: a failing poll retry keeps the first-page map and tries again on the following tick", async (t) => {
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_POLL_INTERVAL_MS = "30";
+  t.after(() => {
+    if (previousInterval !== undefined) process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    else delete process.env.PURR_POLL_INTERVAL_MS;
+  });
+
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "purr-commit-checks-bg-retry-twice-");
+  const base = commitFile(root, "a.ts", "0\n", "base").oid;
+  const c1 = commitFile(root, "a.ts", "1\n", "c1").oid;
+  const c2 = commitFile(root, "a.ts", "2\n", "c2").oid;
+
+  const statusPayload = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          id: "PR_smoke1",
+          number: 1,
+          headRefOid: c2,
+          updatedAt: "2026-09-01T00:09:00Z",
+          statusCheckRollup: { contexts: { nodes: [] } },
+          reviewRequests: { nodes: [] },
+          latestReviews: { nodes: [] },
+          reviews: { nodes: [] },
+          assignees: { nodes: [] },
+          reviewDecision: null,
+          baseRefName: "main",
+          mergedAt: null,
+          mergedBy: null,
+          mergeCommit: null,
+          closedAt: null,
+          mergeStateStatus: "CLEAN",
+          mergeable: "MERGEABLE",
+          state: "OPEN",
+          isDraft: false,
+        },
+      },
+    },
+  });
+  gh.respondAlways("PurrPullRequestStatus", statusPayload);
+
+  const page1Json = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            pageInfo: { hasNextPage: true, endCursor: "COMMITS_CUR_1" },
+            nodes: [
+              {
+                commit: {
+                  id: "C_NODE_1",
+                  oid: c1,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "check-1",
+                          status: "COMPLETED",
+                          conclusion: "SUCCESS",
+                          detailsUrl: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const page2Json = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                commit: {
+                  id: "C_NODE_2",
+                  oid: c2,
+                  statusCheckRollup: {
+                    contexts: {
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "c2-check",
+                          status: "COMPLETED",
+                          conclusion: "FAILURE",
+                          detailsUrl: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondWhen("commits(first:100,after:$endCursor)", page1Json);
+  const failGate = gh.respondWhenGated("COMMITS_CUR_1", "!error:HTTP 502 Bad Gateway");
+  t.after(() => failGate.release());
+
+  const server = await startPrServer(t, {
+    gh,
+    repoDir: root,
+    baseOid: base,
+    headOid: c2,
+    commits: [
+      { oid: c1, headline: "c1" },
+      { oid: c2, headline: "c2" },
+    ],
+  });
+
+  const sse = await listenSse(server.pr);
+  t.after(() => sse.close());
+
+  const sessionRes = await fetch(`${server.pr}/session`, { signal: AbortSignal.timeout(1000) });
+  assert.equal(sessionRes.status, 200);
+  await failGate.reached();
+
+  // First poll retry also fails.
+  const retry1Gate = gh.respondWhenGated(
+    "commits(first:100,after:$endCursor)",
+    "!error:HTTP 502 Bad Gateway",
+  );
+  t.after(() => retry1Gate.release());
+
+  failGate.release();
+  await sse.waitFor("check-annotations-updated", 1000);
+  await withinMs(retry1Gate.reached(), 1000, "poller did not attempt first retry");
+
+  // Second poll retry succeeds.
+  const retry2Gate = gh.respondWhenGated("commits(first:100,after:$endCursor)", page1Json);
+  gh.respondWhen("COMMITS_CUR_1", page2Json);
+  t.after(() => retry2Gate.release());
+
+  sse.events.length = 0;
+  retry1Gate.release();
+  await withinMs(
+    retry2Gate.reached(),
+    1000,
+    "poller did not attempt second retry after first retry failed",
+  );
+
+  // While retry2Gate is held (after retry1 failed), the first-page map is still kept.
+  const midRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const midBody = (await midRes.json()) as CommitChecksPayload;
+  assert.equal(midBody.loading, false);
+  assert.deepEqual(
+    midBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.equal(midBody.checks[c2], undefined);
+
+  retry2Gate.release();
+  await sse.waitFor("check-annotations-updated", 1000);
+  await gh.idle();
+
+  const finalRes = await fetch(`${server.pr}/commit-checks`);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const finalBody = (await finalRes.json()) as CommitChecksPayload;
+  assert.equal(finalBody.loading, false);
+  assert.deepEqual(
+    finalBody.checks[c1]?.checks.map((c) => c.name),
+    ["check-1"],
+  );
+  assert.deepEqual(
+    finalBody.checks[c2]?.checks.map((c) => c.name),
+    ["c2-check"],
   );
 });

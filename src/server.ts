@@ -1819,6 +1819,8 @@ const sessionPayloadOf = async (
       head: session.head,
       pr: prInfo(session),
       commits,
+      commitsLoading: session.commitsPaging === "loading",
+      commitsTotal: session.pr.totalCommits ?? commits.length,
       headFiles,
       summary,
       churn,
@@ -3777,7 +3779,7 @@ export const startServer = async ({
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
   const owners = explicitOwners ?? createPrOwners({ host: () => account.host().host });
   let onBackgroundRebuild:
-    | ((ref: PrRef, session: Session, stillCurrent: () => boolean) => void)
+    | ((ref: PrRef, session: Session, stillCurrent: () => boolean, refillChecks?: boolean) => void)
     | undefined;
   const sessions = createSessionManager(
     explicitOpenFn ??
@@ -3824,7 +3826,8 @@ export const startServer = async ({
       account,
       scope: serverDisposerScope,
     },
-    (ref, session, stillCurrent) => onBackgroundRebuild?.(ref, session, stillCurrent),
+    (ref, session, stillCurrent, refillChecks) =>
+      onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
   );
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) =>
     refreshViewerState(ref, entry, {
@@ -3850,6 +3853,7 @@ export const startServer = async ({
   });
   const stopOwnerAcquires = owners.onAcquire((ledger) => {
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
+    const ref: PrRef = { owner, repo, number: ledger.number };
     ledger.onPublish((stamp) => {
       eventBroker.publishReviewPublished({
         owner,
@@ -3857,6 +3861,8 @@ export const startServer = async ({
         number: ledger.number,
         stamp,
       });
+      const current = sessions.peek(ref);
+      if (current) startCarryOver(ref, current);
     });
   });
   // Storage's own methods read this reference lazily (at call time), so
@@ -3935,6 +3941,7 @@ export const startServer = async ({
   const lastCompletedFingerprints = new Map<string, string>();
   /** PRs whose per-commit rollup re-read is failing — the log fires once per streak, like the poller's. */
   const rollupRefreshFailing = new Set<string>();
+  sessions.onDrop((ref) => annotationsCache.forget(ref));
   /** PRs whose background review refresh is failing — the log fires once per streak, like the poller's. */
   const reviewRefreshFailing = new Set<string>();
   let triggerBackgroundReviewRefresh: ((entry: SessionEntry, ref: PrRef) => void) | undefined;
@@ -3992,7 +3999,7 @@ export const startServer = async ({
     env: CarryOverEnv,
     gen: number,
   ): Promise<void> => {
-    if (!session.dir || !isLiveSession(ref, session)) return;
+    if (!session.dir || session.commitsPaging || !isLiveSession(ref, session)) return;
     // The PR is in use while its carry-over runs, so it is not released
     // for room meanwhile; one already being released is the next owner's.
     let end: () => void;
@@ -4015,8 +4022,9 @@ export const startServer = async ({
     env: CarryOverEnv,
     gen: number,
   ): Promise<void> => {
+    if (session.commitsPaging) return;
     const plan = await planCarryOver(session, env);
-    if (plan === null || !isLiveSession(ref, session)) return;
+    if (plan === null || session.commitsPaging || !isLiveSession(ref, session)) return;
     const result = await applyCarryOver(session, plan, {
       stillCurrent: () => account.generation() === gen,
     });
@@ -4036,7 +4044,7 @@ export const startServer = async ({
    * already running in the same clone.
    */
   const startCarryOver = (ref: PrRef, session: Session): void => {
-    if (carryOverSeen.has(session)) return;
+    if (session.commitsPaging || carryOverSeen.has(session)) return;
     carryOverSeen.add(session);
     const dir = session.dir;
     if (!dir) return;
@@ -4074,7 +4082,7 @@ export const startServer = async ({
     commit: string,
     checks: CheckStatusPayload[],
     previous: string,
-  ) => {
+  ): void => {
     if (!stillCurrent()) return;
     const key = fingerprintKey(ref, commit);
     const fingerprint = computeCompletedRunsFingerprint(checks);
@@ -4103,7 +4111,13 @@ export const startServer = async ({
     // never be seen. Re-read — one call — only while such a run exists.
     const oldChecks = session.commitChecks;
     const currentChecks = review.validCommitChecks(session, account.generation());
-    if (!force && currentChecks !== undefined && !hasPendingCheckRun(currentChecks)) return;
+    if (
+      !force &&
+      (session.commitChecksPaging ||
+        (currentChecks !== undefined && !hasPendingCheckRun(currentChecks)))
+    ) {
+      return;
+    }
     try {
       const oldMap = currentChecks;
       const freshMap = await unadmittedRootGithub.commitChecksRollups(
@@ -4115,6 +4129,8 @@ export const startServer = async ({
       }
       session.commitChecks = freshMap;
       session.commitChecksGeneration = gen;
+      session.commitChecksCursor = undefined;
+      session.commitChecksPaging = undefined;
       sessions.invalidateViews(ref);
       for (const [commit, items] of freshMap) {
         publishIfChanged(
@@ -4140,8 +4156,31 @@ export const startServer = async ({
       }
     }
   };
-  onBackgroundRebuild = (ref, session, stillCurrent) => {
-    void refillCommitChecks(ref, session, stillCurrent, true);
+
+  const checksForCommit = (
+    ref: PrRef,
+    target: Session,
+    commit: string,
+    polledOverride?: Pick<PrChecksPayload, "checks" | "headOid">,
+  ): CheckStatusPayload[] =>
+    annotationRollupFor(commit, {
+      polled: polledOverride ?? poller.checks(ref),
+      isHead: commit === target.head,
+      ownRollup: review.validCommitChecks(target, account.generation())?.get(commit),
+      sessionHeadRollup: target.pr.statusCheckRollup,
+    });
+
+  const fetchCommitAnnotations = async (repo: string, commit: string) => {
+    const { suites, drain } = await unadmittedRootGithub.checkAnnotationsFor(repo, commit);
+    const firstPage = mapCheckSuites(commit, suites);
+    if (!drain) return firstPage;
+    return {
+      ...firstPage,
+      drain: async () => mapCheckSuites(commit, await drain()),
+    };
+  };
+  onBackgroundRebuild = (ref, session, stillCurrent, refillChecks = true) => {
+    if (refillChecks) void refillCommitChecks(ref, session, stillCurrent, true);
     void (async () => {
       const installed = await review.refreshLastReviewAfterSwap(
         session,
@@ -4215,12 +4254,31 @@ export const startServer = async ({
       );
 
       const session = sessions.peek(ref);
-      if (session)
-        await refillCommitChecks(
-          ref,
-          session,
-          () => stillCurrent() && sessions.peek(ref) === session,
-        );
+      if (session) {
+        const sessionStillCurrent = () => stillCurrent() && sessions.peek(ref) === session;
+        await refillCommitChecks(ref, session, sessionStillCurrent);
+        if (stillCurrent()) {
+          await sessions.retryCommitsDrain(ref);
+          await sessions.retryCommitChecksDrain(ref);
+        }
+        const polledOverride = next.checks
+          ? { headOid: next.headOid, checks: next.checks }
+          : undefined;
+        await annotationsCache.retryFailed(ref, {
+          stillCurrent: sessionStillCurrent,
+          checksForCommit: (commit) => checksForCommit(ref, session, commit, polledOverride),
+          fetcher: (commit) => fetchCommitAnnotations(session.repo, commit),
+          onSettled: (commit) =>
+            eventBroker.publishCheckAnnotationsUpdated({
+              owner: ref.owner,
+              repo: ref.repo,
+              number: ref.number,
+              commit,
+            }),
+        });
+      } else {
+        annotationsCache.forget(ref);
+      }
     },
     // The merge queue's state, for every watched PR in one batch per tick, and
     // whether each PR's effective target has a queue (async-merge spec §3.10).
@@ -5232,6 +5290,13 @@ export const startServer = async ({
         if (entry) {
           entry.session.commitChecks = undefined;
           entry.session.commitChecksGeneration = undefined;
+          entry.session.commitChecksCursor = undefined;
+          // Drains the switch abandoned never settle; the poller retries
+          // failed ones under the new account.
+          if (entry.session.commitChecksPaging === "loading") {
+            entry.session.commitChecksPaging = "failed";
+          }
+          if (entry.session.commitsPaging === "loading") entry.session.commitsPaging = "failed";
         }
       }
     },
@@ -6427,24 +6492,36 @@ export const startServer = async ({
 
       // One commit's own check runs and annotations, cached against the rollup
       // that describes that very commit (see `annotationRollupFor`).
-      const commitAnnotations = (commit: string) =>
-        annotationsCache.getAnnotations({
-          sessionKey: refKey(ref),
+      const commitAnnotations = (commit: string) => {
+        const gen = account.generation();
+        const sessionKey = refKey(ref);
+        const checks = checksForCommit(ref, session, commit);
+        const fingerprint = computeCompletedRunsFingerprint(checks);
+        return annotationsCache.getAnnotations({
+          sessionKey,
           commit,
-          checks: annotationRollupFor(commit, {
-            polled: poller.checks(ref),
-            isHead: commit === session.head,
-            ownRollup: review.validCommitChecks(session, account.generation())?.get(commit),
-            sessionHeadRollup: session.pr.statusCheckRollup,
-          }),
-          fetcher: async () => {
-            requireOnline();
-            return mapCheckSuites(
-              commit,
-              await unadmittedRootGithub.checkAnnotationsFor(session.repo, commit),
+          checks,
+          stillCurrent: () => {
+            if (account.generation() !== gen) return false;
+            const current = sessions.peek ? sessions.peek(ref) : session;
+            if (!current) return false;
+            return (
+              computeCompletedRunsFingerprint(checksForCommit(ref, current, commit)) === fingerprint
             );
           },
+          onSettled: () =>
+            eventBroker.publishCheckAnnotationsUpdated({
+              owner: ref.owner,
+              repo: ref.repo,
+              number: ref.number,
+              commit,
+            }),
+          fetcher: () => {
+            requireOnline();
+            return fetchCommitAnnotations(session.repo, commit);
+          },
         });
+      };
 
       // Independent cache entries: a cold commit view fetches both at once.
       const [headPayload, rPayload] =
@@ -6461,6 +6538,7 @@ export const startServer = async ({
         items,
         runs: rPayload.runs,
         truncated: rPayload.truncated,
+        loading: Boolean(headPayload.loading || rPayload.loading),
       };
     },
 

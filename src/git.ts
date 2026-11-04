@@ -86,6 +86,7 @@ export interface PullRequestRef {
   headRefOid?: string;
   baseTip?: string | null;
   commits: { oid: string }[];
+  totalCommits?: number;
 }
 
 /** How much of a clone's history is present locally. */
@@ -98,6 +99,8 @@ export interface PullRequestRange {
   baseIsMergeBase: boolean;
   /** Whether the clone these shas live in is depth-limited (design §3.1). */
   history: CloneHistory;
+  /** The PR's commits (`base..head`), oldest first, in GitHub's order. */
+  commits: { oid: string }[];
 }
 
 /** Metadata for a single commit. */
@@ -1129,42 +1132,136 @@ const presentObjects = async (
 };
 
 /**
- * The shallow branch's presence check (design §3.1 step 4): every PR commit
- * must be present AND not be a shallow root. A root has had its parents
- * grafted away, so `git show <root>` would diff it against an empty tree and
- * silently report every line of every file as added — a wrong diff that
- * looks like a real one, which is exactly why this check exists.
+ * `git rev-list` options for listing a PR's commits in GitHub's order.
+ * GitHub orders PR commits as git's default `rev-list` order of `base..head`,
+ * oldest first (verified live on PRs with merge commits; `--topo-order` does
+ * not match).
  */
-const unusablePrCommits = async (
-  oids: string[],
+const PR_COMMITS_REV_LIST_OPTIONS = ["rev-list", "--reverse"] as const;
+
+const parseRevListCommits = (out: string): { oid: string }[] =>
+  out
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((oid) => ({ oid }));
+
+/**
+ * The commits of `base..head` in GitHub's PR commit order: git's default
+ * `rev-list` order of `base..head`, oldest first.
+ */
+const commitsInRange = async (
+  base: string,
+  head: string,
+  dir?: string,
+  runner: GitRunner = defaultGitRunner,
+): Promise<{ oid: string }[]> =>
+  parseRevListCommits(
+    await runner.run(
+      inDir(
+        dir,
+        gitArgv({
+          options: PR_COMMITS_REV_LIST_OPTIONS,
+          revs: [`${base}..${head}`],
+        }),
+      ),
+    ),
+  );
+
+interface UsableCommitsCheck {
+  usable: boolean;
+  commits: { oid: string }[];
+  rawCount: number;
+  roots: Set<string>;
+}
+
+const sameStringSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+};
+
+/**
+ * The shallow branch's presence check (design §3.1 step 4): every PR commit
+ * in `rangeBase..head` must be present and not be a shallow root. A root has
+ * had its parents grafted away, so `git show <root>` would diff it against
+ * an empty tree and silently report every line of every file as added — a
+ * wrong diff that looks like a real one, which is exactly why this check
+ * exists.
+ *
+ * This only decides whether the clone is deep enough: every commit GitHub
+ * listed is present and not a root, and the walk holds at least `totalCount`
+ * non-root commits. A cut graph can make the walk over-count (base commits
+ * whose link to the merge base lies past the shallow boundary, or a whole
+ * young repo's history), so which list the session trusts is `prCommitsOf`'s
+ * call, not this one's.
+ */
+const usablePrCommits = async (
+  rangeBase: string,
+  head: string,
+  prCommits: readonly { oid: string }[],
+  totalCount: number,
   runner: GitRunner,
   dir: string | undefined,
-): Promise<string[]> => {
-  const present = await presentObjects(oids, runner, dir);
+): Promise<UsableCommitsCheck> => {
   const roots = await shallowRoots(dir);
-  return oids.filter((oid) => !present.has(oid) || roots.has(oid));
+  if (roots.has(head)) return { usable: false, commits: [], rawCount: 0, roots };
+  const out = await runner.tryRun(
+    inDir(
+      dir,
+      gitArgv({
+        options: PR_COMMITS_REV_LIST_OPTIONS,
+        revs: [`${rangeBase}..${head}`],
+      }),
+    ),
+  );
+  if (out === null) return { usable: false, commits: [], rawCount: 0, roots };
+  const raw = parseRevListCommits(out);
+  const nonRoots = raw.filter((commit) => !roots.has(commit.oid));
+  const nonRootSet = new Set(nonRoots.map((commit) => commit.oid));
+  const listedPresent = prCommits.every((commit) => nonRootSet.has(commit.oid));
+  const usable = listedPresent && nonRoots.length >= totalCount;
+  return { usable, commits: nonRoots, rawCount: raw.length, roots };
 };
 
 /**
  * How many `--deepen` rounds the presence check may take before giving up on
- * a PR whose commit list GitHub truncated. Each round is `--deepen=250` — the
- * cap itself — so eight rounds cover a 2000-commit PR, and a foreground fetch
- * can never turn into an unbounded whole-history download while the user
- * waits. (It used to escalate straight to `--unshallow` on the PR ref, which
- * under `history: never` is precisely the download that policy exists to
- * refuse.)
+ * a PR whose initial depth was short. Each round is `--deepen=250`, so eight
+ * rounds cover 2000 more commits, and a foreground fetch can never turn into
+ * an unbounded whole-history download while the user waits. (It used to
+ * escalate straight to `--unshallow` on the PR ref, which under
+ * `history: never` is precisely the download that policy exists to refuse.)
  */
 const MAX_PRESENCE_ROUNDS = 8;
 const PRESENCE_ROUND_DEPTH = 250;
 
 /**
- * The depth-limited fetch (design §3.1). `--depth=<commits + 1>` is
+ * The session's commit list: `local` (`base..head` from the clone) only when
+ * it provably is GitHub's list — exactly `totalCount` commits holding every
+ * commit GitHub `listed`. A walk over a cut shallow graph or from a
+ * fork-point fallback base can reach base-branch history, so anything else
+ * keeps GitHub's `listed` commits.
+ */
+const prCommitsOf = (
+  local: { oid: string }[],
+  listed: { oid: string }[],
+  totalCount: number,
+): { oid: string }[] => {
+  if (local.length !== totalCount) return listed;
+  const oids = new Set(local.map((commit) => commit.oid));
+  return listed.every((commit) => oids.has(commit.oid)) ? local : listed;
+};
+
+/**
+ * The depth-limited fetch (design §3.1). `--depth=<totalCount + 1>` is
  * provably enough for every PR commit AND every PR commit's parent — which
  * includes the fork point and, for a PR that merged its base branch in, the
- * merged-in base tip: gh's `commits` is `rev-list base..head`, so every PR
- * commit is within `commits - 1` parent steps of head and every parent within
- * `commits`, and `--depth=k` includes everything within `k - 1` steps along
- * EVERY parent path.
+ * merged-in base tip: a PR's commits are `rev-list base..head`, so every PR
+ * commit is within `totalCount - 1` parent steps of head and every parent
+ * within `totalCount`, and `--depth=k` includes everything within `k - 1`
+ * steps along EVERY parent path.
  *
  * It is also the only safe fetch shape here: a plain fetch of new commits
  * into a shallow clone walks to the root commit, because the protocol
@@ -1179,7 +1276,7 @@ const PRESENCE_ROUND_DEPTH = 250;
  * non-ancestor base silently attributes other people's commits to this PR.
  */
 const fetchPullRequestShallow = async (
-  { number, commits, headRefOid }: PullRequestRef,
+  { number, commits, totalCommits, headRefOid }: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
   mergeBase: string | null,
@@ -1189,35 +1286,70 @@ const fetchPullRequestShallow = async (
   if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
+  const firstParent = `${firstCommit.oid}^`;
+  const totalCount = totalCommits ?? commits.length;
   const ref = `pull/${number}/head`;
-  const depth = commits.length + 1;
-  const oids = commits.map((entry) => entry.oid);
+  const depth = totalCount + 1;
   const present = headRefOid
     ? await presentObjects([headRefOid, ...(mergeBase ? [mergeBase] : [])], runner, dir)
     : new Set<string>();
-  const skip =
-    !!headRefOid &&
-    present.has(headRefOid) &&
-    (!mergeBase || present.has(mergeBase)) &&
-    (await unusablePrCommits(oids, runner, dir)).length === 0;
+  let checkedRangeBase = "";
+  let checkedCommits: { oid: string }[] | null = null;
+  let skip = false;
+  if (headRefOid && present.has(headRefOid) && (!mergeBase || present.has(mergeBase))) {
+    const candidateBase = mergeBase ?? firstParent;
+    const check = await usablePrCommits(
+      candidateBase,
+      headRefOid,
+      commits,
+      totalCount,
+      runner,
+      dir,
+    );
+    if (check.usable) {
+      skip = true;
+      checkedRangeBase = candidateBase;
+      checkedCommits = check.commits;
+    }
+  }
   let head: string;
-  if (skip) {
+  if (skip && headRefOid) {
     await onSkip?.();
     head = headRefOid;
   } else {
     await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
     await ungraftReachableRoots(dir, runner);
     head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
-  }
 
-  // GitHub caps `commits` at 250, so `depth` under-counts a longer PR. Widen
-  // in bounded rounds rather than reaching for the whole history.
-  for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
-    if ((await unusablePrCommits(oids, runner, dir)).length === 0) break;
-    await runner.tryRun(
-      inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, fetchTarget, ref]),
-    );
-    await ungraftReachableRoots(dir, runner);
+    let prevRawCount = -1;
+    let prevRoots: Set<string> | null = null;
+    for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
+      const mergeBasePresent =
+        !!mergeBase && (await presentObjects([mergeBase], runner, dir)).has(mergeBase);
+      const rangeBase = mergeBasePresent ? mergeBase : firstParent;
+      const check = await usablePrCommits(rangeBase, head, commits, totalCount, runner, dir);
+      if (check.usable) {
+        checkedRangeBase = rangeBase;
+        checkedCommits = check.commits;
+        break;
+      }
+      if (
+        check.roots.size === 0 ||
+        (prevRoots !== null &&
+          check.rawCount === prevRawCount &&
+          sameStringSet(check.roots, prevRoots))
+      ) {
+        checkedRangeBase = rangeBase;
+        checkedCommits = check.commits;
+        break;
+      }
+      prevRawCount = check.rawCount;
+      prevRoots = check.roots;
+      await runner.tryRun(
+        inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, fetchTarget, ref]),
+      );
+      await ungraftReachableRoots(dir, runner);
+    }
   }
 
   // GitHub's merge base can sit outside the depth window; it is one fetch BY
@@ -1252,15 +1384,24 @@ const fetchPullRequestShallow = async (
       }
     }
   }
+  // Last resort: approximate for a PR that merged its base in (it diffs
+  // from the fork point, so the base branch's own commits show up as the
+  // PR's changes — design §4.3).
+  const resolvedBase = base || (await runner.run(inDir(dir, ["rev-parse", firstParent]))).trim();
+  const finalRoots = await shallowRoots(dir);
+  const rangeCommits =
+    checkedCommits !== null && checkedRangeBase === resolvedBase
+      ? checkedCommits
+      : (await commitsInRange(resolvedBase, head, dir, runner)).filter(
+          (commit) => !finalRoots.has(commit.oid),
+        );
   return {
     head,
-    // Last resort: approximate for a PR that merged its base in (it diffs
-    // from the fork point, so the base branch's own commits show up as the
-    // PR's changes — design §4.3).
-    base: base || (await runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`]))).trim(),
+    base: resolvedBase,
     baseIsMergeBase: base !== "",
     // A widening round above can have completed the clone; report what IS.
     history: await cloneHistoryOf(dir),
+    commits: prCommitsOf(rangeCommits, commits, totalCount),
   };
 };
 
@@ -1284,13 +1425,19 @@ const fetchPullRequestFull = async (
       const base = await runner.tryRun(
         inDir(dir, gitArgv({ options: ["merge-base"], revs: [pr.baseTip, pr.headRefOid] })),
       );
+      const resolvedBase =
+        base?.trim() ||
+        (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] }))));
       return {
         head: pr.headRefOid,
-        base:
-          base?.trim() ||
-          (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] })))),
+        base: resolvedBase,
         baseIsMergeBase: !!base?.trim(),
         history: await cloneHistoryOf(dir),
+        commits: prCommitsOf(
+          await commitsInRange(resolvedBase, pr.headRefOid, dir, runner),
+          pr.commits,
+          pr.totalCommits ?? pr.commits.length,
+        ),
       };
     }
   }
@@ -1334,16 +1481,22 @@ const fetchPullRequestFull = async (
         ),
       )
     : null;
+  const resolvedBase =
+    mergeBase?.trim() ||
+    (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] }))));
   return {
     head,
-    base:
-      mergeBase?.trim() ||
-      (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] })))),
+    base: resolvedBase,
     baseIsMergeBase: !!mergeBase?.trim(),
     // Read off the clone, not assumed: this branch also serves a clone the USER
     // made shallow, which purr fetches plainly and never deepens — but whose
     // blame and file history must still be annotated at the boundary.
     history: await cloneHistoryOf(dir),
+    commits: prCommitsOf(
+      await commitsInRange(resolvedBase, head, dir, runner),
+      pr.commits,
+      pr.totalCommits ?? pr.commits.length,
+    ),
   };
 };
 

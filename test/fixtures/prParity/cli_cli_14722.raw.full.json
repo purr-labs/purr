@@ -21,45 +21,12 @@
         "deletions": 6,
         "changedFiles": 1,
         "commits": {
+          "totalCount": 1,
           "nodes": [
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Brian DeHamer",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjM5ODAyNw==",
-                        "login": "bdehamer"
-                      }
-                    },
-                    {
-                      "name": "Copilot App",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "BOT_kgDODVMyew",
-                        "login": "Copilot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "Clarify release creation atomicity and immutability",
-                "messageBody": "Co-authored-by: Copilot App <user@example.com>\nCopilot-Session: aff3b1ce-351f-4f9d-8a64-871bf103104e",
-                "oid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a",
-                "committedDate": "2026-10-16T21:20:28Z",
-                "authoredDate": "2026-10-16T21:20:28Z"
+                "oid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a"
               }
-            }
-          ]
-        },
-        "files": {
-          "nodes": [
-            {
-              "additions": 9,
-              "deletions": 6,
-              "path": "pkg/cmd/release/create/create.go",
-              "changeType": "MODIFIED"
             }
           ]
         },

@@ -768,8 +768,106 @@ void test("commitChecksRollups keys each commit's raw contexts by oid", async (t
   assert.equal(reqs.length, 1);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = (reqs[0]?.body as { query?: string })?.query ?? "";
-  assert.match(query, /commits\(first:100\)/);
+  assert.match(query, /commits\(first:100,after:\$endCursor\)/);
   assert.match(query, /contexts\(first:100\)/);
+});
+
+/** A commit-checks page holding one commit; a null cursor is the last page. */
+const commitChecksPage = (oid: string, endCursor: string | null) => ({
+  data: {
+    repository: {
+      pullRequest: {
+        commits: {
+          pageInfo: { hasNextPage: endCursor !== null, endCursor },
+          nodes: [{ commit: { oid, statusCheckRollup: null } }],
+        },
+      },
+    },
+  },
+});
+
+void test("commitChecksRollups pages every commit's checks past the first 100", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify(commitChecksPage("c1", "CUR_1")),
+  );
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify(commitChecksPage("c101", null)),
+  );
+
+  const checks = await gh.github.commitChecksRollups("o/r", 1);
+  assert.deepEqual([...checks.keys()], ["c1", "c101"]);
+});
+
+void test("commitChecksRollups pages a commit's contexts past the first 100 by commit node id", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "commits(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  commit: {
+                    id: "C_NODE_1",
+                    oid: "c1",
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: true, endCursor: "CTX_1" },
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "contexts(first:100,after:$endCursor)",
+    JSON.stringify({
+      data: {
+        node: {
+          statusCheckRollup: {
+            contexts: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  __typename: "CheckRun",
+                  name: "matrix-101",
+                  status: "COMPLETED",
+                  conclusion: "FAILURE",
+                  detailsUrl: null,
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const checks = await gh.github.commitChecksRollups("o/r", 1);
+  assert.deepEqual(
+    checks.get("c1")?.map((c) => c.name),
+    ["lint", "matrix-101"],
+  );
 });
 
 void test("commitChecksRollups' query asks for the duration-bearing fields, and a completed check's timestamps survive to computeChecksRollup", async (t) => {

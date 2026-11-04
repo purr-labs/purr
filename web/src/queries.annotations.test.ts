@@ -33,6 +33,7 @@ describe("useCheckAnnotations", () => {
       items: [],
       runs: [],
       truncated: [],
+      loading: false,
     };
     const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
     vi.stubGlobal("fetch", fetchMock);
@@ -72,6 +73,7 @@ describe("useCheckAnnotations", () => {
       items: [],
       runs: [],
       truncated: [],
+      loading: false,
     };
     const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
     vi.stubGlobal("fetch", fetchMock);

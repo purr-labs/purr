@@ -4,7 +4,6 @@
 import type { GhRawReview } from "../../src/prQueries.ts";
 import type {
   PullRequestCommit,
-  PullRequestFile,
   GhReviewRequest,
   GhLatestReview,
   GhUser,
@@ -26,8 +25,9 @@ export interface RawPrInput {
   additions?: number;
   deletions?: number;
   changedFiles?: number;
-  commits?: PullRequestCommit[];
-  files?: PullRequestFile[];
+  commits?: Array<PullRequestCommit & Record<string, unknown>>;
+  totalCommits?: number;
+  commitsEndCursor?: string | null;
   reviewDecision?: string | null;
   statusCheckRollup?: Array<Record<string, unknown>> | null;
   reviewRequests?: GhReviewRequest[];
@@ -109,43 +109,19 @@ export const rawPr = (
 
   if ("commits" in input) {
     if (Array.isArray(input.commits)) {
+      const endCursor = typeof input.commitsEndCursor === "string" ? input.commitsEndCursor : null;
       pr.commits = {
+        totalCount:
+          typeof input.totalCommits === "number" ? input.totalCommits : input.commits.length,
         nodes: input.commits.map((c) => ({
           commit: {
             oid: c.oid ?? "",
-            messageHeadline: c.messageHeadline ?? "",
-            messageBody: c.messageBody ?? "",
-            authoredDate: c.authoredDate ?? "2026-09-01T00:00:00Z",
-            committedDate: c.committedDate ?? "2026-09-01T00:00:00Z",
-            authors: {
-              nodes: (c.authors ?? []).map(
-                (auth: { name?: string; email?: string; login?: string; id?: string }) => ({
-                  name: auth.name ?? (auth.login || ""),
-                  email: auth.email ?? "user@example.com",
-                  user: auth.login ? { id: auth.id ?? `U_${auth.login}`, login: auth.login } : null,
-                }),
-              ),
-            },
           },
         })),
+        ...(endCursor !== null ? { pageInfo: { hasNextPage: true, endCursor } } : {}),
       };
     } else {
       pr.commits = input.commits;
-    }
-  }
-
-  if ("files" in input) {
-    if (Array.isArray(input.files)) {
-      pr.files = {
-        nodes: input.files.map((f) => ({
-          path: f.path ?? "",
-          additions: f.additions ?? 0,
-          deletions: f.deletions ?? 0,
-          changeType: f.changeType ?? "MODIFIED",
-        })),
-      };
-    } else {
-      pr.files = input.files;
     }
   }
 

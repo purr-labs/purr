@@ -104,6 +104,7 @@ export const emptyAnnotations: CheckAnnotationsPayload = {
   items: [],
   runs: [],
   truncated: [],
+  loading: false,
 };
 
 /** An empty dependency changes payload. */
@@ -247,61 +248,66 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
   };
 };
 
-export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => ({
-  repo: "octo/purr",
-  base: "base-sha",
-  head: "head-sha",
-  pr: {
-    number: 7,
-    title: "Add widgets",
-    body: "Adds **widgets**.",
-    url: "https://github.com/octo/purr/pull/7",
-    author: "octocat",
-    baseRefName: "main",
-    headRefName: "widgets",
-    isDraft: false,
-    state: "OPEN",
-    additions: 12,
-    deletions: 4,
-    checks: emptyChecksRollup,
-    review: emptyReviewState,
-    lifecycle: emptyLifecycle,
-    assignees: [],
-  },
-  commits: [makeCommit()],
-  headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
-  summary: {
-    total: 2,
-    reviewed: 1,
-    remaining: 1,
-    size: { total: 20, reviewed: 10 },
-    sizeExcludingGenerated: { total: 20, reviewed: 10 },
-    changedSinceReview: [],
-    unplacedReviews: 0,
-    carryOver: null,
-    mode: "shown",
-    ...overrides.summary,
-  },
-  churn: {
-    handwritten: { additions: 12, deletions: 4 },
-    generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
-    suffixes: [],
-  },
-  // No prior review of the viewer's by default — the "since my review" rail
-  // entry is absent unless a test opts into it.
-  lastReview: null,
-  // Unresolved viewer by default (a session built offline) — the reviewer
-  // pill's count wording; tests opt into a known viewer explicitly.
-  viewerLogin: null,
-  clone: { managed: false, history: "full" },
-  sinceRevs: [],
-  stamp: { epoch: 1, revision: 1 },
-  identities: { head: "head-identity", commits: {} },
-  complete: true,
-  undoTop: null,
-  mode: overrides.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
-  ...overrides,
-});
+export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => {
+  const commits = overrides.commits ?? [makeCommit()];
+  return {
+    repo: "octo/purr",
+    base: "base-sha",
+    head: "head-sha",
+    pr: {
+      number: 7,
+      title: "Add widgets",
+      body: "Adds **widgets**.",
+      url: "https://github.com/octo/purr/pull/7",
+      author: "octocat",
+      baseRefName: "main",
+      headRefName: "widgets",
+      isDraft: false,
+      state: "OPEN",
+      additions: 12,
+      deletions: 4,
+      checks: emptyChecksRollup,
+      review: emptyReviewState,
+      lifecycle: emptyLifecycle,
+      assignees: [],
+    },
+    commits,
+    commitsLoading: overrides.commitsLoading ?? false,
+    commitsTotal: overrides.commitsTotal ?? commits.length,
+    headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
+    summary: {
+      total: 2,
+      reviewed: 1,
+      remaining: 1,
+      size: { total: 20, reviewed: 10 },
+      sizeExcludingGenerated: { total: 20, reviewed: 10 },
+      changedSinceReview: [],
+      unplacedReviews: 0,
+      carryOver: null,
+      mode: "shown",
+      ...overrides.summary,
+    },
+    churn: {
+      handwritten: { additions: 12, deletions: 4 },
+      generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+      suffixes: [],
+    },
+    // No prior review of the viewer's by default — the "since my review" rail
+    // entry is absent unless a test opts into it.
+    lastReview: null,
+    // Unresolved viewer by default (a session built offline) — the reviewer
+    // pill's count wording; tests opt into a known viewer explicitly.
+    viewerLogin: null,
+    clone: { managed: false, history: "full" },
+    sinceRevs: [],
+    stamp: { epoch: 1, revision: 1 },
+    identities: { head: "head-identity", commits: {} },
+    complete: true,
+    undoTop: null,
+    mode: overrides.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
+    ...overrides,
+  };
+};
 
 /** The viewer's last submitted review, defaulting to a usable since anchor. */
 export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): LastReviewPayload => ({

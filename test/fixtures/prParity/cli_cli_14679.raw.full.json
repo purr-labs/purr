@@ -21,51 +21,12 @@
         "deletions": 11,
         "changedFiles": 2,
         "commits": {
+          "totalCount": 1,
           "nodes": [
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "BagToad",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQ3Mzk0MjAw",
-                        "login": "BagToad"
-                      }
-                    },
-                    {
-                      "name": "Copilot App",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "BOT_kgDODVMyew",
-                        "login": "Copilot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "Reject terminal stdin for auth login --with-token",
-                "messageBody": "`gh auth login --with-token` reads standard input until EOF. In an\ninteractive terminal it printed nothing and appeared to hang, and a\npasted token stayed visible on screen. It now fails fast with a flag\nerror that shows the redirect form and points to `gh auth login` for\npasting a token interactively.\n\nCo-authored-by: Copilot App <user@example.com>\nCopilot-Session: 27852a81-0ebb-4088-b113-49705d817080",
-                "oid": "2de1e0886a0cf896165db70e7729b28bd5b0febc",
-                "committedDate": "2026-10-14T04:56:26Z",
-                "authoredDate": "2026-10-14T04:56:26Z"
+                "oid": "2de1e0886a0cf896165db70e7729b28bd5b0febc"
               }
-            }
-          ]
-        },
-        "files": {
-          "nodes": [
-            {
-              "additions": 5,
-              "deletions": 0,
-              "path": "pkg/cmd/auth/login/login.go",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 7,
-              "deletions": 11,
-              "path": "pkg/cmd/auth/login/login_test.go",
-              "changeType": "MODIFIED"
             }
           ]
         },

@@ -22,6 +22,7 @@ import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useImageUrlResolver } from "../queries.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { positionStyle } from "../ui/surface.ts";
+import { LoadingLine } from "./Spinner.tsx";
 import styles from "./ChecksIndicator.module.css";
 
 const LEVEL_LABEL: Record<CheckAnnotationLevel, string> = {
@@ -405,6 +406,13 @@ export const ChecksIndicator = ({
                     );
                   })}
                 </ul>
+                {annotationsData?.loading && (
+                  <LoadingLine
+                    text="Loading more checks…"
+                    size="sm"
+                    className={cx(styles["checks-loading-more"], "loading-line-inline")}
+                  />
+                )}
               </Surface>
             );
             return portal ? createPortal(popoverNode, document.body) : popoverNode;

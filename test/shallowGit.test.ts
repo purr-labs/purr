@@ -10,8 +10,8 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
@@ -41,7 +41,12 @@ import {
   remoteRepoOf,
   shallowRoots,
 } from "../src/git.ts";
-import type { FetchPullRequestOptions, GitRunner, PullRequestRef } from "../src/git.ts";
+import type {
+  FetchPullRequestOptions,
+  GitRunner,
+  PullRequestRange,
+  PullRequestRef,
+} from "../src/git.ts";
 
 /** Standard blame's lines for `[from, to]` of `path` at `rev`. */
 const blameLines = async (
@@ -285,6 +290,12 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
   const firstParent = scratchGit(noBase.workDir, "rev-parse", `${noBase.prCommits[0]!}^`);
   assert.equal(noBaseRange.base, firstParent);
   assert.equal(noBaseRange.base, noBase.forkOid);
+  // The fork-point base reaches the merged-in base commits too, so GitHub's
+  // own list stands rather than counting the base branch as the PR's work.
+  assert.deepEqual(
+    noBaseRange.commits.map((c) => c.oid),
+    noBase.prCommits,
+  );
   assert.deepEqual(fetchArgv(noBaseSpy.argv), [
     ["-C", noBaseDir, "fetch", "--quiet", "--depth=4", "origin", `pull/${noBase.number}/head`],
   ]);
@@ -832,4 +843,376 @@ void test("a background fetch that becomes stale before dispatch returns quietly
   );
   assert.equal(result, undefined);
   assert.deepEqual(fetchArgv(spy.argv), []);
+});
+
+void test("fetchPullRequest (shallow): totalCommits larger than the first page fetches deep enough and every commit is present", async (t) => {
+  const root = scratchRoot(t, "shallow-total-count");
+  const fixture = makeScratchRemote(root, { baseCommits: 20, prCommits: 8, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const spy = spyRunner();
+
+  // First page has only 2 of the 8 commits, while totalCommits is 8.
+  const range = await fetchPullRequest(
+    prRefOf(fixture, {
+      commits: fixture.prCommits.slice(0, 2).map((oid) => ({ oid })),
+      totalCommits: 8,
+    }),
+    managed(fixture, dir, { runner: spy.runner }),
+  );
+
+  assert.deepEqual(fetchArgv(spy.argv), [
+    ["-C", dir, "fetch", "--quiet", "--depth=9", "origin", `pull/${fixture.number}/head`],
+  ]);
+  const roots = await shallowRoots(dir);
+  for (const oid of fixture.prCommits) {
+    assert.equal(scratchGit(dir, "cat-file", "-t", oid), "commit");
+    assert.ok(!roots.has(oid), `${oid} must not be a shallow root`);
+  }
+  assert.deepEqual(
+    range.commits.map((c) => c.oid),
+    fixture.prCommits,
+  );
+});
+
+void test("fetchPullRequest lists a PR containing a merge commit in git's default rev-list --reverse order", async (t) => {
+  const root = scratchRoot(t, "merge-commit-order");
+  const fixture = makeScratchRemote(root, { baseCommits: 5, prCommits: 2, mergesBase: false });
+  const work = fixture.workDir;
+  const commitAt = (branch: string, file: string, content: string, sec: number): string => {
+    scratchGit(work, "checkout", "-q", branch);
+    const date = `2026-01-02T00:00:0${sec}Z`;
+    writeFileSync(join(work, file), content);
+    execFileSync("git", ["-C", work, "add", "-A"], {
+      env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    });
+    execFileSync("git", ["-C", work, "commit", "-qm", `${branch}-${sec}`], {
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "scratch",
+        GIT_AUTHOR_EMAIL: "scratch@example.invalid",
+        GIT_COMMITTER_NAME: "scratch",
+        GIT_COMMITTER_EMAIL: "scratch@example.invalid",
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+      },
+    });
+    return scratchGit(work, "rev-parse", "HEAD");
+  };
+
+  // Build two interleaved branches off forkOid and merge them so default
+  // rev-list --reverse order (chronological: c1, s1, c2, s2, merge, c3)
+  // differs from --topo-order.
+  scratchGit(work, "checkout", "-qB", "pr-order", fixture.forkOid);
+  scratchGit(work, "branch", "-f", "side-order", fixture.forkOid);
+  const c1 = commitAt("pr-order", "pr.txt", "c1\n", 1);
+  const s1 = commitAt("side-order", "side.txt", "s1\n", 2);
+  const c2 = commitAt("pr-order", "pr.txt", "c2\n", 3);
+  const s2 = commitAt("side-order", "side.txt", "s2\n", 4);
+  scratchGit(work, "checkout", "-q", "pr-order");
+  const mergeDate = "2026-01-02T00:00:05Z";
+  execFileSync("git", ["-C", work, "merge", "-q", "--no-ff", "-m", "merge side", s2], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "scratch",
+      GIT_AUTHOR_EMAIL: "scratch@example.invalid",
+      GIT_COMMITTER_NAME: "scratch",
+      GIT_COMMITTER_EMAIL: "scratch@example.invalid",
+      GIT_AUTHOR_DATE: mergeDate,
+      GIT_COMMITTER_DATE: mergeDate,
+    },
+  });
+  const mergeOid = scratchGit(work, "rev-parse", "HEAD");
+  const c3 = commitAt("pr-order", "pr.txt", "c3\n", 6);
+  scratchGit(work, "push", "-qf", "origin", `${c3}:refs/pull/${fixture.number}/head`);
+
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const range = await fetchPullRequest(
+    {
+      number: fixture.number,
+      baseRefName: "main",
+      commits: [{ oid: c1 }],
+      totalCommits: 6,
+    },
+    {
+      dir,
+      managed: false,
+      account: fakeAccount({ host: "github.com" }),
+    },
+  );
+
+  assert.deepEqual(
+    range.commits.map((c) => c.oid),
+    [c1, s1, c2, s2, mergeOid, c3],
+  );
+});
+
+const fastImportCommit = (
+  mark: number,
+  ref: string,
+  msg: string,
+  sec: number,
+  from: number[],
+  file: string,
+): string[] => {
+  const who = `scratch <s@s> ${sec} +0000`;
+  const content = `${msg}\n`;
+  const lines = [
+    `commit ${ref}`,
+    `mark :${mark}`,
+    `author ${who}`,
+    `committer ${who}`,
+    `data ${Buffer.byteLength(msg)}`,
+    msg,
+  ];
+  if (from.length > 0) lines.push(`from :${from[0]}`);
+  for (const m of from.slice(1)) lines.push(`merge :${m}`);
+  lines.push(`M 100644 inline ${file}`, `data ${Buffer.byteLength(content)}`, content);
+  return lines;
+};
+
+void test("fetchPullRequest (shallow): internal diamond with commit-date inversion keeps all 4 PR commits without deepening", async (t) => {
+  const root = scratchRoot(t, "shallow-diamond-skew");
+  const originDir = join(root, "github.com", "octo", "skew.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+
+  const T = 1700000000;
+  const stream = [
+    ...Array.from({ length: 2600 }, (_, i) =>
+      fastImportCommit(
+        i + 1,
+        "refs/heads/main",
+        i === 2599 ? "fork" : `base${i}`,
+        T - 100000 + i,
+        i === 0 ? [] : [i],
+        "f.txt",
+      ),
+    ).flat(),
+    // P (10:00); B (child of P, committer date 09:58); A (child of P, 10:05); M = merge(A, B) (10:06).
+    ...fastImportCommit(2601, "refs/heads/pr", "P", T + 600, [2600], "p.txt"),
+    ...fastImportCommit(2602, "refs/heads/pr", "B", T + 480, [2601], "b.txt"),
+    ...fastImportCommit(2603, "refs/heads/pr", "A", T + 900, [2601], "a.txt"),
+    ...fastImportCommit(2604, "refs/heads/pr", "M", T + 960, [2603, 2602], "m.txt"),
+  ];
+  execFileSync("git", ["-C", originDir, "fast-import", "--quiet"], {
+    input: `${stream.join("\n")}\n`,
+  });
+  const fork = scratchGit(originDir, "rev-parse", "refs/heads/main");
+  const head = scratchGit(originDir, "rev-parse", "refs/heads/pr");
+  scratchGit(originDir, "update-ref", "refs/pull/1/head", head);
+  const order = scratchGit(originDir, "rev-list", "--reverse", `${fork}..${head}`).split("\n");
+  assert.equal(order.length, 4);
+  // B is listed first because of its older committer date, so order[0]^ is P (a PR commit).
+  assert.equal(scratchGit(originDir, "rev-parse", `${order[0]!}^`), order[1]);
+
+  const dir = join(root, "cache");
+  await initCacheClone("octo/skew", dir, originDir);
+  const spy = spyRunner();
+  const range = await fetchPullRequest(
+    {
+      number: 1,
+      baseRefName: "main",
+      headRefOid: head,
+      commits: order.map((oid) => ({ oid })),
+      totalCommits: order.length,
+    },
+    {
+      dir,
+      managed: true,
+      mergeBase: fork,
+      account: fakeAccount({ host: "github.com" }),
+      runner: spy.runner,
+    },
+  );
+
+  assert.deepEqual(fetchArgv(spy.argv), [
+    ["-C", dir, "fetch", "--quiet", "--depth=5", "origin", "pull/1/head"],
+  ]);
+  assert.deepEqual(
+    range.commits.map((c) => c.oid),
+    order,
+  );
+
+  // Second open takes the skip path with 0 fetches and still returns all 4 commits.
+  const secondSpy = spyRunner();
+  const again = await fetchPullRequest(
+    {
+      number: 1,
+      baseRefName: "main",
+      headRefOid: head,
+      commits: order.map((oid) => ({ oid })),
+      totalCommits: order.length,
+    },
+    {
+      dir,
+      managed: true,
+      mergeBase: fork,
+      account: fakeAccount({ host: "github.com" }),
+      runner: secondSpy.runner,
+    },
+  );
+  assert.deepEqual(fetchArgv(secondSpy.argv), []);
+  assert.deepEqual(
+    again.commits.map((c) => c.oid),
+    order,
+  );
+});
+
+void test("fetchPullRequest (shallow): a young repo's history never joins a PR that merged a sibling branch and then a long base advance", async (t) => {
+  const root = scratchRoot(t, "shallow-young-sibling");
+  const originDir = join(root, "github.com", "octo", "young.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+
+  // 50 base commits up to the fork, then 300 more on main; the PR merges a
+  // sibling branch of its own and then main's tip.
+  const T = 1700000000;
+  const FORK = 50;
+  const N = FORK + 300;
+  const stream = [
+    ...Array.from({ length: N }, (_, i) =>
+      fastImportCommit(
+        i + 1,
+        "refs/heads/main",
+        `base${i + 1}`,
+        T - 100000 + i,
+        i === 0 ? [] : [i],
+        "f.txt",
+      ),
+    ).flat(),
+    ...fastImportCommit(N + 1, "refs/heads/pr", "c1", T + 1, [FORK], "p.txt"),
+    ...fastImportCommit(N + 2, "refs/heads/side", "s1", T + 2, [N + 1], "s.txt"),
+    ...fastImportCommit(N + 3, "refs/heads/side", "s2", T + 3, [N + 2], "s.txt"),
+    ...fastImportCommit(N + 4, "refs/heads/pr", "c2", T + 4, [N + 1], "p.txt"),
+    ...fastImportCommit(N + 5, "refs/heads/pr", "Ms", T + 5, [N + 4, N + 3], "m.txt"),
+    ...fastImportCommit(N + 6, "refs/heads/pr", "Mb", T + 6, [N + 5, N], "mb.txt"),
+    ...fastImportCommit(N + 7, "refs/heads/pr", "c3", T + 7, [N + 6], "p.txt"),
+  ];
+  execFileSync("git", ["-C", originDir, "fast-import", "--quiet"], {
+    input: `${stream.join("\n")}\n`,
+  });
+  const mainTip = scratchGit(originDir, "rev-parse", "refs/heads/main");
+  const head = scratchGit(originDir, "rev-parse", "refs/heads/pr");
+  scratchGit(originDir, "update-ref", "refs/pull/1/head", head);
+  const order = scratchGit(originDir, "rev-list", "--reverse", `${mainTip}..${head}`).split("\n");
+  assert.equal(order.length, 7);
+
+  const dir = join(root, "cache");
+  await initCacheClone("octo/young", dir, originDir);
+  for (const open of ["first", "second"]) {
+    const range: PullRequestRange = await fetchPullRequest(
+      {
+        number: 1,
+        baseRefName: "main",
+        headRefOid: head,
+        commits: order.map((oid) => ({ oid })),
+        totalCommits: order.length,
+      },
+      {
+        dir,
+        managed: true,
+        mergeBase: mainTip,
+        account: fakeAccount({ host: "github.com" }),
+      },
+    );
+    assert.deepEqual(
+      range.commits.map((c) => c.oid),
+      order,
+      `${open} open lists only the PR's commits`,
+    );
+  }
+});
+
+void test("fetchPullRequest (shallow): degraded no-merge-base open on a PR that merged a long base advance does not spin through --deepen rounds", async (t) => {
+  const root = scratchRoot(t, "shallow-nobase-long");
+  const originDir = join(root, "github.com", "octo", "nobase.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+
+  const T = 1700000000;
+  const N = 2600;
+  const stream = [
+    ...Array.from({ length: N }, (_, i) =>
+      fastImportCommit(
+        i + 1,
+        "refs/heads/main",
+        `base${i}`,
+        T - 100000 + i,
+        i === 0 ? [] : [i],
+        "f.txt",
+      ),
+    ).flat(),
+    ...fastImportCommit(N + 1, "refs/heads/pr", "c1", T + 1, [100], "p.txt"),
+    ...fastImportCommit(N + 2, "refs/heads/pr", "c2", T + 2, [N + 1], "p.txt"),
+    ...fastImportCommit(N + 3, "refs/heads/pr", "merge main", T + 3, [N + 2, N], "m.txt"),
+  ];
+  execFileSync("git", ["-C", originDir, "fast-import", "--quiet"], {
+    input: `${stream.join("\n")}\n`,
+  });
+  const head = scratchGit(originDir, "rev-parse", "refs/heads/pr");
+  const mainTip = scratchGit(originDir, "rev-parse", "refs/heads/main");
+  scratchGit(originDir, "update-ref", "refs/pull/1/head", head);
+  const order = scratchGit(originDir, "rev-list", "--reverse", `${mainTip}..${head}`).split("\n");
+  assert.equal(order.length, 3);
+
+  const dir = join(root, "cache");
+  await initCacheClone("octo/nobase", dir, originDir);
+  const spy = spyRunner();
+  const range = await fetchPullRequest(
+    {
+      number: 1,
+      baseRefName: "main",
+      headRefOid: head,
+      commits: order.map((oid) => ({ oid })),
+      totalCommits: order.length,
+    },
+    {
+      dir,
+      managed: true,
+      mergeBase: null,
+      account: fakeAccount({ host: "github.com" }),
+      runner: spy.runner,
+    },
+  );
+
+  assert.deepEqual(fetchArgv(spy.argv), [
+    ["-C", dir, "fetch", "--quiet", "--depth=4", "origin", "pull/1/head"],
+  ]);
+  assert.equal(range.baseIsMergeBase, false);
+  assert.equal(range.history, "shallow");
+  assert.deepEqual(
+    range.commits.map((c) => c.oid),
+    order,
+  );
+});
+
+void test("fetchPullRequest (shallow): deepen loop stops as soon as a round makes no progress", async (t) => {
+  const root = scratchRoot(t, "shallow-no-progress");
+  const fixture = makeScratchRemote(root, { baseCommits: 10, prCommits: 2, mergesBase: false });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const spy = spyRunner();
+  // Simulate a deepen that makes no progress (e.g. remote cannot deepen further).
+  const noProgressRunner: GitRunner = {
+    ...spy.runner,
+    tryRun: async (args) => {
+      if (args.some((a) => a.startsWith("--deepen="))) {
+        spy.argv.push(args);
+        return "";
+      }
+      return spy.runner.tryRun(args);
+    },
+  };
+
+  await fetchPullRequest(
+    prRefOf(fixture, {
+      commits: [{ oid: fixture.prCommits[0]! }, { oid: "f".repeat(40) }],
+      totalCommits: 5,
+    }),
+    managed(fixture, dir, { runner: noProgressRunner }),
+  );
+
+  const deepenCalls = fetchArgv(spy.argv).filter((args) =>
+    args.some((a) => a.startsWith("--deepen=")),
+  );
+  assert.equal(deepenCalls.length, 1, "must stop after the first no-progress deepen round");
 });

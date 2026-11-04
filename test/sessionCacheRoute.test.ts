@@ -361,7 +361,9 @@ void test("disk session cache restores session and review instantly on reopen, r
       (a) => a.includes(PR_STATUS_FIELDS) || a.includes("PurrPullRequestStatus"),
     );
     assert.equal(statusCalls.length, 1, "1 status check");
-    const commitCheckCalls = allDuringRun2.filter((s) => s.includes("commits(first:100)"));
+    const commitCheckCalls = allDuringRun2.filter((s) =>
+      s.includes("commits(first:100,after:$endCursor)"),
+    );
     assert.equal(commitCheckCalls.length, 1, "1 commit checks rollup");
     const reviewCalls = allDuringRun2.filter(
       (a) =>

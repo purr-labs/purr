@@ -243,6 +243,11 @@
   margin-top: var(--space-1);
 }
 
+.checks-loading-more {
+  margin-top: var(--space-1);
+  font-size: var(--fs-caption);
+}
+
 .checks-details {
   margin: var(--space-1) 0 0 14px;
   font-size: var(--fs-caption);

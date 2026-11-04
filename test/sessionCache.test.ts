@@ -63,11 +63,8 @@ const fakePullRequest = (repo: string, number: number): PullRequest => ({
   commits: [
     {
       oid: "1111111111111111111111111111111111111111",
-      messageHeadline: "Commit 1",
-      authoredDate: "2026-09-01T00:00:00Z",
     },
   ],
-  files: [{ path: "foo.ts", additions: 10, deletions: 2 }],
   reviewDecision: "APPROVED",
   statusCheckRollup: [],
   reviewRequests: [],

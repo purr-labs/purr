@@ -140,6 +140,7 @@ export const needsCarryOver = async (
   session: Session,
   env: CarryOverEnv,
 ): Promise<string[] | null> => {
+  if (session.commitsPaging) return null;
   const revisions = await strandedRevisions(session);
   if (revisions.length === 0) return null;
   const settled = (session.state.carryOvers ?? []).some((e) => {

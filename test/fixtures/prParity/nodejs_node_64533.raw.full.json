@@ -21,2726 +21,507 @@
         "deletions": 33516,
         "changedFiles": 816,
         "commits": {
+          "totalCount": 100,
           "nodes": [
             {
               "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: bump minimatch from 3.1.2 to 3.1.3 in /tools/eslint",
-                "messageBody": "Bumps [minimatch](https://github.com/isaacs/minimatch) from 3.1.2 to 3.1.3.\n- [Changelog](https://github.com/isaacs/minimatch/blob/main/changelog.md)\n- [Commits](https://github.com/isaacs/minimatch/compare/v3.1.2...v3.1.3)\n\n---\nupdated-dependencies:\n- dependency-name: minimatch\n  dependency-version: 3.1.3\n  dependency-type: indirect\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/61976\nReviewed-By: Moshe Atlow <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "b7946ce042fd2bbc45123a494fd511981decf73d",
-                "committedDate": "2026-07-16T14:04:32Z",
-                "authoredDate": "2026-02-26T23:20:16Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Yuya Inoue",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY1ODU3MTUy",
-                        "login": "inoway46"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: avoid flaky debugger restart waits",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61773\nRefs: https://github.com/nodejs/node/issues/61762\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "b61411212bd580a91eb24bcde15dc11dc098969a",
-                "committedDate": "2026-07-16T14:04:32Z",
-                "authoredDate": "2026-02-27T01:23:58Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Ms2ger",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjExMTE2MQ==",
-                        "login": "Ms2ger"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "lib: improve argument handling in Blob constructor",
-                "messageBody": "As specified in WebIDL (<https://webidl.spec.whatwg.org/#js-dictionary>),\nthe fields of a dictionary need to be read in lexicographical order.\n\nPR-URL: https://github.com/nodejs/node/pull/61980\nReviewed-By: Jason Zhang <user@example.com>\nReviewed-By: Mattias Buelens <user@example.com>\nReviewed-By: René <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "144f1714f4294fa15e098ed5bbfdf25a00eefdd1",
-                "committedDate": "2026-07-16T14:04:32Z",
-                "authoredDate": "2026-02-27T10:25:22Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mert Can Altin",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjM3ODI3MjE2",
-                        "login": "mertcanaltin"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "buffer: optimize buffer.concat performance",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61721\nReviewed-By: René <user@example.com>\nReviewed-By: Gürgün Dayıoğlu <user@example.com>\nReviewed-By: Yagiz Nizipli <user@example.com>",
-                "oid": "bc588a7c7a35e4103eb42f87e9744cc7216be2c3",
-                "committedDate": "2026-07-16T14:04:33Z",
-                "authoredDate": "2026-02-27T18:36:59Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mike McCready",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY2OTk4NDE5",
-                        "login": "MikeMcC399"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: update DEP0040 (punycode) to application type deprecation",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61916\nReviewed-By: René <user@example.com>",
-                "oid": "9798f76f9a8c12a9403ffdf1c79db6c214502083",
-                "committedDate": "2026-07-16T14:04:33Z",
-                "authoredDate": "2026-02-28T12:26:00Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: remove unnecessary `process.exit` calls from test files",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62020\nReviewed-By: Jacob Smith <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Pietro Marchini <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Benjamin Gruenbaum <user@example.com>",
-                "oid": "ff239169fd38c3d8993dcb40195d23b02875ff3d",
-                "committedDate": "2026-07-16T14:04:33Z",
-                "authoredDate": "2026-03-01T11:33:00Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: bump minimatch from 3.1.2 to 3.1.3 in `/tools/clang-format`",
-                "messageBody": "Bumps [minimatch](https://github.com/isaacs/minimatch)\nfrom 3.1.2 to 3.1.3.\n- [Changelog](http://github.com/isaacs/minimatch/blob/main/changelog.md)\n- [Commits](https://github.com/isaacs/minimatch/compare/v3.1.2...v3.1.3)\n\n---\nupdated-dependencies:\n- dependency-name: minimatch\n  dependency-version: 3.1.3\n  dependency-type: indirect\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/61977\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "70ecf77ca7010eaefca19c6a0f22571b1c5ee1b4",
-                "committedDate": "2026-07-16T14:04:34Z",
-                "authoredDate": "2026-03-01T14:27:07Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "René",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjkwOTIzODE=",
-                        "login": "Renegade334"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: separate in-types and out-types in SQLite conversion docs",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62034\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Jake Yuesong Li <user@example.com>",
-                "oid": "e4c6ac352c5e4b4e67a3b5e287e63769f27cdb91",
-                "committedDate": "2026-07-16T14:04:34Z",
-                "authoredDate": "2026-03-02T00:49:18Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Richard Clarke",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE2NDAw",
-                        "login": "rsclarke"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "http: validate headers in writeEarlyHints",
-                "messageBody": "Add validateHeaderName/validateHeaderValue checks for non-link\nheaders and checkInvalidHeaderChar for the Link value in HTTP/1.1\nwriteEarlyHints, closing a CRLF injection gap where header names\nand values were concatenated into the raw response without\nvalidation.\n\nAlso tighten linkValueRegExp to reject CR/LF inside the <...>\nURL portion of Link header values.\n\nPR-URL: https://github.com/nodejs/node/pull/61897\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Tim Perry <user@example.com>",
-                "oid": "bb6fa79f0c99c6e0e9cc36be9b2e919bb6112724",
-                "committedDate": "2026-07-16T14:04:34Z",
-                "authoredDate": "2026-03-02T12:49:30Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Rafael Gonzaga",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI2MjM0NjE0",
-                        "login": "RafaelGSS"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: expand SECURITY.md with non-vulnerability examples",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61972\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Juan José Arboleda <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>",
-                "oid": "341aa7a21e295d553ea99935437e64f147394a3a",
-                "committedDate": "2026-07-16T14:04:35Z",
-                "authoredDate": "2026-03-02T14:51:55Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Matteo Collina",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjUyMTk1",
-                        "login": "mcollina"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "http: validate ClientRequest path on set",
-                "messageBody": "The `path` property on `ClientRequest` was only validated at\nconstruction time. Add a getter/setter so that the same\n`INVALID_PATH_REGEX` check runs whenever `req.path` is reassigned,\npreventing invalid characters from reaching `_implicitHeader()`.\n\nPR-URL: https://github.com/nodejs/node/pull/62030\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Tim Perry <user@example.com>",
-                "oid": "823350d3fa09ceb9a8af3db9f8edef39af1bcfcd",
-                "committedDate": "2026-07-16T14:04:35Z",
-                "authoredDate": "2026-03-02T19:10:56Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Nikita Skovoroda",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI5MTMwMQ==",
-                        "login": "ChALkeR"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: use validate_ascii_with_errors instead of validate_ascii",
-                "messageBody": "It has better performance\n\nPR-URL: https://github.com/nodejs/node/pull/61122\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Daniel Lemire <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Gürgün Dayıoğlu <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "4adf0116a7e1a434253d0d2ce14aff2f096484a3",
-                "committedDate": "2026-07-16T14:04:35Z",
-                "authoredDate": "2026-03-02T23:03:43Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: fix skipping behavior for `test-runner-run-files-undefined`",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62026\nReviewed-By: Jacob Smith <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "88dffb2028016935ab398b473e4753fbe28e4db0",
-                "committedDate": "2026-07-16T14:04:36Z",
-                "authoredDate": "2026-03-02T23:04:06Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Gerhard Stöbich",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4NzA4Mzcw",
-                        "login": "Flarna"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: release context frame in AsyncWrap::EmitDestroy",
-                "messageBody": "Release the async context frame in AsyncWrap::EmitDestroy to allow\ngc to collect it.\n\nThis is in special relevant for reused resources like HTTPParser\notherwise they might keep ALS stores alive.\n\nPR-URL: https://github.com/nodejs/node/pull/61995\nFixes: https://github.com/nodejs/node/issues/61882\nRefs: https://github.com/nodejs/node/pull/48528\nReviewed-By: Anna Henningsen <user@example.com>\nReviewed-By: Stephen Belanger <user@example.com>",
-                "oid": "d99d1141067e1ea949aa58359f2576bab4de706b",
-                "committedDate": "2026-07-16T14:04:36Z",
-                "authoredDate": "2026-03-03T14:09:06Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump step-security/harden-runner from 2.14.2 to 2.15.0",
-                "messageBody": "Bumps [step-security/harden-runner](https://github.com/step-security/harden-runner) from 2.14.2 to 2.15.0.\n- [Release notes](https://github.com/step-security/harden-runner/releases)\n- [Commits](https://github.com/step-security/harden-runner/compare/5ef0c079ce82195b2a36a210272d6b661572d83e...a90bcbc6539c36a85cdfeb73f7e2f433735f215b)\n\n---\nupdated-dependencies:\n- dependency-name: step-security/harden-runner\n  dependency-version: 2.15.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62064\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "96db002424f132f50ebd955c1132e0d9c742541e",
-                "committedDate": "2026-07-16T14:04:36Z",
-                "authoredDate": "2026-03-03T19:18:30Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: bump minimatch from 3.1.3 to 3.1.5 in /tools/clang-format",
-                "messageBody": "Bumps [minimatch](https://github.com/isaacs/minimatch) from 3.1.3 to 3.1.5.\n- [Changelog](https://github.com/isaacs/minimatch/blob/main/changelog.md)\n- [Commits](https://github.com/isaacs/minimatch/compare/v3.1.3...v3.1.5)\n\n---\nupdated-dependencies:\n- dependency-name: minimatch\n  dependency-version: 3.1.5\n  dependency-type: indirect\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62013\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>",
-                "oid": "d3c2e59872ac68f33973f4dbf86815d77dd81837",
-                "committedDate": "2026-07-16T14:04:36Z",
-                "authoredDate": "2026-03-03T23:14:24Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Marco",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY2ODA1MA==",
-                        "login": "marcopiraccini"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "stream: fix TransformStream race on cancel with pending write",
-                "messageBody": "Signed-off-by: marcopiraccini <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62040\nFixes: https://github.com/nodejs/node/issues/62036\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Paolo Insogna <user@example.com>\nReviewed-By: Mattias Buelens <user@example.com>",
-                "oid": "f3ecb461fad7e8d875930788de940c40e0b22b89",
-                "committedDate": "2026-07-16T14:04:37Z",
-                "authoredDate": "2026-03-04T16:02:27Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Richard Lau",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjU0NDU1MDc=",
-                        "login": "richardlau"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: fix example in release proposal linter",
-                "messageBody": "`changelog-maker` writes 10 character length short form SHA's.\nExplicitly set the `git log format` in the example to match.\n\nPR-URL: https://github.com/nodejs/node/pull/62074\nReviewed-By: Tierney Cyren <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Stewart X Addison <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "d050e804589814a7f284b8a090172634ed7a8298",
-                "committedDate": "2026-07-16T14:04:37Z",
-                "authoredDate": "2026-03-04T16:43:14Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: fix daily wpt workflow nighly release version lookup",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62076\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "c0c7e9411f2e7dcee23f718e9ae3d9d314137717",
-                "committedDate": "2026-07-16T14:04:37Z",
-                "authoredDate": "2026-03-04T17:25:42Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Gerhard Stöbich",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4NzA4Mzcw",
-                        "login": "Flarna"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "http: fix use-after-free when freeParser is called during llhttp_execute",
-                "messageBody": "When pipelined requests arrive in one TCP segment, llhttp_execute()\nparses them all in a single call. If a synchronous 'close' event\nhandler invokes freeParser() mid-execution, cleanParser() nulls out\nparser state while llhttp_execute() is still on the stack, crashing on\n the next callback.\n\nAdd an is_being_freed_ flag that freeParser() sets via\nparser.markFreed() before cleaning state. Proxy::Raw checks the flag\nbefore every callback and returns HPE_USER to abort execution early if\nset.\n\nPR-URL: https://github.com/nodejs/node/pull/62095\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>\nReviewed-By: Yagiz Nizipli <user@example.com>",
-                "oid": "dde0531c545252a4f9e917371a39e8a8cb1fe9da",
-                "committedDate": "2026-07-16T14:04:38Z",
-                "authoredDate": "2026-03-06T06:01:21Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Anna Henningsen",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjg5OTQ0NA==",
-                        "login": "addaleax"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: expose async context frame debugging helper to JS",
-                "messageBody": "This was invaluable for debugging the previous change,\nso I'm suggesting we add it regardless of it being a\ndebugging-only API.\n\nPR-URL: https://github.com/nodejs/node/pull/62103\nReviewed-By: Stephen Belanger <user@example.com>\nReviewed-By: Gerhard Stöbich <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>",
-                "oid": "29abcd1f5ba78c12cb2ff8e8d4854ab828cc6841",
-                "committedDate": "2026-07-16T14:04:38Z",
-                "authoredDate": "2026-03-03T23:04:37Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: improve WPT report runner",
-                "messageBody": "Add incremental report writing after each spec completes and on\nworker errors so that reports survive if the process is killed\nbefore the exit handler runs.\n\nAdd bytes() method to readAsFetch() to match the Response API\nused by newer WPT tests.\n\nPR-URL: https://github.com/nodejs/node/pull/62107\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Mattias Buelens <user@example.com>\nReviewed-By: René <user@example.com>",
-                "oid": "071b92f1c8a28f9fe43767e021dd1a66f5d99ef3",
-                "committedDate": "2026-07-16T14:04:38Z",
-                "authoredDate": "2026-03-04T21:32:21Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Rich Trott",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjcxODg5OQ==",
-                        "login": "Trott"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: improve error handling in test426 update script",
-                "messageBody": "If the current SHA is not found in the README for some reason,\nexit with an error.\n\nPR-URL: https://github.com/nodejs/node/pull/62121\nReviewed-By: Chengzhong Wu <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "186cab005ad9a44ad231bfaf4f433235a4486ecf",
-                "committedDate": "2026-07-16T14:04:39Z",
-                "authoredDate": "2026-03-07T20:40:33Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump actions/upload-artifact from 6.0.0 to 7.0.0",
-                "messageBody": "Bumps [actions/upload-artifact](https://github.com/actions/upload-artifact) from 6.0.0 to 7.0.0.\n- [Release notes](https://github.com/actions/upload-artifact/releases)\n- [Commits](https://github.com/actions/upload-artifact/compare/b7c566a772e6b6bfb58ed0dc250532a479d7789f...bbbca2ddaa5d8feaa63e36b76fdaad77386f024f)\n\n---\nupdated-dependencies:\n- dependency-name: actions/upload-artifact\n  dependency-version: 7.0.0\n  dependency-type: direct:production\n  update-type: version-update:semver-major\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62062\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Chemi Atlow <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>",
-                "oid": "65497861843a5e1fdd67778ac74ba94134cbf23f",
-                "committedDate": "2026-07-16T14:04:39Z",
-                "authoredDate": "2026-03-08T16:25:17Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump actions/download-artifact from 7.0.0 to 8.0.0",
-                "messageBody": "Bumps [actions/download-artifact](https://github.com/actions/download-artifact) from 7.0.0 to 8.0.0.\n- [Release notes](https://github.com/actions/download-artifact/releases)\n- [Commits](https://github.com/actions/download-artifact/compare/37930b1c2abaa49bbe596cd826c3c89aef350131...70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3)\n\n---\nupdated-dependencies:\n- dependency-name: actions/download-artifact\n  dependency-version: 8.0.0\n  dependency-type: direct:production\n  update-type: version-update:semver-major\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62063\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>",
-                "oid": "ced34934830294c391ca16305a40cd7ba392dda3",
-                "committedDate": "2026-07-16T14:04:40Z",
-                "authoredDate": "2026-03-08T16:25:28Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mattias Buelens",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY0OTM0OA==",
-                        "login": "MattiasBuelens"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "stream: optimize webstreams pipeTo",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62079\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>",
-                "oid": "dc75c189f83c0641db9029ceed330f1ed97b3045",
-                "committedDate": "2026-07-16T14:04:40Z",
-                "authoredDate": "2026-03-09T03:18:17Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Richard Lau",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjU0NDU1MDc=",
-                        "login": "richardlau"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: revert timezone update GHA workflow to ubuntu-latest",
-                "messageBody": "The timezone update script requires `icupkg` which doesn't\nappear to be available on `ubuntu-slim`.\n\nPR-URL: https://github.com/nodejs/node/pull/62140\nFixes: https://github.com/nodejs/node/issues/62109\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "97af27f44c87a19e2100aca35b2d5bf9ff680c6a",
-                "committedDate": "2026-07-16T14:04:40Z",
-                "authoredDate": "2026-03-09T13:06:24Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: copyedit `addons.md`",
-                "messageBody": "* Make the intro less C++-centric\n* Give a GYP-less build example\n* Remove the duplicate Node-API documentation\n* Add an ESM example\n\nPR-URL: https://github.com/nodejs/node/pull/62071\nReviewed-By: Chengzhong Wu <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "0924a038f9b4ccfcb7dffad8db2ba514d3045f45",
-                "committedDate": "2026-07-16T14:04:40Z",
-                "authoredDate": "2026-03-09T21:38:13Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "tannal",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "U_kgDOCPAEdA",
-                        "login": "tannal"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "cli: add --max-heap-size option",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/58708\nReviewed-By: Gürgün Dayıoğlu <user@example.com>",
-                "oid": "02e2b017e2b332bcfa240519beb97dd10d462b2b",
-                "committedDate": "2026-07-16T14:04:41Z",
-                "authoredDate": "2026-03-02T23:14:47Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "crypto: read algorithm name property only once in normalizeAlgorithm",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62170\nRefs: https://redirect.github.com/web-platform-tests/wpt/pull/57614#pullrequestreview-3808145365\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "266456e0d0b0b46572176dd9d5b8a10a8eb2c4f0",
-                "committedDate": "2026-07-16T14:04:41Z",
-                "authoredDate": "2026-03-11T18:23:21Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Ali Hassan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0ODE5MTAz",
-                        "login": "thisalihassan"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "stream: replace bind with arrow function for onwrite callback",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62087\nReviewed-By: Mattias Buelens <user@example.com>\nReviewed-By: Benjamin Gruenbaum <user@example.com>",
-                "oid": "cb19bf05fc35b07bfe9299980e7d33771c8dd32d",
-                "committedDate": "2026-07-16T14:04:41Z",
-                "authoredDate": "2026-03-11T22:16:16Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "René",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjkwOTIzODE=",
-                        "login": "Renegade334"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "typings: rationalise TypedArray types",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62174\nReviewed-By: Daijiro Wachi <user@example.com>\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: Zeyu \"Alex\" Yang <user@example.com>",
-                "oid": "a37a7402f74ed68ba8ac0a3c6ad8040fa1f23f61",
-                "committedDate": "2026-07-16T14:04:42Z",
-                "authoredDate": "2026-03-12T02:02:47Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Kit Dallege",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjIxNzMyNg==",
-                        "login": "kovan"
-                      }
-                    },
-                    {
-                      "name": "Claude Opus 4.6",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjgxODQ3",
-                        "login": "claude"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: remove outdated Chrome 66 and ndb references from debugger",
-                "messageBody": "Remove the Chrome 66.0.3345.0 version check (Chrome 66 shipped in\n2018), the claim that Chrome DevTools doesn't support debugging worker\nthreads (which uses time-tied language), and the recommendation to use\nndb (which has been archived since July 2023).\n\nFixes: https://github.com/nodejs/node/issues/54078\n\nCo-Authored-By: Claude Opus 4.6 <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62202\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>",
-                "oid": "720024e268bd5b4133b36e799a988cf4cb608255",
-                "committedDate": "2026-07-16T14:04:42Z",
-                "authoredDate": "2026-03-13T13:17:17Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: validate all commits that are pushed to `main`",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62246\nReviewed-By: Benjamin Gruenbaum <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Zeyu \"Alex\" Yang <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "eb776a310478ef501de036cb1d53989ca01ad778",
-                "committedDate": "2026-07-16T14:04:42Z",
-                "authoredDate": "2026-03-15T18:23:34Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: clarify that any truthy value of `shell` is part of DEP0190",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62249\nReviewed-By: René <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "e5800ccbfb8dff29904f8718e695d300e80140e9",
-                "committedDate": "2026-07-16T14:04:43Z",
-                "authoredDate": "2026-03-16T10:35:48Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Ali Hassan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0ODE5MTAz",
-                        "login": "thisalihassan"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "benchmark: fix destructuring in dgram/single-buffer",
-                "messageBody": "PR #59872 renamed the config key from `num` to `n` but did not update\nthe destructuring in main(), leaving `{ num: n }` which resolves to\nundefined. This caused the benchmark to produce near-zero throughput\nsince the send-batching logic never fires when n is undefined.\n\nRefs: https://github.com/nodejs/node/pull/59872\nPR-URL: https://github.com/nodejs/node/pull/62084\nRefs: https://github.com/nodejs/performance/issues/187\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "6e5732e257bada4225bff07df485931020cb1ca8",
-                "committedDate": "2026-07-16T14:04:43Z",
-                "authoredDate": "2026-03-16T18:16:39Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: bump flatted from 3.3.3 to 3.4.1 in /tools/eslint",
-                "messageBody": "Bumps [flatted](https://github.com/WebReflection/flatted) from 3.3.3 to 3.4.1.\n- [Commits](https://github.com/WebReflection/flatted/compare/v3.3.3...v3.4.1)\n\n---\nupdated-dependencies:\n- dependency-name: flatted\n  dependency-version: 3.4.1\n  dependency-type: indirect\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62255\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "a61ef4503d0450d2c913dec5735ec8244cd89bf8",
-                "committedDate": "2026-07-16T14:04:43Z",
-                "authoredDate": "2026-03-16T23:02:31Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "kovan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjIxNzMyNg==",
-                        "login": "kovan"
-                      }
-                    },
-                    {
-                      "name": "jorge guerrero",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "U_kgDODt9h5g",
-                        "login": "jorgitin02"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc,test: clarify --eval syntax for leading '-' scripts",
-                "messageBody": "If the script passed to --eval starts with a hyphen, the CLI parser\ntreats it as another option flag. Document the --eval=<script> form\nas the workaround and add tests for --eval=-42, --eval=-0, and the\n-e -p missing-argument error.\n\nCo-authored-by: jorge guerrero <user@example.com>\nRefs: https://github.com/nodejs/node/issues/43397\nRefs: https://github.com/nodejs/node/pull/61962\nPR-URL: https://github.com/nodejs/node/pull/62244\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "e47534104ede771901f5dab4996a0d7ff7cda498",
-                "committedDate": "2026-07-16T14:04:44Z",
-                "authoredDate": "2026-03-13T17:15:54Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Marco",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY2ODA1MA==",
-                        "login": "marcopiraccini"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "module: fix coverage of mocked CJS modules imported from ESM",
-                "messageBody": "Signed-off-by: marcopiraccini <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62133\nFixes: https://github.com/nodejs/node/issues/61709\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Zeyu \"Alex\" Yang <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Jacob Smith <user@example.com>",
-                "oid": "f56892323398c7af1db8569e4a904d44d58d1158",
-                "committedDate": "2026-07-16T14:04:44Z",
-                "authoredDate": "2026-03-17T16:02:55Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Xavier Stouder",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI1NzUxODI=",
-                        "login": "Xstoudi"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: test and test-only targets do not run linter",
-                "messageBody": "`make test` and `make test-only` targets no longer runs linters.\nThis commit updates the inline comments and building doc to reflect\nreality.\n\nFixes: https://github.com/nodejs/node/issues/58606\nPR-URL: https://github.com/nodejs/node/pull/62120\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: René <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>",
-                "oid": "646f11d25858ccae8a4bb94dacf3ae4a79404ff0",
-                "committedDate": "2026-07-16T14:04:44Z",
-                "authoredDate": "2026-03-17T23:19:31Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Chengzhong Wu",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjg1MDAzMDM=",
-                        "login": "legendecas"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "build: fix timezone-update path references",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62280\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "2e8543ea37e92c307df011af658cd53d23b20ab9",
-                "committedDate": "2026-07-16T14:04:45Z",
-                "authoredDate": "2026-03-18T15:48:29Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "lib: make SubtleCrypto.supports enumerable",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62307\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: René <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: James M Snell <user@example.com>",
-                "oid": "5015509faca0afb0b938d58480f4e0d880bf6e91",
-                "committedDate": "2026-07-16T14:04:45Z",
-                "authoredDate": "2026-03-20T07:57:46Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Matteo Collina",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjUyMTk1",
-                        "login": "mcollina"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test_runner: make it compatible with fake timers",
-                "messageBody": "Signed-off-by: Matteo Collina <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/59272\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Chemi Atlow <user@example.com>\nReviewed-By: Moshe Atlow <user@example.com>\nReviewed-By: Aviv Keller <user@example.com>\nReviewed-By: Paolo Insogna <user@example.com>",
-                "oid": "e91c3335e4f4c2010d6ae1f02d51c78130069009",
-                "committedDate": "2026-07-16T14:04:45Z",
-                "authoredDate": "2026-03-22T13:07:26Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Jeff Matson",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY4MDU2MDE=",
-                        "login": "JeffMatson"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: minor typo fix",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62358\nReviewed-By: Zeyu \"Alex\" Yang <user@example.com>\nReviewed-By: René <user@example.com>\nReviewed-By: Minwoo Jung <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>",
-                "oid": "286d7e926774fde20d13cf949f3ed0ebbe613a73",
-                "committedDate": "2026-07-16T14:04:46Z",
-                "authoredDate": "2026-03-22T21:48:57Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mowafak Almahaini",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "U_kgDOBctCxg",
-                        "login": "SuperMo0"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: enhance clarification about the main field",
-                "messageBody": "removed \"this\" to enhance sentence flow.\n\nPR-URL: https://github.com/nodejs/node/pull/62302\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Jacob Smith <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "bd3542b9bd45931576286180422dde3702bfc426",
-                "committedDate": "2026-07-16T14:04:46Z",
-                "authoredDate": "2026-03-19T23:33:44Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Tim Perry",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE1MjY4ODM=",
-                        "login": "pimterry"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "crypto: add crypto::GetSSLCtx API for addon access to OpenSSL contexts",
-                "messageBody": "This intended to replace usage of the unsupported _external field,\noffering an official API for native addons to access OpenSSL directly\nwhile reducing the JS API and internal field exposure.\n\nPR-URL: https://github.com/nodejs/node/pull/62254\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "53ae62cbe8c9343a9505889de8394df27b62f98b",
-                "committedDate": "2026-07-16T14:04:46Z",
-                "authoredDate": "2026-03-23T11:27:22Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Yuya Inoue",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY1ODU3MTUy",
-                        "login": "inoway46"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: avoid flaky run wait in debugger restart test",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62112\nRefs: https://github.com/nodejs/node/issues/61762\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "e756fb7d7bb85ac0b66ba76ddab46889dc398ef1",
-                "committedDate": "2026-07-16T14:04:47Z",
-                "authoredDate": "2026-03-25T21:22:41Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Richard Lau",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjU0NDU1MDc=",
-                        "login": "richardlau"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: V8: cherry-pick cf1bce40a5ef",
-                "messageBody": "Original commit message:\n\n    [wasm] Fix S128Const on big endian\n\n    Since http://crrev.com/c/2944437 globals are no longer little endian\n    enforced.\n\n    S128Const handling in the initializer needs to take this into account\n    and byte reverse values which are hard coded in little endian order.\n\n    This is currently causing failures on Node.js upstream:\n    https://github.com/nodejs/node/pull/59034#issuecomment-4129144461\n\n    Change-Id: Ifcc9ade93ee51565ab19b16e9dadf0ff5752f7a6\n    Reviewed-on: https://chromium-review.googlesource.com/c/v8/v8/+/7704213\n    Commit-Queue: Milad Farazmand <user@example.com>\n    Reviewed-by: Manos Koukoutos <user@example.com>\n    Cr-Commit-Position: refs/heads/main@{#106082}\n\nRefs: https://github.com/v8/v8/commit/cf1bce40a5ef4c7c1da351754f5bf526c0c96463\nPR-URL: https://github.com/nodejs/node/pull/62449\nRefs: https://github.com/v8/v8/commit/cf1bce40a5ef4c7c1da351754f5bf526c0c96463\nReviewed-By: Guy Bedford <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "0587ede06723bffb9d9d4a5b774f6a5378bef3d1",
-                "committedDate": "2026-07-16T14:04:47Z",
-                "authoredDate": "2026-03-28T22:57:44Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mert Can Altin",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjM3ODI3MjE2",
-                        "login": "mertcanaltin"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: handle null backing store in ArrayBufferViewContents::Read",
-                "messageBody": "Fixes: https://github.com/nodejs/node/issues/62342\n\nsrc: handle null backing store in ArrayBufferViewContents::Read\nPR-URL: https://github.com/nodejs/node/pull/62343\nFixes: https://github.com/nodejs/node/issues/62342\nReviewed-By: René <user@example.com>\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Anna Henningsen <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>",
-                "oid": "9641fa2bdf0df553914e5ea5519facc122df4724",
-                "committedDate": "2026-07-16T14:04:47Z",
-                "authoredDate": "2026-03-29T11:56:01Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: improve EC JWK import performance",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62396\nReviewed-By: James M Snell <user@example.com>",
-                "oid": "ab55ae149c267ebfa1c8a23f5850e812ac198d67",
-                "committedDate": "2026-07-16T14:04:48Z",
-                "authoredDate": "2026-03-29T19:21:21Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "James M Snell",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQzOTkyOQ==",
-                        "login": "jasnell"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: disable flaky WPT Blob test on AIX",
-                "messageBody": "The test Blob-array-buffer.any.js can be flaky on\nAIX due to a recognized race condition in v8.\n\nThe failed assert is in deps/v8/src/base/platform/platform-aix.cc\non line 199, preceeded by the comment:\n\n> If this check fails it's most likely due to a racing condition\n> where another thread has mapped the same address right before we\n> do. Since this could cause hard-to-debug issues, potentially with\n> security impact, and we can't recover from this, the best we can do\n> is abort the process.\n\nDisabling the test on AIX until the underlying issue can\nbe resolved (if it can be resolved at all) is really the\nonly option currently.\n\nReliability Report: https://github.com/nodejs/reliability/blob/main/reports/2026-03-28.md\nSigned-off-by: James M Snell <user@example.com>\nAssisted-by: Opencode/Opus 4.6\nPR-URL: https://github.com/nodejs/node/pull/62470\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Filip Skokan <user@example.com>",
-                "oid": "8d55023bbef2a6bbc5f55168f03241b49b28c547",
-                "committedDate": "2026-07-16T14:04:48Z",
-                "authoredDate": "2026-03-30T04:52:23Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Yuya Inoue",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY1ODU3MTUy",
-                        "login": "inoway46"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: wait for reattach before initial break on restart",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62471\nRefs: https://github.com/nodejs/node/issues/61762\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Kohei Ueno <user@example.com>",
-                "oid": "c3804757be85d15eb37874e766e03989aeaa4d9b",
-                "committedDate": "2026-07-16T14:04:48Z",
-                "authoredDate": "2026-03-30T04:52:33Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "build: support empty libname flags in `configure.py`",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62477\nReviewed-By: Paolo Insogna <user@example.com>\nReviewed-By: Beth Griggs <user@example.com>\nReviewed-By: Chemi Atlow <user@example.com>\nReviewed-By: James M Snell <user@example.com>",
-                "oid": "30219199cbcd98b75ced2744d699ca703045d043",
-                "committedDate": "2026-07-16T14:04:49Z",
-                "authoredDate": "2026-03-30T13:48:37Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: adopt the `--check-for-duplicates` NCU flag",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62478\nRefs: https://github.com/nodejs/node-core-utils/pull/1035\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: René <user@example.com>",
-                "oid": "1fae81adea13ea534821bd19d8fcdd8578aa14e6",
-                "committedDate": "2026-07-16T14:04:49Z",
-                "authoredDate": "2026-03-30T14:50:32Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: clarify that features cannot be both experimental and deprecated",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62456\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Geoffrey Booth <user@example.com>\nReviewed-By: Jacob Smith <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Joyee Cheung <user@example.com>",
-                "oid": "7a166b1e7091480e003b79d9af79fe497a6b59d2",
-                "committedDate": "2026-07-16T14:04:49Z",
-                "authoredDate": "2026-03-31T14:52:36Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Nikita Skovoroda",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI5MTMwMQ==",
-                        "login": "ChALkeR"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: fix test-buffer-zero-fill-cli to be effective",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/60623\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "a9ffd1eb0d3fc9790a5f790d9e6efb37d59c6c7a",
-                "committedDate": "2026-07-16T14:04:50Z",
-                "authoredDate": "2025-11-13T21:21:17Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Dmytro Semchuk",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjU5ODk2MTQ3",
-                        "login": "x0m4ek"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: fix typo in --disable-wasm-trap-handler description",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61820\nReviewed-By: René <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "34e146b875cb3e8c9130ec9fce562b328f8e71bf",
-                "committedDate": "2026-07-16T14:04:50Z",
-                "authoredDate": "2026-02-17T20:59:22Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Anna Henningsen",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjg5OTQ0NA==",
-                        "login": "addaleax"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: make AsyncWrap subclass internal field counts explicit",
-                "messageBody": "This helps ensure that we already set the correct number of\ninternal fields when creating objects, even if the number of\ninternal fields of e.g. AsyncWrap changes over time.\n\nPR-URL: https://github.com/nodejs/node/pull/62103\nReviewed-By: Stephen Belanger <user@example.com>\nReviewed-By: Gerhard Stöbich <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>",
-                "oid": "336e60cdc81dce9721c82d056e7da226d386b72e",
-                "committedDate": "2026-07-16T14:04:50Z",
-                "authoredDate": "2026-03-03T16:55:11Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Anna Henningsen",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjg5OTQ0NA==",
-                        "login": "addaleax"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "src: convert context_frame field in AsyncWrap to internal field",
-                "messageBody": "Using an internal field instead of a `v8::Global<>` removes\nan unnecessary memory leak footgun.\n\nThis includes a test that demonstrates the issue, albeit\nusing internal APIs.\n\nIt's worth noting that if this PR is not accepted, we'd still\nbe missing memory tracking for the `context_frame_` field,\nand we'd need to add it through our memory tracking API.\n\nPR-URL: https://github.com/nodejs/node/pull/62103\nBackport-PR-URL: https://github.com/nodejs/node/pull/62357\nReviewed-By: Anna Henningsen <user@example.com>",
-                "oid": "4c805f0824b75c541fe5276a88cc4348b6c615b1",
-                "committedDate": "2026-07-16T14:04:51Z",
-                "authoredDate": "2026-03-03T22:12:18Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Gürgün Dayıoğlu",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjc0MTM5NDk4",
-                        "login": "gurgunday"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "events: avoid cloning listeners array on every emit",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62261\nReviewed-By: Chemi Atlow <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>",
-                "oid": "c54a9177f35e979d7ee67c499bf3f35c73bc32cb",
-                "committedDate": "2026-07-16T14:04:51Z",
-                "authoredDate": "2026-03-29T14:53:52Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Kit Dallege",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjIxNzMyNg==",
-                        "login": "kovan"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: remove spawn with shell example from bat/cmd section",
-                "messageBody": "Remove the suggestion to use child_process.spawn() with the shell\noption set for running .bat and .cmd files on Windows. Passing\narguments through spawn with shell: true is deprecated (DEP0190)\ndue to shell injection risks. Keep the exec() and direct cmd.exe\nspawn alternatives.\n\nFixes: https://github.com/nodejs/node/issues/58735\nPR-URL: https://github.com/nodejs/node/pull/62243\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Stefan Stojanovic <user@example.com>",
-                "oid": "98f3ace6273f424521f7f71bd71cdec2e784acc9",
-                "committedDate": "2026-07-16T14:04:51Z",
-                "authoredDate": "2026-03-23T09:49:36Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Gürgün Dayıoğlu",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjc0MTM5NDk4",
-                        "login": "gurgunday"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "process: optimize asyncHandledRejections by using FixedQueue",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/60854\nReviewed-By: Juan José Arboleda <user@example.com>\nReviewed-By: Ilyas Shabi <user@example.com>\nReviewed-By: Stephen Belanger <user@example.com>",
-                "oid": "e8a6a3805f81e3994d1e74d33a3508d3241fa58d",
-                "committedDate": "2026-07-16T14:04:52Z",
-                "authoredDate": "2026-01-02T11:40:05Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Jurj Andrei George",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjYzMzA4Njk0",
-                        "login": "TheOneTheOnlyJJ"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "sqlite: enable Percentile extension",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61295\nRefs: https://github.com/nodejs/node/issues/60618\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Edy Silva <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>",
-                "oid": "43791a12794a0eb02f6f04a6762768bd95aec2c0",
-                "committedDate": "2026-07-16T14:04:52Z",
-                "authoredDate": "2026-01-18T13:07:14Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Node.js GitHub Bot",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4MjY5NjYz",
-                        "login": "nodejs-github-bot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: update libuv to 1.52.1",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/61829\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Santiago Gimeno <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Juan José Arboleda <user@example.com>",
-                "oid": "7fe2c32a4f289d0017d3ab75fd2dcda0ff12bffa",
-                "committedDate": "2026-07-16T14:04:52Z",
-                "authoredDate": "2026-03-15T23:46:53Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Node.js GitHub Bot",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4MjY5NjYz",
-                        "login": "nodejs-github-bot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: update icu to 78.3",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62324\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "83b594acfaf18d8c9304b3dec3f182e5d7677ca8",
-                "committedDate": "2026-07-16T14:04:53Z",
-                "authoredDate": "2026-03-20T17:25:46Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Jinho Jang",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQ1MjM5MjE3",
-                        "login": "verycosy"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "fs: expose frsize field in statfs",
-                "messageBody": "Expose `f_frsize` from libuv's `uv_statfs_t` as `statfs.frsize`.\n\nPer POSIX, `f_blocks`, `f_bfree`, and `f_bavail` are expressed in\nunits of `f_frsize`, not `f_bsize`. On most filesystems the two\nvalues are typically equal, but some filesystem drivers report a\ndifferent `f_bsize`, making it impossible to compute accurate disk\nusage without `frsize`.\n\nRefs: https://github.com/libuv/libuv/issues/4983\nPR-URL: https://github.com/nodejs/node/pull/62277\nReviewed-By: Anna Henningsen <user@example.com>\nReviewed-By: Juan José Arboleda <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Gürgün Dayıoğlu <user@example.com>",
-                "oid": "e77dd8d425e083c7dcb561001d3855ad92a6e796",
-                "committedDate": "2026-07-16T14:04:53Z",
-                "authoredDate": "2026-03-31T20:51:44Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Joyee Cheung",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQyOTk0MjA=",
-                        "login": "joyeecheung"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: expand memory leak DoS criteria to all DoS",
-                "messageBody": "We have dedicated requirements about memory leaks when triaging\nDoS. These applies in generall to all types of DoS, and many recent\nreports about DoS attack vectors fail to meet them, resulting in\na lot of extra back-and-forth in triaging. Clarify in the threat\nmodel by expanding these requirements to all DoS.\n\nDrive-by: clarify criteria of documented JavaScript behavior is\nthat they are included in ECMA262. Also use \"Node.js application\ndeveloper\" instead of \"user\" the refer to the party being\nvulnerable to avoid confusion.\n\nPR-URL: https://github.com/nodejs/node/pull/62505\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Beth Griggs <user@example.com>\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>",
-                "oid": "aa4486be61fa72bafa9c7c0cb2d5ab908bc6e2f8",
-                "committedDate": "2026-07-16T14:04:53Z",
-                "authoredDate": "2026-04-01T12:10:21Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: do not run `commit-lint` on release proposals",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62523\nReviewed-By: René <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>",
-                "oid": "2a2bc4b9fbdea362b97eeb68b41d6e2fe1619b83",
-                "committedDate": "2026-07-16T14:04:54Z",
-                "authoredDate": "2026-04-02T13:44:42Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: allow triagers to queue a PR for CI until it's reviewed",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62524\nFixes: https://github.com/nodejs/node/issues/62496\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>",
-                "oid": "4f862b69eab99de6d5db50870ed0ace7e8241890",
-                "committedDate": "2026-07-16T14:04:54Z",
-                "authoredDate": "2026-03-31T14:35:57Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Stefan Stojanovic",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjk5OTg1NDc=",
-                        "login": "StefanStojanovic"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "module,win: fix long subpath import",
-                "messageBody": "Fixes: https://github.com/nodejs/node/issues/62043\nPR-URL: https://github.com/nodejs/node/pull/62101\nFixes: https://github.com/nodejs/node/issues/62043\nReviewed-By: Yagiz Nizipli <user@example.com>\nReviewed-By: René <user@example.com>",
-                "oid": "a2639adc7521d488ac68e135f045aa55ce98547e",
-                "committedDate": "2026-07-16T14:04:54Z",
-                "authoredDate": "2026-04-03T10:25:26Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "James M Snell",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQzOTkyOQ==",
-                        "login": "jasnell"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: require DCO signoff in commit message guidelines",
-                "messageBody": "Apply suggestion from @jasnell\n\nPR-URL: https://github.com/nodejs/node/pull/62510\nRefs: https://github.com/nodejs/core-validate-commit/pull/141\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>\nReviewed-By: Ruy Adorno <user@example.com>\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>\nReviewed-By: Trivikram Kamat <user@example.com>",
-                "oid": "7aae63c239a46272e2dd269357ce199777874552",
-                "committedDate": "2026-07-16T14:04:55Z",
-                "authoredDate": "2026-03-30T16:06:23Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump actions/cache from 5.0.3 to 5.0.4",
-                "messageBody": "Bumps [actions/cache](https://github.com/actions/cache) from 5.0.3 to 5.0.4.\n- [Release notes](https://github.com/actions/cache/releases)\n- [Changelog](https://github.com/actions/cache/blob/main/RELEASES.md)\n- [Commits](https://github.com/actions/cache/compare/cdf6c1fa76f9f475f3d7449005a359c84ca0f306...668228422ae6a00e4ad889ee87cd7109ec5666a7)\n\n---\nupdated-dependencies:\n- dependency-name: actions/cache\n  dependency-version: 5.0.4\n  dependency-type: direct:production\n  update-type: version-update:semver-patch\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62543\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "a72dd0c7dffc5ef81a701bdc463b7f0fe3f2a874",
-                "committedDate": "2026-07-16T14:04:55Z",
-                "authoredDate": "2026-04-03T23:22:42Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump codecov/codecov-action from 5.5.2 to 6.0.0",
-                "messageBody": "Bumps [codecov/codecov-action](https://github.com/codecov/codecov-action) from 5.5.2 to 6.0.0.\n- [Release notes](https://github.com/codecov/codecov-action/releases)\n- [Changelog](https://github.com/codecov/codecov-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/codecov/codecov-action/compare/671740ac38dd9b0130fbe1cec585b89eea48d3de...57e3a136b779b570ffcdbf80b3bdc90e7fab3de2)\n\n---\nupdated-dependencies:\n- dependency-name: codecov/codecov-action\n  dependency-version: 6.0.0\n  dependency-type: direct:production\n  update-type: version-update:semver-major\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62545\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "6cea66614b2a65faf624eeb8b87bf795e6629a63",
-                "committedDate": "2026-07-16T14:04:55Z",
-                "authoredDate": "2026-04-03T23:39:16Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump github/codeql-action from 4.32.4 to 4.35.1",
-                "messageBody": "Bumps [github/codeql-action](https://github.com/github/codeql-action) from 4.32.4 to 4.35.1.\n- [Release notes](https://github.com/github/codeql-action/releases)\n- [Changelog](https://github.com/github/codeql-action/blob/main/CHANGELOG.md)\n- [Commits](https://github.com/github/codeql-action/compare/89a39a4e59826350b863aa6b6252a07ad50cf83e...c10b8064de6f491fea524254123dbe5e09572f13)\n\n---\nupdated-dependencies:\n- dependency-name: github/codeql-action\n  dependency-version: 4.35.1\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62547\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "ec4c7410e73c25f36d50144c85c52e8e7be8de14",
-                "committedDate": "2026-07-16T14:04:56Z",
-                "authoredDate": "2026-04-03T23:39:24Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump actions/setup-node from 6.2.0 to 6.3.0",
-                "messageBody": "Bumps [actions/setup-node](https://github.com/actions/setup-node) from 6.2.0 to 6.3.0.\n- [Release notes](https://github.com/actions/setup-node/releases)\n- [Commits](https://github.com/actions/setup-node/compare/6044e13b5dc448c55e2357c09f80417699197238...53b83947a5a98c8d113130e565377fae1a50d02f)\n\n---\nupdated-dependencies:\n- dependency-name: actions/setup-node\n  dependency-version: 6.3.0\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62548\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "62a7fe6c1fb62d0eee192c5be5e337e405af0d25",
-                "committedDate": "2026-07-16T14:04:56Z",
-                "authoredDate": "2026-04-03T23:39:33Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "dependabot[bot]",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDM6Qm90NDk2OTkzMzM=",
-                        "login": "dependabot[bot]"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: bump step-security/harden-runner from 2.15.0 to 2.16.1",
-                "messageBody": "Bumps [step-security/harden-runner](https://github.com/step-security/harden-runner) from 2.15.0 to 2.16.1.\n- [Release notes](https://github.com/step-security/harden-runner/releases)\n- [Commits](https://github.com/step-security/harden-runner/compare/a90bcbc6539c36a85cdfeb73f7e2f433735f215b...fe104658747b27e96e4f7e80cd0a94068e53901d)\n\n---\nupdated-dependencies:\n- dependency-name: step-security/harden-runner\n  dependency-version: 2.16.1\n  dependency-type: direct:production\n  update-type: version-update:semver-minor\n...\n\nSigned-off-by: dependabot[bot] <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62550\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>",
-                "oid": "73e117dddf2df0204acf8a05490518a82b1125fb",
-                "committedDate": "2026-07-16T14:04:56Z",
-                "authoredDate": "2026-04-03T23:39:49Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Akshat",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "U_kgDOCiaZ_A",
-                        "login": "akshatsrivastava11"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "http: add req.signal to IncomingMessage",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62541\nFixes: https://github.com/nodejs/node/issues/62481\nReviewed-By: Robert Nagy <user@example.com>\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Tim Perry <user@example.com>",
-                "oid": "d95374b6fe0964d7425d3ef64859f288499635ad",
-                "committedDate": "2026-07-16T14:04:56Z",
-                "authoredDate": "2026-04-04T09:24:22Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Robert Nagy",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjMwNjUyMzA=",
-                        "login": "ronag"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "http: cleanup pipeline queue",
-                "messageBody": "When a socket with pipelined requests is destroyed then some requests\nwill leak.\n\nPR-URL: https://github.com/nodejs/node/pull/62534\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "3933b68336c8acf779f4bb885475808b370c37c5",
-                "committedDate": "2026-07-16T14:04:57Z",
-                "authoredDate": "2026-04-04T19:37:53Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Tom Pereira",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjEwNzI1MTc5",
-                        "login": "TomStrepsil"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: document TransformStream transformer.cancel option",
-                "messageBody": "Add documentation for the `cancel` option of the `TransformStream`\ntransformer, which allows users to specify a callback that will be\ncalled when the stream is canceled.\nSee: https://streams.spec.whatwg.org/#transformer-api\n\nFixes: https://github.com/nodejs/node/issues/62540\nPR-URL: https://github.com/nodejs/node/pull/62566\nFixes: https://github.com/nodejs/node/issues/62540\nReviewed-By: René <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "99a81a3cc21b616cf89e0de60e85d54577764f8a",
-                "committedDate": "2026-07-16T14:04:57Z",
-                "authoredDate": "2026-04-04T20:17:43Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Santiago Gimeno",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjEwODQwNTY=",
-                        "login": "santigimeno"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: libuv: cherry-pick aabb7651de",
-                "messageBody": "Original commit message:\n\n  win: properly initialize OSVERSIONINFOW (#5107)\n\n  Otherwise calling `RtlGetVersion()` might produce UB. Problem was\n  causing random crashes in the node.js test suite with stack traces\n  like this one:\n  ```\n  node.exe!__report_gsfailure(unsigned __int64 stack_cookie) Line 220\n    at D:\\a\\_work\\1\\s\\src\\vctools\\crt\\vcstartup\\src\\gs\\gs_report.c(220)\n    ...\n  ```\n\n  Fixes: https://github.com/libuv/libuv/issues/5106\n\nRefs: https://github.com/libuv/libuv/commit/aabb7651de73ec2f1a74361ca3430eed1a62e402\nPR-URL: https://github.com/nodejs/node/pull/62561\nReviewed-By: René <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Juan José Arboleda <user@example.com>",
-                "oid": "8edd06eae98f6555fa794a39f0884805688ddb72",
-                "committedDate": "2026-07-16T14:04:57Z",
-                "authoredDate": "2026-04-02T09:44:25Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Rafael Gonzaga",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI2MjM0NjE0",
-                        "login": "RafaelGSS"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: update bug bounty program",
-                "messageBody": "https://nodejs.org/en/blog/announcements/discontinuing-security-bug-bounties\nPR-URL: https://github.com/nodejs/node/pull/62590\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>\nReviewed-By: Trivikram Kamat <user@example.com>\nReviewed-By: Ulises Gascón <user@example.com>\nReviewed-By: Ruben Bridgewater <user@example.com>\nReviewed-By: Gürgün Dayıoğlu <user@example.com>",
-                "oid": "adca0b806c9d207c559c1d0fcd4e7b0df703fa60",
-                "committedDate": "2026-07-16T14:04:58Z",
-                "authoredDate": "2026-04-06T18:49:18Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Joyee Cheung",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjQyOTk0MjA=",
-                        "login": "joyeecheung"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: use on-disk fixture for test-npm-install",
-                "messageBody": "Instead of writing the fixtures on the fly in the test,\nput them in the fixtures directory that can be copied into\na temporary directory to reproduce in a debugger.\n\nSigned-off-by: Joyee Cheung <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62584\nRefs: https://github.com/nodejs/node/pull/61898\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>",
-                "oid": "798ac9131d7ad29e895ceba9552214afab53e77f",
-                "committedDate": "2026-07-16T14:04:58Z",
-                "authoredDate": "2026-04-07T01:38:13Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Node.js GitHub Bot",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4MjY5NjYz",
-                        "login": "nodejs-github-bot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: update simdjson to 4.6.1",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62592\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "ee50353ca9e4727c6b7020b9e096566341892669",
-                "committedDate": "2026-07-16T14:04:58Z",
-                "authoredDate": "2026-04-07T01:38:25Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Node.js GitHub Bot",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4MjY5NjYz",
-                        "login": "nodejs-github-bot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: update googletest to d72f9c8aea6817cdf1ca0ac10887f328de7f3da2",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62593\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "057ea64aaf99997961c8119fe3c58a827ad47fe6",
-                "committedDate": "2026-07-16T14:04:59Z",
-                "authoredDate": "2026-04-07T01:38:35Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Node.js GitHub Bot",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE4MjY5NjYz",
-                        "login": "nodejs-github-bot"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "deps: update minimatch to 10.2.5",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62594\nReviewed-By: Moshe Atlow <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "e33b12ab77fb08f67cc904c37e0a93ad80944d1d",
-                "committedDate": "2026-07-16T14:04:59Z",
-                "authoredDate": "2026-04-07T01:38:46Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: allow skipping individual WPT subtests",
-                "messageBody": "Signed-off-by: Filip Skokan <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62517\nReviewed-By: Antoine du Hamel <user@example.com>",
-                "oid": "da56aa52ac15beca781afeba70f258fb6637b8a4",
-                "committedDate": "2026-07-16T14:05:00Z",
-                "authoredDate": "2026-04-07T18:06:10Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "René",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjkwOTIzODE=",
-                        "login": "Renegade334"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: populate apt list for slim runner in update-openssl workflow",
-                "messageBody": "Signed-off-by: Renegade334 <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62628\nRefs: https://github.com/actions/runner-images/issues/13426\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Richard Lau <user@example.com>",
-                "oid": "ea6fd18e034d5fd3d0e13ebe608c0d8ac01d81ce",
-                "committedDate": "2026-07-16T14:05:00Z",
-                "authoredDate": "2026-04-07T18:06:23Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Richard Lau",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjU0NDU1MDc=",
-                        "login": "richardlau"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: revert OpenSSL update workflow to ubuntu-latest",
-                "messageBody": "Workflow requires Docker, which is not available in `ubuntu-slim`.\n\nSigned-off-by: Richard Lau <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62627\nRefs: https://github.com/nodejs/node/pull/62625\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: René <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>",
-                "oid": "56f759f9b611a8dd42c3db30629d59ce5c384426",
-                "committedDate": "2026-07-16T14:05:00Z",
-                "authoredDate": "2026-04-07T18:59:55Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Yuya Inoue",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjY1ODU3MTUy",
-                        "login": "inoway46"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: capture negative utimes mtime at call time",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62490\nRefs: https://github.com/nodejs/node/issues/37692\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "79574d4229fed1563412da7355fdb0a7ecad56a3",
-                "committedDate": "2026-07-16T14:05:00Z",
-                "authoredDate": "2026-04-07T20:26:47Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: improve output for unexpected passes in WTP tests",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62587\nReviewed-By: Filip Skokan <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "0dbb6d9bdcfbc888ff3bdc9566e30831d1bbca2e",
-                "committedDate": "2026-07-16T14:05:01Z",
-                "authoredDate": "2026-04-07T21:29:27Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Michael Dawson",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjkzNzMwMDI=",
-                        "login": "mhdawson"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: move Michael to emeritus",
-                "messageBody": "Unfortunately I have a lot going on at home and work these days so\nI won't have time to contribute for a while and I think it makes\nsense to move Emeritus until that changes.\n\nSigned-off-by: Michael Dawson <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62536\nReviewed-By: Moshe Atlow <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Beth Griggs <user@example.com>\nReviewed-By: Colin Ihrig <user@example.com>\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Chengzhong Wu <user@example.com>\nReviewed-By: Gürgün Dayıoğlu <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Stewart X Addison <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>",
-                "oid": "c96f1a5f2e6d2fc820045552ca7c5b5fa495f18a",
-                "committedDate": "2026-07-16T14:05:01Z",
-                "authoredDate": "2026-04-07T21:49:36Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Mert Can Altin",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjM3ODI3MjE2",
-                        "login": "mertcanaltin"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "fs: add signal option to fs.stat()",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/57775\nReviewed-By: James M Snell <user@example.com>\nReviewed-By: Jason Zhang <user@example.com>\nReviewed-By: Edy Silva <user@example.com>\nReviewed-By: Aviv Keller <user@example.com>\nReviewed-By: Yagiz Nizipli <user@example.com>",
-                "oid": "2ebefe02f45041d6c293aa9f969edc92d479a935",
-                "committedDate": "2026-07-16T14:05:01Z",
-                "authoredDate": "2026-04-09T04:24:41Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "stream: refactor duplexify to be less suceptible to prototype pollution",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62559\nReviewed-By: Matteo Collina <user@example.com>\nReviewed-By: Michaël Zasso <user@example.com>\nReviewed-By: Jordan Harband <user@example.com>\nReviewed-By: Marco Ippolito <user@example.com>",
-                "oid": "6ad176efba5cf848b837c480d923f6dd5aefacb9",
-                "committedDate": "2026-07-16T14:05:02Z",
-                "authoredDate": "2026-04-09T15:44:58Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Ruben Bridgewater",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjg4MjI1NzM=",
-                        "login": "BridgeAR"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "assert,util: fix stale nested cycle memo entries",
-                "messageBody": "Temporary nested cycle-tracking entries could remain in the memory set\nafter a successful comparison. If a later sibling comparison reused one\nof those objects, deepStrictEqual could incorrectly fail for equivalent\nstructures.\nThis cleans up the temporary nested entries after the nested\ncomparison returns.\n\nFixes: https://github.com/nodejs/node/issues/62422\nPR-URL: https://github.com/nodejs/node/pull/62509\nFixes: https://github.com/nodejs/node/issues/62422\nReviewed-By: Jordan Harband <user@example.com>",
-                "oid": "ff01087bc1c604ad9b6592a06e88781708c8baee",
-                "committedDate": "2026-07-16T14:05:02Z",
-                "authoredDate": "2026-04-09T16:48:25Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Tim Perry",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE1MjY4ODM=",
-                        "login": "pimterry"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "meta: add QUIC to CODEOWNERS",
-                "messageBody": "Signed-off-by: Tim Perry <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62652\nReviewed-By: Richard Lau <user@example.com>\nReviewed-By: Daijiro Wachi <user@example.com>\nReviewed-By: Aviv Keller <user@example.com>\nReviewed-By: Rafael Gonzaga <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Trivikram Kamat <user@example.com>",
-                "oid": "0556b64d0aedb18701cf5531f125433a45c7da21",
-                "committedDate": "2026-07-16T14:05:02Z",
-                "authoredDate": "2026-04-10T11:27:41Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: improve WPT runner summary",
-                "messageBody": "Signed-off-by: Filip Skokan <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62636\nReviewed-By: Mattias Buelens <user@example.com>\nReviewed-By: Jason Zhang <user@example.com>\nReviewed-By: Antoine du Hamel <user@example.com>",
-                "oid": "810d0961bf4f071dfb1d960621a351474ee058aa",
-                "committedDate": "2026-07-16T14:05:03Z",
-                "authoredDate": "2026-04-10T11:47:57Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Filip Skokan",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjI0MTUwNg==",
-                        "login": "panva"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "test: ensure WPT report is in out/wpt",
-                "messageBody": "Signed-off-by: Filip Skokan <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62637\nReviewed-By: Jason Zhang <user@example.com>\nReviewed-By: Mattias Buelens <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>\nReviewed-By: Aviv Keller <user@example.com>",
-                "oid": "bd1808f741dee9aeb0afa86a9ca25c8414650d20",
-                "committedDate": "2026-07-16T14:05:03Z",
-                "authoredDate": "2026-04-10T12:06:18Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Rohan Santhosh Kumar",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "U_kgDOCtJd2A",
-                        "login": "Rohan5commit"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "doc: fix spelling in release announcement guidance",
-                "messageBody": "PR-URL: https://github.com/nodejs/node/pull/62663\nReviewed-By: Antoine du Hamel <user@example.com>\nReviewed-By: Luigi Pinca <user@example.com>",
-                "oid": "0de9f7f0ce72eef2b0c119f1f54f6f992ae0e7c7",
-                "committedDate": "2026-07-16T14:05:03Z",
-                "authoredDate": "2026-04-10T19:30:43Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "Antoine du Hamel",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjE0MzA5Nzcz",
-                        "login": "aduh95"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "tools: improve backport review script",
-                "messageBody": "Signed-off-by: Antoine du Hamel <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62573\nReviewed-By: Filip Skokan <user@example.com>",
-                "oid": "67bc93fdf55b203491254b238dff2ee7cc5b7267",
-                "committedDate": "2026-07-16T14:05:04Z",
-                "authoredDate": "2026-04-10T20:04:30Z"
-              }
-            },
-            {
-              "commit": {
-                "authors": {
-                  "nodes": [
-                    {
-                      "name": "sangwook",
-                      "email": "user@example.com",
-                      "user": {
-                        "id": "MDQ6VXNlcjczMDU2MzA2",
-                        "login": "Han5991"
-                      }
-                    }
-                  ]
-                },
-                "messageHeadline": "stream: fix writev unhandled rejection in fromWeb",
-                "messageBody": "When using Duplex.fromWeb() or Writable.fromWeb() with cork()/uncork(),\nwrites are batched into _writev(). If destroy() is called in the same\nmicrotask, the underlying WritableStream writer gets aborted, causing\nSafePromiseAll() to reject with a non-array value (e.g. an AbortError).\n\nThe done() callback in _writev() of both fromWeb adapter functions\nunconditionally called error.filter(), assuming the value was always an\narray. This caused a TypeError that became an unhandled rejection,\ncrashing the process.\n\nFix by separating the resolve and reject handlers of SafePromiseAll:\nuse () => done() on the resolve path (all writes succeeded, no error)\nand done on the reject path (error passed directly to callback).\n\nFixes: https://github.com/nodejs/node/issues/62199\nSigned-off-by: sangwook <user@example.com>\nPR-URL: https://github.com/nodejs/node/pull/62297\nReviewed-By: René <user@example.com>",
-                "oid": "fbda3b12ce41684f9d6cd379670d8436cd6b48c1",
-                "committedDate": "2026-07-16T14:05:04Z",
-                "authoredDate": "2026-04-10T20:39:49Z"
-              }
-            }
-          ]
-        },
-        "files": {
-          "nodes": [
-            {
-              "additions": 3,
-              "deletions": 2,
-              "path": ".editorconfig",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 9,
-              "deletions": 0,
-              "path": ".github/CODEOWNERS",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 56,
-              "deletions": 0,
-              "path": ".github/actions/undici-wpt-current/action.yml",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 37,
-              "deletions": 0,
-              "path": ".github/actions/undici-wpt-legacy/action.yml",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 2,
-              "deletions": 0,
-              "path": ".github/dependabot.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 0,
-              "path": ".github/label-pr-config.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 10,
-              "deletions": 12,
-              "path": ".github/workflows/auto-start-ci.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 7,
-              "deletions": 7,
-              "path": ".github/workflows/build-tarball.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 0,
-              "deletions": 56,
-              "path": ".github/workflows/close-stale-feature-requests.yml",
-              "changeType": "DELETED"
-            },
-            {
-              "additions": 0,
-              "deletions": 59,
-              "path": ".github/workflows/close-stale-pull-requests.yml",
-              "changeType": "DELETED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": ".github/workflows/close-stalled.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 5,
-              "deletions": 4,
-              "path": ".github/workflows/codeql.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 3,
-              "path": ".github/workflows/commit-lint.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": ".github/workflows/commit-queue.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 4,
-              "path": ".github/workflows/coverage-linux-without-intl.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 4,
-              "path": ".github/workflows/coverage-linux.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 49,
-              "deletions": 25,
-              "path": ".github/workflows/coverage-windows.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": ".github/workflows/create-release-proposal.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 48,
-              "deletions": 6,
-              "path": ".github/workflows/daily-wpt-fyi.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 2,
-              "path": ".github/workflows/daily.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": ".github/workflows/doc.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": ".github/workflows/find-inactive-collaborators.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 4,
-              "path": ".github/workflows/find-inactive-tsc.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": ".github/workflows/license-builder.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 2,
-              "path": ".github/workflows/lint-release-proposal.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 17,
-              "deletions": 17,
-              "path": ".github/workflows/linters.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 10,
-              "deletions": 7,
-              "path": ".github/workflows/notify-on-push.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 7,
-              "deletions": 5,
-              "path": ".github/workflows/scorecard.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 50,
-              "deletions": 0,
-              "path": ".github/workflows/stale.yml",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 4,
-              "deletions": 4,
-              "path": ".github/workflows/test-internet.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 16,
-              "deletions": 5,
-              "path": ".github/workflows/test-linux.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": ".github/workflows/test-macos.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 8,
-              "deletions": 6,
-              "path": ".github/workflows/timezone-update.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 24,
-              "deletions": 8,
-              "path": ".github/workflows/tools.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 5,
-              "path": ".github/workflows/update-openssl.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 4,
-              "path": ".github/workflows/update-v8.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": ".github/workflows/update-wpt.yml",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 5,
-              "deletions": 0,
-              "path": ".gitignore",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": ".mailmap",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 7,
-              "deletions": 10,
-              "path": "BUILDING.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 1,
-              "path": "CHANGELOG.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 14,
-              "deletions": 0,
-              "path": "CONTRIBUTING.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": "Makefile",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 14,
-              "deletions": 31,
-              "path": "README.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 111,
-              "deletions": 22,
-              "path": "SECURITY.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "benchmark/buffers/buffer-transcode.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 9,
-              "deletions": 9,
-              "path": "benchmark/crypto/hash-stream-creation.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 9,
-              "deletions": 9,
-              "path": "benchmark/crypto/hash-stream-throughput.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 6,
-              "path": "benchmark/crypto/rsa-sign-verify-throughput.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": "benchmark/dgram/single-buffer.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 0,
-              "deletions": 0,
-              "path": "benchmark/fixtures/empty.mjs",
-              "changeType": "RENAMED"
-            },
-            {
-              "additions": 34,
-              "deletions": 0,
-              "path": "benchmark/fixtures/import-builtins.mjs",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 67,
-              "deletions": 0,
-              "path": "benchmark/http/bench-parser-fragmented.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 6,
-              "deletions": 4,
-              "path": "benchmark/misc/startup-core.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 0,
-              "path": "benchmark/napi/create_object_with_properties/.gitignore",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 116,
-              "deletions": 0,
-              "path": "benchmark/napi/create_object_with_properties/binding.cc",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 9,
-              "deletions": 0,
-              "path": "benchmark/napi/create_object_with_properties/binding.gyp",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 24,
-              "deletions": 0,
-              "path": "benchmark/napi/create_object_with_properties/index.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 43,
-              "deletions": 0,
-              "path": "benchmark/process/handled-rejections.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 60,
-              "deletions": 3,
-              "path": "benchmark/streams/compose.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 43,
-              "deletions": 0,
-              "path": "benchmark/url/url-searchparams-mutation.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 36,
-              "deletions": 0,
-              "path": "benchmark/util/strip-vt-control-characters.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 55,
-              "deletions": 0,
-              "path": "benchmark/util/text-decoder-stream.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 5,
-              "deletions": 0,
-              "path": "benchmark/util/type-check.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 58,
-              "deletions": 0,
-              "path": "benchmark/v8/startup-snapshot-callbacks.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 54,
-              "deletions": 0,
-              "path": "benchmark/webstreams/readable-read-buffered.js",
-              "changeType": "ADDED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": "common.gypi",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 20,
-              "deletions": 3,
-              "path": "configure.py",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 0,
-              "deletions": 4,
-              "path": "deps/amaro/README.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 5,
-              "deletions": 5,
-              "path": "deps/amaro/dist/index.js",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "deps/amaro/dist/package.json",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "deps/amaro/package.json",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 31,
-              "deletions": 0,
-              "path": "deps/corepack/CHANGELOG.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 3,
-              "path": "deps/corepack/README.md",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 10545,
-              "deletions": 19692,
-              "path": "deps/corepack/dist/lib/corepack.cjs",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 13,
-              "deletions": 14,
-              "path": "deps/corepack/package.json",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 19,
-              "deletions": 1,
-              "path": "deps/googletest/include/gtest/gtest-matchers.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 0,
-              "path": "deps/googletest/include/gtest/gtest.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 10,
-              "deletions": 10,
-              "path": "deps/googletest/include/gtest/internal/gtest-port.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 7,
-              "path": "deps/googletest/src/gtest-internal-inl.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 7,
-              "deletions": 6,
-              "path": "deps/googletest/src/gtest-port.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 42,
-              "deletions": 31,
-              "path": "deps/googletest/src/gtest.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 19,
-              "deletions": 11,
-              "path": "deps/icu-small/source/common/unicode/utfiterator.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 3,
-              "deletions": 3,
-              "path": "deps/icu-small/source/common/unicode/uvernum.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 0,
-              "deletions": 0,
-              "path": "deps/icu-small/source/data/in/icudt78l.dat.bz2",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 1,
-              "path": "deps/icu-small/source/i18n/nfrule.cpp",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "deps/inspector_protocol/README.node",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 39,
-              "deletions": 22,
-              "path": "deps/inspector_protocol/code_generator.py",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 27,
-              "deletions": 3,
-              "path": "deps/inspector_protocol/concatenate_protocols.py",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 2,
-              "path": "deps/inspector_protocol/crdtp/cbor.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 32,
-              "deletions": 32,
-              "path": "deps/inspector_protocol/crdtp/cbor_test.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 49,
-              "deletions": 21,
-              "path": "deps/inspector_protocol/crdtp/json.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 7,
-              "path": "deps/inspector_protocol/crdtp/json_test.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "deps/inspector_protocol/crdtp/protocol_core.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 2,
-              "deletions": 5,
-              "path": "deps/inspector_protocol/crdtp/protocol_core.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 4,
-              "deletions": 36,
-              "path": "deps/inspector_protocol/crdtp/span.h",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 6,
-              "deletions": 0,
-              "path": "deps/inspector_protocol/crdtp/span_test.cc",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 60,
-              "deletions": 2,
-              "path": "deps/inspector_protocol/inspector_protocol.gni",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 1,
-              "deletions": 1,
-              "path": "deps/inspector_protocol/lib/Values_cpp.template",
-              "changeType": "MODIFIED"
-            },
-            {
-              "additions": 18,
-              "deletions": 3,
-              "path": "deps/inspector_protocol/pdl.py",
-              "changeType": "MODIFIED"
+                "oid": "b7946ce042fd2bbc45123a494fd511981decf73d"
+              }
+            },
+            {
+              "commit": {
+                "oid": "b61411212bd580a91eb24bcde15dc11dc098969a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "144f1714f4294fa15e098ed5bbfdf25a00eefdd1"
+              }
+            },
+            {
+              "commit": {
+                "oid": "bc588a7c7a35e4103eb42f87e9744cc7216be2c3"
+              }
+            },
+            {
+              "commit": {
+                "oid": "9798f76f9a8c12a9403ffdf1c79db6c214502083"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ff239169fd38c3d8993dcb40195d23b02875ff3d"
+              }
+            },
+            {
+              "commit": {
+                "oid": "70ecf77ca7010eaefca19c6a0f22571b1c5ee1b4"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e4c6ac352c5e4b4e67a3b5e287e63769f27cdb91"
+              }
+            },
+            {
+              "commit": {
+                "oid": "bb6fa79f0c99c6e0e9cc36be9b2e919bb6112724"
+              }
+            },
+            {
+              "commit": {
+                "oid": "341aa7a21e295d553ea99935437e64f147394a3a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "823350d3fa09ceb9a8af3db9f8edef39af1bcfcd"
+              }
+            },
+            {
+              "commit": {
+                "oid": "4adf0116a7e1a434253d0d2ce14aff2f096484a3"
+              }
+            },
+            {
+              "commit": {
+                "oid": "88dffb2028016935ab398b473e4753fbe28e4db0"
+              }
+            },
+            {
+              "commit": {
+                "oid": "d99d1141067e1ea949aa58359f2576bab4de706b"
+              }
+            },
+            {
+              "commit": {
+                "oid": "96db002424f132f50ebd955c1132e0d9c742541e"
+              }
+            },
+            {
+              "commit": {
+                "oid": "d3c2e59872ac68f33973f4dbf86815d77dd81837"
+              }
+            },
+            {
+              "commit": {
+                "oid": "f3ecb461fad7e8d875930788de940c40e0b22b89"
+              }
+            },
+            {
+              "commit": {
+                "oid": "d050e804589814a7f284b8a090172634ed7a8298"
+              }
+            },
+            {
+              "commit": {
+                "oid": "c0c7e9411f2e7dcee23f718e9ae3d9d314137717"
+              }
+            },
+            {
+              "commit": {
+                "oid": "dde0531c545252a4f9e917371a39e8a8cb1fe9da"
+              }
+            },
+            {
+              "commit": {
+                "oid": "29abcd1f5ba78c12cb2ff8e8d4854ab828cc6841"
+              }
+            },
+            {
+              "commit": {
+                "oid": "071b92f1c8a28f9fe43767e021dd1a66f5d99ef3"
+              }
+            },
+            {
+              "commit": {
+                "oid": "186cab005ad9a44ad231bfaf4f433235a4486ecf"
+              }
+            },
+            {
+              "commit": {
+                "oid": "65497861843a5e1fdd67778ac74ba94134cbf23f"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ced34934830294c391ca16305a40cd7ba392dda3"
+              }
+            },
+            {
+              "commit": {
+                "oid": "dc75c189f83c0641db9029ceed330f1ed97b3045"
+              }
+            },
+            {
+              "commit": {
+                "oid": "97af27f44c87a19e2100aca35b2d5bf9ff680c6a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "0924a038f9b4ccfcb7dffad8db2ba514d3045f45"
+              }
+            },
+            {
+              "commit": {
+                "oid": "02e2b017e2b332bcfa240519beb97dd10d462b2b"
+              }
+            },
+            {
+              "commit": {
+                "oid": "266456e0d0b0b46572176dd9d5b8a10a8eb2c4f0"
+              }
+            },
+            {
+              "commit": {
+                "oid": "cb19bf05fc35b07bfe9299980e7d33771c8dd32d"
+              }
+            },
+            {
+              "commit": {
+                "oid": "a37a7402f74ed68ba8ac0a3c6ad8040fa1f23f61"
+              }
+            },
+            {
+              "commit": {
+                "oid": "720024e268bd5b4133b36e799a988cf4cb608255"
+              }
+            },
+            {
+              "commit": {
+                "oid": "eb776a310478ef501de036cb1d53989ca01ad778"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e5800ccbfb8dff29904f8718e695d300e80140e9"
+              }
+            },
+            {
+              "commit": {
+                "oid": "6e5732e257bada4225bff07df485931020cb1ca8"
+              }
+            },
+            {
+              "commit": {
+                "oid": "a61ef4503d0450d2c913dec5735ec8244cd89bf8"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e47534104ede771901f5dab4996a0d7ff7cda498"
+              }
+            },
+            {
+              "commit": {
+                "oid": "f56892323398c7af1db8569e4a904d44d58d1158"
+              }
+            },
+            {
+              "commit": {
+                "oid": "646f11d25858ccae8a4bb94dacf3ae4a79404ff0"
+              }
+            },
+            {
+              "commit": {
+                "oid": "2e8543ea37e92c307df011af658cd53d23b20ab9"
+              }
+            },
+            {
+              "commit": {
+                "oid": "5015509faca0afb0b938d58480f4e0d880bf6e91"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e91c3335e4f4c2010d6ae1f02d51c78130069009"
+              }
+            },
+            {
+              "commit": {
+                "oid": "286d7e926774fde20d13cf949f3ed0ebbe613a73"
+              }
+            },
+            {
+              "commit": {
+                "oid": "bd3542b9bd45931576286180422dde3702bfc426"
+              }
+            },
+            {
+              "commit": {
+                "oid": "53ae62cbe8c9343a9505889de8394df27b62f98b"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e756fb7d7bb85ac0b66ba76ddab46889dc398ef1"
+              }
+            },
+            {
+              "commit": {
+                "oid": "0587ede06723bffb9d9d4a5b774f6a5378bef3d1"
+              }
+            },
+            {
+              "commit": {
+                "oid": "9641fa2bdf0df553914e5ea5519facc122df4724"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ab55ae149c267ebfa1c8a23f5850e812ac198d67"
+              }
+            },
+            {
+              "commit": {
+                "oid": "8d55023bbef2a6bbc5f55168f03241b49b28c547"
+              }
+            },
+            {
+              "commit": {
+                "oid": "c3804757be85d15eb37874e766e03989aeaa4d9b"
+              }
+            },
+            {
+              "commit": {
+                "oid": "30219199cbcd98b75ced2744d699ca703045d043"
+              }
+            },
+            {
+              "commit": {
+                "oid": "1fae81adea13ea534821bd19d8fcdd8578aa14e6"
+              }
+            },
+            {
+              "commit": {
+                "oid": "7a166b1e7091480e003b79d9af79fe497a6b59d2"
+              }
+            },
+            {
+              "commit": {
+                "oid": "a9ffd1eb0d3fc9790a5f790d9e6efb37d59c6c7a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "34e146b875cb3e8c9130ec9fce562b328f8e71bf"
+              }
+            },
+            {
+              "commit": {
+                "oid": "336e60cdc81dce9721c82d056e7da226d386b72e"
+              }
+            },
+            {
+              "commit": {
+                "oid": "4c805f0824b75c541fe5276a88cc4348b6c615b1"
+              }
+            },
+            {
+              "commit": {
+                "oid": "c54a9177f35e979d7ee67c499bf3f35c73bc32cb"
+              }
+            },
+            {
+              "commit": {
+                "oid": "98f3ace6273f424521f7f71bd71cdec2e784acc9"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e8a6a3805f81e3994d1e74d33a3508d3241fa58d"
+              }
+            },
+            {
+              "commit": {
+                "oid": "43791a12794a0eb02f6f04a6762768bd95aec2c0"
+              }
+            },
+            {
+              "commit": {
+                "oid": "7fe2c32a4f289d0017d3ab75fd2dcda0ff12bffa"
+              }
+            },
+            {
+              "commit": {
+                "oid": "83b594acfaf18d8c9304b3dec3f182e5d7677ca8"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e77dd8d425e083c7dcb561001d3855ad92a6e796"
+              }
+            },
+            {
+              "commit": {
+                "oid": "aa4486be61fa72bafa9c7c0cb2d5ab908bc6e2f8"
+              }
+            },
+            {
+              "commit": {
+                "oid": "2a2bc4b9fbdea362b97eeb68b41d6e2fe1619b83"
+              }
+            },
+            {
+              "commit": {
+                "oid": "4f862b69eab99de6d5db50870ed0ace7e8241890"
+              }
+            },
+            {
+              "commit": {
+                "oid": "a2639adc7521d488ac68e135f045aa55ce98547e"
+              }
+            },
+            {
+              "commit": {
+                "oid": "7aae63c239a46272e2dd269357ce199777874552"
+              }
+            },
+            {
+              "commit": {
+                "oid": "a72dd0c7dffc5ef81a701bdc463b7f0fe3f2a874"
+              }
+            },
+            {
+              "commit": {
+                "oid": "6cea66614b2a65faf624eeb8b87bf795e6629a63"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ec4c7410e73c25f36d50144c85c52e8e7be8de14"
+              }
+            },
+            {
+              "commit": {
+                "oid": "62a7fe6c1fb62d0eee192c5be5e337e405af0d25"
+              }
+            },
+            {
+              "commit": {
+                "oid": "73e117dddf2df0204acf8a05490518a82b1125fb"
+              }
+            },
+            {
+              "commit": {
+                "oid": "d95374b6fe0964d7425d3ef64859f288499635ad"
+              }
+            },
+            {
+              "commit": {
+                "oid": "3933b68336c8acf779f4bb885475808b370c37c5"
+              }
+            },
+            {
+              "commit": {
+                "oid": "99a81a3cc21b616cf89e0de60e85d54577764f8a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "8edd06eae98f6555fa794a39f0884805688ddb72"
+              }
+            },
+            {
+              "commit": {
+                "oid": "adca0b806c9d207c559c1d0fcd4e7b0df703fa60"
+              }
+            },
+            {
+              "commit": {
+                "oid": "798ac9131d7ad29e895ceba9552214afab53e77f"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ee50353ca9e4727c6b7020b9e096566341892669"
+              }
+            },
+            {
+              "commit": {
+                "oid": "057ea64aaf99997961c8119fe3c58a827ad47fe6"
+              }
+            },
+            {
+              "commit": {
+                "oid": "e33b12ab77fb08f67cc904c37e0a93ad80944d1d"
+              }
+            },
+            {
+              "commit": {
+                "oid": "da56aa52ac15beca781afeba70f258fb6637b8a4"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ea6fd18e034d5fd3d0e13ebe608c0d8ac01d81ce"
+              }
+            },
+            {
+              "commit": {
+                "oid": "56f759f9b611a8dd42c3db30629d59ce5c384426"
+              }
+            },
+            {
+              "commit": {
+                "oid": "79574d4229fed1563412da7355fdb0a7ecad56a3"
+              }
+            },
+            {
+              "commit": {
+                "oid": "0dbb6d9bdcfbc888ff3bdc9566e30831d1bbca2e"
+              }
+            },
+            {
+              "commit": {
+                "oid": "c96f1a5f2e6d2fc820045552ca7c5b5fa495f18a"
+              }
+            },
+            {
+              "commit": {
+                "oid": "2ebefe02f45041d6c293aa9f969edc92d479a935"
+              }
+            },
+            {
+              "commit": {
+                "oid": "6ad176efba5cf848b837c480d923f6dd5aefacb9"
+              }
+            },
+            {
+              "commit": {
+                "oid": "ff01087bc1c604ad9b6592a06e88781708c8baee"
+              }
+            },
+            {
+              "commit": {
+                "oid": "0556b64d0aedb18701cf5531f125433a45c7da21"
+              }
+            },
+            {
+              "commit": {
+                "oid": "810d0961bf4f071dfb1d960621a351474ee058aa"
+              }
+            },
+            {
+              "commit": {
+                "oid": "bd1808f741dee9aeb0afa86a9ca25c8414650d20"
+              }
+            },
+            {
+              "commit": {
+                "oid": "0de9f7f0ce72eef2b0c119f1f54f6f992ae0e7c7"
+              }
+            },
+            {
+              "commit": {
+                "oid": "67bc93fdf55b203491254b238dff2ee7cc5b7267"
+              }
+            },
+            {
+              "commit": {
+                "oid": "fbda3b12ce41684f9d6cd379670d8436cd6b48c1"
+              }
             }
           ]
         },

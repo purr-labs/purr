@@ -60,12 +60,14 @@ import {
   PR_STATUS_QUERY,
   CANONICAL_REPO_QUERY,
   PR_LIST_QUERY,
+  commitsFollowUpQuery,
   drainFollowUpPages,
   mapGhPullRequestFromNode,
   mapGhPullRequestStatusFromNode,
   stackHeaderFromNode,
   mapGhPullRequestListItem,
   unwrapPr,
+  type RawPullRequest,
   type RawPullRequestData,
   type RawPullRequestListData,
 } from "./prQueries.ts";
@@ -131,17 +133,6 @@ export interface GhUser {
 
 export interface PullRequestCommit {
   oid: string;
-  messageHeadline?: string;
-  messageBody?: string;
-  authoredDate?: string;
-  committedDate?: string;
-  authors?: GhUser[];
-}
-
-export interface PullRequestFile {
-  path: string;
-  additions: number;
-  deletions: number;
 }
 
 export interface StatusCheckRollupItem {
@@ -156,6 +147,17 @@ export interface StatusCheckRollupItem {
   conclusion?: string;
   status?: string;
   [key: string]: unknown;
+}
+
+export interface CommitChecksCursor {
+  commitsEndCursor: string | null;
+  pendingContexts: { oid: string; commitId: string; endCursor: string }[];
+}
+
+export interface CommitChecksFirstPage {
+  checks: Map<string, StatusCheckRollupItem[] | null>;
+  /** Present when either `commits` or any commit's `contexts` has another page. */
+  cursor: CommitChecksCursor | null;
 }
 
 /** One entry of `gh pr view --json reviewRequests` — a user or a team asked to review. */
@@ -215,7 +217,8 @@ export interface PullRequest {
   deletions: number;
   changedFiles: number;
   commits: PullRequestCommit[];
-  files: PullRequestFile[];
+  totalCommits?: number;
+  commitsEndCursor?: string;
   reviewDecision: string | null;
   statusCheckRollup: StatusCheckRollupItem[];
   reviewRequests: GhReviewRequest[];
@@ -410,7 +413,6 @@ export const normalizePullRequest = ({
   ...raw,
   author: normalizeGhAuthor(raw.author),
   commits: orEmptyArray(raw.commits),
-  files: orEmptyArray(raw.files),
   statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
   reviewRequests: orEmptyArray(raw.reviewRequests),
   latestReviews: withReviewCommits(raw.latestReviews, reviews),
@@ -459,7 +461,6 @@ export const PR_FIELDS = [
   "deletions",
   "changedFiles",
   "commits",
-  "files",
   "reviewDecision",
   "statusCheckRollup",
   "reviewRequests",
@@ -1112,9 +1113,11 @@ export interface CheckRunAnnotationsWire {
 }
 
 export interface CheckSuiteWire {
+  id?: string;
   /** Null for a suite no Actions workflow produced (another GitHub App's). */
   workflowRun?: { workflow?: { name?: string | null } | null } | null;
   checkRuns?: {
+    pageInfo?: { hasNextPage: boolean; endCursor: string | null } | null;
     nodes: CheckRunAnnotationsWire[];
   };
 }
@@ -1124,6 +1127,7 @@ export interface CommitAnnotationsPage {
     repository?: {
       object?: {
         checkSuites?: {
+          pageInfo?: { hasNextPage: boolean; endCursor: string | null } | null;
           nodes: CheckSuiteWire[];
         };
       } | null;
@@ -1131,24 +1135,24 @@ export interface CommitAnnotationsPage {
   };
 }
 
-/**
- * Caps: 20 suites, 50 runs per suite, 100 annotations per run — honest caps,
- * not pagination, matching the pattern in `commitChecksRollups`. GitHub
- * checks on a single commit virtually never exceed 20 suites or 50 runs,
- * and 100 annotations per run captures essential diagnostics while bounding
- * the GraphQL payload size. Runs exceeding the annotation cap report `totalCount`
- * so the client can honestly display partial counts.
- */
-export const CHECK_ANNOTATIONS_QUERY = `query($owner:String!,$name:String!,$commit:GitObjectID!){
-  repository(owner:$owner,name:$name){
-    object(oid:$commit){
-      ... on Commit{
-        checkSuites(first:20){
-          nodes{
-            workflowRun{ workflow{ name } }
-            checkRuns(first:50,filterBy:{status:COMPLETED,checkType:ALL}){
-              nodes{
-                databaseId
+export interface CheckSuiteRunsPage {
+  data?: {
+    node?: {
+      checkRuns?: {
+        pageInfo?: { hasNextPage: boolean; endCursor: string | null } | null;
+        nodes: CheckRunAnnotationsWire[];
+      } | null;
+    } | null;
+  };
+}
+
+export interface CheckAnnotationsFirstPage {
+  suites: CheckSuiteWire[];
+  /** Present when either `checkSuites` or any suite's `checkRuns` has another page. */
+  drain: (() => Promise<CheckSuiteWire[]>) | null;
+}
+
+const CHECK_RUN_ANNOTATION_FIELDS = `databaseId
                 name
                 detailsUrl
                 conclusion
@@ -1169,7 +1173,28 @@ export const CHECK_ANNOTATIONS_QUERY = `query($owner:String!,$name:String!,$comm
                       end{line column}
                     }
                   }
-                }
+                }`;
+
+/**
+ * First page: 20 suites, 50 completed runs per suite, 100 annotations per run.
+ * When `checkSuites` or any suite's `checkRuns` has `pageInfo.hasNextPage`,
+ * remaining suite pages and per-suite run pages are drained in the background.
+ * Runs exceeding the 100-annotation cap report `totalCount` so the client can
+ * honestly display partial counts.
+ */
+export const CHECK_ANNOTATIONS_QUERY = `query($owner:String!,$name:String!,$commit:GitObjectID!,$endCursor:String){
+  repository(owner:$owner,name:$name){
+    object(oid:$commit){
+      ... on Commit{
+        checkSuites(first:20,after:$endCursor){
+          pageInfo{hasNextPage endCursor}
+          nodes{
+            id
+            workflowRun{ workflow{ name } }
+            checkRuns(first:50,filterBy:{status:COMPLETED,checkType:ALL}){
+              pageInfo{hasNextPage endCursor}
+              nodes{
+                ${CHECK_RUN_ANNOTATION_FIELDS}
               }
             }
           }
@@ -1178,6 +1203,31 @@ export const CHECK_ANNOTATIONS_QUERY = `query($owner:String!,$name:String!,$comm
     }
   }
 }`;
+
+export const CHECK_SUITE_RUNS_QUERY = `query($suiteId:ID!,$endCursor:String!){
+  node(id:$suiteId){
+    ... on CheckSuite{
+      checkRuns(first:50,after:$endCursor,filterBy:{status:COMPLETED,checkType:ALL}){
+        pageInfo{hasNextPage endCursor}
+        nodes{
+          ${CHECK_RUN_ANNOTATION_FIELDS}
+        }
+      }
+    }
+  }
+}`;
+
+const cloneCheckSuite = (suite: CheckSuiteWire): CheckSuiteWire => ({
+  ...suite,
+  ...(suite.checkRuns
+    ? {
+        checkRuns: {
+          ...suite.checkRuns,
+          nodes: [...suite.checkRuns.nodes],
+        },
+      }
+    : {}),
+});
 
 export interface UserAttachmentUpload {
   /** `owner/name`. */
@@ -2019,6 +2069,35 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
       return normalizePullRequest(mapGhPullRequestFromNode(pr));
+    };
+
+    /**
+     * Pages a PR's remaining commits past the initial 100 by PR node id,
+     * oldest first, re-acquiring the account lease before each page.
+     */
+    const drainPullRequestCommits = async (
+      prId: string,
+      firstPage: readonly PullRequestCommit[],
+      initialCursor: string,
+    ): Promise<PullRequestCommit[]> => {
+      const commits: PullRequestCommit[] = firstPage.map((c) => ({ oid: c.oid }));
+      let cursor: string | null = initialCursor;
+      while (cursor) {
+        const lease = await getLease();
+        const followUp = commitsFollowUpQuery(prId, cursor);
+        const res = await graphql<{ node?: { commits?: RawPullRequest["commits"] } }>(
+          lease,
+          followUp.query,
+          followUp.variables,
+        );
+        const nextCommits = res.data?.node?.commits;
+        if (!nextCommits?.nodes || !nextCommits.pageInfo) break;
+        for (const node of nextCommits.nodes) {
+          commits.push({ oid: node.commit.oid });
+        }
+        cursor = nextCommits.pageInfo.hasNextPage ? (nextCommits.pageInfo.endCursor ?? null) : null;
+      }
+      return commits;
     };
 
     /**
@@ -4457,43 +4536,69 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * IDENTICAL logic already tested for the header's chip, no second
      * "what counts as failing" decision to keep in sync.
      */
+    const COMMIT_CHECK_CONTEXT_FIELDS = `__typename
+                  ... on CheckRun{ name conclusion status detailsUrl startedAt completedAt checkSuite{ workflowRun{ workflow{ name } } } }
+                  ... on StatusContext{ context state targetUrl createdAt }`;
+
+    interface CommitChecksContextConnection {
+      nodes: StatusCheckRollupItem[];
+      pageInfo?: WirePageInfo;
+    }
+
     interface CommitChecksNode {
       commit: {
+        id: string;
         oid: string;
-        statusCheckRollup: { contexts: { nodes: StatusCheckRollupItem[] } } | null;
+        statusCheckRollup: { contexts: CommitChecksContextConnection } | null;
       };
     }
 
     interface CommitChecksPage {
       data: {
         repository: {
-          pullRequest: { commits: { nodes: CommitChecksNode[] } };
+          pullRequest: {
+            commits: {
+              pageInfo?: WirePageInfo;
+              nodes: CommitChecksNode[];
+            };
+          };
         };
       };
     }
 
+    interface CommitContextsPage {
+      data: {
+        node: {
+          statusCheckRollup: {
+            contexts: CommitChecksContextConnection;
+          } | null;
+        } | null;
+      };
+    }
+
     /**
-     * `first:100` on both commits and contexts: honest caps, not pagination —
-     * see `github.commitChecksRollups`'s doc for the cost/tradeoff. GitHub's
+     * Commits page by `$endCursor` and contexts by `COMMIT_CONTEXTS_QUERY` on
+     * the commit's node `id` — see `github.commitChecksRollups`'s doc. GitHub's
      * `... on CheckRun`/`... on StatusContext` fragments land on the exact same
      * field names `statusCheckRollup`'s flattened `gh pr view --json` shape
      * already uses, so `StatusCheckRollupItem`/`normalizeCheck` need no
      * per-commit variant.
      */
-    const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+    const COMMIT_CHECKS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$endCursor:String){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      commits(first:100){
+      commits(first:100,after:$endCursor){
+        pageInfo{hasNextPage endCursor}
         nodes{
           commit{
+            id
             oid
             statusCheckRollup{
               contexts(first:100){
                 nodes{
-                  __typename
-                  ... on CheckRun{ name conclusion status detailsUrl startedAt completedAt checkSuite{ workflowRun{ workflow{ name } } } }
-                  ... on StatusContext{ context state targetUrl createdAt }
+                  ${COMMIT_CHECK_CONTEXT_FIELDS}
                 }
+                pageInfo{hasNextPage endCursor}
               }
             }
           }
@@ -4503,42 +4608,142 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   }
 }`;
 
+    const COMMIT_CONTEXTS_QUERY = `query($commitId:ID!,$endCursor:String!){
+  node(id:$commitId){
+    ... on Commit{
+      statusCheckRollup{
+        contexts(first:100,after:$endCursor){
+          nodes{
+            ${COMMIT_CHECK_CONTEXT_FIELDS}
+          }
+          pageInfo{hasNextPage endCursor}
+        }
+      }
+    }
+  }
+}`;
+
     /**
      * Every commit's own CI-checks rollup, keyed by oid — one extra GraphQL call
-     * per session build/refresh (see `review.attachCommitChecks`), deliberately
-     * NOT on the 60s poller: per-commit history barely changes once a commit is
-     * in the PR (its checks eventually settle and then never change again for
-     * that oid), so polling it every tick would be pure waste next to the
-     * header's own rollup, which DOES need the 60s cadence because it tracks the
-     * PR's constantly-updating head. A commit with no CI at all maps to `null`
-     * (GitHub returns `statusCheckRollup: null`, not an empty list, when nothing
-     * ever ran) — the rail renders nothing for it, same as a commit whose lookup
-     * failed; the two are visually identical on purpose (see `CommitView.checks`'s
-     * doc). Capped at the first 100 commits and, per commit, the first 100
-     * contexts — no `--paginate` here: a PR with more than 100 commits or a
-     * single commit with more than 100 checks is vanishingly rare, and honestly
-     * showing only what the first page holds beats N extra round trips per
-     * session build to chase a page GitHub is unlikely to ever fill.
+     * on the session build path (`firstPageOnly: true`, see `review.attachCommitChecks`),
+     * with any remaining commit pages or per-commit context pages drained in the
+     * background once the session is served. Deliberately NOT on the 60s poller
+     * once runs settle: per-commit history barely changes once a commit is in
+     * the PR. A commit with no CI at all maps to `null` (GitHub returns
+     * `statusCheckRollup: null`, not an empty list, when nothing ever ran) —
+     * the rail renders nothing for it, same as a commit whose lookup failed.
      */
-    const commitChecksRollups = async (
+    const drainCommitChecksRollups = async (
       repo: string,
       number: number,
+      firstPage: ReadonlyMap<string, StatusCheckRollupItem[] | null>,
+      cursor: CommitChecksCursor,
     ): Promise<Map<string, StatusCheckRollupItem[] | null>> => {
       const { owner, name } = splitRepo(repo);
+      const merged = new Map<string, StatusCheckRollupItem[] | null>();
+      for (const [oid, items] of firstPage) {
+        merged.set(oid, items ? [...items] : null);
+      }
+      const drainCommitContexts = async (
+        oid: string,
+        commitId: string,
+        initialCursor: string,
+      ): Promise<void> => {
+        let ctxCursor: string | null = initialCursor;
+        while (ctxCursor) {
+          const currentLease = await getLease();
+          const page: { data: CommitContextsPage["data"] } = await graphql<
+            CommitContextsPage["data"]
+          >(currentLease, COMMIT_CONTEXTS_QUERY, { commitId, endCursor: ctxCursor });
+          const contexts: CommitChecksContextConnection | undefined =
+            page.data?.node?.statusCheckRollup?.contexts;
+          if (!contexts) break;
+          const existing = merged.get(oid) ?? [];
+          existing.push(...contexts.nodes.map(flattenRollupItem));
+          merged.set(oid, existing);
+          ctxCursor = contexts.pageInfo?.hasNextPage ? (contexts.pageInfo.endCursor ?? null) : null;
+        }
+      };
+      for (const pending of cursor.pendingContexts) {
+        await drainCommitContexts(pending.oid, pending.commitId, pending.endCursor);
+      }
+      let commitCursor: string | null = cursor.commitsEndCursor;
+      while (commitCursor) {
+        const currentLease = await getLease();
+        const page: { data: CommitChecksPage["data"] } = await graphql<CommitChecksPage["data"]>(
+          currentLease,
+          COMMIT_CHECKS_QUERY,
+          {
+            owner,
+            name,
+            number,
+            endCursor: commitCursor,
+          },
+        );
+        const conn = page.data?.repository?.pullRequest?.commits;
+        for (const node of conn?.nodes ?? []) {
+          const rollup = node.commit.statusCheckRollup;
+          merged.set(node.commit.oid, rollup ? rollup.contexts.nodes.map(flattenRollupItem) : null);
+          const ctxPageInfo = rollup?.contexts.pageInfo;
+          if (node.commit.id && ctxPageInfo?.hasNextPage && ctxPageInfo.endCursor) {
+            await drainCommitContexts(node.commit.oid, node.commit.id, ctxPageInfo.endCursor);
+          }
+        }
+        commitCursor = conn?.pageInfo?.hasNextPage ? (conn.pageInfo.endCursor ?? null) : null;
+      }
+      return merged;
+    };
+
+    function commitChecksRollups(
+      repo: string,
+      number: number,
+      options: { firstPageOnly: true },
+    ): Promise<CommitChecksFirstPage>;
+    function commitChecksRollups(
+      repo: string,
+      number: number,
+      options?: { firstPageOnly?: false },
+    ): Promise<Map<string, StatusCheckRollupItem[] | null>>;
+    async function commitChecksRollups(
+      repo: string,
+      number: number,
+      options?: { firstPageOnly?: boolean },
+    ): Promise<CommitChecksFirstPage | Map<string, StatusCheckRollupItem[] | null>> {
+      const { owner, name } = splitRepo(repo);
       const lease = await getLease();
-      const page = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
+      const firstPage = await graphql<CommitChecksPage["data"]>(lease, COMMIT_CHECKS_QUERY, {
         owner,
         name,
         number,
       });
-      const nodes = page.data?.repository?.pullRequest?.commits?.nodes ?? [];
+      const commitsConn = firstPage.data?.repository?.pullRequest?.commits;
+      const firstNodes = commitsConn?.nodes ?? [];
       const map = new Map<string, StatusCheckRollupItem[] | null>();
-      for (const node of nodes) {
+      const pendingContexts: { oid: string; commitId: string; endCursor: string }[] = [];
+      for (const node of firstNodes) {
         const rollup = node.commit.statusCheckRollup;
         map.set(node.commit.oid, rollup ? rollup.contexts.nodes.map(flattenRollupItem) : null);
+        const ctxPageInfo = rollup?.contexts.pageInfo;
+        if (node.commit.id && ctxPageInfo?.hasNextPage && ctxPageInfo.endCursor) {
+          pendingContexts.push({
+            oid: node.commit.oid,
+            commitId: node.commit.id,
+            endCursor: ctxPageInfo.endCursor,
+          });
+        }
       }
-      return map;
-    };
+      const commitsEndCursor = commitsConn?.pageInfo?.hasNextPage
+        ? (commitsConn.pageInfo.endCursor ?? null)
+        : null;
+      const cursor: CommitChecksCursor | null =
+        commitsEndCursor !== null || pendingContexts.length > 0
+          ? { commitsEndCursor, pendingContexts }
+          : null;
+      if (options?.firstPageOnly) {
+        return { checks: map, cursor };
+      }
+      return cursor ? await drainCommitChecksRollups(repo, number, map, cursor) : map;
+    }
 
     /**
      * One GraphQL rollup context in the shape `gh pr view --json statusCheckRollup`
@@ -4552,10 +4757,13 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
 
     /**
      * Completed check runs and their annotations on a specific commit (the PR head or any PR commit).
-     * One GraphQL call with honest caps (20 suites, 50 runs, 100 annotations per run),
-     * going through `githubBudget` via `graphql`.
+     * Returns the first page immediately (20 suites, 50 runs per suite, 100 annotations per run),
+     * plus a `drain` callback when `checkSuites` or any suite's `checkRuns` has further pages.
      */
-    const checkAnnotationsFor = async (repo: string, commit: string): Promise<CheckSuiteWire[]> => {
+    const checkAnnotationsFor = async (
+      repo: string,
+      commit: string,
+    ): Promise<CheckAnnotationsFirstPage> => {
       const { owner, name } = splitRepo(repo);
       const lease = await getLease();
       const page = await graphql<CommitAnnotationsPage["data"]>(lease, CHECK_ANNOTATIONS_QUERY, {
@@ -4563,7 +4771,72 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         name,
         commit,
       });
-      return page.data?.repository?.object?.checkSuites?.nodes ?? [];
+      const connection = page.data?.repository?.object?.checkSuites;
+      const suites = connection?.nodes ?? [];
+      const hasMoreSuites = Boolean(
+        connection?.pageInfo?.hasNextPage && connection.pageInfo.endCursor,
+      );
+      const hasMoreRuns = suites.some((suite) =>
+        Boolean(suite.checkRuns?.pageInfo?.hasNextPage && suite.checkRuns.pageInfo.endCursor),
+      );
+      if (!hasMoreSuites && !hasMoreRuns) {
+        return { suites, drain: null };
+      }
+
+      const drain = async (): Promise<CheckSuiteWire[]> => {
+        const merged = suites.map(cloneCheckSuite);
+        let suitesPageInfo = connection?.pageInfo;
+        while (suitesPageInfo?.hasNextPage && suitesPageInfo.endCursor) {
+          const currentLease = await getLease();
+          const nextPage = await graphql<CommitAnnotationsPage["data"]>(
+            currentLease,
+            CHECK_ANNOTATIONS_QUERY,
+            {
+              owner,
+              name,
+              commit,
+              endCursor: suitesPageInfo.endCursor,
+            },
+          );
+          const nextConn = nextPage.data?.repository?.object?.checkSuites;
+          if (!nextConn) {
+            throw new Error("GraphQL returned no checkSuites page");
+          }
+          for (const suite of nextConn.nodes) {
+            merged.push(cloneCheckSuite(suite));
+          }
+          suitesPageInfo = nextConn.pageInfo;
+        }
+
+        for (const suite of merged) {
+          let runsPageInfo = suite.checkRuns?.pageInfo;
+          while (runsPageInfo?.hasNextPage && runsPageInfo.endCursor) {
+            if (!suite.id) {
+              throw new Error("CheckSuite with more checkRuns is missing node id");
+            }
+            const currentLease = await getLease();
+            const nextRunsPage = await graphql<CheckSuiteRunsPage["data"]>(
+              currentLease,
+              CHECK_SUITE_RUNS_QUERY,
+              {
+                suiteId: suite.id,
+                endCursor: runsPageInfo.endCursor,
+              },
+            );
+            const nextRunsConn = nextRunsPage.data?.node?.checkRuns;
+            if (!nextRunsConn) {
+              throw new Error(`GraphQL returned no checkRuns page for suite ${suite.id}`);
+            }
+            suite.checkRuns!.nodes.push(...nextRunsConn.nodes);
+            runsPageInfo = nextRunsConn.pageInfo;
+            suite.checkRuns!.pageInfo = runsPageInfo;
+          }
+        }
+
+        return merged;
+      };
+
+      return { suites, drain };
     };
 
     /** Adds one of the eight reactions to any reactable (review or issue comment). */
@@ -5443,6 +5716,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       getViewerLogin,
       pullRequest,
       pullRequestFor,
+      drainPullRequestCommits,
       pullRequestStatusFor,
       searchPrs,
       listPullRequests,
@@ -5480,6 +5754,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       addAssignee,
       removeAssignee,
       commitChecksRollups,
+      drainCommitChecksRollups,
       checkAnnotationsFor,
       addReaction,
       removeReaction,
