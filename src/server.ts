@@ -18,6 +18,7 @@ import {
   settleProvisionalAs,
   resolutionOf,
   knownScopeRevs,
+  resolvedScopesOf,
   ensureScopeRevs,
   ensureScopes,
   validateScope,
@@ -192,7 +193,11 @@ import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { withWriteLease } from "./writeLease.ts";
 import { HighlightService } from "./highlightService.ts";
-import { createHighlightSides } from "./highlightSides.ts";
+import {
+  createHighlightSides,
+  UnknownHighlightRevError,
+  type HighlightKnownRevs,
+} from "./highlightSides.ts";
 import {
   BOOT_ID,
   EventBroker,
@@ -871,28 +876,7 @@ const prCommitRefsCacheOf = createWeakOwnerMemo<
 );
 
 /** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
-const resolveRev = async (dir: string, rev: string): Promise<string | null> =>
-  (
-    await git.gitOrNull(
-      ...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", `${rev}^{commit}`]),
-    )
-  )?.trim() ??
-  (
-    await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", rev]))
-  )?.trim() ??
-  null;
-
-const resolveHighlightRev = async (
-  dir: string,
-  raw: string,
-  session?: Session,
-): Promise<string> => {
-  const target =
-    session && raw === "head" ? session.head : session && raw === "base" ? session.base : raw;
-  const resolved = await resolveRev(dir, target);
-  if (!resolved) throw new BadRequest(`unknown revision: ${raw}`);
-  return resolved;
-};
+const resolveRev = (dir: string, rev: string): Promise<string | null> => git.resolveRev(rev, dir);
 
 const asHighlightBulkSides = (body: unknown): { rev: string; path: string }[] => {
   if (!isRecord(body) || !Array.isArray(body.sides)) {
@@ -3731,6 +3715,46 @@ export const startServer = async ({
   const highlightSides = createHighlightSides(highlightService, undefined, {
     scope: serverDisposerScope,
   });
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: shape results already seeded into highlightSides
+  const seededHighlightShapes = new WeakSet<object>();
+  const rememberSessionShapes = (session: Session): void => {
+    const head = review.peekHeadShape(session);
+    if (head && !seededHighlightShapes.has(head)) {
+      seededHighlightShapes.add(head);
+      highlightSides.rememberSpan(session.dir, session.base, session.head, head.files);
+    }
+    const commits = review.peekCommitShapes(session);
+    if (commits && !seededHighlightShapes.has(commits)) {
+      seededHighlightShapes.add(commits);
+      for (const shape of commits) {
+        highlightSides.rememberSpan(session.dir, shape.left, shape.oid, shape.files);
+      }
+    }
+  };
+  const rememberDiffResponses = (
+    dir: string,
+    diffs: readonly DiffResponse[],
+    session?: Session,
+  ): void => {
+    if (session) rememberSessionShapes(session);
+    highlightSides.rememberDiffs(dir, diffs);
+  };
+  const knownHighlightRevs = (session: Session | undefined): HighlightKnownRevs | undefined => {
+    if (!session) return undefined;
+    let scopeRevs: Set<string> | undefined;
+    let resolvedScopes: ResolvedScope[] | undefined;
+    return {
+      head: session.head,
+      base: session.base,
+      has: (oid: string): boolean => {
+        if (session.pr.commits.some((commit) => commit.oid === oid)) return true;
+        scopeRevs ??= knownScopeRevs(session, scopeDeps);
+        if (scopeRevs.has(oid)) return true;
+        resolvedScopes ??= resolvedScopesOf(session, scopeDeps);
+        return resolvedScopes.some((r) => r.left === oid || r.right === oid);
+      },
+    };
+  };
   const highlightOneSide = async (
     dir: string,
     url: URL,
@@ -3738,8 +3762,19 @@ export const startServer = async ({
   ): Promise<HighlightPayload> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
-    const resolved = await resolveHighlightRev(dir, rev, session);
-    const [side] = await highlightSides.highlight(dir, [{ rev: resolved, path }], "foreground");
+    if (session) rememberSessionShapes(session);
+    let side: HighlightPayload | null | undefined;
+    try {
+      [side] = await highlightSides.highlight(
+        dir,
+        [{ rev, path }],
+        "foreground",
+        knownHighlightRevs(session),
+      );
+    } catch (error) {
+      if (error instanceof UnknownHighlightRevError) throw new BadRequest(error.message);
+      throw error;
+    }
     if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
     return side;
   };
@@ -3755,16 +3790,21 @@ export const startServer = async ({
         rawSides.map((s) => s.rev),
         scopeDeps,
       );
+      rememberSessionShapes(session);
     }
-    const uniqueRevs = [...new Set(rawSides.map((s) => s.rev))];
-    const resolvedByRev = new Map<string, string>();
-    await Promise.all(
-      uniqueRevs.map(async (rev) => {
-        resolvedByRev.set(rev, await resolveHighlightRev(dir, rev, session));
-      }),
-    );
-    const sides = rawSides.map((s) => ({ rev: resolvedByRev.get(s.rev)!, path: s.path }));
-    return { sides: await highlightSides.highlight(dir, sides, "background") };
+    try {
+      return {
+        sides: await highlightSides.highlight(
+          dir,
+          rawSides,
+          "background",
+          knownHighlightRevs(session),
+        ),
+      };
+    } catch (error) {
+      if (error instanceof UnknownHighlightRevError) throw new BadRequest(error.message);
+      throw error;
+    }
   };
   const highlightSnippetsRoute = async (
     body: unknown,
@@ -5433,21 +5473,25 @@ export const startServer = async ({
           mode,
         ),
       );
+      rememberSessionShapes(entry.session);
       return { ...value, stamp };
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
       review.commitChecksPayload(entry.session, account.generation()),
 
-    "GET diff": ({ session }, ref, url, body, scopes) =>
-      review.diffFor(session, {
+    "GET diff": async ({ session }, ref, url, body, scopes) => {
+      const diff = await review.diffFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
         path: url.searchParams.get("path")
           ? requireRepoPath(url.searchParams.get("path"))
           : undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
-      }),
+      });
+      rememberDiffResponses(session.dir, [diff], session);
+      return diff;
+    },
 
     // Every file's change regions and line lengths for a scope: the folder
     // view's estimate of how tall never-rendered sections render.
@@ -5470,14 +5514,14 @@ export const startServer = async ({
         throw new BadRequest("context must be a non-negative integer");
       }
       const context = requireContext(body.context === undefined ? null : String(body.context));
-      return {
-        diffs: await review.diffsFor(entry.session, {
-          scope: scopeFor(entry.session, scopes, "body.commit"),
-          paths,
-          context,
-          ignoreWhitespace: body.ws === "hide",
-        }),
-      };
+      const diffs = await review.diffsFor(entry.session, {
+        scope: scopeFor(entry.session, scopes, "body.commit"),
+        paths,
+        context,
+        ignoreWhitespace: body.ws === "hide",
+      });
+      rememberDiffResponses(entry.session.dir, diffs, entry.session);
+      return { diffs };
     },
 
     "GET moves": async ({ session }, ref, url, body, scopes): Promise<MovesResponse> => {
@@ -5736,13 +5780,15 @@ export const startServer = async ({
         )
       )?.trim();
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      return review.commitDetailFor(
+      const detail = await review.commitDetailFor(
         entry.session.dir,
         resolved,
         ref.owner,
         ref.repo,
         url.searchParams.get("parent"),
       );
+      highlightSides.rememberSpan(entry.session.dir, detail.parent ?? "", detail.oid, detail.files);
+      return detail;
     },
 
     "GET commit/next": async (entry, _ref, url): Promise<NextCommitPayload> => {
@@ -5770,12 +5816,14 @@ export const startServer = async ({
         : undefined;
       const context = requireContext(url.searchParams.get("context"));
       const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-      return review.commitDiffFor(entry.session.dir, resolved, {
+      const diff = await review.commitDiffFor(entry.session.dir, resolved, {
         path,
         context,
         ignoreWhitespace,
         parent: url.searchParams.get("parent"),
       });
+      rememberDiffResponses(entry.session.dir, [diff], entry.session);
+      return diff;
     },
 
     "GET search": ({ session }, ref, url, body, scopes): Promise<SearchResponse> =>
@@ -7990,16 +8038,14 @@ export const startServer = async ({
             : undefined;
           const context = requireContext(url.searchParams.get("context"));
           const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-          return sendJson(
-            res,
-            200,
-            await review.commitDiffFor(dir, resolved, {
-              path,
-              context,
-              ignoreWhitespace,
-              parent: url.searchParams.get("parent"),
-            }),
-          );
+          const diff = await review.commitDiffFor(dir, resolved, {
+            path,
+            context,
+            ignoreWhitespace,
+            parent: url.searchParams.get("parent"),
+          });
+          rememberDiffResponses(dir, [diff]);
+          return sendJson(res, 200, diff);
         }
 
         const nextMatch = /^commits\/([0-9a-f]{7,64})\/next$/.exec(tail);
@@ -8023,17 +8069,15 @@ export const startServer = async ({
             await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
           )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          return sendJson(
-            res,
-            200,
-            await review.commitDetailFor(
-              dir,
-              resolved,
-              owner,
-              repo,
-              url.searchParams.get("parent"),
-            ),
+          const detail = await review.commitDetailFor(
+            dir,
+            resolved,
+            owner,
+            repo,
+            url.searchParams.get("parent"),
           );
+          highlightSides.rememberSpan(dir, detail.parent ?? "", detail.oid, detail.files);
+          return sendJson(res, 200, detail);
         }
 
         return sendJson(res, 404, { error: `unknown route: ${tail}` });

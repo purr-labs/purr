@@ -270,6 +270,7 @@ void test("highlightSides: resolved cache caches blob and generated flag; git ru
 
   let blobsAtCalls = 0;
   const sidesDeps: HighlightSidesDeps = {
+    resolveRev: async (rev) => rev,
     blobsAt: async (_rev, paths, _repoDir) => {
       blobsAtCalls++;
       return { [paths[0]!]: c1.blob };

@@ -2110,6 +2110,14 @@ export const parentsOf = async (
   return result;
 };
 
+/** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
+export const resolveRev = async (rev: string, dir?: string): Promise<string | null> =>
+  (
+    await gitOrNull(...inDir(dir, ["rev-parse", "--verify", "--end-of-options", `${rev}^{commit}`]))
+  )?.trim() ??
+  (await gitOrNull(...inDir(dir, ["rev-parse", "--verify", "--end-of-options", rev])))?.trim() ??
+  null;
+
 /** A blob's content, by oid; rejects when git cannot read it. */
 export const blobContent = (oid: string, dir?: string): Promise<string> =>
   gitText(inDir(dir, ["cat-file", "blob", oid]));

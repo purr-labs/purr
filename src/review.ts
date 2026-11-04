@@ -843,6 +843,9 @@ export const commitShapes = async (session: Session): Promise<CommitShape[]> => 
   return answer.value;
 };
 
+export const peekCommitShapes = (session: Session): CommitShape[] | undefined =>
+  reviewCachesOf(sessionScopeOf(session)).commitShapeCache.peek(session)?.value;
+
 /**
  * Commits whose shapes are built at once. Each is half a dozen short git
  * reads, so a PR's commits overlap well; four already takes nearly all of
@@ -1024,6 +1027,9 @@ export const headShape = async (session: Session): Promise<HeadShapeResult> => {
   });
   return answer.value;
 };
+
+export const peekHeadShape = (session: Session): HeadShapeResult | undefined =>
+  reviewCachesOf(sessionScopeOf(session)).headShapeCache.peek(session)?.value;
 
 /**
  * A shape file's reviewed verdict and coverage, read off `scopeCoverage`
