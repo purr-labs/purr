@@ -3205,7 +3205,13 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
       </Tooltip>
       {open && (
         <span className="note-popover" onClick={(event) => event.stopPropagation()}>
-          <input ref={name} defaultValue={note.name} maxLength={50} placeholder="Name" />
+          <input
+            {...NO_AUTOCORRECT}
+            ref={name}
+            defaultValue={note.name}
+            maxLength={50}
+            placeholder="Name"
+          />
           <input ref={noteInput} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
           <span className="btn-row btn-row-tight">
             <button className="btn btn-sm" onClick={() => setOpen(false)}>
@@ -3293,6 +3299,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         <span>New note on line {target.line}</span>
       </header>
       <input
+        {...NO_AUTOCORRECT}
         placeholder="Name (required)"
         autoFocus
         ref={name}
@@ -6616,6 +6623,7 @@ export const FileDiffBody = memo(function FileDiffBody({
  * refresh that changes nothing about the file being read).
  */
 import { copyPanelScrollMemory, scrollMemory } from "../lib/panels.ts";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 export { copyPanelScrollMemory };
 
 const BaselineMarker = ({

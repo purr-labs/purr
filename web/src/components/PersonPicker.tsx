@@ -27,6 +27,7 @@ import { cx } from "../lib/cx.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { useMentionable } from "../queries.ts";
 import styles from "./PersonPicker.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 export const PersonPicker = ({
   placeholder,
@@ -133,6 +134,7 @@ export const PersonPicker = ({
     <Combobox.Root open={open} onOpenChange={setOpen} inline modal={false}>
       <div className={styles["person-picker"]}>
         <input
+          {...NO_AUTOCORRECT}
           ref={inputRef}
           type="text"
           className={styles["person-picker-input"]}

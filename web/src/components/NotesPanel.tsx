@@ -10,6 +10,7 @@ import { useNotes } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 /** One note's editable name/note, toggled by an Edit button. */
 const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void }): ReactNode => {
@@ -27,7 +28,14 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
   };
   return (
     <div className="note-row-edit">
-      <input ref={name} defaultValue={note.name} maxLength={50} placeholder="Name" autoFocus />
+      <input
+        {...NO_AUTOCORRECT}
+        ref={name}
+        defaultValue={note.name}
+        maxLength={50}
+        placeholder="Name"
+        autoFocus
+      />
       <input ref={body} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
       <div className="btn-row">
         <button className="btn btn-sm" onClick={onDone}>

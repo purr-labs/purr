@@ -43,6 +43,7 @@ import {
   useUi,
 } from "../store.ts";
 import styles from "./SessionList.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const formatRef = (tab: PrRefPayload): string => `${tab.owner}/${tab.repo}#${tab.number}`;
 
@@ -320,6 +321,7 @@ export const SessionList = (): ReactNode => {
           }}
         >
           <input
+            {...NO_AUTOCORRECT}
             type="text"
             value={groupName}
             onChange={(e) => setGroupName(e.target.value)}
@@ -602,6 +604,7 @@ export const SessionList = (): ReactNode => {
                   }}
                 >
                   <input
+                    {...NO_AUTOCORRECT}
                     type="text"
                     value={editName}
                     onChange={(e) => setEditName(e.target.value)}

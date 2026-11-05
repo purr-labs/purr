@@ -134,6 +134,16 @@ describe("FindBar", () => {
     expect(useUi.getState().find.main!.current?.line).toBe(2);
   });
 
+  it("the input opts out of autocorrect, auto-capitalisation and spellcheck", () => {
+    seed();
+    render(<FindBar panelId="main" />);
+    act(() => findController("main").open());
+    const input = screen.getByLabelText("Find in pane");
+    expect(input.getAttribute("autocorrect")).toBe("off");
+    expect(input.getAttribute("autocapitalize")).toBe("off");
+    expect(input.getAttribute("spellcheck")).toBe("false");
+  });
+
   it("the icon buttons use the ghost variant", () => {
     seed();
     render(<FindBar panelId="main" />);

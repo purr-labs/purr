@@ -125,6 +125,7 @@ import {
   type BrowseParams,
 } from "../queries.ts";
 import { addTabsToGroup, createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 /** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
 const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
@@ -1724,6 +1725,7 @@ export const PrBrowser = (): ReactNode => {
           would move state the user can no longer see change right next to it. */}
       <div className="pr-browser-searchbar">
         <input
+          {...NO_AUTOCORRECT}
           ref={inputRef}
           type="text"
           aria-label="Filter visible pull requests"

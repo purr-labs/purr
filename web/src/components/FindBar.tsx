@@ -8,6 +8,7 @@ import { onSplitStrip } from "../lib/findGeometry.ts";
 import { panelPlace } from "../lib/findSources.ts";
 import { useUi } from "../store.ts";
 import styles from "./FindBar.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 export interface FindBarProps {
   panelId: string;
@@ -99,6 +100,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
     >
       <div className={styles.row}>
         <input
+          {...NO_AUTOCORRECT}
           ref={inputRef}
           aria-label="Find in pane"
           placeholder="Find"

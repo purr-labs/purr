@@ -20,6 +20,7 @@ import { setHideWhitespace, useUi } from "../store.ts";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./CommitViewer.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 export interface CommitViewerProps {
   commit: CommitRefPayload;
@@ -296,6 +297,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
         </div>
         <div className={styles.sidebarControls}>
           <input
+            {...NO_AUTOCORRECT}
             type="search"
             className={styles.searchInput}
             placeholder="Filter files…"

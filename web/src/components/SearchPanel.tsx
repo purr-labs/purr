@@ -45,6 +45,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { SearchCrumbMenu } from "./SearchCrumbMenu.tsx";
 import jb from "./JumpBar.module.css";
 import styles from "./SearchPanel.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -478,6 +479,7 @@ export const SearchPanel = (): ReactNode => {
       </header>
       <div className={styles["search-input-row"]}>
         <input
+          {...NO_AUTOCORRECT}
           className={styles["search-input"]}
           type="search"
           placeholder="Search…"

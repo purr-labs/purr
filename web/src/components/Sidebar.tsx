@@ -7,6 +7,7 @@ import { CommitRail } from "./CommitRail.tsx";
 import { FileList, FileToolsRow } from "./FilePane.tsx";
 import { SearchIcon } from "./icons.tsx";
 import styles from "./Sidebar.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 try {
   localStorage.removeItem("purr.railHeight");
@@ -48,6 +49,7 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
         <span className={cx("sb-search", styles["sb-search"])}>
           <SearchIcon />
           <input
+            {...NO_AUTOCORRECT}
             id="file-filter"
             type="search"
             placeholder="Filter files (s/c/a)"

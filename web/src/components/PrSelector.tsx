@@ -61,6 +61,7 @@ import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { prRefKey } from "../lib/prRef.ts";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const MAX_RESULTS = 20;
 
@@ -679,6 +680,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           </span>
         )}
         <input
+          {...NO_AUTOCORRECT}
           ref={inputRef}
           // The selector is the page's single entry point; focus belongs here.
           // oxlint-disable-next-line no-autofocus

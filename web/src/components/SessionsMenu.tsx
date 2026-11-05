@@ -79,6 +79,7 @@ import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useListDrag } from "../lib/useListDrag.ts";
 import styles from "./SessionsMenu.module.css";
+import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const DEFAULT_HOVER_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
@@ -353,6 +354,7 @@ const EditGroupDialog = ({ group, open, onClose }: EditGroupDialogProps): ReactN
       onClick={(e) => e.stopPropagation()}
     >
       <input
+        {...NO_AUTOCORRECT}
         type="text"
         value={name}
         onChange={(e) => setName(e.target.value)}
