@@ -33,9 +33,12 @@
  *    or removed is a rewrap and is not marked; the line-level add/del
  *    coloring already shows those lines changed. `WhitespaceMarks` drops the
  *    kinds the reader's whitespace toggle hid.
- * 6. Leave marks off lines at the block's top or bottom that kept nothing:
- *    they are plain insertions or deletions, which the line coloring says on
- *    its own.
+ * 6. Leave marks off lines that kept nothing when they are plain insertions
+ *    or deletions, which the line coloring says on its own: lines at the
+ *    block's top or bottom, and every such line of a side that is mostly
+ *    new (a few lines replaced by many). A lone new line among kept ones (an
+ *    option added while a call is rewrapped) is the change, and is marked.
+ *    A fully marked line also loses its syntax colors to the emphasis.
  * 7. Bail out (no marks, positional rows) when little of the block survived:
  *    once most of it is rewritten, inner emphasis is noise.
  *
@@ -770,6 +773,35 @@ const edgeLines = (tokens: readonly Token[], kept: Uint8Array, count: number): U
   return edge;
 };
 
+/**
+ * The lines of one side left unmarked: its edge lines, and, when most of the
+ * rest of the side's text is on lines that kept nothing, every such line.
+ * Edge lines are left out of that share (like the rewritten-block measure),
+ * so a long comment added at the end doesn't hide a change mid-block.
+ */
+const plainLines = (
+  tokens: readonly Token[],
+  kept: Uint8Array,
+  count: number,
+  edge: Uint8Array,
+): Uint8Array => {
+  const hasMatch = flags(count);
+  tokens.forEach((token, index) => {
+    if (kept[index]) hasMatch[token.line] = 1;
+  });
+  let keptLineChars = 0;
+  let unkeptLineChars = 0;
+  for (const token of tokens) {
+    if (edge[token.line]) continue;
+    if (hasMatch[token.line]) keptLineChars += token.text.length;
+    else unkeptLineChars += token.text.length;
+  }
+  if (unkeptLineChars <= keptLineChars) return edge;
+  const plain = Uint8Array.from(edge);
+  for (const token of tokens) if (!hasMatch[token.line]) plain[token.line] = 1;
+  return plain;
+};
+
 const gapBefore = (lines: readonly string[], tokens: readonly Token[], index: number): Gap => {
   const token = tokens[index]!;
   const previous = index > 0 ? tokens[index - 1]! : null;
@@ -981,16 +1013,28 @@ export const diffBlock = (
   }
   candidates.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-  const finish = (lines: readonly string[], segments: Segment[][], edge: Uint8Array): Segment[][] =>
-    segments.map((line, index) => (edge[index] ? [] : mergeSegments(lines[index]!, line)));
+  const finish = (
+    lines: readonly string[],
+    segments: Segment[][],
+    unmarked: Uint8Array,
+  ): Segment[][] =>
+    segments.map((line, index) => (unmarked[index] ? [] : mergeSegments(lines[index]!, line)));
   return {
     rows: rowsFromPairs(
       heaviestChain(candidates, newLines.length),
       oldLines.length,
       newLines.length,
     ),
-    oldMarks: finish(oldLines, oldSegments, oldEdge),
-    newMarks: finish(newLines, newSegments, newEdge),
+    oldMarks: finish(
+      oldLines,
+      oldSegments,
+      plainLines(oldTokens, oldKept, oldLines.length, oldEdge),
+    ),
+    newMarks: finish(
+      newLines,
+      newSegments,
+      plainLines(newTokens, newKept, newLines.length, newEdge),
+    ),
   };
 };
 

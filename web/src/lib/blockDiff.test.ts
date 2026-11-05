@@ -68,6 +68,51 @@ describe("diffBlock", () => {
     ]);
   });
 
+  it("leaves new lines unmarked when a few lines are replaced by many", () => {
+    const oldLines = ["  company: Locals['company'],", "  user: Locals['user'],", ") => {"];
+    const newLines = [
+      "const legacyFilter = ({",
+      "  company,",
+      "  user,",
+      "}: Pick<Locals, 'company' | 'user'>) =>",
+      "  isOwner(user, company) ? {} : { $or: [{ email: user.email }] };",
+      "",
+      "/** `context` is the user's; `null` takes the legacy owner check. */",
+      "const findInvitations = async ({",
+      "  visitIds,",
+      "  company,",
+      "  user,",
+      "  context,",
+      "}: Pick<Locals, 'company' | 'user'> & {",
+      "  context: Context | null;",
+      "}) => {",
+    ];
+    const { newMarks } = diffBlock(oldLines, newLines);
+    // Most of the new side is new code: its lines that kept nothing (the
+    // comment among them, mid-block) are insertions, so the line coloring
+    // and their syntax colors are left alone.
+    for (const line of [2, 4, 6, 7, 9, 11, 13]) {
+      expect(newMarks[line], newLines[line]).toEqual([]);
+    }
+    // Lines that kept text from the old side still show what changed.
+    for (const line of [1, 3, 12]) {
+      expect(newMarks[line]!.length, newLines[line]).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps a rewrap's new line marked when a long line is added at the block's edge", () => {
+    const one = ["const user = await fetchUser(id, { cache: true });"];
+    const many = [
+      "const user = await fetchUser(id, {",
+      "  cache: true,",
+      "  retry: 3,",
+      "});",
+      "// Additional documentation explaining how callers should handle network failures and retry exhausted requests.",
+    ];
+    expect(diffBlock(one, many).newMarks[2], "the added option").not.toEqual([]);
+    expect(diffBlock(many, one).oldMarks[2], "the removed option").not.toEqual([]);
+  });
+
   it("marks only the inserted words when prose reflows", () => {
     expect(
       render(
