@@ -118,7 +118,7 @@ const BlobRow = memo(function BlobRow({
         </td>
       )}
       <td className={styles.lineno}>{lineNum}</td>
-      <td className={styles.code} dangerouslySetInnerHTML={{ __html: rowHtml }} />
+      <td data-code-cell className={styles.code} dangerouslySetInnerHTML={{ __html: rowHtml }} />
     </tr>
   );
 });
@@ -400,7 +400,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             </button>
           </Notice>
         )}
-      <div className={styles.scrollArea}>
+      <div className={styles.scrollArea} data-code-pane>
         {query.isPending && (
           <div className={styles.emptyState}>
             <LoadingLine text="Loading historical snapshot…" />

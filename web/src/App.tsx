@@ -74,6 +74,7 @@ import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
 import { findKey, selectionQuery } from "./lib/findKeys.ts";
+import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { reviewNavKey, type ReviewNavKeyState } from "./lib/reviewNavKeys.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
@@ -1245,6 +1246,7 @@ export const App = (): ReactNode => {
   useKeyboard(pr !== null && session.data !== undefined);
   useConversationFocus(inspectorRef);
   usePurrEvents();
+  useSelectionOccurrences();
   useEffect(() => {
     try {
       localStorage.removeItem("purr.railHeight");

@@ -4589,11 +4589,7 @@ const SplitCell = ({
       <>
         {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
-        <td
-          data-code-cell
-          className={`code empty ${side === "LEFT" ? "left" : "right"}`}
-          data-side={side}
-        />
+        <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
       </>
     );
   }
@@ -7482,6 +7478,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     <PanelIdContext.Provider value={panelId}>
       <div
         data-diff-root
+        data-code-pane
         className={`diff${findOpen ? " find-open" : ""}`}
         ref={container}
         /**

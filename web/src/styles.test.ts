@@ -2251,4 +2251,14 @@ describe("button styling and action row fixes", () => {
       );
     });
   });
+
+  describe("selection occurrence custom highlight", () => {
+    it("defines --occurrence-bg in light and dark mode blocks and styles ::highlight(purr-occurrence)", () => {
+      expect(rootBlock).toContain("--occurrence-bg:");
+      expect(darkBlock).toContain("--occurrence-bg:");
+      const diff = read("styles/diff.css");
+      const rule = ruleBody("::highlight(purr-occurrence)", diff);
+      expect(rule).toMatch(/background-color:\s*var\(--occurrence-bg\)/);
+    });
+  });
 });

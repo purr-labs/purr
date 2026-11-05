@@ -1698,3 +1698,7 @@ td.code.annotation-range-notice {
 table.diff-table[data-one-sided="added"].nowrap:not(.split) td.num[data-side="RIGHT"] {
   left: 0;
 }
+
+::highlight(purr-occurrence) {
+  background-color: var(--occurrence-bg);
+}

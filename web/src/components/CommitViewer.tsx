@@ -407,7 +407,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           <LineSteps commit={commit} />
         </div>
 
-        <div className={styles.diffScroll} ref={scrollRef}>
+        <div className={styles.diffScroll} ref={scrollRef} data-code-pane>
           {focus &&
             hideWhitespace &&
             diffQuery.data !== undefined &&
@@ -472,6 +472,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                             {pair.left?.oldNumber ?? ""}
                           </td>
                           <td
+                            data-code-cell={pair.left ? "" : undefined}
                             className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
                             data-side="LEFT"
                             dangerouslySetInnerHTML={{
@@ -487,6 +488,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                             {pair.right?.newNumber ?? ""}
                           </td>
                           <td
+                            data-code-cell={pair.right ? "" : undefined}
                             className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
                             data-side="RIGHT"
                             dangerouslySetInnerHTML={{
@@ -533,6 +535,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                           <td className={styles.lineno}>{oldNum}</td>
                           <td className={styles.lineno}>{newNum}</td>
                           <td
+                            data-code-cell
                             className={styles.codeCell}
                             dangerouslySetInnerHTML={{
                               __html: isDel

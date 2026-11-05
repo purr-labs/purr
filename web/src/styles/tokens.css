@@ -61,6 +61,7 @@
   --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --control-raised: var(--bg-raised);
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
+  --occurrence-bg: color-mix(in srgb, var(--yellow) 18%, transparent);
   --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
   --toolbar-h: 44px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
@@ -226,6 +227,7 @@
   --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --control-raised: color-mix(in srgb, #ffffff 16%, transparent);
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
+  --occurrence-bg: color-mix(in srgb, var(--yellow) 20%, transparent);
   --chrome: color-mix(in srgb, var(--bg-raised) 70%, var(--bg));
   --toolbar-h: 44px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
