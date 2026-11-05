@@ -153,7 +153,24 @@ fn is_splash(url: &Url) -> bool {
     }
 }
 
+/// Writes every panic to the log before the process goes down. Release
+/// builds abort on panic and are stripped, and an app opened from Finder has
+/// no stderr anyone sees, so without this a crash report names no cause.
+/// The message and its source location (which crate, which line) are enough
+/// to find it; the default hook still runs for a terminal launch.
+fn log_panics() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        log::error!("panic on thread '{name}': {info}");
+        log::logger().flush();
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    log_panics();
     let app = tauri::Builder::default()
         // One app per state dir, so one server: a second launch would start a
         // second server on the same state. It exits at once; this process
@@ -305,6 +322,32 @@ mod tests {
             "{written}"
         );
         assert!(!written.contains("gho_formatter_test_secret"));
+    }
+
+    #[test]
+    fn a_panic_is_logged_with_its_message_and_location() {
+        let sink = Sink::default();
+        let (level, logger) = fern::Dispatch::new()
+            .format(format_record)
+            .chain(Box::new(sink.clone()) as Box<dyn std::io::Write + Send>)
+            .into_log();
+        log::set_max_level(level);
+        log::set_boxed_logger(logger).expect("the only test that installs a logger");
+        log_panics();
+        let caught = std::thread::Builder::new()
+            .name("panicking-worker".into())
+            .spawn(|| panic!("worker gave up"))
+            .unwrap()
+            .join();
+        let _ = std::panic::take_hook();
+        assert!(caught.is_err());
+        let written = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            written.contains("[ERROR][purr] panic on thread 'panicking-worker'"),
+            "{written}"
+        );
+        assert!(written.contains("worker gave up"), "{written}");
+        assert!(written.contains("src/main.rs:"), "{written}");
     }
 
     #[test]
