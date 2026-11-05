@@ -196,6 +196,10 @@ export const searchDiff = (
   const results: SearchResult[] = [];
   for (const file of files) {
     const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
+    const oldPath =
+      file.oldPath !== null && file.oldPath !== "" && file.oldPath !== path
+        ? file.oldPath
+        : undefined;
     for (const hunk of file.hunks) {
       const { lines } = hunk;
       const changeIndices = lines.flatMap((line, index) =>
@@ -216,8 +220,11 @@ export const searchDiff = (
         const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
         const lineNumber = line.type === "del" ? line.oldNumber : line.newNumber;
         if (lineNumber === null) return;
+        const blob = (line.type === "del" ? file.oldBlob : file.newBlob) || undefined;
         results.push({
           path,
+          ...(line.type === "del" && oldPath !== undefined ? { oldPath } : {}),
+          ...(blob !== undefined ? { blob } : {}),
           line: lineNumber,
           side,
           text: line.text,
@@ -298,6 +305,8 @@ export interface SearchSources {
   contextFiles: (ctx: number) => Promise<DiffFile[]>;
   /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
   scopePaths: () => Promise<ReadonlySet<string>>;
+  /** Resolves right-side blob oids for `paths` (for `repo` mode results). */
+  blobsAtRight?: (paths: readonly string[]) => Promise<Record<string, string>>;
 }
 
 /**
@@ -332,6 +341,20 @@ export const searchSourcesFor = (
       (await review.diffFor(session, { scope: resolved, context: ctx, ignoreWhitespace: ws }))
         .files,
     scopePaths: async () => scopePathsOf(await load("shown")),
+    blobsAtRight: async (paths) => {
+      if (paths.length === 0) return {};
+      const shown = await load("shown").catch(() => []);
+      const known: Record<string, string> = {};
+      for (const file of shown) {
+        if (file.path && file.newBlob) known[file.path] = file.newBlob;
+      }
+      const missing = paths.filter((p) => !known[p]);
+      if (missing.length === 0) return known;
+      const fromGit = await git
+        .blobsAt(resolved.right, missing, session.dir)
+        .catch((): Record<string, string> => ({}));
+      return { ...known, ...fromGit };
+    },
   };
 };
 
@@ -341,6 +364,22 @@ export interface SearchOptions {
   ctx: string | null;
   path: string | null;
 }
+
+/** Each file's added line numbers (new side), by the file's new path. */
+export const addedLinesOf = (files: readonly DiffFile[]): Map<string, Set<number>> => {
+  const added = new Map<string, Set<number>>();
+  for (const file of files) {
+    if (!file.path) continue;
+    const lines = new Set<number>();
+    for (const hunk of file.hunks) {
+      for (const line of hunk.lines) {
+        if (line.type === "add" && line.newNumber !== null) lines.add(line.newNumber);
+      }
+    }
+    if (lines.size > 0) added.set(file.path, lines);
+  }
+  return added;
+};
 
 /** The paths a diff lists (each file's `path ?? oldPath`): what `inDiff` asks about. */
 export const scopePathsOf = (files: readonly DiffFile[]): Set<string> =>
@@ -372,18 +411,44 @@ export const runSearch = async (
   const revs = { left: sources.left, right: sources.right };
 
   if (parsedMode === "repo") {
-    const [results, inScope] = await Promise.all([
+    const [results, inScope, addedLines] = await Promise.all([
       searchRepo(query, {
         rev: sources.right,
         dir: sources.dir,
         paths: at ? [at.path] : undefined,
       }),
       sources.scopePaths(),
+      // Which matches the diff adds; without the diff, none are marked.
+      sources
+        .changedFiles()
+        .then(addedLinesOf)
+        .catch(() => new Map<string, Set<number>>()),
     ]);
-    return capped(
-      results.map((r) => ({ ...r, inDiff: inScope.has(r.path) })),
+    const sliced = results.slice(0, MAX_RESULTS);
+    const uniquePaths = [...new Set(sliced.map((r) => r.path))];
+    const blobs: Record<string, string> =
+      uniquePaths.length === 0
+        ? {}
+        : sources.blobsAtRight
+          ? await sources.blobsAtRight(uniquePaths).catch((): Record<string, string> => ({}))
+          : sources.dir
+            ? await git
+                .blobsAt(sources.right, uniquePaths, sources.dir)
+                .catch((): Record<string, string> => ({}))
+            : {};
+    return {
+      results: sliced.map((r) => {
+        const blob = blobs[r.path];
+        return {
+          ...r,
+          ...(blob ? { blob } : {}),
+          inDiff: inScope.has(r.path),
+          ...(addedLines.get(r.path)?.has(r.line) ? { added: true } : {}),
+        };
+      }),
+      truncated: results.length > MAX_RESULTS,
       revs,
-    );
+    };
   }
 
   const files =

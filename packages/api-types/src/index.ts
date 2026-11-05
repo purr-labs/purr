@@ -2572,6 +2572,19 @@ export type SearchResultKind = "add" | "del" | "context" | "repo";
  */
 export interface SearchResult {
   path: string;
+  /**
+   * For a `del` match on a renamed file, the file's path on the left side of
+   * the searched diff (`DiffFile.oldPath`), where `revs.left` holds its blob.
+   * Absent when the path is unchanged.
+   */
+  oldPath?: string;
+  /**
+   * The git blob oid of the side this match sits on (`DiffFile.oldBlob` for
+   * `del`, `DiffFile.newBlob` for `add`/`context`, or the file's blob at
+   * `revs.right` in `repo` mode), so the search sheet and the diff share one
+   * blob-keyed highlight query.
+   */
+  blob?: string;
   line: number;
   side?: Side;
   text: string;
@@ -2583,6 +2596,11 @@ export interface SearchResult {
    * diff (the view lists it). False opens the file at `revs.right` instead.
    */
   inDiff?: boolean;
+  /**
+   * `repo` results only: the line is one the searched scope's diff adds, so
+   * it reads as an added line. (A removed line isn't in the tree searched.)
+   */
+  added?: boolean;
 }
 
 /** The GET /api/pr/.../search response, capped server-side at a few hundred results. */

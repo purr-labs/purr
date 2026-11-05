@@ -570,3 +570,128 @@ void test("GET .../highlight jumps ahead of queued POST .../highlight/bulk jobs 
     ["python", "markdown", "typescript"],
   );
 });
+
+void test("GET .../highlight?priority=background queues in backgroundQueue behind foreground GET .../highlight", async (t) => {
+  const root = tmpDir(t, "purr-highlight-bg-get-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid, outsideOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/mapsmoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const dispatched: HighlightJob[] = [];
+  const pending: { job: HighlightJob; flush: () => void }[] = [];
+  const firstDispatched = Promise.withResolvers<void>();
+
+  const createWorker = (): Worker => {
+    const emitter = new EventEmitter();
+    const worker = Object.assign(emitter, {
+      ref: () => worker,
+      unref: () => worker,
+      terminate: () => Promise.resolve(0),
+      postMessage: (job: HighlightJob) => {
+        dispatched.push(job);
+        firstDispatched.resolve();
+        pending.push({
+          job,
+          flush: () => {
+            const result: HighlightResult = {
+              id: job.id,
+              lines: job.text
+                .trimEnd()
+                .split("\n")
+                .map((l) => `<span class="hl-keyword">${escapeHtml(l)}</span>`),
+            };
+            emitter.emit("message", result);
+          },
+        });
+      },
+    });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- fake Worker double
+    return worker as unknown as Worker;
+  };
+
+  const highlightService = new HighlightService({
+    cacheDir: join(root, "cache"),
+    poolSize: 1,
+    createWorker,
+  });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/mapsmoke/1`;
+
+  gh.respond(prJson(headOid));
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+
+  // 1. Occupy the single worker slot with src/outside.py at outsideOid.
+  const outsidePromise = fetch(`${pr}/highlight?rev=${outsideOid}&path=src%2Foutside.py`);
+  await firstDispatched.promise;
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- inspecting internal queues in test
+  const queues = highlightService as unknown as {
+    queue: unknown[];
+    backgroundQueue: unknown[];
+  };
+
+  // 2. Request src/app.ts via GET with priority=background (as SearchPanel does).
+  let bgSettled = false;
+  const bgPromise = fetch(
+    `${pr}/highlight?rev=${headOid}&path=src%2Fapp.ts&priority=background`,
+  ).then((res) => {
+    bgSettled = true;
+    return res;
+  });
+  for (let waited = 0; queues.backgroundQueue.length < 1 && waited < 2000; waited += 10) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(queues.backgroundQueue.length, 1);
+
+  // 3. Request README.md via foreground GET (as the active DiffPane does).
+  const fgPromise = fetch(`${pr}/highlight?rev=${headOid}&path=README.md`);
+  for (let waited = 0; queues.queue.length < 1 && waited < 200; waited += 10) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(queues.queue.length, 1);
+
+  // 4. Finish python, then markdown (foreground) must dispatch and settle BEFORE typescript (background).
+  pending.shift()?.flush();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dispatched[1]?.language, "markdown");
+
+  pending.shift()?.flush();
+  const [outsideRes, fgRes] = await Promise.all([outsidePromise, fgPromise]);
+  assert.equal(outsideRes.status, 200);
+  assert.equal(fgRes.status, 200);
+  assert.equal(bgSettled, false);
+
+  pending.shift()?.flush();
+  const bgRes = await bgPromise;
+  assert.equal(bgRes.status, 200);
+  assert.deepEqual(
+    dispatched.map((j) => j.language),
+    ["python", "markdown", "typescript"],
+  );
+});

@@ -221,6 +221,49 @@ void test("searchDiff reports matchStart/matchEnd for the first occurrence", () 
   );
 });
 
+void test("searchDiff records oldPath on del results of renamed files while keeping path as displayPath", () => {
+  const renamedFile: DiffFile[] = [
+    {
+      oldPath: "src/old.ts",
+      path: "src/new.ts",
+      displayPath: "src/new.ts",
+      oldBlob: "old-blob",
+      newBlob: "new-blob",
+      status: "renamed",
+      binary: false,
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 2, newNumber: null, text: "const target = 1;" },
+            { type: "add", oldNumber: null, newNumber: 5, text: "const target = 2;" },
+            { type: "context", oldNumber: 3, newNumber: 6, text: "return target;" },
+          ],
+        },
+      ],
+    },
+  ];
+  const results = searchDiff(renamedFile, parseQuery("target"), "context", 3);
+  assert.deepEqual(
+    results.map((r) => ({
+      kind: r.kind,
+      path: r.path,
+      oldPath: r.oldPath,
+      blob: r.blob,
+      line: r.line,
+    })),
+    [
+      { kind: "del", path: "src/new.ts", oldPath: "src/old.ts", blob: "old-blob", line: 2 },
+      { kind: "add", path: "src/new.ts", oldPath: undefined, blob: "new-blob", line: 5 },
+      { kind: "context", path: "src/new.ts", oldPath: undefined, blob: "new-blob", line: 6 },
+    ],
+  );
+});
+
 /* --------------------------------------------------------- real-repo runSearch */
 
 const shell = (cwd: string, command: string): string =>
@@ -323,6 +366,62 @@ void test("runSearch mode=repo flags whether each hit's file is in the scope's d
   const untouched = results.find((r) => r.path === "untouched.ts");
   assert.equal(touched?.inDiff, true);
   assert.equal(untouched?.inDiff, false);
+  const expectedTouchedBlob = shell(root, `git rev-parse ${head}:touched.ts`).trim();
+  const expectedUntouchedBlob = shell(root, `git rev-parse ${head}:untouched.ts`).trim();
+  assert.equal(touched?.blob, expectedTouchedBlob);
+  assert.equal(untouched?.blob, expectedUntouchedBlob);
+});
+
+void test("runSearch mode=repo still returns grep matches without blobs when blob enrichment fails", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const sources: SearchSources = {
+    ...gitSources(base, head, root),
+    blobsAtRight: async () => {
+      throw new Error("git cat-file --batch-check failed");
+    },
+  };
+  const { results } = await runSearch(sources, {
+    q: "const",
+    mode: "repo",
+    ctx: null,
+    path: null,
+  });
+  assert.equal(results.length, 3);
+  const touched = results.find((r) => r.path === "touched.ts");
+  const untouched = results.find((r) => r.path === "untouched.ts");
+  assert.equal(touched?.inDiff, true);
+  assert.equal(touched?.blob, undefined);
+  assert.equal(untouched?.inDiff, false);
+  assert.equal(untouched?.blob, undefined);
+});
+
+void test("runSearch mode=repo marks matches on lines the scope's diff adds", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const { results } = await runSearch(gitSources(base, head, root), {
+    q: "const",
+    mode: "repo",
+    ctx: null,
+    path: null,
+  });
+  const at = (path: string, line: number) =>
+    results.find((r) => r.path === path && r.line === line);
+  assert.equal(at("touched.ts", 1)?.added, true, "the line the diff adds");
+  assert.equal(at("touched.ts", 2)?.added, undefined, "an unchanged line of a changed file");
+  assert.equal(at("untouched.ts", 1)?.added, undefined, "a file outside the diff");
+  assert.ok(results.every((r) => r.kind === "repo"));
+});
+
+void test("runSearch mode=repo still returns matches, unmarked, when the diff can't be read", async (t) => {
+  const { root, base, head } = buildFixture(t);
+  const sources: SearchSources = {
+    ...gitSources(base, head, root),
+    changedFiles: async () => {
+      throw new Error("git diff failed");
+    },
+  };
+  const { results } = await runSearch(sources, { q: "const", mode: "repo", ctx: null, path: null });
+  assert.equal(results.length, 3);
+  assert.ok(results.every((r) => r.added === undefined));
 });
 
 void test("runSearch filters every mode by path, renames by either name", async (t) => {

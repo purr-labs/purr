@@ -57,6 +57,7 @@ export const markRanges = (
   let segIdx = 0;
   let inMark = false;
   const n = html.length;
+  const openMark = `<mark${className ? ` class="${className}"` : ""}${attrs}>`;
 
   // Whether `textPos` falls inside a segment — advances `segIdx` past any
   // segment that's already fully behind `textPos`, so this stays O(1)
@@ -87,7 +88,7 @@ export const markRanges = (
     const marked = isMarked();
     if (marked && !inMark) {
       out += html.slice(runStart, idx);
-      out += `<mark class="${className}"${attrs}>`;
+      out += openMark;
       inMark = true;
       runStart = idx;
     } else if (!marked && inMark) {

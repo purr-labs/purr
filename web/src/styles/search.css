@@ -368,3 +368,10 @@
   color: var(--text);
   border-color: var(--hairline);
 }
+
+.search-result-text .hl-section,
+.search-result-text .hl-strong,
+.search-result-text .hl-emphasis {
+  font-weight: normal;
+  font-style: normal;
+}

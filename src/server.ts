@@ -192,7 +192,7 @@ import * as sessionCache from "./sessionCache.ts";
 import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { withWriteLease } from "./writeLease.ts";
-import { HighlightService } from "./highlightService.ts";
+import { HighlightService, type HighlightPriority } from "./highlightService.ts";
 import {
   createHighlightSides,
   UnknownHighlightRevError,
@@ -3764,13 +3764,18 @@ export const startServer = async ({
   ): Promise<HighlightPayload> => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const rev = requireString(url.searchParams.get("rev"), "rev");
-    if (session) rememberSessionShapes(session);
+    const priority: HighlightPriority =
+      url.searchParams.get("priority") === "background" ? "background" : "foreground";
+    if (session) {
+      await ensureScopeRevs(session, [rev], scopeDeps);
+      rememberSessionShapes(session);
+    }
     let side: HighlightPayload | null | undefined;
     try {
       [side] = await highlightSides.highlight(
         dir,
         [{ rev, path }],
-        "foreground",
+        priority,
         knownHighlightRevs(session),
       );
     } catch (error) {
@@ -5836,8 +5841,8 @@ export const startServer = async ({
       return diff;
     },
 
-    "GET search": ({ session }, ref, url, body, scopes): Promise<SearchResponse> =>
-      diffSearch.runSearch(
+    "GET search": async ({ session }, ref, url, body, scopes): Promise<SearchResponse> => {
+      const response = await diffSearch.runSearch(
         diffSearch.searchSourcesFor(
           session,
           scopeFor(session, scopes, "query.scope"),
@@ -5849,7 +5854,23 @@ export const startServer = async ({
           ctx: url.searchParams.get("ctx"),
           path: url.searchParams.get("path"),
         },
-      ),
+      );
+      highlightSides.remember(
+        session.dir,
+        response.results.flatMap((r) => {
+          if (!r.blob) return [];
+          const isLeft = r.kind === "del" || r.side === "LEFT";
+          return [
+            {
+              rev: isLeft ? response.revs.left : response.revs.right,
+              path: isLeft ? (r.oldPath ?? r.path) : r.path,
+              oid: r.blob,
+            },
+          ];
+        }),
+      );
+      return response;
+    },
 
     "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
       return runWithOp(op, async () => {

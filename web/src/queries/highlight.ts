@@ -14,16 +14,28 @@ import {
   repoHighlightKey,
 } from "./keys.ts";
 
+export type HighlightRequestPriority = "foreground" | "background";
+
 const repoPath = (owner: string, repo: string): string =>
   `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+
+const highlightParams = (
+  rev: string,
+  path: string,
+  priority?: HighlightRequestPriority,
+): URLSearchParams =>
+  priority === "background"
+    ? new URLSearchParams({ rev, path, priority })
+    : new URLSearchParams({ rev, path });
 
 export const fetchHighlight = (
   pr: PrRefPayload,
   rev: string,
   path: string,
   signal?: AbortSignal,
+  priority?: HighlightRequestPriority,
 ): Promise<HighlightPayload> =>
-  api<HighlightPayload>(`${prPath(pr)}/highlight?${new URLSearchParams({ rev, path })}`, {
+  api<HighlightPayload>(`${prPath(pr)}/highlight?${highlightParams(rev, path, priority)}`, {
     signal,
   });
 
@@ -33,9 +45,10 @@ export const fetchRepoHighlight = (
   rev: string,
   path: string,
   signal?: AbortSignal,
+  priority?: HighlightRequestPriority,
 ): Promise<HighlightPayload> =>
   api<HighlightPayload>(
-    `${repoPath(owner, repo)}/highlight?${new URLSearchParams({ rev, path })}`,
+    `${repoPath(owner, repo)}/highlight?${highlightParams(rev, path, priority)}`,
     { signal },
   );
 
@@ -78,18 +91,20 @@ const runHighlightBulkQuery = async ({
   return sides.map((side) => `${side.rev}:${side.path}`);
 };
 
+/* oxlint-disable @tanstack/query/exhaustive-deps -- priority is a queue hint; foreground and background share one cache entry */
 export const highlightQuery = (
   pr: PrRefPayload,
   blob: string,
   rev: string,
   path: string,
+  priority?: HighlightRequestPriority,
 ): QueryDef<HighlightPayload, DefaultError, ReturnType<typeof highlightKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
     route: "GET highlight",
     queryKey: highlightKey(pr, blob, rev, path),
-    queryFn: ({ signal }) => fetchHighlight(pr, rev, path, signal),
+    queryFn: ({ signal }) => fetchHighlight(pr, rev, path, signal, priority),
   });
 
 export const repoHighlightQuery = (
@@ -98,13 +113,15 @@ export const repoHighlightQuery = (
   blob: string,
   rev: string,
   path: string,
+  priority?: HighlightRequestPriority,
 ): QueryDef<HighlightPayload, DefaultError, ReturnType<typeof repoHighlightKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
     queryKey: repoHighlightKey(owner, repo, blob, rev, path),
-    queryFn: ({ signal }) => fetchRepoHighlight(owner, repo, rev, path, signal),
+    queryFn: ({ signal }) => fetchRepoHighlight(owner, repo, rev, path, signal, priority),
   });
+/* oxlint-enable @tanstack/query/exhaustive-deps */
 
 export const highlightBulkQuery = (
   pr: PrRefPayload,

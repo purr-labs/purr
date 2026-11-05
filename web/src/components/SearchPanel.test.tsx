@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { SessionPayload } from "@purr/api-types";
 
-import { searchKey, searchPrefix, sessionKey } from "../queries.ts";
+import { highlightKey, searchKey, searchPrefix, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
 import { readGlobal } from "../lib/uiState.ts";
+import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import {
   fixtureRef,
   makeCommit,
@@ -18,7 +19,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { openSearchSheet, useUi } from "../store.ts";
-import { SearchPanel } from "./SearchPanel.tsx";
+import { resultLineHtml, SearchPanel } from "./SearchPanel.tsx";
 
 /**
  * Mirrors the app-wide singleton into a fresh, render-local client: `useSearch`
@@ -65,6 +66,19 @@ const installEscapeClosesPanel = (): (() => void) => {
   document.addEventListener("keydown", closePanelOnEscape);
   return () => document.removeEventListener("keydown", closePanelOnEscape);
 };
+
+const makeIntersectionEntry = (
+  target: Element,
+  isIntersecting: boolean,
+): IntersectionObserverEntry => ({
+  target,
+  isIntersecting,
+  boundingClientRect: target.getBoundingClientRect(),
+  intersectionRatio: isIntersecting ? 1 : 0,
+  intersectionRect: target.getBoundingClientRect(),
+  rootBounds: null,
+  time: 0,
+});
 
 describe("SearchPanel", () => {
   beforeEach(() => {
@@ -965,6 +979,53 @@ describe("SearchPanel", () => {
     expect(screen.queryByText(/No matches/)).toBeNull();
   });
 
+  it("keeps the result groups, their focus and their elements when a refetch returns the same results", async () => {
+    resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+    const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+    const client = renderPanel(session);
+    const key = searchKey(fixtureRef, "unbound", {
+      q: "widget",
+      mode: "diff",
+      ctx: 3,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    });
+    const response = makeSearchResponse([
+      makeSearchResult({
+        path: "src/widget.ts",
+        line: 4,
+        side: "RIGHT",
+        text: "const widget = 2;",
+        matchStart: 6,
+        matchEnd: 12,
+        kind: "add",
+      }),
+    ]);
+    client.setQueryData(key, response);
+
+    type("widget");
+    settle();
+    const before = screen.getByRole("button", { name: /widget/ });
+    act(() => before.focus());
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify(response), { status: 200 }))),
+    );
+    await act(async () => {
+      const refreshing = client.invalidateQueries({ queryKey: searchPrefix(fixtureRef) });
+      await vi.advanceTimersByTimeAsync(7_001);
+      await refreshing;
+    });
+    settle();
+
+    expect(client.getQueryState(key)?.dataUpdatedAt).toBeGreaterThan(0);
+    const after = screen.getByRole("button", { name: /widget/ });
+    expect(after).toBe(before);
+    expect(document.activeElement).toBe(before);
+  });
+
   it("shows Search failed and disables result buttons when a refetch errors with retained results", async () => {
     resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
@@ -1265,5 +1326,1019 @@ describe("SearchPanel", () => {
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
       "src/feature.ts",
     );
+  });
+
+  describe("result line syntax highlighting and diff row marking", () => {
+    it("highlights results from a non-view scope using SearchResponse.revs (left rev + old line for del, right rev + new line for add/context/repo), never the view's scope", () => {
+      resetUi({
+        pr: fixtureRef,
+        searchPanelOpen: true,
+        scope: "head",
+        path: null,
+        dir: null,
+        searchMode: "context",
+      });
+      const session = makeSession({
+        base: "view-base-rev",
+        head: "view-head-rev",
+        commits: [
+          makeCommit({ oid: "c1oid", left: "c1-left-rev", subject: "commit one" }),
+          makeCommit({ oid: "c2oid", left: "c2-left-rev", subject: "commit two" }),
+        ],
+        headFiles: [makeFile("src/widget.ts")],
+      });
+      const client = renderPanel(session);
+
+      // Switch search scope to c1oid while view stays at "head"
+      fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /commit one/ }));
+      expect(useUi.getState().scope).toBe("head");
+
+      const searchRevs = { left: "search-left-rev", right: "search-right-rev" };
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "val",
+          mode: "context",
+          ctx: 3,
+          scope: "c1oid",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "left-blob",
+              line: 2,
+              side: "LEFT",
+              text: "const val = 0;",
+              matchStart: 6,
+              matchEnd: 9,
+              kind: "del",
+            }),
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "right-blob",
+              line: 3,
+              side: "RIGHT",
+              text: "const val = 1;",
+              matchStart: 6,
+              matchEnd: 9,
+              kind: "add",
+            }),
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "right-blob",
+              line: 4,
+              side: "RIGHT",
+              text: "return val;",
+              matchStart: 7,
+              matchEnd: 10,
+              kind: "context",
+            }),
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "right-blob",
+              line: 5,
+              side: undefined,
+              text: "export default val;",
+              matchStart: 15,
+              matchEnd: 18,
+              kind: "repo",
+            }),
+          ],
+          { revs: searchRevs },
+        ),
+      );
+
+      // Seed poison highlights on the view's revs to prove the panel never reads the view's scope
+      client.setQueryData(highlightKey(fixtureRef, "left-blob", "view-base-rev", "src/widget.ts"), {
+        blob: "left-blob",
+        language: "typescript",
+        lines: ["WRONG", '<span class="hl-comment">WRONG_VIEW_LEFT</span>'],
+      });
+      client.setQueryData(
+        highlightKey(fixtureRef, "right-blob", "view-head-rev", "src/widget.ts"),
+        {
+          blob: "right-blob",
+          language: "typescript",
+          lines: [
+            "WRONG",
+            "WRONG",
+            '<span class="hl-comment">WRONG_VIEW_RIGHT_3</span>',
+            '<span class="hl-comment">WRONG_VIEW_RIGHT_4</span>',
+            '<span class="hl-comment">WRONG_VIEW_RIGHT_5</span>',
+          ],
+        },
+      );
+
+      // Seed the searched scope's revs
+      client.setQueryData(
+        highlightKey(fixtureRef, "left-blob", "search-left-rev", "src/widget.ts"),
+        {
+          blob: "left-blob",
+          language: "typescript",
+          lines: [
+            "// line 1",
+            '<span class="hl-keyword">const</span> <span class="hl-attr">val</span> = 0;',
+          ],
+        },
+      );
+      client.setQueryData(
+        highlightKey(fixtureRef, "right-blob", "search-right-rev", "src/widget.ts"),
+        {
+          blob: "right-blob",
+          language: "typescript",
+          lines: [
+            "// line 1",
+            "// line 2",
+            '<span class="hl-keyword">const</span> <span class="hl-fn">val</span> = 1;',
+            '<span class="hl-keyword">return</span> <span class="hl-builtin">val</span>;',
+            '<span class="hl-keyword">export</span> <span class="hl-keyword">default</span> <span class="hl-tag">val</span>;',
+          ],
+        },
+      );
+
+      type("val");
+      settle();
+
+      const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
+      expect(rows).toHaveLength(4);
+
+      // 1. del row uses search-left-rev line 2
+      expect(rows[0]!.getAttribute("data-kind")).toBe("del");
+      expect(rows[0]!.querySelector(".hl-attr")?.innerHTML).toBe("<mark>val</mark>");
+      expect(rows[0]!.innerHTML).not.toContain("WRONG_VIEW");
+
+      // 2. add row uses search-right-rev line 3
+      expect(rows[1]!.getAttribute("data-kind")).toBe("add");
+      expect(rows[1]!.querySelector(".hl-fn")?.innerHTML).toBe("<mark>val</mark>");
+
+      // 3. context row uses search-right-rev line 4
+      expect(rows[2]!.getAttribute("data-kind")).toBe("context");
+      expect(rows[2]!.querySelector(".hl-builtin")?.innerHTML).toBe("<mark>val</mark>");
+
+      // 4. repo row uses search-right-rev line 5
+      expect(rows[3]!.getAttribute("data-kind")).toBe("repo");
+      expect(rows[3]!.querySelector(".hl-tag")?.innerHTML).toBe("<mark>val</mark>");
+    });
+
+    it("tints a whole-tree match on a line the diff adds as added, and leaves the others plain", () => {
+      resetUi({
+        pr: fixtureRef,
+        searchPanelOpen: true,
+        scope: "head",
+        path: null,
+        dir: null,
+        searchMode: "repo",
+      });
+      const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "val",
+          mode: "repo",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse([
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 3,
+            side: undefined,
+            text: "const val = 1;",
+            matchStart: 6,
+            matchEnd: 9,
+            kind: "repo",
+            inDiff: true,
+            added: true,
+          }),
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 4,
+            side: undefined,
+            text: "return val;",
+            matchStart: 7,
+            matchEnd: 10,
+            kind: "repo",
+            inDiff: true,
+          }),
+        ]),
+      );
+
+      type("val");
+      settle();
+
+      const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
+      expect(rows.map((row) => row.getAttribute("data-kind"))).toEqual(["add", "repo"]);
+      expect(rows[0]!.textContent).toContain("+");
+      expect(rows[1]!.textContent).not.toContain("+");
+    });
+
+    it("highlights a del result in a renamed file using oldPath at revs.left while grouping under path", () => {
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({
+        headFiles: [makeFile("src/new.ts", { oldPath: "src/old.ts", status: "renamed" })],
+      });
+      const client = renderPanel(session);
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "renamed",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/new.ts",
+              oldPath: "src/old.ts",
+              blob: "old-blob",
+              line: 2,
+              side: "LEFT",
+              text: "const renamed = 1;",
+              matchStart: 6,
+              matchEnd: 13,
+              kind: "del",
+            }),
+            makeSearchResult({
+              path: "src/new.ts",
+              blob: "new-blob",
+              line: 2,
+              side: "RIGHT",
+              text: "const renamed = 2;",
+              matchStart: 6,
+              matchEnd: 13,
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+
+      // Poison `(left-rev, "src/new.ts")` so requesting the new path at left-rev would show the wrong line
+      client.setQueryData(highlightKey(fixtureRef, "old-blob", "left-rev", "src/new.ts"), {
+        blob: "old-blob",
+        language: "typescript",
+        lines: ["// 1", '<span class="hl-comment">WRONG_NEW_PATH_AT_LEFT</span>'],
+      });
+      // Actual old file at `(left-rev, "src/old.ts")`
+      client.setQueryData(highlightKey(fixtureRef, "old-blob", "left-rev", "src/old.ts"), {
+        blob: "old-blob",
+        language: "typescript",
+        lines: [
+          "// 1",
+          '<span class="hl-keyword">const</span> <span class="hl-attr">renamed</span> = 1;',
+        ],
+      });
+      // New file at `(right-rev, "src/new.ts")`
+      client.setQueryData(highlightKey(fixtureRef, "new-blob", "right-rev", "src/new.ts"), {
+        blob: "new-blob",
+        language: "typescript",
+        lines: [
+          "// 1",
+          '<span class="hl-keyword">const</span> <span class="hl-fn">renamed</span> = 2;',
+        ],
+      });
+
+      type("renamed");
+      settle();
+
+      const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
+      expect(rows).toHaveLength(2);
+      expect(rows[0]!.innerHTML).not.toContain("WRONG_NEW_PATH_AT_LEFT");
+      expect(rows[0]!.querySelector(".hl-attr")?.innerHTML).toBe("<mark>renamed</mark>");
+      expect(rows[1]!.querySelector(".hl-fn")?.innerHTML).toBe("<mark>renamed</mark>");
+    });
+
+    it("renders escaped plain text with <mark> first, then swaps to highlighted HTML with <mark> on arrival", () => {
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+      const client = renderPanel(session);
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "a < b",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "right-blob",
+              line: 1,
+              side: "RIGHT",
+              text: "const ok = a < b & c;",
+              matchStart: 11,
+              matchEnd: 16,
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+
+      type("a < b");
+      settle();
+
+      const firstTextSpan = document.querySelector<HTMLElement>(".search-result-text")!;
+      // Before server highlight arrives: escaped text with <mark> around "a < b"
+      expect(firstTextSpan.querySelector('[class*="hl-"]')).toBeNull();
+      expect(firstTextSpan.querySelector("mark")?.textContent).toBe("a < b");
+      expect(firstTextSpan.textContent).toBe("const ok = a < b & c;");
+
+      // Server highlight arrives
+      act(() => {
+        client.setQueryData(highlightKey(fixtureRef, "right-blob", "right-rev", "src/widget.ts"), {
+          blob: "right-blob",
+          language: "typescript",
+          lines: [
+            '<span class="hl-keyword">const</span> ok = <span class="hl-attr">a</span> &lt; <span class="hl-attr">b</span> &amp; c;',
+          ],
+        });
+        vi.advanceTimersByTime(1);
+      });
+
+      const updatedTextSpan = document.querySelector<HTMLElement>(".search-result-text")!;
+      expect(updatedTextSpan.querySelector(".hl-keyword")?.textContent).toBe("const");
+      const marks = Array.from(updatedTextSpan.querySelectorAll("mark"));
+      expect(marks.map((m) => m.textContent).join("")).toBe("a < b");
+      expect(updatedTextSpan.textContent).toBe("const ok = a < b & c;");
+    });
+
+    it("applies tint classes and +/−/empty signs per result kind (add, del, context, repo)", () => {
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+      const client = renderPanel(session);
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "item",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse([
+          makeSearchResult({ path: "src/widget.ts", line: 1, text: "item add", kind: "add" }),
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 2,
+            side: "LEFT",
+            text: "item del",
+            kind: "del",
+          }),
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 3,
+            text: "item ctx",
+            kind: "context",
+          }),
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 4,
+            side: undefined,
+            text: "item repo",
+            kind: "repo",
+          }),
+        ]),
+      );
+
+      type("item");
+      settle();
+
+      const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
+      expect(rows).toHaveLength(4);
+
+      expect(rows[0]!.className).toContain("search-result-add");
+      expect(rows[0]!.className).toContain("add");
+      expect(rows[0]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("+");
+
+      expect(rows[1]!.className).toContain("search-result-del");
+      expect(rows[1]!.className).toContain("del");
+      expect(rows[1]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("−");
+
+      expect(rows[2]!.className).toContain("search-result-context");
+      expect(rows[2]!.className).not.toContain("search-result-add");
+      expect(rows[2]!.className).not.toContain("search-result-del");
+      expect(rows[2]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("");
+
+      expect(rows[3]!.className).toContain("search-result-repo");
+      expect(rows[3]!.className).not.toContain("search-result-add");
+      expect(rows[3]!.className).not.toContain("search-result-del");
+      expect(rows[3]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("");
+    });
+
+    it("falls back to plain text without issuing a highlight request for unsupported languages or generated files", () => {
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({
+        headFiles: [makeFile("notes.txt"), makeFile("dist/bundle.js", { generated: true })],
+      });
+      const requestedUrls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((reqInput: RequestInfo | URL) => {
+          const url =
+            typeof reqInput === "string"
+              ? reqInput
+              : reqInput instanceof URL
+                ? reqInput.href
+                : reqInput.url;
+          requestedUrls.push(url);
+          return new Promise<Response>(() => {});
+        }),
+      );
+
+      const client = renderPanel(session);
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "plain",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse([
+          makeSearchResult({
+            path: "notes.txt",
+            line: 1,
+            text: "plain <text> note",
+            matchStart: 0,
+            matchEnd: 5,
+            kind: "add",
+          }),
+          makeSearchResult({
+            path: "dist/bundle.js",
+            line: 1,
+            text: "const plain = 1;",
+            matchStart: 6,
+            matchEnd: 11,
+            kind: "add",
+          }),
+        ]),
+      );
+
+      type("plain");
+      settle();
+
+      const highlightCalls = requestedUrls.filter((u) => u.includes("/highlight"));
+      expect(highlightCalls).toEqual([]);
+      const marks = screen.getAllByText("plain", { selector: "mark" });
+      expect(marks).toHaveLength(2);
+    });
+
+    it("falls back to plain text without issuing a highlight request or adopting cached highlights when a result has no server blob", () => {
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({
+        headFiles: [makeFile("src/widget.ts")],
+      });
+      const requestedUrls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((reqInput: RequestInfo | URL) => {
+          const url =
+            typeof reqInput === "string"
+              ? reqInput
+              : reqInput instanceof URL
+                ? reqInput.href
+                : reqInput.url;
+          requestedUrls.push(url);
+          return new Promise<Response>(() => {});
+        }),
+      );
+
+      const client = renderPanel(session);
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      // Seed an empty-blob highlight entry to verify an unresolved result cannot adopt it
+      client.setQueryData(highlightKey(fixtureRef, "", "right-rev", "src/widget.ts"), {
+        blob: "some-blob",
+        language: "typescript",
+        lines: ['<span class="hl-keyword">const</span> adopted = 1;'],
+      });
+      client.setQueryData(highlightKey(fixtureRef, "", "left-rev", "src/widget.ts"), {
+        blob: "some-left-blob",
+        language: "typescript",
+        lines: ['<span class="hl-keyword">const</span> adoptedDel = 1;'],
+      });
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "noblob",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: undefined,
+              line: 1,
+              side: "LEFT",
+              text: "const noblob = 0;",
+              matchStart: 6,
+              matchEnd: 12,
+              kind: "del",
+            }),
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: undefined,
+              line: 1,
+              side: "RIGHT",
+              text: "const noblob = 1;",
+              matchStart: 6,
+              matchEnd: 12,
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+
+      type("noblob");
+      settle();
+
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
+      const texts = Array.from(document.querySelectorAll<HTMLElement>(".search-result-text"));
+      expect(texts).toHaveLength(2);
+      expect(texts[0]!.querySelector('[class*="hl-"]')).toBeNull();
+      expect(texts[0]!.textContent).toBe("const noblob = 0;");
+      expect(texts[1]!.querySelector('[class*="hl-"]')).toBeNull();
+      expect(texts[1]!.textContent).toBe("const noblob = 1;");
+      expect(screen.getAllByText("noblob", { selector: "mark" })).toHaveLength(2);
+    });
+
+    it("requests highlighting only for visible result groups at background priority, and remounts groups as invisible on refreshed result sets, disappear/reappear, and panel close/reopen", () => {
+      const callbackByElement = new Map<Element, (entries: IntersectionObserverEntry[]) => void>();
+      class ControlledIntersectionObserver {
+        readonly observed = new Set<Element>();
+        constructor(readonly callback: (entries: IntersectionObserverEntry[]) => void) {}
+        observe(el: Element): void {
+          this.observed.add(el);
+          callbackByElement.set(el, this.callback);
+        }
+        unobserve(el: Element): void {
+          this.observed.delete(el);
+          if (callbackByElement.get(el) === this.callback) {
+            callbackByElement.delete(el);
+          }
+        }
+        disconnect(): void {
+          for (const el of this.observed) {
+            if (callbackByElement.get(el) === this.callback) {
+              callbackByElement.delete(el);
+            }
+          }
+          this.observed.clear();
+        }
+      }
+      const triggerIntersect = (el: Element, isIntersecting: boolean): void => {
+        const cb = callbackByElement.get(el);
+        expect(cb).toBeDefined();
+        cb!([makeIntersectionEntry(el, isIntersecting)]);
+      };
+      vi.stubGlobal("IntersectionObserver", ControlledIntersectionObserver);
+
+      const requestedUrls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((reqInput: RequestInfo | URL) => {
+          const url =
+            typeof reqInput === "string"
+              ? reqInput
+              : reqInput instanceof URL
+                ? reqInput.href
+                : reqInput.url;
+          requestedUrls.push(url);
+          return new Promise<Response>(() => {});
+        }),
+      );
+
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({
+        headFiles: [
+          makeFile("src/visible.ts"),
+          makeFile("src/offscreen.ts"),
+          makeFile("src/other.ts"),
+        ],
+      });
+      const client = renderPanel(session);
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "hit",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/visible.ts",
+              blob: "blob-vis-1",
+              line: 1,
+              text: "const hit = 1;",
+              kind: "add",
+            }),
+            makeSearchResult({
+              path: "src/offscreen.ts",
+              blob: "blob-off-1",
+              line: 1,
+              text: "const hit = 2;",
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+
+      type("hit");
+      settle();
+
+      // Before IntersectionObserver reports anything intersecting, neither group fires a request
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
+
+      const visibleGroupEl = document.querySelector('[data-group-path="src/visible.ts"]')!;
+      const offscreenGroupEl = document.querySelector('[data-group-path="src/offscreen.ts"]')!;
+      expect(callbackByElement.has(visibleGroupEl)).toBe(true);
+      expect(callbackByElement.has(offscreenGroupEl)).toBe(true);
+
+      // Report only src/visible.ts as intersecting; src/offscreen.ts is off-screen
+      act(() => {
+        triggerIntersect(visibleGroupEl, true);
+        triggerIntersect(offscreenGroupEl, false);
+      });
+
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
+        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+      ]);
+
+      // Now scroll src/offscreen.ts into view
+      act(() => {
+        triggerIntersect(offscreenGroupEl, true);
+      });
+
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
+        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Foffscreen.ts&priority=background",
+      ]);
+
+      // Refreshed result set retaining the SAME path (moved below new groups, with a different blob):
+      // React remounts the group via its resultSetId:path key so it starts invisible and issues NO request
+      // until the new observer reports it intersecting.
+      requestedUrls.length = 0;
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "hit",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/other.ts",
+              blob: "blob-top-new",
+              line: 1,
+              text: "const hit = 0;",
+              kind: "add",
+            }),
+            makeSearchResult({
+              path: "src/visible.ts",
+              blob: "blob-vis-refreshed",
+              line: 1,
+              text: "const hit = 10;",
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      const refreshedVisibleEl = document.querySelector('[data-group-path="src/visible.ts"]')!;
+      expect(refreshedVisibleEl).toBeTruthy();
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
+      expect(refreshedVisibleEl).not.toBe(visibleGroupEl);
+
+      act(() => {
+        triggerIntersect(refreshedVisibleEl, true);
+      });
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
+        "/api/pr/octo/purr/7/highlight?rev=right-rev&path=src%2Fvisible.ts&priority=background",
+      ]);
+
+      // Disappear / reappear off-screen:
+      // 1. Switch query to "other" where src/visible.ts is absent (so its group unmounts).
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "other",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/other.ts",
+              blob: "blob-other",
+              line: 1,
+              text: "const other = 1;",
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+      type("other");
+      settle();
+      expect(document.querySelector('[data-group-path="src/visible.ts"]')).toBeNull();
+
+      // 2. Switch query to "reappear" where src/visible.ts reappears with an uncached blob/rev.
+      //    Before IntersectionObserver reports it intersecting, it must NOT issue a request.
+      requestedUrls.length = 0;
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "reappear",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/visible.ts",
+              blob: "blob-vis-2",
+              line: 1,
+              text: "const reappear = 1;",
+              kind: "add",
+            }),
+          ],
+          { revs: { left: "left-rev-2", right: "right-rev-2" } },
+        ),
+      );
+      type("reappear");
+      settle();
+      const reappearedEl = document.querySelector('[data-group-path="src/visible.ts"]')!;
+      expect(reappearedEl).toBeTruthy();
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
+
+      // Mark the reappeared group intersecting, then close and reopen the panel on another uncached blob/rev:
+      // reopening before the first intersection must also issue NO request.
+      act(() => {
+        triggerIntersect(reappearedEl, true);
+      });
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([
+        "/api/pr/octo/purr/7/highlight?rev=right-rev-2&path=src%2Fvisible.ts&priority=background",
+      ]);
+
+      requestedUrls.length = 0;
+      act(() => {
+        useUi.setState({ searchPanelOpen: false });
+      });
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "reappear",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/visible.ts",
+              blob: "blob-vis-3",
+              line: 1,
+              text: "const reappear = 1;",
+              kind: "add",
+            }),
+          ],
+          { revs: { left: "left-rev-3", right: "right-rev-3" } },
+        ),
+      );
+      act(() => {
+        useUi.setState({ searchPanelOpen: true });
+      });
+      expect(document.querySelector('[data-group-path="src/visible.ts"]')).toBeTruthy();
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
+    });
+
+    it("deduplicates onto one canonical blob-keyed query when search and a diff row mount concurrently or sequentially", async () => {
+      vi.useRealTimers();
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({
+        headFiles: [makeFile("src/shared.ts", { blob: "shared-blob" })],
+      });
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(sessionKey(fixtureRef), session);
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "shared",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/shared.ts",
+              blob: "shared-blob",
+              line: 1,
+              text: "const shared = 2;",
+              matchStart: 6,
+              matchEnd: 12,
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+
+      const highlightGate = Promise.withResolvers<Response>();
+      const requestedUrls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((reqInput: RequestInfo | URL) => {
+          const url =
+            typeof reqInput === "string"
+              ? reqInput
+              : reqInput instanceof URL
+                ? reqInput.href
+                : reqInput.url;
+          requestedUrls.push(url);
+          if (url.includes("/highlight")) return highlightGate.promise;
+          return new Promise<Response>(() => {});
+        }),
+      );
+
+      const ProbeDiff = () => {
+        const diffHighlight = useFileHighlight(
+          {
+            path: "src/shared.ts",
+            oldPath: "src/shared.ts",
+            oldBlob: null,
+            newBlob: "shared-blob",
+            displayPath: "src/shared.ts",
+            status: "added",
+            binary: false,
+            additions: 1,
+            deletions: 0,
+            hunks: [],
+          },
+          revs,
+          false,
+          session,
+        );
+        return <div data-testid="diff-probe">{diffHighlight.right?.[0] ?? "none"}</div>;
+      };
+
+      // Mount SearchPanel and ProbeDiff concurrently in the same tree
+      render(
+        <QueryClientProvider client={client}>
+          <SearchPanel />
+          <ProbeDiff />
+        </QueryClientProvider>,
+      );
+
+      fireEvent.change(input(), { target: { value: "shared" } });
+      await new Promise((r) => setTimeout(r, 350));
+
+      // Both SearchPanel and ProbeDiff observe the exact same highlightKey(fixtureRef, "shared-blob", "right-rev", "src/shared.ts"):
+      // only ONE network request is issued while both are mounted concurrently.
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toHaveLength(1);
+
+      highlightGate.resolve(
+        new Response(
+          JSON.stringify({
+            blob: "shared-blob",
+            language: "typescript",
+            lines: ['<span class="hl-keyword">const</span> <span class="hl-fn">shared</span> = 2;'],
+          }),
+          { status: 200 },
+        ),
+      );
+
+      await vi.waitFor(() => {
+        const textEl = document.querySelector(".search-result-text");
+        expect(textEl?.querySelector(".hl-fn")?.innerHTML).toBe("<mark>shared</mark>");
+        expect(screen.getByTestId("diff-probe").textContent).toContain("shared");
+      });
+
+      expect(requestedUrls.filter((u) => u.includes("/highlight"))).toHaveLength(1);
+    });
+
+    it("keeps malicious content inert in both unhighlighted text and server highlight HTML", () => {
+      // 1. Direct unit check on resultLineHtml
+      const rawMalicious = resultLineHtml(null, {
+        line: 1,
+        text: "<img src=x onerror=alert(1)><script>evil()</script>",
+        matchStart: 0,
+        matchEnd: 4,
+      });
+      expect(rawMalicious).not.toContain("<script");
+      expect(rawMalicious).not.toContain("<img");
+      expect(rawMalicious).toContain("<mark>&lt;img</mark>");
+
+      const highlightedMalicious = resultLineHtml(
+        [
+          '<script>evil()</script><iframe src="https://evil.example"></iframe><span class="hl-keyword danger-zone" onclick="evil()" style="position:fixed">const</span> x = 1;',
+        ],
+        {
+          line: 1,
+          text: "const x = 1;",
+          matchStart: 0,
+          matchEnd: 5,
+        },
+      );
+      expect(highlightedMalicious).not.toContain("<script");
+      expect(highlightedMalicious).not.toContain("<iframe");
+      expect(highlightedMalicious).not.toContain("onclick");
+      expect(highlightedMalicious).not.toContain("style=");
+      expect(highlightedMalicious).not.toContain("danger-zone");
+      expect(highlightedMalicious).toBe(
+        '<span class="hl-keyword"><mark>const</mark></span> x = 1;',
+      );
+
+      // 2. Full SearchPanel render check
+      resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
+      const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+      const client = renderPanel(session);
+      const revs = { left: "left-rev", right: "right-rev" };
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: "const",
+          mode: "diff",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse(
+          [
+            makeSearchResult({
+              path: "src/widget.ts",
+              blob: "b1",
+              line: 1,
+              text: 'const x = "<script>alert(1)</script>";',
+              matchStart: 0,
+              matchEnd: 5,
+              kind: "add",
+            }),
+          ],
+          { revs },
+        ),
+      );
+      client.setQueryData(highlightKey(fixtureRef, "b1", "right-rev", "src/widget.ts"), {
+        blob: "b1",
+        language: "typescript",
+        lines: [
+          '<script>alert(1)</script><span class="hl-keyword toolbar-btn" onclick="alert(1)">const</span> x = <span class="hl-string">"&lt;script&gt;alert(1)&lt;/script&gt;"</span>;',
+        ],
+      });
+
+      type("const");
+      settle();
+
+      const textEl = document.querySelector<HTMLElement>(".search-result-text")!;
+      expect(textEl.querySelector("script")).toBeNull();
+      expect(textEl.querySelector("[onclick]")).toBeNull();
+      expect(textEl.querySelector(".toolbar-btn")).toBeNull();
+      expect(textEl.querySelector(".hl-keyword")?.innerHTML).toBe("<mark>const</mark>");
+    });
   });
 });

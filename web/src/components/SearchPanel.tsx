@@ -1,18 +1,24 @@
 import {
+  Fragment,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
-import type { SearchMode, SearchResult } from "@purr/api-types";
+import type { SearchMode, SearchResponse, SearchResult, SessionPayload } from "@purr/api-types";
+import { escapeHtml, languageFor } from "@purr/highlight";
 
 import { jumpToSearchResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { cx } from "../lib/cx.ts";
-import { filesInScope } from "../lib/files.ts";
+import { fileInScope, filesInScope } from "../lib/files.ts";
+import { markRanges } from "../lib/markRanges.ts";
+import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
 import {
   axesLabel,
@@ -26,6 +32,7 @@ import {
   type SearchStatus,
 } from "../lib/searchSheet.ts";
 import { buildTree } from "../lib/tree.ts";
+import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
@@ -41,17 +48,38 @@ import styles from "./SearchPanel.module.css";
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
+const SEARCH_GROUP_OVERSCAN = "200px 0px";
+const BACKGROUND_HIGHLIGHT = { priority: "background" } as const;
 
-/** Renders `text` with `[start, end)` wrapped in `<mark>`, when a span is given. */
-const highlighted = (text: string, start?: number, end?: number): ReactNode => {
-  if (start === undefined || end === undefined || start >= end || start < 0) return text;
-  return (
-    <>
-      {text.slice(0, start)}
-      <mark>{text.slice(start, end)}</mark>
-      {text.slice(end)}
-    </>
-  );
+const isLeftResult = (result: SearchResult): boolean =>
+  result.kind === "del" || result.side === "LEFT";
+
+/** How a result row reads: a whole-tree match on a line the diff adds reads as added. */
+const rowKind = (result: SearchResult): SearchResult["kind"] =>
+  result.kind === "repo" && result.added ? "add" : result.kind;
+
+const resultSign = (kind: SearchResult["kind"]): string =>
+  kind === "add" ? "+" : kind === "del" ? "−" : "";
+
+/**
+ * One search result line's sanitized HTML: server syntax highlighting when
+ * loaded (else escaped plain text), with `[matchStart, matchEnd)` wrapped in
+ * `<mark>` via `markRanges`.
+ */
+export const resultLineHtml = (
+  lines: readonly string[] | null,
+  result: Pick<SearchResult, "line" | "text" | "matchStart" | "matchEnd">,
+): string => {
+  const serverLine = result.line >= 1 ? lines?.[result.line - 1] : undefined;
+  const baseHtml = serverLine !== undefined ? sanitizeHtml(serverLine) : escapeHtml(result.text);
+  const markedHtml =
+    result.matchStart !== undefined &&
+    result.matchEnd !== undefined &&
+    result.matchStart >= 0 &&
+    result.matchStart < result.matchEnd
+      ? markRanges(baseHtml, [{ start: result.matchStart, end: result.matchEnd }], "")
+      : baseHtml;
+  return sanitizeHtml(markedHtml);
 };
 
 interface Group {
@@ -143,6 +171,160 @@ export const SearchStatusLine = ({
   }
 };
 
+interface SearchGroupProps {
+  group: Group;
+  revs: SearchResponse["revs"] | null;
+  scope: string;
+  session: SessionPayload | undefined;
+  resultsRef: RefObject<HTMLDivElement | null>;
+  placeholder: boolean;
+  actionable: boolean;
+  activeIndex: number;
+  indexOfResult: ReadonlyMap<SearchResult, number>;
+  onActivate: (index: number) => void;
+  onOpen: (result: SearchResult, options?: { split?: boolean }) => void;
+}
+
+const SearchGroup = ({
+  group,
+  revs,
+  scope,
+  session,
+  resultsRef,
+  placeholder,
+  actionable,
+  activeIndex,
+  indexOfResult,
+  onActivate,
+  onOpen,
+}: SearchGroupProps): ReactNode => {
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const [visible, setVisible] = useState<boolean>(
+    () => typeof IntersectionObserver === "undefined",
+  );
+
+  useEffect(() => {
+    const element = groupRef.current;
+    if (!element || typeof IntersectionObserver === "undefined") return undefined;
+    let active = true;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!active) return;
+        for (const entry of entries) {
+          if (entry.target === element) {
+            setVisible(entry.isIntersecting);
+          }
+        }
+      },
+      { root: resultsRef.current, rootMargin: SEARCH_GROUP_OVERSCAN },
+    );
+    io.observe(element);
+    return () => {
+      active = false;
+      io.disconnect();
+    };
+  }, [resultsRef]);
+
+  const delResult = useMemo(() => group.results.find(isLeftResult), [group.results]);
+  const rightResult = useMemo(
+    () => group.results.find((result) => !isLeftResult(result)),
+    [group.results],
+  );
+  const scopeFile = useMemo(
+    () => (session ? fileInScope(session, scope, group.path) : null),
+    [session, scope, group.path],
+  );
+  const generated = Boolean(scopeFile?.generated);
+  const leftPath = delResult ? (delResult.oldPath ?? (scopeFile?.oldPath || group.path)) : null;
+  const leftBlob = delResult?.blob ?? "";
+  const rightBlob = rightResult?.blob ?? "";
+
+  const leftSide = useMemo(
+    () =>
+      visible &&
+      !placeholder &&
+      delResult !== undefined &&
+      leftBlob !== "" &&
+      leftPath !== null &&
+      revs !== null &&
+      revs.left !== "" &&
+      !generated &&
+      languageFor(leftPath) !== null
+        ? { blob: leftBlob, rev: revs.left, path: leftPath }
+        : null,
+    [visible, placeholder, delResult, leftBlob, leftPath, revs, generated],
+  );
+  const rightSide = useMemo(
+    () =>
+      visible &&
+      !placeholder &&
+      rightResult !== undefined &&
+      rightBlob !== "" &&
+      revs !== null &&
+      revs.right !== "" &&
+      !generated &&
+      languageFor(group.path) !== null
+        ? { blob: rightBlob, rev: revs.right, path: group.path }
+        : null,
+    [visible, placeholder, rightResult, rightBlob, revs, group.path, generated],
+  );
+
+  const leftLines = useBlobHighlight(leftSide, undefined, BACKGROUND_HIGHLIGHT);
+  const rightLines = useBlobHighlight(rightSide, undefined, BACKGROUND_HIGHLIGHT);
+
+  const rowHtmls = useMemo(
+    () =>
+      group.results.map((result) => ({
+        __html: resultLineHtml(isLeftResult(result) ? leftLines : rightLines, result),
+      })),
+    [group.results, leftLines, rightLines],
+  );
+
+  return (
+    <div ref={groupRef} data-group-path={group.path} className={styles["search-group"]}>
+      <div className={styles["search-group-path"]}>{group.path}</div>
+      {group.results.map((result, rowIdx) => {
+        const index = indexOfResult.get(result) ?? 0;
+        const kind = rowKind(result);
+        const sign = resultSign(kind);
+        return (
+          <Tooltip key={index} layer="popover" content="Jump to this line">
+            <button
+              type="button"
+              disabled={!actionable}
+              data-kind={kind}
+              className={cx(
+                styles["search-result"],
+                styles[`search-result-${kind}`],
+                styles[kind],
+                index === activeIndex && styles["active"],
+              )}
+              onFocus={() => onActivate(index)}
+              onClick={(event) => onOpen(result, { split: event.metaKey || event.ctrlKey })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onOpen(result, { split: event.metaKey || event.ctrlKey });
+                }
+              }}
+            >
+              <span className={styles["search-result-line"]}>{result.line}</span>
+              <span className={styles["search-result-sign"]} aria-hidden="true">
+                {sign}
+              </span>
+              <span
+                className={cx("search-result-text", styles["search-result-text"])}
+                dangerouslySetInnerHTML={rowHtmls[rowIdx]}
+              />
+            </button>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+};
+
 /**
  * The diff-search sheet (s): searches the scope and path the view shows,
  * which can be widened or narrowed from the crumbs. Opening a result switches
@@ -203,8 +385,14 @@ export const SearchPanel = (): ReactNode => {
     open,
   );
   const results = search.data?.results ?? [];
+  const revs = search.data?.revs ?? null;
   const groups = useMemo(() => groupByPath(results), [results]);
   const indexOfResult = useMemo(() => new Map(results.map((r, i) => [r, i])), [results]);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+  // Groups remount (invisible, observing afresh) when the response changes.
+  // The key is the response's content, so a refetch that returns the same
+  // results keeps the groups, their focus and their highlighting.
+  const resultSetKey = useMemo(() => JSON.stringify(search.data ?? null), [search.data]);
 
   const tree = useMemo(
     () => (session ? buildTree(filesInScope(session, viewScope)) : []),
@@ -383,43 +571,25 @@ export const SearchPanel = (): ReactNode => {
         onWidenPath={() => setSearchPath(null)}
       />
       {results.length > 0 && (
-        <div className={styles["search-results"]}>
-          {groups.map((group) => (
-            <div key={group.path} className={styles["search-group"]}>
-              <div className={styles["search-group-path"]}>{group.path}</div>
-              {group.results.map((result) => {
-                const index = indexOfResult.get(result) ?? 0;
-                return (
-                  <Tooltip key={index} layer="popover" content="Jump to this line">
-                    <button
-                      type="button"
-                      disabled={!actionable}
-                      className={cx(
-                        styles["search-result"],
-                        index === activeIndex && styles["active"],
-                      )}
-                      onFocus={() => setActiveIndex(index)}
-                      onClick={(event) =>
-                        openResult(result, { split: event.metaKey || event.ctrlKey })
-                      }
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          openResult(result, { split: event.metaKey || event.ctrlKey });
-                        }
-                      }}
-                    >
-                      <span className={styles["search-result-line"]}>{result.line}</span>
-                      <span className={styles["search-result-text"]}>
-                        {highlighted(result.text, result.matchStart, result.matchEnd)}
-                      </span>
-                    </button>
-                  </Tooltip>
-                );
-              })}
-            </div>
-          ))}
+        <div ref={resultsRef} className={styles["search-results"]}>
+          <Fragment key={resultSetKey}>
+            {groups.map((group) => (
+              <SearchGroup
+                key={group.path}
+                group={group}
+                revs={revs}
+                scope={currentScope}
+                session={session}
+                resultsRef={resultsRef}
+                placeholder={search.isPlaceholderData}
+                actionable={actionable}
+                activeIndex={activeIndex}
+                indexOfResult={indexOfResult}
+                onActivate={setActiveIndex}
+                onOpen={openResult}
+              />
+            ))}
+          </Fragment>
         </div>
       )}
       <SheetKeys>

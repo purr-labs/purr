@@ -890,12 +890,39 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
     expect(strong).toMatch(/color:\s*var\(--text\)/);
   });
 
-  it("keeps .hl-section, .hl-strong and .hl-emphasis colour-only inside .hl-fence and suggested changes", () => {
+  it("keeps .hl-section, .hl-strong and .hl-emphasis colour-only inside .hl-fence, suggested changes and search results", () => {
     const fenceMetrics = ruleBody(
       ".hl-fence .hl-section,\n.hl-fence .hl-strong,\n.hl-fence .hl-emphasis,\n.suggestion-diff .hl-section,\n.suggestion-diff .hl-strong,\n.suggestion-diff .hl-emphasis",
     );
     expect(fenceMetrics).toMatch(/font-weight:\s*normal/);
     expect(fenceMetrics).toMatch(/font-style:\s*normal/);
+    const searchMetrics = ruleBody(
+      ".search-result-text .hl-section,\n.search-result-text .hl-strong,\n.search-result-text .hl-emphasis",
+    );
+    expect(searchMetrics).toMatch(/font-weight:\s*normal/);
+    expect(searchMetrics).toMatch(/font-style:\s*normal/);
+  });
+
+  it("styles search result add/del rows and gutters with the diff tokens", () => {
+    const searchModule = read("components/SearchPanel.module.css");
+    expect(ruleBody(".search-result.add,\n.search-result-add", searchModule)).toMatch(
+      /background:\s*var\(--add-bg\)/,
+    );
+    expect(ruleBody(".search-result.del,\n.search-result-del", searchModule)).toMatch(
+      /background:\s*var\(--del-bg\)/,
+    );
+    expect(
+      ruleBody(
+        ".search-result.add .search-result-line,\n.search-result.add .search-result-sign,\n.search-result-add .search-result-line,\n.search-result-add .search-result-sign",
+        searchModule,
+      ),
+    ).toMatch(/background:\s*var\(--add-gutter\)/);
+    expect(
+      ruleBody(
+        ".search-result.del .search-result-line,\n.search-result.del .search-result-sign,\n.search-result-del .search-result-line,\n.search-result-del .search-result-sign",
+        searchModule,
+      ),
+    ).toMatch(/background:\s*var\(--del-gutter\)/);
   });
 
   it("colors .hl-addition/.hl-deletion with the diff hue+background pair", () => {

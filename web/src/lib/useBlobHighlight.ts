@@ -22,6 +22,7 @@ import {
   highlightDisabledQuery,
   highlightQuery,
   repoHighlightQuery,
+  type HighlightRequestPriority,
 } from "../queries/highlight.ts";
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
@@ -51,25 +52,27 @@ export const lineHtml = (
 export const useBlobHighlight = (
   side: HighlightSide | null,
   repo?: HighlightRepoRef | null,
+  requestOptions?: { priority?: HighlightRequestPriority },
 ): readonly string[] | null => {
   const pr = useUi((state) => state.pr);
   const isPrBound = Boolean(pr && (!repo || (pr.owner === repo.owner && pr.repo === repo.repo)));
   const hasRepo = Boolean(repo && repo.owner !== "" && repo.repo !== "");
   const enabled = side !== null && side.rev !== "" && side.path !== "" && (isPrBound || hasRepo);
+  const priority = requestOptions?.priority;
   const options = useMemo(() => {
     if (!enabled || !side) {
       return DISABLED_HIGHLIGHT_OPTIONS;
     }
     if (isPrBound && pr) {
       return {
-        ...highlightQuery(pr, side.blob, side.rev, side.path),
+        ...highlightQuery(pr, side.blob, side.rev, side.path, priority),
         enabled: true,
         notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
       };
     }
     if (hasRepo && repo) {
       return {
-        ...repoHighlightQuery(repo.owner, repo.repo, side.blob, side.rev, side.path),
+        ...repoHighlightQuery(repo.owner, repo.repo, side.blob, side.rev, side.path, priority),
         enabled: true,
         notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
       };
@@ -87,6 +90,7 @@ export const useBlobHighlight = (
     side?.blob,
     side?.rev,
     side?.path,
+    priority,
   ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<HighlightPayload | null>);

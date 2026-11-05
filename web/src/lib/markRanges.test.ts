@@ -86,8 +86,11 @@ describe("markRanges", () => {
     expect(out).toBe('<mark class="intraline">ab</mark>c');
   });
 
-  it("respects a custom class name", () => {
+  it("respects a custom class name and bare <mark> when className is empty", () => {
     expect(markRanges("abc", [seg(0, 1)], "custom")).toBe('<mark class="custom">a</mark>bc');
+    expect(markRanges('<span class="hl-keyword">const</span> x', [seg(0, 5)], "")).toBe(
+      '<span class="hl-keyword"><mark>const</mark></span> x',
+    );
   });
 
   it("handles numeric and hex character references as single units", () => {
