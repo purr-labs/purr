@@ -94,7 +94,9 @@ export type KeyArea =
   | "storage"
   | "usage"
   | "highlight"
-  | "comment-anchor";
+  | "comment-anchor"
+  | "raw"
+  | "patch";
 
 const TAG_TO_AREA: Record<string, KeyArea> = {
   session: "session",
@@ -156,6 +158,8 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   usage: "usage",
   highlight: "highlight",
   "comment-anchor": "comment-anchor",
+  raw: "raw",
+  patch: "patch",
 };
 
 /** Extracts the canonical KeyArea from a query key array. */
@@ -1005,6 +1009,16 @@ export const blobKey = (
   path: string,
   rev: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "blob", snapshotId, path, rev] as const;
+
+export const rawKey = (ref: PrRefPayload | string, snapshotId: string, path: string, rev: string) =>
+  ["pr", typeof ref === "string" ? ref : prKey(ref), "raw", snapshotId, path, rev] as const;
+
+export const patchKey = (
+  ref: PrRefPayload | string,
+  snapshotId: string,
+  scope: string,
+  path: string,
+) => ["pr", typeof ref === "string" ? ref : prKey(ref), "patch", snapshotId, scope, path] as const;
 
 export const repoBlobKey = (owner: string, repo: string, path: string, rev: string) =>
   ["repo", owner, repo, "blob", path, rev] as const;

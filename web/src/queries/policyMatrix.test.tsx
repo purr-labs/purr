@@ -61,9 +61,11 @@ import {
   movesQuery,
 } from "./moves.ts";
 import { notesQuery } from "./notes.ts";
+import { patchQuery } from "./patch.ts";
 import { prSearchQuery } from "./prSearch.ts";
 import { marksQuery } from "./marks.ts";
 import { rangeViewQuery } from "./range.ts";
+import { rawQuery } from "./raw.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { reviewQuery } from "./review.ts";
 import { searchQuery } from "./search.ts";
@@ -114,6 +116,16 @@ const rows: PolicyRow[] = [
     name: "excerptQuery",
     route: "GET diff",
     def: excerptQuery(fixtureRef, "snap-1", "src/file.ts"),
+  },
+  {
+    name: "patchQuery",
+    route: "GET patch",
+    def: patchQuery(fixtureRef, "snap-1", "head", "src/file.ts"),
+  },
+  {
+    name: "rawQuery",
+    route: "GET raw",
+    def: rawQuery(fixtureRef, "snap-1", "src/file.ts", "head"),
   },
   {
     name: "movesQuery",

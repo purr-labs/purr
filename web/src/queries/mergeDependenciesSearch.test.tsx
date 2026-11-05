@@ -30,6 +30,7 @@ import { FileAnnotationsProvider } from "../components/FileAnnotations.tsx";
 
 // Bound definitions from earlier areas
 import { bulkDiffQuery, diffQuery, diffShapeQuery, excerptQuery } from "./diff.ts";
+import { patchQuery } from "./patch.ts";
 import {
   moveComparisonQuery,
   movedSinceReviewComparisonQuery,
@@ -305,6 +306,11 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         name: "dependencyChangesQuery",
         route: "GET dependencies",
         def: dependencyChangesQuery(fixtureRef, "snap-1", "head", "c1", "c2"),
+      },
+      {
+        name: "patchQuery",
+        route: "GET patch",
+        def: patchQuery(fixtureRef, "snap-1", "head", "src/file.ts"),
       },
     ];
 

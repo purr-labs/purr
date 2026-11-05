@@ -13,9 +13,11 @@
 import type { CommentsMode } from "./threadCollapse.ts";
 import type { ViewMode } from "./hash.ts";
 
+export type LayoutViewMode = ViewMode | "one-column";
+
 /** Every display pref that can change a block's rendered height, plus the pane's exact width. */
 export interface LayoutPrefs {
-  view: ViewMode;
+  view: LayoutViewMode;
   context: number;
   hideWhitespace: boolean;
   wrap: boolean;

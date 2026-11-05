@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DiffHunk, DiffLine, MarksPayload } from "@purr/api-types";
+import * as diff from "./diff.ts";
 
 import {
   NO_COVERAGE,
@@ -205,6 +206,19 @@ describe("lineTargets", () => {
       lineTargets(file, { coveredNew: new Set([1, 2]), coveredOld: new Set([1]) }, "unified"),
     ).toEqual([{ side: "LEFT", line: 2 }]);
   });
+
+  it("resolves targets in effective view for a one-sided file in split view", () => {
+    const added = { hunks: [hunk([add(1), add(2)])] };
+    expect(lineTargets(added, NO_COVERAGE, "split")).toEqual([
+      { side: "RIGHT", line: 1 },
+      { side: "RIGHT", line: 2 },
+    ]);
+    const removed = { hunks: [hunk([del(1), del(2)])] };
+    expect(lineTargets(removed, NO_COVERAGE, "split")).toEqual([
+      { side: "LEFT", line: 1 },
+      { side: "LEFT", line: 2 },
+    ]);
+  });
 });
 
 describe("progressLabel", () => {
@@ -238,6 +252,16 @@ describe("rowOrder", () => {
     const targets = targetKeys(file, NO_COVERAGE, "split");
     expect(targets).toEqual(["LEFT:2", "RIGHT:2"]);
     expect(targets.map((k) => rows.indexOf(k))).toEqual([2, 3]);
+  });
+
+  it("resolves row order in effective view for a one-sided file in split view", () => {
+    const spy = vi.spyOn(diff, "splitPairs");
+    const added = { hunks: [hunk([add(1), add(2)])] };
+    expect(rowOrder(added, "split")).toEqual(["RIGHT:1", "RIGHT:2"]);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    const removed = { hunks: [hunk([del(1), del(2)])] };
+    expect(rowOrder(removed, "split")).toEqual(["LEFT:1", "LEFT:2"]);
   });
 });
 

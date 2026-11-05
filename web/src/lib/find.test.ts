@@ -5,6 +5,7 @@ import {
   FIND_CAP,
   buildFindIndex,
   fileMatches,
+  fileRows,
   findSegments,
   firstAtOrAfterRow,
   foldCase,
@@ -148,6 +149,19 @@ describe("buildFindIndex", () => {
     expect(indexOfCurrent(index, { section: "a.ts", side: "LEFT", line: 99, start: 0 })).toBe(-1);
     expect(firstAtOrAfterRow(buildFindIndex([], "unified", "x"), 0)).toBe(-1);
     expect(firstAtOrAfterRow(index, 999)).toBe(0);
+  });
+
+  it("find ordinals for a one-sided split file", () => {
+    const addedLines = [line("add", null, 1, "needle alpha"), line("add", null, 2, "needle beta")];
+    const addedFile = file("add.ts", addedLines);
+    const splitIndex = buildFindIndex([addedFile], "split", "needle");
+    const unifiedIndex = buildFindIndex([addedFile], "unified", "needle");
+    expect(splitIndex.matches).toEqual(unifiedIndex.matches);
+    expect(splitIndex.matches[0]!.row).toBe(0);
+    expect(splitIndex.matches[1]!.row).toBe(1);
+    expect(splitIndex.rowOfKey("add.ts", "RIGHT:1")).toBe(0);
+    expect(splitIndex.rowOfKey("add.ts", "RIGHT:2")).toBe(1);
+    expect(fileRows(addedFile, "split")).toBe(fileRows(addedFile, "unified"));
   });
 
   it("follows split pairs when hunkLayout pairs out of textual order", () => {

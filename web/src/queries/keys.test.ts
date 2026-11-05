@@ -104,6 +104,7 @@ import {
   nextCommitKey,
   notesKey,
   notesPrefix,
+  patchKey,
   prKey,
   prPrefix,
   prSearchKey,
@@ -111,6 +112,7 @@ import {
   rangePrefix,
   rangeViewKey,
   rangeViewsKey,
+  rawKey,
   recentPrsKey,
   repoBlobKey,
   repoCommitDetailKey,
@@ -738,6 +740,8 @@ describe("key matchers", () => {
     expect(keyArea(bootKey())).toBe("boot");
     expect(keyArea(authKey())).toBe("auth");
     expect(keyArea(storageKey)).toBe("storage");
+    expect(keyArea(rawKey(pr, "snap-1", "p.ts", "head"))).toBe("raw");
+    expect(keyArea(patchKey(pr, "snap-1", "head", "p.ts"))).toBe("patch");
     expect(keyArea([])).toBeNull();
     expect(keyArea(["unknown-kind"])).toBeNull();
   });

@@ -1,4 +1,4 @@
-import type { DiffFile, DiffLine } from "@purr/api-types";
+import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 
@@ -109,3 +109,124 @@ export const splitPairs = (
   lines: readonly DiffLine[],
   whitespace: WhitespaceMarks = "all",
 ): LinePair[] => hunkLayout(lines, whitespace).pairs;
+
+const IMAGE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".svg",
+  ".ico",
+  ".bmp",
+  ".avif",
+  ".tif",
+  ".tiff",
+]);
+
+/**
+ * Returns true if the file path has a supported image extension.
+ */
+export const isImageFilename = (path: string | null | undefined): boolean => {
+  if (!path) return false;
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot === -1) return false;
+  return IMAGE_EXTENSIONS.has(clean.slice(dot).toLowerCase());
+};
+
+/**
+ * Returns true if the file path has an SVG extension.
+ */
+export const isSvgFilename = (path: string | null | undefined): boolean => {
+  if (!path) return false;
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot === -1) return false;
+  return clean.slice(dot).toLowerCase() === ".svg";
+};
+
+export type OneSided = "added" | "removed";
+
+export interface OneSidedTarget {
+  readonly hunks?: readonly DiffHunk[] | null;
+  readonly regions?: readonly number[] | null;
+  readonly binary?: boolean | null;
+  readonly path?: string | null;
+  readonly oldPath?: string | null;
+  readonly displayPath?: string | null;
+}
+
+const oneSidedCache = new WeakMap<object, OneSided | null>();
+
+const computeOneSided = (target: OneSidedTarget): OneSided | null => {
+  if (target.binary) return null;
+  const path = target.path ?? target.oldPath ?? target.displayPath;
+  if (isImageFilename(path)) return null;
+
+  if (target.hunks) {
+    if (target.hunks.length === 0) return null;
+    let hasAdd = false;
+    let hasDel = false;
+    for (const hunk of target.hunks) {
+      for (const line of hunk.lines) {
+        if (line.type === "context") return null;
+        if (line.type === "add") hasAdd = true;
+        else if (line.type === "del") hasDel = true;
+      }
+    }
+    if (hasAdd && !hasDel) return "added";
+    if (hasDel && !hasAdd) return "removed";
+    return null;
+  }
+
+  if (target.regions && target.regions.length >= 4) {
+    let allAdd = true;
+    let allDel = true;
+    for (let i = 0; i + 3 < target.regions.length; i += 4) {
+      const oldStart = target.regions[i] ?? 0;
+      const oldCount = target.regions[i + 1] ?? 0;
+      const newStart = target.regions[i + 2] ?? 0;
+      const newCount = target.regions[i + 3] ?? 0;
+      if (oldStart !== 0 || oldCount !== 0 || newCount === 0) allAdd = false;
+      if (newStart !== 0 || newCount !== 0 || oldCount === 0) allDel = false;
+    }
+    if (allAdd && !allDel) return "added";
+    if (allDel && !allAdd) return "removed";
+    return null;
+  }
+
+  return null;
+};
+
+/**
+ * Returns "added" if every changed line in the shown diff is an addition,
+ * "removed" if every changed line is a deletion, or null if the diff is
+ * two-sided, empty, binary, image, or unchanged.
+ */
+export const isOneSided = (target: OneSidedTarget | null | undefined): OneSided | null => {
+  if (!target || typeof target !== "object") return null;
+  const cached = oneSidedCache.get(target);
+  if (cached !== undefined) return cached;
+  const result = computeOneSided(target);
+  oneSidedCache.set(target, result);
+  return result;
+};
+
+/**
+ * The single active side for a one-sided file: RIGHT for an added file,
+ * LEFT for a removed file, or null for two-sided / non-text files.
+ */
+export const oneSidedSide = (file: OneSidedTarget | null | undefined): Side | null => {
+  const one = isOneSided(file);
+  return one === "added" ? "RIGHT" : one === "removed" ? "LEFT" : null;
+};
+
+/**
+ * Effective display view: split view renders as unified single-column for
+ * one-sided files.
+ */
+export const effectiveView = (
+  view: "unified" | "split",
+  file: OneSidedTarget | null | undefined,
+): "unified" | "split" => (view === "split" && isOneSided(file) ? "unified" : view);

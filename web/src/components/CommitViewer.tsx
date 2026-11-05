@@ -12,6 +12,7 @@ import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
+import { effectiveView } from "../lib/diff.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { fetchNextCommit, useCommitDetail, useCommitDiff, useLineHistoryStep } from "../queries.ts";
@@ -203,7 +204,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
   );
 
   const splitTableRef = useRef<HTMLTableElement | null>(null);
-  useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && view === "split"));
+  // A one-sided file (added or removed in this commit) reads as one column.
+  const fileView = currentFile ? effectiveView(view, currentFile) : view;
+  useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && fileView === "split"));
 
   // The focused line: selected file, scrolled to and flashed once its diff is in.
   const focus = commit.focus && commit.focus.path === selectedPath ? commit.focus : null;
@@ -437,7 +440,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           )}
           {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
             currentFile &&
-            view === "split" && (
+            fileView === "split" && (
               <table ref={splitTableRef} className={styles.diffTable} data-wrap={wrap}>
                 {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
                 <colgroup>
@@ -501,7 +504,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
             )}
           {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
             currentFile &&
-            view !== "split" && (
+            fileView !== "split" && (
               <table className={styles.diffTable} data-wrap={wrap}>
                 <colgroup>
                   <col className={styles.linenoCol} />

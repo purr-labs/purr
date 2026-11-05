@@ -2,7 +2,13 @@
 // session query; transport calls carry that pin and report 409 conflicts.
 import { useCallback, useSyncExternalStore } from "react";
 import type { PrRefPayload, SessionPayload, SnapshotChangedEvent } from "@purr/api-types";
-import { api, getAccountRevision, isSnapshotChangedError, SnapshotChangedError } from "../api.ts";
+import {
+  api,
+  apiBytes,
+  getAccountRevision,
+  isSnapshotChangedError,
+  SnapshotChangedError,
+} from "../api.ts";
 import { parsePrRefKey } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi, type SnapshotUiRecord } from "../store.ts";
@@ -199,6 +205,21 @@ export const snapshotApi = async <T = unknown>(
 ): Promise<T> => {
   try {
     return await api<T>(buildSnapshotUrl(path, snapshotId), options);
+  } catch (error) {
+    if (error instanceof SnapshotChangedError) onSnapshotConflict(error, ref);
+    throw error;
+  }
+};
+
+export const snapshotApiBytes = async (
+  ref: PrRefPayload,
+  path: string,
+  snapshotId: string | undefined,
+  options?: RequestInit,
+  maxBytes?: number,
+): Promise<Uint8Array> => {
+  try {
+    return await apiBytes(buildSnapshotUrl(path, snapshotId), options, maxBytes);
   } catch (error) {
     if (error instanceof SnapshotChangedError) onSnapshotConflict(error, ref);
     throw error;

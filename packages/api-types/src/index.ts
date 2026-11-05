@@ -370,6 +370,12 @@ export interface DiffResponse {
   whitespaceOnly: boolean;
 }
 
+/** The GET .../patch response: a file's unified git diff patch across a scope. */
+export interface PatchPayload {
+  patch: string | null;
+  binary: boolean;
+}
+
 /** Changed-line lengths in a `DiffShapeFile` are counted in buckets this many characters wide. */
 export const SHAPE_LENGTH_BUCKET = 16;
 
@@ -4009,6 +4015,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET session",
   "GET commit-checks",
   "GET diff",
+  "GET patch",
   "POST diff/bulk",
   "GET shape",
   "GET moves",

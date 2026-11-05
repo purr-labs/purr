@@ -2933,7 +2933,10 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
               header: "",
               oldStart: 1,
               newStart: 1,
-              lines: [{ type: "add", oldNumber: null, newNumber: 1, text: "x".repeat(400) }],
+              lines: [
+                { type: "del", oldNumber: 1, newNumber: null, text: "x".repeat(400) },
+                { type: "add", oldNumber: null, newNumber: 1, text: "x".repeat(400) },
+              ],
             },
           ],
         },

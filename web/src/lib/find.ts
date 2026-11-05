@@ -4,7 +4,7 @@
 // never disagree.
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
-import { hunkLayout, whitespaceMarks } from "./diff.ts";
+import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
 import type { Segment } from "./intraline.ts";
 
 export const FIND_CAP = 10_000;
@@ -109,9 +109,10 @@ interface Cell {
 
 /** A file's rows as the view renders them: each row's cells, in order. */
 const rowsOf = (file: FindFile, view: "unified" | "split"): Cell[][] => {
+  const effective = effectiveView(view, file);
   const rows: Cell[][] = [];
   for (const hunk of file.hunks) {
-    if (view === "unified") {
+    if (effective === "unified") {
       for (const l of hunk.lines) {
         if (l.type === "meta") continue;
         const side: Side = l.type === "del" ? "LEFT" : "RIGHT";
@@ -151,22 +152,23 @@ const perFile = new WeakMap<
   Map<string, Map<DiffFile["whitespace"], BuiltRows>>
 >();
 
-const fileRows = (file: FindFile, view: "unified" | "split") => {
+export const fileRows = (file: FindFile, view: "unified" | "split") => {
+  const effective = effectiveView(view, file);
   let byView = perFile.get(file.hunks);
   if (!byView) {
     byView = new Map();
     perFile.set(file.hunks, byView);
   }
-  let byWhitespace = byView.get(view);
+  let byWhitespace = byView.get(effective);
   if (!byWhitespace) {
     byWhitespace = new Map();
-    byView.set(view, byWhitespace);
+    byView.set(effective, byWhitespace);
   }
   const hit = byWhitespace.get(file.whitespace);
   if (hit) return hit;
-  const cells = rowsOf(file, view);
+  const cells = rowsOf(file, effective);
   const keys = new Map<string, number>();
-  if (view === "split") {
+  if (effective === "split") {
     cells.forEach((row, i) => row.forEach((cell) => keys.set(`${cell.side}:${cell.line}`, i)));
   } else {
     let i = 0;

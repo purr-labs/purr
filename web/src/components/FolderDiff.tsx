@@ -43,6 +43,7 @@ import {
   sectionHeightEstimate,
 } from "../lib/sectionVirtualizer.ts";
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
+import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
@@ -80,6 +81,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
+import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
 /** Which sections to mount before any IntersectionObserver has fired: the
  * estimated first viewport-plus-overscan of the document. */
@@ -184,6 +186,7 @@ const SectionHeader = memo(function SectionHeader({
           💬
         </button>
       </Tooltip>
+      <CopyFileMenu file={file} path={file.path} variant="section" />
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
       {!countsForReview(file) ? (
         <NothingToReview />
@@ -368,6 +371,17 @@ const FolderDiffInner = ({
     blameGutterOpen,
     splitRatio: 50,
   });
+  const oneColumnLayout = prefsKey({
+    view: "one-column",
+    context,
+    hideWhitespace,
+    wrap: wrapEnabled,
+    commentsMode,
+    showCiAnnotations,
+    showDependencyInsights,
+    blameGutterOpen,
+    splitRatio: 0,
+  });
   // The scope and head the document's heights belong to.
   const heightScope = useBlockScope();
 
@@ -386,12 +400,42 @@ const FolderDiffInner = ({
             blameOpen: blameGutterOpen,
             splitRatio: 50,
             charPx,
+            gutters: 2,
           })
         : null,
-    [wrapEnabled, charPx, renderedWidth, blameGutterOpen],
+    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
+  );
+  const oneColumnChars = useMemo(
+    () =>
+      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
+        ? wrapCharsFor({
+            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
+            blameOpen: blameGutterOpen,
+            splitRatio: 50,
+            charPx,
+            gutters: 1,
+          })
+        : null,
+    [wrapEnabled, charPx, renderedWidth, blameGutterOpen, paneWidth],
   );
   const snapshotId = session?.snapshotId ?? "unbound";
   const queryClient = useQueryClient();
+  const isOneSidedFile = useCallback(
+    (filePath: string): boolean => {
+      const cached = pr
+        ? queryClient
+            .getQueryData<DiffResponse>(
+              diffKey(pr, snapshotId, scope, filePath, context, hideWhitespace),
+            )
+            ?.files.find((entry) => (entry.displayPath ?? entry.path) === filePath)
+        : undefined;
+      if (cached) return Boolean(isOneSided(cached));
+      const shape = shapes?.get(filePath);
+      if (shape) return Boolean(isOneSided(shape));
+      return false;
+    },
+    [pr, queryClient, snapshotId, scope, context, hideWhitespace, shapes],
+  );
   const diffArrivals = useDiffArrivals(pr, snapshotId);
   const prevEstimatesRef = useRef<ReadonlyMap<string, number>>(new Map());
   const estimates = useMemo(() => {
@@ -402,6 +446,8 @@ const FolderDiffInner = ({
         map.set(file.path, gatedSectionEstimate());
         continue;
       }
+      const isOneSidedSection = view === "split" && isOneSidedFile(file.path);
+      const sectionChars = isOneSidedSection ? oneColumnChars : chars;
       const cached = pr
         ? queryClient
             .getQueryData<DiffResponse>(
@@ -410,14 +456,17 @@ const FolderDiffInner = ({
             ?.files.find((entry) => (entry.displayPath ?? entry.path) === file.path)
         : undefined;
       if (cached) {
-        map.set(file.path, Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, chars)));
+        map.set(
+          file.path,
+          Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, sectionChars)),
+        );
         continue;
       }
       const shape = shapes?.get(file.path);
       if (shape) {
         map.set(
           file.path,
-          Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, chars)),
+          Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, sectionChars)),
         );
         continue;
       }
@@ -446,9 +495,11 @@ const FolderDiffInner = ({
     hideWhitespace,
     view,
     chars,
+    oneColumnChars,
     shapes,
     queryClient,
     diffArrivals,
+    isOneSidedFile,
   ]);
 
   const sectionIds = useMemo(() => {
@@ -544,7 +595,10 @@ const FolderDiffInner = ({
             pinned={pinned}
             sectionIds={sectionIds}
             heightScope={heightScope}
+            view={view}
             layout={layout}
+            oneColumnLayout={oneColumnLayout}
+            isOneSidedFile={isOneSidedFile}
             estimates={estimates}
             countsByPath={countsByPath}
             wrap={wrap}
@@ -569,7 +623,10 @@ const FolderDiffSections = memo(function FolderDiffSections({
   pinned,
   sectionIds,
   heightScope,
+  view,
   layout,
+  oneColumnLayout,
+  isOneSidedFile,
   estimates,
   countsByPath,
   wrap,
@@ -587,7 +644,10 @@ const FolderDiffSections = memo(function FolderDiffSections({
   pinned: ReadonlySet<string>;
   sectionIds: ReadonlyMap<string, string>;
   heightScope: string;
+  view: "unified" | "split";
   layout: string;
+  oneColumnLayout: string;
+  isOneSidedFile: (filePath: string) => boolean;
   estimates: ReadonlyMap<string, number>;
   countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
   wrap: React.RefObject<HTMLDivElement | null>;
@@ -597,7 +657,6 @@ const FolderDiffSections = memo(function FolderDiffSections({
   blockHeights: ContextType<typeof BlockHeightsContext>;
 }): ReactNode {
   const paneWidth = useContext(PaneWidthContext);
-  const widthLayout = withWidth(layout, paneWidth.current ?? 0);
   const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => publishCollapsedSections(panelId ?? "main", collapsed), [panelId, collapsed]);
@@ -784,6 +843,9 @@ const FolderDiffSections = memo(function FolderDiffSections({
         // already cached, so a context change re-reserves honestly instead of
         // keeping a narrow-context height (see `sectionHeightEstimate`).
         const sid = sectionIds.get(file.path) ?? sectionId(heightScope, file.path);
+        const isOneSidedSection = view === "split" && isOneSidedFile(file.path);
+        const fileLayout = isOneSidedSection ? oneColumnLayout : layout;
+        const widthLayout = withWidth(fileLayout, paneWidth.current ?? 0);
         const height =
           (gated ? undefined : blockHeights.get(sid, widthLayout)) ??
           estimates.get(file.path) ??
@@ -797,7 +859,7 @@ const FolderDiffSections = memo(function FolderDiffSections({
             isActive={activePath === file.path}
             placeholderHeight={height}
             id={sid}
-            layout={layout}
+            layout={fileLayout}
             gated={gated}
             summaryCounts={gated ? countsByPath.get(file.path) : undefined}
             register={register}

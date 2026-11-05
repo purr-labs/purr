@@ -593,6 +593,14 @@ describe("FolderDiff", () => {
     expect(sectionFor("src/widget.ts").textContent).not.toContain("New comment on this file");
   });
 
+  it("a section's header renders the copy menu trigger", () => {
+    renderFolder();
+    const copyBtn = sectionFor("src/widget.ts").querySelector<HTMLElement>(
+      'button[aria-label="Copy…"]',
+    );
+    expect(copyBtn).not.toBeNull();
+  });
+
   it("opens the composer in the ACTIVE section only", () => {
     renderFolder();
     act(() => openComposer("RIGHT", 8));

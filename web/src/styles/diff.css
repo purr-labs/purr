@@ -1693,3 +1693,8 @@ td.code.annotation-range-notice {
     var(--find-tail, 0px)
   );
 }
+
+/* One-sided added file in nowrap mode: single line-number column sticks at left: 0 */
+table.diff-table[data-one-sided="added"].nowrap:not(.split) td.num[data-side="RIGHT"] {
+  left: 0;
+}

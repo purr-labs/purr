@@ -292,6 +292,7 @@ import type {
   HighlightSnippetsPayload,
   DiffBulkPayload,
   DiffShapePayload,
+  PatchPayload,
   MovedSinceReviewPayload,
   WhitespaceModePayload,
   WhitespaceMode,
@@ -2754,6 +2755,7 @@ export const ALL_SCOPE_PARAMS: readonly ScopeParam[] = [
 /** Each PR route's scope parameters; a route not listed takes none. */
 const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET diff": ["query.commit"],
+  "GET patch": ["query.commit"],
   "GET shape": ["query.commit"],
   "POST diff/bulk": ["body.commit"],
   "GET moves": ["query.commit"],
@@ -5491,6 +5493,14 @@ export const startServer = async ({
       });
       rememberDiffResponses(session.dir, [diff], session);
       return diff;
+    },
+
+    "GET patch": async ({ session }, ref, url, body, scopes): Promise<PatchPayload> => {
+      const path = requireRepoPath(url.searchParams.get("path"));
+      return await review.patchFor(session, {
+        scope: scopeFor(session, scopes, "query.commit"),
+        path,
+      });
     },
 
     // Every file's change regions and line lengths for a scope: the folder

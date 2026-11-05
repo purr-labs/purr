@@ -101,6 +101,8 @@ import {
   useRepoFileBlame,
 } from "./queries/blame.ts";
 import { blobQuery, prBlobQuery, repoBlobQuery, useBlob } from "./queries/blob.ts";
+import { rawQuery, rawUrl } from "./queries/raw.ts";
+import { patchQuery, patchUrl } from "./queries/patch.ts";
 import {
   blobLinesQuery,
   useBlobLines,
@@ -223,6 +225,10 @@ export {
   prBlobQuery,
   repoBlobQuery,
   useBlob,
+  rawQuery,
+  rawUrl,
+  patchQuery,
+  patchUrl,
   blobLinesQuery,
   useBlobLines,
   lineMapQuery,

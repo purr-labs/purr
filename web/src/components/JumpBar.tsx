@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Menu } from "@base-ui/react";
-import { Copy } from "lucide-react";
 import { Popover } from "../ui/Popover/Popover.tsx";
+import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
 import {
   closeBlame,
@@ -15,7 +15,6 @@ import {
   toggleWrap,
   openFolderView,
 } from "../actions.ts";
-import { copyToClipboard } from "../lib/clipboard.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { rangeViewOf, scopeChipLabel, scopeCrumbLabel, sinceScopeOf } from "../lib/scope.ts";
@@ -27,7 +26,6 @@ import {
   openFileComposer,
   setActivePanelPath,
   toggleBlameGutter,
-  toast,
   toggleCommentsCollapsed,
   useUi,
 } from "../store.ts";
@@ -366,22 +364,7 @@ export const JumpBar = (): ReactNode => {
             </Menu.Positioner>
           </Menu.Portal>
         </Menu.Root>
-        {path && (
-          <Tooltip content="Copy file path">
-            <button
-              type="button"
-              className={cx("btn btn-quiet", styles["jb-copy"])}
-              aria-label="Copy file path"
-              onClick={() => {
-                void copyToClipboard(path).then((copied) =>
-                  toast(copied ? "Path copied" : "Could not copy path"),
-                );
-              }}
-            >
-              <Copy size={12} aria-hidden="true" />
-            </button>
-          </Tooltip>
-        )}
+        {path && <CopyFileMenu file={file} path={path} />}
 
         <span className={cx("chip", styles["jb-chip"])}>
           <span className={styles["jb-chip-text"]}>{scopeLabel}</span>

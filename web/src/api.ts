@@ -313,7 +313,14 @@ export const resyncAuth = async (): Promise<unknown> => {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
-export const api = async <T = unknown>(path: string, options?: RequestInit): Promise<T> => {
+interface ExecutedFetch {
+  response: Response;
+  requestRevision: string | null;
+  responseRevision: string | null;
+  pathKind: AdoptionKind;
+}
+
+const executeFetch = async (path: string, options?: RequestInit): Promise<ExecutedFetch> => {
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
   const pathKind = pathKindOf(path);
@@ -358,6 +365,14 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
   }
 
   const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
+  return { response, requestRevision, responseRevision, pathKind };
+};
+
+export const api = async <T = unknown>(path: string, options?: RequestInit): Promise<T> => {
+  const { response, requestRevision, responseRevision, pathKind } = await executeFetch(
+    path,
+    options,
+  );
 
   // A 204 carries nothing to parse — an acknowledgement, say.
   const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
@@ -389,6 +404,55 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return rawPayload as T;
+};
+
+export const apiBytes = async (
+  path: string,
+  options?: RequestInit,
+  maxBytes?: number,
+): Promise<Uint8Array> => {
+  const { response, requestRevision, responseRevision, pathKind } = await executeFetch(
+    path,
+    options,
+  );
+
+  const adoption = adoptionOf(pathKind, requestRevision, responseRevision, null, currentRevision);
+
+  if (adoption.decision === "adopt") {
+    await setAccountRevision(adoption.revision);
+  } else if (adoption.decision === "discard+resync") {
+    await resyncAuth();
+    throw new DiscardedResponseError(adoption.message);
+  } else if (adoption.decision === "discard") {
+    throw new DiscardedResponseError(adoption.message);
+  }
+
+  if (!response.ok) {
+    let payload: Record<string, unknown> | undefined;
+    try {
+      const rawPayload: unknown = await response.json();
+      payload = isRecord(rawPayload) ? rawPayload : undefined;
+    } catch {}
+    if (payload === undefined) throw new ApiError("request failed", response.status);
+    throw failureOf(response.status, payload, path);
+  }
+
+  if (maxBytes !== undefined) {
+    const contentLength = response.headers.get("content-length");
+    if (contentLength !== null) {
+      const length = Number(contentLength);
+      if (!Number.isNaN(length) && length > maxBytes) {
+        throw new ApiError("File too large — cannot copy as text", response.status, "too_large");
+      }
+    }
+  }
+
+  options?.signal?.throwIfAborted();
+  const buffer = await response.arrayBuffer();
+  if (maxBytes !== undefined && buffer.byteLength > maxBytes) {
+    throw new ApiError("File too large — cannot copy as text", response.status, "too_large");
+  }
+  return new Uint8Array(buffer);
 };
 
 const text = (value: unknown): string | undefined =>

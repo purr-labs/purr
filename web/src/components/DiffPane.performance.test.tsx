@@ -38,11 +38,11 @@ const tallDiff = (path: string) => ({
       hunks: [
         {
           header: "",
-          oldStart: 0,
+          oldStart: 1,
           newStart: 1,
           lines: Array.from({ length: 850 }, (_, i) => ({
-            type: "add" as const,
-            oldNumber: null,
+            type: i === 0 ? ("context" as const) : ("add" as const),
+            oldNumber: i === 0 ? 1 : null,
             newNumber: i + 1,
             text: `line ${i + 1}`,
           })),

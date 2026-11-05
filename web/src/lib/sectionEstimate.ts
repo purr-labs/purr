@@ -6,7 +6,7 @@
 // measured height replaces either once it renders.
 import { SHAPE_LENGTH_BUCKET, type DiffFile, type DiffShapeFile } from "@purr/api-types";
 
-import { whitespaceMarks, splitPairs } from "./diff.ts";
+import { whitespaceMarks, splitPairs, effectiveView } from "./diff.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
 import { splitRowLines, unifiedRowLines, type WrapChars } from "./wrapEstimate.ts";
 
@@ -69,9 +69,10 @@ export const shapeBodyHeight = (
   view: "unified" | "split",
   chars: WrapChars | null,
 ): number => {
-  const { rows, heads } = shapeRows(file, context, view);
+  const effective = effectiveView(view, file);
+  const { rows, heads } = shapeRows(file, context, effective);
   const perLine = chars
-    ? view === "split"
+    ? effective === "split"
       ? Math.min(chars.left, chars.right)
       : chars.unified
     : null;
@@ -88,14 +89,15 @@ export const diffBodyHeight = (
   view: "unified" | "split",
   chars: WrapChars | null,
 ): number => {
-  const key = `${view}|${chars ? `${chars.unified},${chars.left},${chars.right}` : "-"}`;
+  const effective = effectiveView(view, file);
+  const key = `${effective}|${chars ? `${chars.unified},${chars.left},${chars.right}` : "-"}`;
   let perFile = diffHeights.get(file);
   const cached = perFile?.get(key);
   if (cached !== undefined) return cached;
   let lines = 0;
   for (const hunk of file.hunks) {
     lines += 1;
-    if (view === "split") {
+    if (effective === "split") {
       for (const pair of splitPairs(hunk.lines, whitespaceMarks(file))) {
         lines += splitRowLines(pair, chars);
       }

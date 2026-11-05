@@ -136,12 +136,7 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { ApiError, DiscardedResponseError, isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
-import {
-  ImageDiffView,
-  isImageFilename,
-  isSvgFilename,
-  SVG_VIEW_OPTIONS,
-} from "./ImageDiffView.tsx";
+import { ImageDiffView, SVG_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -161,7 +156,16 @@ import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { isPrAuthor } from "../lib/author.ts";
 import { Notice } from "../styles/notice.tsx";
-import { hunkLayout, whitespaceMarks, splitPairs } from "../lib/diff.ts";
+import {
+  hunkLayout,
+  whitespaceMarks,
+  splitPairs,
+  effectiveView,
+  isImageFilename,
+  isOneSided,
+  isSvgFilename,
+  type OneSided,
+} from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { provenanceTitle } from "../lib/viewContext.ts";
@@ -172,6 +176,7 @@ import {
   prefsKey,
   withWidth,
   type BlockHeights,
+  type LayoutViewMode,
 } from "../lib/blockHeights.ts";
 import { createChunkRecycler, NO_RECYCLING, type ChunkRecycler } from "../lib/chunkRecycler.ts";
 import {
@@ -2389,15 +2394,17 @@ export const wrapCharsFor = ({
   blameOpen,
   splitRatio,
   charPx,
+  gutters = 2,
 }: {
   tableWidthPx: number;
   blameOpen: boolean;
   splitRatio: number;
   charPx: number;
+  gutters?: number;
 }): WrapChars => {
   const codeTotal = Math.max(
     0,
-    tableWidthPx - 2 * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
+    tableWidthPx - gutters * GUTTER_WIDTH - (blameOpen ? BLAME_GUTTER_WIDTH : 0),
   );
   return {
     unified: charsPerLine(codeTotal, charPx),
@@ -3932,6 +3939,7 @@ const UnifiedRow = memo(function UnifiedRow({
   placements,
   annotationPlacements,
   noteGroups,
+  oneSided,
 }: {
   path: string;
   line: DiffLine;
@@ -3941,6 +3949,7 @@ const UnifiedRow = memo(function UnifiedRow({
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
+  oneSided?: OneSided | null;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
@@ -3955,7 +3964,7 @@ const UnifiedRow = memo(function UnifiedRow({
     number !== null ? findCurrentStart(s, pane, path, side, number) : -1,
   );
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = 3 + (blameGutterOpen ? 1 : 0);
+  const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
   // LEFT-side threads (and notes) must render here — they have no
@@ -4165,32 +4174,72 @@ const UnifiedRow = memo(function UnifiedRow({
           line={number}
           prevLine={prevLine ? prevLine.newNumber : null}
         />
-        <td
-          className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
-          data-side="LEFT"
-          data-line-key={gutterLineKey ?? undefined}
-          // The row's one reviewed ✓ (diff.css) sits in this cell.
-          data-reviewed={isCovered ? "true" : undefined}
-          onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
-          onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
-          onMouseEnter={onUnifiedGutterEnter}
-        >
-          {line.oldNumber}
-        </td>
-        <td
-          className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
-          data-side="RIGHT"
-          data-line-key={gutterLineKey ?? undefined}
-          {...actionHostProps(
-            number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined,
-          )}
-          onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
-          onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
-          onMouseEnter={onUnifiedGutterEnter}
-        >
-          {line.newNumber}
-          {number !== null && <ActionSlot />}
-        </td>
+        {oneSided === "removed" ? (
+          <td
+            className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+            data-side="LEFT"
+            data-line-key={gutterLineKey ?? undefined}
+            data-reviewed={isCovered ? "true" : undefined}
+            {...actionHostProps(
+              number !== null
+                ? { side: "LEFT", line: number, changed: isReviewLine(line) }
+                : undefined,
+            )}
+            onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
+            onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
+            onMouseEnter={onUnifiedGutterEnter}
+          >
+            {line.oldNumber}
+            {number !== null && <ActionSlot />}
+          </td>
+        ) : oneSided === "added" ? (
+          <td
+            className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+            data-side="RIGHT"
+            data-line-key={gutterLineKey ?? undefined}
+            data-reviewed={isCovered ? "true" : undefined}
+            {...actionHostProps(
+              number !== null
+                ? { side: "RIGHT", line: number, changed: isReviewLine(line) }
+                : undefined,
+            )}
+            onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
+            onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
+            onMouseEnter={onUnifiedGutterEnter}
+          >
+            {line.newNumber}
+            {number !== null && <ActionSlot />}
+          </td>
+        ) : (
+          <>
+            <td
+              className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+              data-side="LEFT"
+              data-line-key={gutterLineKey ?? undefined}
+              // The row's one reviewed ✓ (diff.css) sits in this cell.
+              data-reviewed={isCovered ? "true" : undefined}
+              onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
+              onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
+              onMouseEnter={onUnifiedGutterEnter}
+            >
+              {line.oldNumber}
+            </td>
+            <td
+              className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
+              data-side="RIGHT"
+              data-line-key={gutterLineKey ?? undefined}
+              {...actionHostProps(
+                number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined,
+              )}
+              onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
+              onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
+              onMouseEnter={onUnifiedGutterEnter}
+            >
+              {line.newNumber}
+              {number !== null && <ActionSlot />}
+            </td>
+          </>
+        )}
         {/* The provenance hover sits on the code cell (as in split view), not
             the row, so it never competes with the gutter mark button's own
             tooltip. */}
@@ -4235,7 +4284,7 @@ const chunkSeedPx = (): number =>
  * columns to split); callers there pass a fixed placeholder so the key stays
  * stable across renders.
  */
-const useRowPrefsKey = (view: "unified" | "split", splitRatio: number): string => {
+const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
@@ -4422,12 +4471,14 @@ const UnifiedRows = memo(function UnifiedRows({
   targetAnchor,
   placeholder,
   noteGroups,
+  oneSided,
 }: {
   file: DiffFile;
   targetAnchor?: string | null;
   /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
   placeholder: boolean;
   noteGroups: Map<string, NotePayload[]>;
+  oneSided?: OneSided | null;
 }): ReactNode {
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
@@ -4458,7 +4509,7 @@ const UnifiedRows = memo(function UnifiedRows({
     return built;
   }, [file]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
-  const totalCols = 3 + (blameGutterOpen ? 1 : 0);
+  const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
   const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
     <UnifiedRow
       key={key}
@@ -4469,11 +4520,12 @@ const UnifiedRows = memo(function UnifiedRows({
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
+      oneSided={oneSided}
     />
   );
   const wrapChars = useContext(WrapCharsContext);
   const seedPx = chunkSeedPx();
-  const blockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+  const blockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
   const heightScope = useBlockScope();
   return (
     <BlobHighlightContext.Provider value={highlighted}>
@@ -5120,15 +5172,25 @@ const SplitColgroup = ({
   );
 };
 
-/** Unified view's columns — two fixed gutters, optional blame gutter, one flexible code column. */
-const UnifiedColgroup = ({ blameOpen }: { blameOpen?: boolean }): ReactNode => (
-  <colgroup>
-    {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
-    <col style={{ width: GUTTER_WIDTH }} />
-    <col style={{ width: GUTTER_WIDTH }} />
-    <col style={{ width: `calc(100% - ${2 * GUTTER_WIDTH + (blameOpen ? 200 : 0)}px)` }} />
-  </colgroup>
-);
+/** Unified view's columns — two fixed gutters (or one for one-sided diffs), optional blame gutter, one flexible code column. */
+const UnifiedColgroup = ({
+  blameOpen,
+  oneSided,
+}: {
+  blameOpen?: boolean;
+  oneSided?: OneSided | null;
+}): ReactNode => {
+  const gutterCount = oneSided ? 1 : 2;
+  const blameWidth = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+  return (
+    <colgroup>
+      {blameOpen && <col style={{ width: BLAME_GUTTER_WIDTH }} />}
+      <col style={{ width: GUTTER_WIDTH }} />
+      {!oneSided && <col style={{ width: GUTTER_WIDTH }} />}
+      <col style={{ width: `calc(100% - ${gutterCount * GUTTER_WIDTH + blameWidth}px)` }} />
+    </colgroup>
+  );
+};
 
 /**
  * The drag handle on the split boundary. Dragging rebalances the two code
@@ -5613,11 +5675,26 @@ export const FileDiffBody = memo(function FileDiffBody({
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
   const svgMode = useUi((state) => state.svgDiffMode[path] ?? "rendered");
+  const pr = useUi((state) => state.pr);
+  const session = useConsumerSession(pr);
+  // A gated (collapsed) file never even fetches its diff — the fetch, parse,
+  // and render all wait for an explicit "Load diff" (or a jump into the file).
+  const gate = useLargeDiffGate(path, session);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const diff = useDiff(gate.collapsed ? null : path, snapshotId);
+  // While a new file's diff loads, `diff.data` is the previous file's
+  // (keepPreviousData). Rendering that under the new file's header would show
+  // the wrong hunks, so mismatched placeholder data never falls back to [0].
+  const file =
+    diff.data?.files?.find((entry) => entry.displayPath === path) ??
+    (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
+  const oneSided = isOneSided(file);
+  const effective = effectiveView(view, file);
   // Not persisted — a lightweight per-pane, per-file preference (see
   // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
   const [splitRatio, setSplitRatio] = useState(50);
   const splitTableRef = useRef<HTMLTableElement | null>(null);
-  useSplitSelectionIsolation(splitTableRef, view === "split");
+  useSplitSelectionIsolation(splitTableRef, effective === "split");
   // Called unconditionally (rules of hooks) even though the table itself is
   // reached by only some of the early returns below — the gated-then-loaded
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
@@ -5638,8 +5715,8 @@ export const FileDiffBody = memo(function FileDiffBody({
   // the paint can read the CURRENT values without the observer callback having
   // to be torn down and re-subscribed whenever one of them changes.
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
-  const paintInputs = useRef({ blameOpen: blameGutterOpen, view });
-  paintInputs.current = { blameOpen: blameGutterOpen, view };
+  const paintInputs = useRef({ blameOpen: blameGutterOpen, view: effective });
+  paintInputs.current = { blameOpen: blameGutterOpen, view: effective };
   /**
    * The split ratio the DOM is currently painted at.
    *
@@ -5722,9 +5799,15 @@ export const FileDiffBody = memo(function FileDiffBody({
   const wrapChars = useMemo(
     () =>
       wrap && charPx !== null && tableWidthPx !== null
-        ? wrapCharsFor({ tableWidthPx, blameOpen: blameGutterOpen, splitRatio, charPx })
+        ? wrapCharsFor({
+            tableWidthPx,
+            blameOpen: blameGutterOpen,
+            splitRatio,
+            charPx,
+            gutters: view === "split" && oneSided ? 1 : 2,
+          })
         : null,
-    [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio],
+    [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
   );
 
   /**
@@ -5788,13 +5871,6 @@ export const FileDiffBody = memo(function FileDiffBody({
     },
     [wrapRef],
   );
-  const pr = useUi((state) => state.pr);
-  const session = useConsumerSession(pr);
-  // A gated (collapsed) file never even fetches its diff — the fetch, parse,
-  // and render all wait for an explicit "Load diff" (or a jump into the file).
-  const gate = useLargeDiffGate(path, session);
-  const snapshotId = session?.snapshotId ?? "unbound";
-  const diff = useDiff(gate.collapsed ? null : path, snapshotId);
   // Null until a deferred render has seen this body's diff (see `deferRows`).
   // Only a deferring body feeds its diff through: a body that does not defer
   // (single-file view, the active section) would otherwise pay a second,
@@ -5901,12 +5977,6 @@ export const FileDiffBody = memo(function FileDiffBody({
     [],
   );
 
-  // While a new file's diff loads, `diff.data` is the previous file's
-  // (keepPreviousData). Rendering that under the new file's header would show
-  // the wrong hunks, so mismatched placeholder data never falls back to [0].
-  const file =
-    diff.data?.files?.find((entry) => entry.displayPath === path) ??
-    (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
   const diffSource = useMemo(
     () => (diff.data && file ? { response: diff.data, file } : null),
     [diff.data, file],
@@ -6091,7 +6161,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   const bareFile = useMemo(() => ({ path, oldPath: path, displayPath: path }), [path]);
 
   useLayoutEffect(() => {
-    if (view !== "split" || wrap) return;
+    if (effective !== "split" || wrap) return;
     const wrapEl = wrapContainerRef.current;
     if (!wrapEl) return;
     /**
@@ -6140,7 +6210,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     setSplitContentWidths((prev) =>
       prev.left === maxLeft && prev.right === maxRight ? prev : { left: maxLeft, right: maxRight },
     );
-  }, [file, view, wrap]);
+  }, [file, effective, wrap]);
 
   // Every presentation below shows these, rows or not (a binary, an image,
   // a rename without changes all carry the replay's label too).
@@ -6363,7 +6433,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                     className="diff-table-wrap"
                     ref={setCombinedWrapRef}
                     onWheel={(event) => {
-                      if (view !== "split" || wrap) return;
+                      if (effective !== "split" || wrap) return;
                       if (Math.abs(event.deltaX) === 0) return;
                       const target = event.target instanceof HTMLElement ? event.target : null;
                       const cell = target?.closest("td[data-side]");
@@ -6393,7 +6463,8 @@ export const FileDiffBody = memo(function FileDiffBody({
                     >
                       <table
                         ref={splitTableRef}
-                        className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                        className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
+                        data-one-sided={view === "split" && oneSided ? oneSided : undefined}
                         data-path={path}
                         data-old-path={activeFile.oldPath ?? path}
                         // The rows' revs, for what the pane's strip portals into them.
@@ -6401,7 +6472,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                         data-rev-right={diffRevs.right}
                         data-left-commit={leftCommit ?? undefined}
                       >
-                        {view === "split" ? (
+                        {effective === "split" ? (
                           <SplitColgroup
                             ratio={splitRatio}
                             tableWidthPx={tableWidthPx}
@@ -6409,10 +6480,13 @@ export const FileDiffBody = memo(function FileDiffBody({
                             colgroupRef={colgroupRef}
                           />
                         ) : (
-                          <UnifiedColgroup blameOpen={blameGutterOpen} />
+                          <UnifiedColgroup
+                            blameOpen={blameGutterOpen}
+                            oneSided={view === "split" ? oneSided : null}
+                          />
                         )}
                         <WrapCharsContext.Provider value={wrapChars}>
-                          {view === "split" ? (
+                          {effective === "split" ? (
                             <SplitRows
                               file={shown}
                               targetAnchor={targetAnchor}
@@ -6426,12 +6500,13 @@ export const FileDiffBody = memo(function FileDiffBody({
                               targetAnchor={targetAnchor}
                               placeholder={diff.isPlaceholderData}
                               noteGroups={noteGroups}
+                              oneSided={view === "split" ? oneSided : null}
                             />
                           )}
                         </WrapCharsContext.Provider>
                       </table>
                     </DiffTableWithMarks>
-                    {view === "split" && (
+                    {effective === "split" && (
                       <SplitResizeHandle
                         ratio={splitRatio}
                         onLiveRatio={paintSplitRatio}
@@ -6439,7 +6514,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                         onReset={() => commitSplitRatio(50)}
                       />
                     )}
-                    {view === "split" && !wrap && (
+                    {effective === "split" && !wrap && (
                       <div
                         data-split-strip
                         ref={noteSplitStripRef}
@@ -7266,7 +7341,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       if (wrap) return;
       const mark = row.querySelector('[data-find="current"]');
       if (!mark) return;
-      if (view === "split") {
+      const table = row.closest("table");
+      const isSplit = view === "split" && (table?.classList.contains("split") ?? true);
+      if (isSplit) {
         const cell = mark.closest("td[data-side]");
         const side = cell?.getAttribute("data-side");
         if (!cell || !side) return;

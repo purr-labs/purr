@@ -8,41 +8,7 @@ import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
 import styles from "./ImageDiffView.module.css";
 
-const IMAGE_EXTENSIONS = new Set([
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".webp",
-  ".svg",
-  ".ico",
-  ".bmp",
-  ".avif",
-  ".tif",
-  ".tiff",
-]);
-
-/**
- * Returns true if the file path has a supported image extension.
- */
-export const isImageFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
-  const clean = path.split("?")[0]?.split("#")[0] ?? "";
-  const dot = clean.lastIndexOf(".");
-  if (dot === -1) return false;
-  return IMAGE_EXTENSIONS.has(clean.slice(dot).toLowerCase());
-};
-
-/**
- * Returns true if the file path has an SVG extension.
- */
-export const isSvgFilename = (path: string | null | undefined): boolean => {
-  if (!path) return false;
-  const clean = path.split("?")[0]?.split("#")[0] ?? "";
-  const dot = clean.lastIndexOf(".");
-  if (dot === -1) return false;
-  return clean.slice(dot).toLowerCase() === ".svg";
-};
+import { isSvgFilename } from "../lib/diff.ts";
 
 export const SVG_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<SvgDiffViewMode>> = [
   { value: "rendered", label: "Rendered" },

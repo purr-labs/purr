@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { DiffFile } from "@purr/api-types";
-import { ImageDiffView, isImageFilename, isSvgFilename } from "./ImageDiffView.tsx";
+import { isImageFilename, isSvgFilename } from "../lib/diff.ts";
+import { ImageDiffView } from "./ImageDiffView.tsx";
 import { emptyChurn, fixtureRef, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";

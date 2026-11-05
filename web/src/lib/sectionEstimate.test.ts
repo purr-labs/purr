@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS, type DiffShapeFile } from "@purr/api-types";
+import {
+  SHAPE_LENGTH_BUCKET,
+  SHAPE_LENGTH_BUCKETS,
+  type DiffFile,
+  type DiffShapeFile,
+} from "@purr/api-types";
 
-import { shapeBodyHeight, shapeLines, shapeRows } from "./sectionEstimate.ts";
+import { diffBodyHeight, shapeBodyHeight, shapeLines, shapeRows } from "./sectionEstimate.ts";
 
 const shape = (regions: number[], lengths: number[] = []): DiffShapeFile => ({
   path: "a.ts",
@@ -60,5 +65,65 @@ describe("shapeBodyHeight", () => {
     const wrapped = shape([10, 1, 10, 1], [1, 0, 2]);
     const height = shapeBodyHeight(wrapped, 3, "unified", { unified: 21, left: 10, right: 10 });
     expect(Number.isInteger(height)).toBe(true);
+  });
+});
+
+describe("diffBodyHeight", () => {
+  const addedFile: DiffFile = {
+    oldPath: null,
+    path: "src/new.ts",
+    displayPath: "src/new.ts",
+    oldBlob: null,
+    newBlob: "blob123",
+    status: "added",
+    binary: false,
+    additions: 3,
+    deletions: 0,
+    hunks: [
+      {
+        header: "@@ -0,0 +1,3 @@",
+        oldStart: 0,
+        newStart: 1,
+        lines: [
+          { type: "add", oldNumber: null, newNumber: 1, text: "x".repeat(60) },
+          { type: "add", oldNumber: null, newNumber: 2, text: "const b = 2;" },
+          { type: "add", oldNumber: null, newNumber: 3, text: "const c = 3;" },
+        ],
+      },
+    ],
+  };
+
+  const removedFile: DiffFile = {
+    oldPath: "src/old.ts",
+    path: null,
+    displayPath: "src/old.ts",
+    oldBlob: "blob456",
+    newBlob: null,
+    status: "removed",
+    binary: false,
+    additions: 0,
+    deletions: 3,
+    hunks: [
+      {
+        header: "@@ -1,3 +0,0 @@",
+        oldStart: 1,
+        newStart: 0,
+        lines: [
+          { type: "del", oldNumber: 1, newNumber: null, text: "const a = 1;" },
+          { type: "del", oldNumber: 2, newNumber: null, text: "const b = 2;" },
+          { type: "del", oldNumber: 3, newNumber: null, text: "const c = 3;" },
+        ],
+      },
+    ],
+  };
+
+  it("section estimate for a one-sided file equals its unified estimate", () => {
+    const chars = { unified: 80, left: 40, right: 40 };
+    expect(diffBodyHeight(addedFile, "split", chars)).toBe(
+      diffBodyHeight(addedFile, "unified", chars),
+    );
+    expect(diffBodyHeight(removedFile, "split", chars)).toBe(
+      diffBodyHeight(removedFile, "unified", chars),
+    );
   });
 });

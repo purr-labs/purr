@@ -50,11 +50,11 @@ const diffFor = (path: string, text: (i: number) => string = (i) => `line ${i}`)
       hunks: [
         {
           header: "",
-          oldStart: 0,
+          oldStart: 1,
           newStart: 1,
           lines: Array.from({ length: ROWS }, (_, i) => ({
-            type: "add",
-            oldNumber: null,
+            type: i === 0 ? "context" : "add",
+            oldNumber: i === 0 ? 1 : null,
             newNumber: i + 1,
             text: text(i + 1),
           })),

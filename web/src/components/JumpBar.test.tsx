@@ -540,7 +540,8 @@ describe("JumpBar file path copy", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderWithData(<JumpBar />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy file path" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy…" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy path" }));
     await vi.waitFor(() => expect(useUi.getState().toast?.message).toBe("Path copied"));
     expect(writeText).toHaveBeenCalledWith("src/widget.ts");
   });
@@ -548,7 +549,7 @@ describe("JumpBar file path copy", () => {
   it("offers nothing to copy while no file is open", () => {
     resetUi({ scope: "head", path: null });
     renderWithData(<JumpBar />);
-    expect(screen.queryByRole("button", { name: "Copy file path" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy…" })).toBeNull();
   });
 });
 

@@ -14,7 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import type { WhitespaceMarks } from "./blockDiff.ts";
-import { splitPairs, whitespaceMarks } from "./diff.ts";
+import { effectiveView, splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
 export interface Coverage {
@@ -238,8 +238,9 @@ export const lineTargets = (
   coverage: Coverage,
   view: "unified" | "split",
 ): LineTarget[] => {
+  const effective = effectiveView(view, file);
   const whitespace = whitespaceMarks({ whitespace: file.whitespace });
-  return file.hunks.flatMap((h) => hunkTargets(h, coverage, view, whitespace));
+  return file.hunks.flatMap((h) => hunkTargets(h, coverage, effective, whitespace));
 };
 
 /** A row's gutter key, as DiffPane stamps it (`data-line-key` and the row fallbacks). */
@@ -260,8 +261,9 @@ export const rowOrder = (
   file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
   view: "unified" | "split",
 ): string[] => {
+  const effective = effectiveView(view, file);
   const out: string[] = [];
-  if (view === "unified") {
+  if (effective === "unified") {
     for (const h of file.hunks) {
       for (const l of h.lines) {
         const key = rowKey(l);

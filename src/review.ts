@@ -270,6 +270,7 @@ import type {
   BlobLinesPayload,
   CarryOverEntry,
   LineMapPayload,
+  PatchPayload,
   RangeViewPayload,
   ReviewSummary,
   SessionClonePayload,
@@ -2653,6 +2654,37 @@ export const diffFor = async (
     session.dir,
   );
   return { revs: revsOf(span), files: withLeftCommits(files, scope), whitespaceOnly: false };
+};
+
+export interface PatchForOptions {
+  scope: ResolvedScope;
+  path: string;
+}
+
+/**
+ * A file's exact git diff unified patch across `scope`, with context=3 and whitespace
+ * preserved so it applies with `git apply`.
+ */
+export const patchFor = async (
+  session: Session,
+  { scope, path }: PatchForOptions,
+): Promise<PatchPayload> => {
+  const span = spanOf(scope);
+  const paths = (await resolveDiffPaths(session, span, path)) ?? [path];
+  const raw = await git.rawDiffOrNull({
+    base: span[0],
+    head: span[1],
+    dir: session.dir,
+    paths,
+    context: 3,
+    ignoreWhitespace: false,
+  });
+  if (raw === null) throw new Error(`git diff failed for ${path}`);
+  if (raw.trim() === "") {
+    return { patch: null, binary: false };
+  }
+  const binary = raw.split("\n").some((line) => line.startsWith("Binary files "));
+  return { patch: raw, binary };
 };
 
 /**

@@ -5,6 +5,7 @@ import {
   DiscardedResponseError,
   SnapshotChangedError,
   api,
+  apiBytes,
   apiNdjson,
   send,
   getAccountRevision,
@@ -71,6 +72,34 @@ describe("api transport", () => {
   it("resolves a 204 with no body to undefined", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(204, null)));
     await expect(send("POST", "/api/x", {})).resolves.toBeUndefined();
+  });
+
+  it("apiBytes returns Uint8Array of bytes from response", async () => {
+    const raw = new Uint8Array([1, 2, 3, 4]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(raw, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        }),
+      ),
+    );
+    const bytes = await apiBytes("/api/raw");
+    expect(bytes).toEqual(raw);
+  });
+
+  it("apiBytes throws ApiError on non-ok response with json body", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: "not found" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+    await expect(apiBytes("/api/raw")).rejects.toThrow(ApiError);
   });
 
   it("keeps the whole error body on ApiError.payload", async () => {

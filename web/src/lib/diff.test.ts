@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { DiffLine } from "@purr/api-types";
 
-import { contextLabel, hunkLayout, whitespaceMarks, nextContext, splitPairs } from "./diff.ts";
+import {
+  contextLabel,
+  effectiveView,
+  hunkLayout,
+  isOneSided,
+  nextContext,
+  oneSidedSide,
+  splitPairs,
+  whitespaceMarks,
+} from "./diff.ts";
 
 const line = (
   type: DiffLine["type"],
@@ -162,5 +171,109 @@ describe("context cycling", () => {
   it("labels the full-file step", () => {
     expect(contextLabel(3)).toBe("3 lines");
     expect(contextLabel(100000)).toBe("full file");
+  });
+});
+
+describe("isOneSided and effectiveView", () => {
+  it("identifies purely added files as one-sided", () => {
+    const file = {
+      path: "src/new.ts",
+      hunks: [
+        {
+          header: "@@ -0,0 +1,2 @@",
+          oldStart: 0,
+          newStart: 1,
+          lines: [line("add", null, 1), line("add", null, 2)],
+        },
+      ],
+    };
+    expect(isOneSided(file)).toBe("added");
+    expect(oneSidedSide(file)).toBe("RIGHT");
+    expect(effectiveView("split", file)).toBe("unified");
+    expect(effectiveView("unified", file)).toBe("unified");
+  });
+
+  it("identifies purely removed files as one-sided", () => {
+    const file = {
+      path: "src/old.ts",
+      hunks: [
+        {
+          header: "@@ -1,2 +0,0 @@",
+          oldStart: 1,
+          newStart: 0,
+          lines: [line("del", 1, null), line("del", 2, null)],
+        },
+      ],
+    };
+    expect(isOneSided(file)).toBe("removed");
+    expect(oneSidedSide(file)).toBe("LEFT");
+    expect(effectiveView("split", file)).toBe("unified");
+    expect(effectiveView("unified", file)).toBe("unified");
+  });
+
+  it("returns null for files with both additions and deletions", () => {
+    const file = {
+      path: "src/mod.ts",
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [line("del", 1, null), line("add", null, 1)],
+        },
+      ],
+    };
+    expect(isOneSided(file)).toBeNull();
+    expect(oneSidedSide(file)).toBeNull();
+    expect(effectiveView("split", file)).toBe("split");
+  });
+
+  it("returns null for files with context lines even if all changes are additions", () => {
+    const file = {
+      path: "src/mod.ts",
+      hunks: [
+        {
+          header: "@@ -1,2 +1,3 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [line("context", 1, 1), line("add", null, 2), line("context", 2, 3)],
+        },
+      ],
+    };
+    expect(isOneSided(file)).toBeNull();
+    expect(effectiveView("split", file)).toBe("split");
+  });
+
+  it("returns null for binary, image, and empty files", () => {
+    expect(
+      isOneSided({
+        path: "image.png",
+        hunks: [{ header: "", oldStart: 0, newStart: 1, lines: [line("add", null, 1)] }],
+      }),
+    ).toBeNull();
+    expect(
+      isOneSided({
+        path: "icon.svg",
+        hunks: [{ header: "", oldStart: 0, newStart: 1, lines: [line("add", null, 1)] }],
+      }),
+    ).toBeNull();
+    expect(
+      isOneSided({
+        path: "bin",
+        binary: true,
+        hunks: [{ header: "", oldStart: 0, newStart: 1, lines: [line("add", null, 1)] }],
+      }),
+    ).toBeNull();
+    expect(isOneSided({ path: "empty.txt", hunks: [] })).toBeNull();
+    expect(isOneSided(null)).toBeNull();
+  });
+
+  it("identifies one-sided shape files", () => {
+    const addedShape = { path: "src/new.ts", regions: [0, 0, 1, 10], lengths: [] };
+    const removedShape = { path: "src/old.ts", regions: [1, 10, 0, 0], lengths: [] };
+    const modifiedShape = { path: "src/mod.ts", regions: [1, 2, 1, 3], lengths: [] };
+    expect(isOneSided(addedShape)).toBe("added");
+    expect(isOneSided(removedShape)).toBe("removed");
+    expect(isOneSided(modifiedShape)).toBeNull();
   });
 });
