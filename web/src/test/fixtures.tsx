@@ -762,6 +762,7 @@ const initialUi = (): Partial<UiState> => ({
   notesPanelOpen: false,
   searchPanelOpen: false,
   find: {},
+  occurrence: null,
   searchPrefill: null,
   sessionsMenuOpen: false,
   sinceNotice: null,

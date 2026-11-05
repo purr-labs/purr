@@ -4,13 +4,20 @@
 // `.marker` / `.chip-cluster` exclusion is tested below).
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup as cleanupRender, render } from "@testing-library/react";
+import { act, cleanup as cleanupRender, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { BlobPane } from "../components/BlobPane.tsx";
+import { CommitViewer } from "../components/CommitViewer.tsx";
 import { DiffPane } from "../components/DiffPane.tsx";
+import * as MoveUI from "../components/MoveMarkers.tsx";
+import { initialLayout, openSplit } from "./panels.ts";
 import {
+  blobKey,
   checkAnnotationsKey,
+  commitDetailKey,
+  commitDiffKey,
   diffKey,
   marksKey,
   movedSinceReviewKey,
@@ -19,6 +26,7 @@ import {
   reviewKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { openBlobPanel, projectFind, useUi, type OccurrenceState } from "../store.ts";
 import {
   emptyAnnotations,
   emptyMarks,
@@ -30,54 +38,23 @@ import {
   resetUi,
   seedSession as seedSessionFixture,
 } from "../test/fixtures.tsx";
-import { findMarkedHtml } from "./findMarks.ts";
+import { selectionQuery } from "./findKeys.ts";
 import {
-  HIGHLIGHT_NAME,
-  MAX_OCCURRENCES,
+  RESTORE_ONLY_KEY,
   SELECTION_DEBOUNCE_MS,
+  cellAt,
   codeCellOf,
-  collectCellOccurrenceRanges,
   findOccurrenceOffsets,
   isIdentifierTerm,
-  isSelectionWordBounded,
+  occurrenceKeyForCell,
+  occurrenceKeyForText,
+  occurrenceSegments,
+  occurrenceSegmentsForKey,
   qualifySelectionTerm,
+  restoreSelectionInCell,
   setupSelectionOccurrences,
 } from "./selectionOccurrences.ts";
 import { useSplitSelectionIsolation } from "./useSplitSelectionIsolation.ts";
-
-class StubHighlight extends Set<AbstractRange> {
-  constructor(...ranges: AbstractRange[]) {
-    if (ranges.length > 0) {
-      throw new Error("Use highlight.add(range) instead of new Highlight(...ranges)");
-    }
-    super();
-  }
-}
-
-const installHighlightStub = (): Map<string, StubHighlight> => {
-  const registry = new Map<string, StubHighlight>();
-  Object.defineProperty(globalThis, "Highlight", {
-    configurable: true,
-    writable: true,
-    value: StubHighlight,
-  });
-  Object.defineProperty(globalThis, "CSS", {
-    configurable: true,
-    writable: true,
-    value: {
-      ...(typeof CSS !== "undefined" ? CSS : {}),
-      highlights: registry,
-    },
-  });
-  return registry;
-};
-
-const rangeText = (r: AbstractRange): string => {
-  const live = document.createRange();
-  live.setStart(r.startContainer, r.startOffset);
-  live.setEnd(r.endContainer, r.endOffset);
-  return live.toString();
-};
 
 const selectRange = (
   startNode: Node,
@@ -94,17 +71,7 @@ const selectRange = (
   return range;
 };
 
-const highlightedTexts = (registry: Map<string, StubHighlight>): string[] => {
-  const hl = registry.get(HIGHLIGHT_NAME);
-  if (!hl) return [];
-  return [...hl].map(rangeText);
-};
-
 describe("selectionOccurrences pure matcher", () => {
-  beforeEach(() => {
-    installHighlightStub();
-  });
-
   describe("qualifySelectionTerm", () => {
     it("rejects strings shorter than 2 or longer than 200 characters", () => {
       expect(qualifySelectionTerm("")).toBeNull();
@@ -201,56 +168,153 @@ describe("selectionOccurrences pure matcher", () => {
     });
   });
 
-  describe("collectCellOccurrenceRanges", () => {
-    it("builds live Range instances spanning multiple syntax-highlight <span> and <mark> elements", () => {
-      const cell = document.createElement("td");
-      cell.setAttribute("data-code-cell", "");
-      cell.innerHTML =
-        '<div class="code-body"><span class="marker">+</span><span><span class="hl-keyword">con</span><span class="hl-fn">st</span> foo = <span class="hl-attr">fo</span><span>o</span> + foobar;</span><span class="chip-cluster"><button class="chip">foo</button></span></div>';
+  describe("occurrenceSegments & occurrenceKeyForText", () => {
+    it("returns reference-stable segments per (text, term, wholeWord) and respects wholeWord", () => {
+      expect(occurrenceSegments("const foo = foobar;", "")).toEqual([]);
+      expect(occurrenceSegmentsForKey("const foo = foobar;", "")).toEqual([]);
+      const whole = occurrenceSegments("const foo = foobar + foo;", "foo", true);
+      expect(whole).toEqual([
+        { start: 6, end: 9 },
+        { start: 21, end: 24 },
+      ]);
+      expect(occurrenceSegments("const foo = foobar + foo;", "foo", true)).toBe(whole);
+      expect(occurrenceSegmentsForKey("const foo = foobar + foo;", "1:foo")).toBe(whole);
 
-      const fooRanges = collectCellOccurrenceRanges(cell, "foo");
-      expect(fooRanges).toHaveLength(2);
-      expect(fooRanges[0]).toBeInstanceOf(Range);
-      expect(fooRanges.map(rangeText)).toEqual(["foo", "foo"]);
-
-      const constRanges = collectCellOccurrenceRanges(cell, "const");
-      expect(constRanges).toHaveLength(1);
-      expect(rangeText(constRanges[0]!)).toBe("const");
-
-      const exprRanges = collectCellOccurrenceRanges(cell, "foo = foo");
-      expect(exprRanges).toHaveLength(1);
-      expect(rangeText(exprRanges[0]!)).toBe("foo = foo");
+      const sub = occurrenceSegments("const foo = foobar + foo;", "foo", false);
+      expect(sub).toEqual([
+        { start: 6, end: 9 },
+        { start: 12, end: 15 },
+        { start: 21, end: 24 },
+      ]);
+      expect(occurrenceSegments("const foo = foobar + foo;", "foo", false)).toBe(sub);
+      expect(occurrenceSegmentsForKey("const foo = foobar + foo;", "0:foo")).toBe(sub);
     });
 
-    it("coexists with ⌘F find-match and find-current <mark> elements without losing matches", () => {
+    it("occurrenceKeyForText and occurrenceKeyForCell return slotKey for matching lines and RESTORE_ONLY_KEY for the at row when cleared by Escape", () => {
+      const occWhole: OccurrenceState = {
+        term: "foo",
+        wholeWord: true,
+        slotKey: "1:foo",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 14,
+          anchorOffset: 6,
+          focusOffset: 9,
+        },
+      };
+      expect(occurrenceKeyForText(null, "const foo = 1;")).toBe("");
+      expect(occurrenceKeyForText(occWhole, "const foo = 1;")).toBe("1:foo");
+      expect(occurrenceKeyForText(occWhole, "const foobar = 1;")).toBe("");
+      expect(occurrenceKeyForText(occWhole, "const bar = 1;")).toBe("");
+
+      const occCleared: OccurrenceState = {
+        term: "",
+        wholeWord: false,
+        slotKey: "",
+        at: occWhole.at,
+      };
+      expect(occurrenceKeyForText(occCleared, "const foo = 1;")).toBe("");
+      expect(
+        occurrenceKeyForCell(occCleared, "const foo = 1;", {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+        }),
+      ).toBe(RESTORE_ONLY_KEY);
+      expect(
+        occurrenceKeyForCell(occCleared, "const foo = 1;", {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 2,
+        }),
+      ).toBe("");
+      expect(occurrenceSegmentsForKey("const foo = 1;", RESTORE_ONLY_KEY)).toEqual([]);
+
+      const occSub: OccurrenceState = {
+        term: "foo",
+        wholeWord: false,
+        slotKey: "0:foo",
+        at: {
+          kind: "commit",
+          pane: "main",
+          oid: "abc",
+          path: "a.ts",
+          side: "LEFT",
+          line: 3,
+          textLength: 17,
+          anchorOffset: 6,
+          focusOffset: 9,
+        },
+      };
+      expect(occurrenceKeyForText(occSub, "const foobar = 1;")).toBe("0:foo");
+    });
+
+    it("cellAt reads structured identity (including panel, textLength, and offsets) from diff, commit, and blob table/row attributes", () => {
+      const host = document.createElement("div");
+      host.innerHTML = `
+        <div data-panel-id="split-1"><table data-path="a.ts"><tr data-left-key="LEFT:7"><td id="diff-cell" data-code-cell data-side="LEFT"></td></tr></table></div>
+        <table data-panel-id="commit-tab-1" data-commit="abc1234" data-path="a.ts"><tr><td id="commit-cell" data-code-cell data-side="RIGHT" data-line="3"></td></tr></table>
+        <table data-panel-id="blob-2" data-path="a.ts" data-rev="rev1"><tr><td id="blob-cell" data-code-cell data-line="9"></td></tr></table>
+      `;
+      expect(cellAt(host.querySelector<HTMLElement>("#diff-cell")!, 20, 2, 7)).toEqual({
+        kind: "diff",
+        pane: "split-1",
+        path: "a.ts",
+        side: "LEFT",
+        line: 7,
+        textLength: 20,
+        anchorOffset: 2,
+        focusOffset: 7,
+      });
+      expect(cellAt(host.querySelector<HTMLElement>("#commit-cell")!, 15, 10, 4)).toEqual({
+        kind: "commit",
+        pane: "commit-tab-1",
+        oid: "abc1234",
+        path: "a.ts",
+        side: "RIGHT",
+        line: 3,
+        textLength: 15,
+        anchorOffset: 10,
+        focusOffset: 4,
+      });
+      expect(cellAt(host.querySelector<HTMLElement>("#blob-cell")!, 12, 0, 5)).toEqual({
+        kind: "blob",
+        panelId: "blob-2",
+        path: "a.ts",
+        rev: "rev1",
+        line: 9,
+        textLength: 12,
+        anchorOffset: 0,
+        focusOffset: 5,
+      });
+    });
+
+    it("restoreSelectionInCell skips restore if the line's walked text length changed (refresh)", () => {
       const cell = document.createElement("td");
       cell.setAttribute("data-code-cell", "");
-      const marked = findMarkedHtml(
-        '<span class="hl-fn">compute</span>(targetValue) + targetValue',
-        [
-          { start: 8, end: 19 },
-          { start: 23, end: 34 },
-        ],
-        8,
-      );
-      cell.innerHTML = `<div class="code-body"><span>${marked}</span></div>`;
-
-      const ranges = collectCellOccurrenceRanges(cell, "targetValue");
-      expect(ranges).toHaveLength(2);
-      expect(ranges.map(rangeText)).toEqual(["targetValue", "targetValue"]);
-      expect(cell.querySelectorAll("mark.find-match")).toHaveLength(2);
-      expect(cell.querySelectorAll("mark.find-current")).toHaveLength(1);
+      cell.innerHTML = '<div class="code-body"><span>const refreshedLongerLine = 1;</span></div>';
+      window.getSelection()?.removeAllRanges();
+      // Recorded length was 14, but refreshed line is 30 chars -> skip restore
+      restoreSelectionInCell(cell, 6, 11, 14);
+      expect(window.getSelection()?.isCollapsed ?? true).toBe(true);
     });
   });
 });
 
-describe("selectionOccurrences DOM & hook lifecycle", () => {
-  let registry: Map<string, StubHighlight>;
+describe("selectionOccurrences settle & store lifecycle", () => {
   let host: HTMLDivElement;
 
   beforeEach(() => {
     vi.useFakeTimers();
-    registry = installHighlightStub();
+    resetUi();
     host = document.createElement("div");
     document.body.appendChild(host);
     window.getSelection()?.removeAllRanges();
@@ -259,39 +323,24 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
   afterEach(() => {
     window.getSelection()?.removeAllRanges();
     host.remove();
+    resetUi();
     vi.useRealTimers();
   });
 
-  it("highlights every occurrence across two rendered files and both split sides on mouseup, and builds no ranges during mousedown-drag", () => {
+  it("publishes term, wholeWord, and at (with offsets) on mouseup+frame, nothing during mousedown-drag, and avoids store churn", () => {
     host.innerHTML = `
-      <div data-code-pane>
+      <div data-panel-id="main">
         <section class="file-section" data-section-path="a.ts">
-          <table class="diff-table split">
+          <table class="diff-table split" data-path="a.ts">
             <tbody>
-              <tr>
+              <tr data-left-key="LEFT:1" data-right-key="RIGHT:1">
                 <td class="num" data-side="LEFT">1</td>
                 <td class="code left" data-code-cell data-side="LEFT">
                   <div class="code-body"><span id="a-left">const token = token + tokenExtra;</span></div>
                 </td>
                 <td class="num" data-side="RIGHT">1</td>
                 <td class="code right" data-code-cell data-side="RIGHT">
-                  <div class="code-body"><span id="a-right">const <span class="hl-attr">tok</span><span>en</span> = 1;</span></div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-        <section class="file-section" data-section-path="b.ts">
-          <table class="diff-table split">
-            <tbody>
-              <tr>
-                <td class="num" data-side="LEFT">1</td>
-                <td class="code left" data-code-cell data-side="LEFT">
-                  <div class="code-body"><span id="b-left">return token;</span></div>
-                </td>
-                <td class="num" data-side="RIGHT">1</td>
-                <td class="code right" data-code-cell data-side="RIGHT">
-                  <div class="code-body"><span id="b-right">return token + token;</span></div>
+                  <div class="code-body"><span id="a-right">const token = 1;</span></div>
                 </td>
               </tr>
             </tbody>
@@ -303,45 +352,143 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
     const cleanup = setupSelectionOccurrences();
     try {
       const aLeftText = host.querySelector("#a-left")!.firstChild!;
+      let storeNotifications = 0;
+      const unsub = useUi.subscribe(() => {
+        storeNotifications++;
+      });
 
       // Begin mouse drag
       document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
       selectRange(aLeftText, 6, aLeftText, 11); // "token"
       document.dispatchEvent(new Event("selectionchange"));
 
-      // Even after debounce/frame time while mouse is still down, no ranges are built
+      // Even after debounce/frame time while mouse is still down, nothing is published
       vi.advanceTimersByTime(SELECTION_DEBOUNCE_MS + 50);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
+      expect(storeNotifications).toBe(0);
 
-      // Release mouse button -> settles after a frame
+      // Release mouse button -> settles after an animation frame
       window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
       vi.advanceTimersByTime(20);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(true);
-      // 2 in a-left ("token = token"), 1 in a-right (spanning <span>s), 1 in b-left, 2 in b-right = 6 total
-      expect(highlightedTexts(registry)).toEqual([
-        "token",
-        "token",
-        "token",
-        "token",
-        "token",
-        "token",
-      ]);
-      // Copy still yields the exact selected text
-      expect(window.getSelection()?.toString()).toBe("token");
+      expect(useUi.getState().occurrence).toEqual({
+        term: "token",
+        wholeWord: true,
+        slotKey: "1:token",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "LEFT",
+          line: 1,
+          textLength: 33,
+          anchorOffset: 6,
+          focusOffset: 11,
+        },
+      });
+      expect(storeNotifications).toBe(1);
+
+      // Settling the exact same selection again causes zero store churn
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      vi.advanceTimersByTime(20);
+      expect(storeNotifications).toBe(1);
+
+      unsub();
     } finally {
       cleanup();
     }
   });
 
-  it("matches whole words when selecting a full identifier, but matches substrings when selecting part of an identifier", () => {
+  it("ignores collapsed selectionchange while mousedown is active, clearing only on mouseup settle", () => {
     host.innerHTML = `
-      <div data-code-pane>
-        <table class="diff-table">
+      <div>
+        <table class="diff-table" data-path="a.ts">
           <tbody>
-            <tr>
+            <tr data-right-key="RIGHT:1">
               <td class="num">1</td>
+              <td class="code" data-code-cell>
+                <div class="code-body"><span id="line-1">const token = 1;</span></div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    const cleanup = setupSelectionOccurrences();
+    try {
+      const textNode = host.querySelector("#line-1")!.firstChild!;
+
+      // Settle an initial selection
+      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      selectRange(textNode, 6, textNode, 11);
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      vi.advanceTimersByTime(20);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "token",
+        wholeWord: true,
+        slotKey: "1:token",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 16,
+          anchorOffset: 6,
+          focusOffset: 11,
+        },
+      });
+
+      let storeNotifications = 0;
+      const unsub = useUi.subscribe(() => {
+        storeNotifications++;
+      });
+
+      // Mousedown collapses the selection in the browser and fires selectionchange
+      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      window.getSelection()!.collapse(textNode, 0);
+      document.dispatchEvent(new Event("selectionchange"));
+
+      // Store occurrence must remain unchanged while mouse is down (no flicker at gesture start)
+      expect(useUi.getState().occurrence).toEqual({
+        term: "token",
+        wholeWord: true,
+        slotKey: "1:token",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 16,
+          anchorOffset: 6,
+          focusOffset: 11,
+        },
+      });
+      expect(storeNotifications).toBe(0);
+
+      // Releasing mouseup on the collapsed selection clears it on the settle frame
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      expect(useUi.getState().occurrence).not.toBeNull();
+      vi.advanceTimersByTime(20);
+      expect(useUi.getState().occurrence).toBeNull();
+      expect(storeNotifications).toBe(1);
+
+      unsub();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("sets wholeWord true when selecting a full identifier and false when selecting part of an identifier", () => {
+    host.innerHTML = `
+      <div>
+        <table class="diff-table" data-path="a.ts">
+          <tbody>
+            <tr data-right-key="RIGHT:4">
+              <td class="num">4</td>
               <td class="code" id="cell-1" data-code-cell>
                 <div class="code-body"><span>const <span id="tok-part" class="hl-attr">tok</span><span id="en-part">en</span> = tok + tokenExtra;</span></div>
               </td>
@@ -353,39 +500,68 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
 
     const cleanup = setupSelectionOccurrences();
     try {
-      const cell = host.querySelector("#cell-1")!;
       const tokNode = host.querySelector("#tok-part")!.firstChild!;
       const enNode = host.querySelector("#en-part")!.firstChild!;
 
-      // 1. Selecting the full word "token" (across <span id="tok-part"> and <span id="en-part">) is word-bounded -> whole-word only
-      expect(isSelectionWordBounded(cell, tokNode, 0, enNode, 2)).toBe(true);
+      // 1. Selecting the full word "token" across spans -> wholeWord: true
       document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(tokNode, 0, enNode, 2); // "token"
+      selectRange(tokNode, 0, enNode, 2);
       window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
       vi.advanceTimersByTime(20);
-      expect(highlightedTexts(registry)).toEqual(["token"]);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "token",
+        wholeWord: true,
+        slotKey: "1:token",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 4,
+          textLength: 31,
+          anchorOffset: 6,
+          focusOffset: 11,
+        },
+      });
 
-      // 2. Selecting "tok" out of "token" is NOT word-bounded at its end -> matches all 3 substring occurrences of "tok"
-      expect(isSelectionWordBounded(cell, tokNode, 0, tokNode, 3)).toBe(false);
+      // 2. Selecting "tok" inside "token" -> wholeWord: false
       document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(tokNode, 0, tokNode, 3); // "tok" inside "token"
+      selectRange(tokNode, 0, tokNode, 3);
       window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
       vi.advanceTimersByTime(20);
-      expect(highlightedTexts(registry)).toEqual(["tok", "tok", "tok"]);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "tok",
+        wholeWord: false,
+        slotKey: "0:tok",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 4,
+          textLength: 31,
+          anchorOffset: 6,
+          focusOffset: 9,
+        },
+      });
     } finally {
       cleanup();
     }
   });
 
-  it("ignores selections in comments, inputs, find bar, gutters, and across two code cells", () => {
+  it("ignores selections in comments, inputs, find bar, gutters, markers, chips, and across two code cells", () => {
     host.innerHTML = `
-      <div data-code-pane>
-        <table class="diff-table split">
+      <div>
+        <table class="diff-table split" data-path="a.ts">
           <tbody>
-            <tr>
+            <tr data-left-key="LEFT:100" data-right-key="RIGHT:100">
               <td class="num" id="gutter-cell">100</td>
               <td class="code left" data-code-cell data-side="LEFT">
-                <div class="code-body"><span id="code-left">sharedWord + sharedWord</span></div>
+                <div class="code-body">
+                  <span class="marker" id="marker-node">++</span>
+                  <span id="code-left">sharedWord + sharedWord</span>
+                  <span class="chip-cluster"><button class="chip" id="chip-node">sharedWord</button></span>
+                </div>
               </td>
               <td class="num">100</td>
               <td class="code right" data-code-cell data-side="RIGHT">
@@ -415,26 +591,30 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
         vi.advanceTimersByTime(20);
       };
 
-      // Selection in comment body -> ignored
       const commentText = host.querySelector("#comment-node")!.firstChild!;
       triggerMouseSelect(commentText, 0, commentText, 10);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
-      // Selection in gutter -> ignored
       const gutterText = host.querySelector("#gutter-cell")!.firstChild!;
       triggerMouseSelect(gutterText, 0, gutterText, 3);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
-      // Selection in find bar -> ignored
+      const markerText = host.querySelector("#marker-node")!.firstChild!;
+      triggerMouseSelect(markerText, 0, markerText, 2);
+      expect(useUi.getState().occurrence).toBeNull();
+
+      const chipText = host.querySelector("#chip-node")!.firstChild!;
+      triggerMouseSelect(chipText, 0, chipText, 10);
+      expect(useUi.getState().occurrence).toBeNull();
+
       const findText = host.querySelector("#find-node")!.firstChild!;
       triggerMouseSelect(findText, 0, findText, 10);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
-      // Selection spanning two code cells -> ignored
       const leftText = host.querySelector("#code-left")!.firstChild!;
       const rightText = host.querySelector("#code-right")!.firstChild!;
       triggerMouseSelect(leftText, 0, rightText, 10);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
       expect(codeCellOf(host.querySelector("#comment-input"))).toBeNull();
     } finally {
@@ -442,12 +622,12 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
     }
   });
 
-  it("clears when the selection collapses, on Escape, when the term no longer qualifies, or when the selected row is removed", async () => {
+  it("clears when the selection collapses or on Escape, keeps existing marks on a non-collapsed unqualified selection, and debounces keyboard selectionchange", () => {
     host.innerHTML = `
-      <div data-code-pane>
-        <table class="diff-table">
-          <tbody id="rows">
-            <tr id="row-1">
+      <div>
+        <table class="diff-table" data-path="a.ts">
+          <tbody>
+            <tr data-right-key="RIGHT:1">
               <td class="num">1</td>
               <td class="code" data-code-cell>
                 <div class="code-body"><span id="line-1">alpha beta alpha</span></div>
@@ -467,191 +647,88 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
       selectRange(textNode, 0, textNode, 5);
       window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
       vi.advanceTimersByTime(20);
-      expect(highlightedTexts(registry)).toEqual(["alpha", "alpha"]);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "alpha",
+        wholeWord: true,
+        slotKey: "1:alpha",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 16,
+          anchorOffset: 0,
+          focusOffset: 5,
+        },
+      });
 
-      // 2. Escape clears immediately
+      // 2. Escape clears the term/slotKey while keeping `at` for selection restore
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "",
+        wholeWord: false,
+        slotKey: "",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 16,
+          anchorOffset: 0,
+          focusOffset: 5,
+        },
+      });
 
-      // 3. Re-select via keyboard (debounced ~150ms on selectionchange while no mouse button is down)
+      // 3. Re-select via keyboard (debounced on selectionchange while no mouse button is down)
       selectRange(textNode, 6, textNode, 10); // "beta"
       document.dispatchEvent(new Event("selectionchange"));
       vi.advanceTimersByTime(SELECTION_DEBOUNCE_MS - 20);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence?.term).toBe("");
       vi.advanceTimersByTime(30);
-      expect(highlightedTexts(registry)).toEqual(["beta"]);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "beta",
+        wholeWord: true,
+        slotKey: "1:beta",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 1,
+          textLength: 16,
+          anchorOffset: 6,
+          focusOffset: 10,
+        },
+      });
 
-      // 4. Collapsing selection clears
+      // 4. Collapsing selection clears immediately
       window.getSelection()!.collapse(textNode, 0);
       document.dispatchEvent(new Event("selectionchange"));
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence).toBeNull();
 
-      // 5. Re-select "alpha", then change selection to a 1-char unqualified term -> clears
+      // 5. Re-select "alpha", then change selection to a 1-char unqualified term -> keeps "alpha" (never rewrites rows under a live non-collapsed selection)
       selectRange(textNode, 0, textNode, 5);
       document.dispatchEvent(new Event("selectionchange"));
       vi.advanceTimersByTime(SELECTION_DEBOUNCE_MS + 10);
-      expect(highlightedTexts(registry)).toEqual(["alpha", "alpha"]);
+      expect(useUi.getState().occurrence?.term).toBe("alpha");
 
-      selectRange(textNode, 0, textNode, 1); // "a" (length 1 -> unqualified)
+      selectRange(textNode, 0, textNode, 1); // "a" (length 1 -> unqualified, but non-collapsed)
       document.dispatchEvent(new Event("selectionchange"));
       vi.advanceTimersByTime(SELECTION_DEBOUNCE_MS + 10);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
-
-      // 6. Re-select "alpha", then replace the pane's rows (removing the selected row) -> clears
-      selectRange(textNode, 0, textNode, 5);
-      document.dispatchEvent(new Event("selectionchange"));
-      vi.advanceTimersByTime(SELECTION_DEBOUNCE_MS + 10);
-      expect(highlightedTexts(registry)).toEqual(["alpha", "alpha"]);
-
-      const tbody = host.querySelector("#rows")!;
-      tbody.innerHTML = `
-        <tr>
-          <td class="num">1</td>
-          <td class="code" data-code-cell>
-            <div class="code-body"><span>alpha in new document</span></div>
-          </td>
-        </tr>
-      `;
-      await Promise.resolve();
-      vi.advanceTimersByTime(20);
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
+      expect(useUi.getState().occurrence?.term).toBe("alpha");
     } finally {
       cleanup();
     }
   });
 
-  it("updates highlights on recycled row mount and newly mounted [data-code-pane] without calling Selection.toString on mutation frames, and disconnects when cleared", async () => {
+  it("coexists with useSplitSelectionIsolation and findKeys.selectionQuery", () => {
     host.innerHTML = `
-      <div data-code-pane>
-        <table class="diff-table">
-          <tbody id="rows">
-            <tr>
-              <td class="num">1</td>
-              <td class="code" data-code-cell>
-                <div class="code-body"><span id="initial">needle + other</span></div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <div id="unrelated-toast"></div>
-    `;
-
-    const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
-    const cleanup = setupSelectionOccurrences();
-    try {
-      const textNode = host.querySelector("#initial")!.firstChild!;
-      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(textNode, 0, textNode, 6); // "needle"
-      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
-      vi.advanceTimersByTime(20);
-      expect(highlightedTexts(registry)).toEqual(["needle"]);
-
-      const sel = window.getSelection()!;
-      const toStringSpy = vi.spyOn(sel, "toString");
-      const getSelectionSpy = vi.spyOn(window, "getSelection");
-
-      // Appending a node directly to document.body (e.g. a Tooltip/Hovercard portal) does not trigger CSS.highlights.set
-      const setSpy = vi.spyOn(registry, "set");
-      const portalEl = document.createElement("div");
-      portalEl.textContent = "tooltip portal";
-      document.body.appendChild(portalEl);
-      try {
-        await Promise.resolve();
-        vi.advanceTimersByTime(20);
-        expect(setSpy).not.toHaveBeenCalled();
-      } finally {
-        portalEl.remove();
-      }
-
-      // Mount a recycled row with two more occurrences of "needle"
-      const tbody = host.querySelector("#rows")!;
-      const newRow = document.createElement("tr");
-      newRow.innerHTML = `
-        <td class="num">2</td>
-        <td class="code" data-code-cell>
-          <div class="code-body"><span>needle === <span class="hl-fn">nee</span><span>dle</span></span></div>
-        </td>
-      `;
-      tbody.appendChild(newRow);
-
-      await Promise.resolve();
-      vi.advanceTimersByTime(20);
-
-      expect(highlightedTexts(registry)).toEqual(["needle", "needle", "needle"]);
-      expect(toStringSpy).not.toHaveBeenCalled();
-      expect(getSelectionSpy).not.toHaveBeenCalled();
-
-      // Mount an entire new [data-code-pane] (e.g. split panel opened after settle)
-      const secondPane = document.createElement("div");
-      secondPane.setAttribute("data-code-pane", "");
-      secondPane.innerHTML = `
-        <table class="diff-table">
+      <div data-diff-root data-panel-id="main">
+        <table id="split-table" class="diff-table split" data-path="a.ts">
           <tbody>
-            <tr>
-              <td class="num">1</td>
-              <td class="code" data-code-cell>
-                <div class="code-body"><span>second pane needle</span></div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      `;
-      host.appendChild(secondPane);
-
-      await Promise.resolve();
-      vi.advanceTimersByTime(20);
-
-      expect(highlightedTexts(registry)).toEqual(["needle", "needle", "needle", "needle"]);
-      expect(toStringSpy).not.toHaveBeenCalled();
-      expect(getSelectionSpy).not.toHaveBeenCalled();
-
-      // Clearing disconnects the MutationObserver
-      disconnectSpy.mockClear();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      expect(registry.has(HIGHLIGHT_NAME)).toBe(false);
-      expect(disconnectSpy).toHaveBeenCalled();
-      toStringSpy.mockRestore();
-      getSelectionSpy.mockRestore();
-      setSpy.mockRestore();
-    } finally {
-      cleanup();
-      disconnectSpy.mockRestore();
-    }
-  });
-
-  it("highlights at most MAX_OCCURRENCES occurrences per rebuild, nearest the selection first", () => {
-    const rows = Array.from(
-      { length: MAX_OCCURRENCES + 5 },
-      (_, i) =>
-        `<tr><td class="code" data-code-cell><div class="code-body"><span${
-          i === MAX_OCCURRENCES + 4 ? ' id="last"' : ""
-        }>token</span></div></td></tr>`,
-    ).join("");
-    host.innerHTML = `<div data-code-pane><table><tbody>${rows}</tbody></table></div>`;
-
-    const cleanup = setupSelectionOccurrences();
-    try {
-      const text = host.querySelector("#last")!.firstChild!;
-      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(text, 0, text, 5);
-      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
-      vi.advanceTimersByTime(20);
-      const highlight = registry.get(HIGHLIGHT_NAME)!;
-      expect(highlight.size).toBe(MAX_OCCURRENCES);
-      // The cap drops the farthest occurrences: the selected (last) line is kept.
-      expect([...highlight].some((r) => r.startContainer === text)).toBe(true);
-    } finally {
-      cleanup();
-    }
-  });
-
-  it("coexists with useSplitSelectionIsolation", () => {
-    host.innerHTML = `
-      <div data-code-pane>
-        <table id="split-table" class="diff-table split">
-          <tbody>
-            <tr>
+            <tr data-left-key="LEFT:1" data-right-key="RIGHT:1">
               <td class="num" data-side="LEFT">1</td>
               <td class="code left" data-code-cell data-side="LEFT">
                 <div class="code-body"><span id="left-cell">const item = 1;</span></div>
@@ -666,6 +743,7 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
       </div>
     `;
 
+    const diffRoot = host.querySelector("[data-diff-root]")!;
     const tableEl = host.querySelector<HTMLTableElement>("#split-table")!;
     const tableRef = { current: tableEl };
     const IsolationHost = () => {
@@ -686,17 +764,42 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
       vi.advanceTimersByTime(20);
 
       expect(tableEl.dataset.selectingSide).toBe("LEFT");
-      expect(highlightedTexts(registry)).toEqual(["item", "item"]);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "item",
+        wholeWord: true,
+        slotKey: "1:item",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "LEFT",
+          line: 1,
+          textLength: 15,
+          anchorOffset: 6,
+          focusOffset: 10,
+        },
+      });
+      expect(selectionQuery(window.getSelection(), diffRoot)).toBe("item");
     } finally {
       cleanup();
       rendered.unmount();
     }
   });
+});
 
-  it("renders data-code-cell on real DiffPane code cells (excluding .empty split cells) and highlights occurrences", () => {
-    const path = "src/sample.ts";
+describe("selectionOccurrences real pane rendering", () => {
+  const path = "src/sample.ts";
+
+  const seedPrDiff = (
+    lines: Array<{
+      type: "context" | "add" | "del";
+      oldNumber: number | null;
+      newNumber: number | null;
+      text: string;
+    }>,
+  ) => {
     const session = makeSession({
-      headFiles: [makeFile(path, { additions: 2, deletions: 0 })],
+      headFiles: [makeFile(path, { additions: lines.length, deletions: 0 })],
     });
     seedSessionFixture(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -716,7 +819,7 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
     });
     queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), emptyMarks);
     queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
-    const diff = {
+    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), {
       revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
@@ -726,74 +829,549 @@ describe("selectionOccurrences DOM & hook lifecycle", () => {
           displayPath: path,
           status: "modified" as const,
           binary: false,
-          additions: 2,
+          additions: lines.length,
           deletions: 0,
           hunks: [
             {
               header: "",
               oldStart: 1,
               newStart: 1,
-              lines: [
-                { type: "context" as const, oldNumber: 1, newNumber: 1, text: "const value = 1;" },
-                { type: "add" as const, oldNumber: null, newNumber: 2, text: "return value;" },
-              ],
+              lines,
             },
           ],
         },
       ],
-    };
-    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), diff);
-    resetUi({ path, view: "split" });
+    });
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    queryClient.clear();
+    resetUi();
+    window.getSelection()?.removeAllRanges();
+  });
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    cleanupRender();
+    queryClient.clear();
+    resetUi();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("DiffPane unified view: marks ALL matching occurrences, restores selection with direction preserved, keeps live multi-row selections untouched, and preserves selection on Escape", () => {
+    const lines = [
+      {
+        type: "context" as const,
+        oldNumber: 1,
+        newNumber: 1,
+        text: "const token = token + 1;",
+      },
+      {
+        type: "add" as const,
+        oldNumber: null,
+        newNumber: 2,
+        text: "return token + tokenExtra;",
+      },
+      {
+        type: "add" as const,
+        oldNumber: null,
+        newNumber: 3,
+        text: "const tokenExtra = 2;",
+      },
+      {
+        type: "add" as const,
+        oldNumber: null,
+        newNumber: 4,
+        text: "const unrelated = 3;",
+      },
+    ];
+    seedPrDiff(lines);
+    resetUi({ path, view: "unified" });
 
     const rendered = render(
       createElement(QueryClientProvider, { client: queryClient }, createElement(DiffPane)),
     );
     const cleanup = setupSelectionOccurrences();
     try {
-      const codeCells = rendered.container.querySelectorAll("td[data-code-cell]");
-      // Row 1 (context) has LEFT and RIGHT code cells; Row 2 (add) has an empty LEFT cell and a RIGHT code cell = 3 code cells
-      expect(codeCells).toHaveLength(3);
-      const emptyCells = rendered.container.querySelectorAll("td.code.empty");
-      expect(emptyCells).toHaveLength(1);
-      expect(emptyCells[0]?.hasAttribute("data-code-cell")).toBe(false);
+      const cell1 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td[data-code-cell]',
+      )!;
+      const cell2 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:2"] td[data-code-cell]',
+      )!;
+      const cell3 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:3"] td[data-code-cell]',
+      )!;
+      const cell4 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:4"] td[data-code-cell]',
+      )!;
 
-      const firstText = codeCells[0]!.querySelector(".code-body span")!.firstChild!;
-      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(firstText, 6, firstText, 11); // "value"
-      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
-      vi.advanceTimersByTime(20);
+      const cell1TextBefore = cell1.querySelector(".code-body > span:not(.marker)")!.firstChild!;
+      const renderSpy = vi.spyOn(MoveUI, "useMoveRowClass");
 
-      expect(highlightedTexts(registry)).toEqual(["value", "value", "value"]);
+      // 1. Select full word "token" backwards (anchor=11, focus=6) in row 1 -> wholeWord: true
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        window.getSelection()!.setBaseAndExtent(cell1TextBefore, 11, cell1TextBefore, 6);
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      // Only row 1 and row 2 have a whole-word match for "token"; row 3 and row 4 did not re-render
+      expect(renderSpy.mock.calls.map((c) => c[0])).toEqual([lines[0], lines[1]]);
+
+      // Selected row 1 marks BOTH occurrences of "token" (the selected one AND the second one on row 1)
+      const row1Marks = [...cell1.querySelectorAll("mark.occurrence")];
+      expect(row1Marks.map((m) => m.textContent)).toEqual(["token", "token"]);
+
+      // Selection was restored inside the first <mark class="occurrence"> on row 1 with backwards direction preserved!
+      const sel = window.getSelection()!;
+      expect(sel.toString()).toBe("token");
+      expect(sel.anchorNode).toBe(row1Marks[0]!.firstChild);
+      expect(sel.focusNode).toBe(row1Marks[0]!.firstChild);
+      expect(sel.anchorOffset).toBe(5);
+      expect(sel.focusOffset).toBe(0);
+
+      // Row 2 marks only the whole word "token", not "tokenExtra"
+      expect([...cell2.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "token",
+      ]);
+      expect(cell3.querySelectorAll("mark.occurrence")).toHaveLength(0);
+      expect(cell4.querySelectorAll("mark.occurrence")).toHaveLength(0);
+
+      // 2. B1 regression: while "token" occurrence is active (row 2 is marked), drag from inside
+      // the marked "token" on row 2 (offset 2) into row 3 -> after settle, marks stay and the
+      // multi-row selection's text and exact endpoints are untouched!
+      const row2MarkedNode = cell2.querySelector("mark.occurrence")!.firstChild!;
+      const row3TextNode = cell3.querySelector(".code-body > span:not(.marker)")!.firstChild!;
+      renderSpy.mockClear();
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(row2MarkedNode, 2, row3TextNode, 5);
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+      expect(renderSpy).not.toHaveBeenCalled();
+      expect(sel.anchorNode).toBe(row2MarkedNode);
+      expect(sel.anchorOffset).toBe(2);
+      expect(sel.focusNode).toBe(row3TextNode);
+      expect(sel.focusOffset).toBe(5);
+      expect(row2MarkedNode.isConnected).toBe(true);
+
+      // 3. Select partial word "tok" forwards (anchor=0, focus=3 inside first mark on row 1) -> wholeWord: false
+      const firstMarkText = cell1.querySelector("mark.occurrence")!.firstChild!;
+      renderSpy.mockClear();
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(firstMarkText, 0, firstMarkText, 3); // "tok"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      // Row 4 (unrelated) did not re-render
+      expect(renderSpy.mock.calls.some((c) => c[0] === lines[3])).toBe(false);
+      expect([...cell1.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "tok",
+        "tok",
+      ]);
+      expect([...cell2.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "tok",
+        "tok",
+      ]);
+      expect([...cell3.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "tok",
+      ]);
+      expect(cell4.querySelectorAll("mark.occurrence")).toHaveLength(0);
+      expect(window.getSelection()?.toString()).toBe("tok");
+      expect(window.getSelection()?.anchorOffset).toBe(0);
+      expect(window.getSelection()?.focusOffset).toBe(3);
+
+      // 4. Escape clears all marks AND preserves the reader's selection on Row 1!
+      renderSpy.mockClear();
+      act(() => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(renderSpy.mock.calls.some((c) => c[0] === lines[3])).toBe(false);
+      expect(rendered.container.querySelectorAll("mark.occurrence")).toHaveLength(0);
+      expect(window.getSelection()?.toString()).toBe("tok");
+      expect(cell1.contains(window.getSelection()!.anchorNode)).toBe(true);
+      expect(window.getSelection()?.anchorOffset).toBe(6);
+      expect(window.getSelection()?.focusOffset).toBe(9);
     } finally {
       cleanup();
       rendered.unmount();
-      cleanupRender();
-      queryClient.clear();
-      resetUi();
     }
   });
 
-  it("is a no-op when CSS.highlights is unavailable", () => {
-    Object.defineProperty(globalThis, "CSS", {
-      configurable: true,
-      writable: true,
-      value: {},
-    });
-    host.innerHTML = `
-      <div data-code-pane>
-        <table><tbody><tr><td data-code-cell><span id="t">hello hello</span></td></tr></tbody></table>
-      </div>
-    `;
+  it("DiffPane: a re-render that leaves the selected line's html unchanged does not re-apply the old selection", () => {
+    const lines = [
+      { type: "add" as const, oldNumber: null, newNumber: 1, text: "const token = token + 1;" },
+      { type: "add" as const, oldNumber: null, newNumber: 2, text: "return token;" },
+    ];
+    seedPrDiff(lines);
+    resetUi({ path, view: "unified" });
+
+    const rendered = render(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(DiffPane)),
+    );
     const cleanup = setupSelectionOccurrences();
     try {
-      const textNode = host.querySelector("#t")!.firstChild!;
-      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
-      selectRange(textNode, 0, textNode, 5);
-      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
-      vi.advanceTimersByTime(20);
-      expect(registry.size).toBe(0);
+      const cell1 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td[data-code-cell]',
+      )!;
+      const text = cell1.querySelector(".code-body > span:not(.marker)")!.firstChild!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        window.getSelection()!.setBaseAndExtent(text, 6, text, 11);
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+      expect(window.getSelection()!.toString()).toBe("token");
+      const htmlBefore = cell1.innerHTML;
+
+      // The reader presses elsewhere: the selection collapses while the mouse
+      // is down, and something re-renders the selected row (here its range
+      // highlight) without changing its html.
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        window.getSelection()!.removeAllRanges();
+        useUi.setState({ lineSelection: { path, side: "RIGHT", anchor: 1, head: 1 } });
+      });
+
+      expect(cell1.innerHTML).toBe(htmlBefore);
+      expect(window.getSelection()!.rangeCount).toBe(0);
+    } finally {
+      act(() => {
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      cleanup();
+      rendered.unmount();
+    }
+  });
+
+  it("DiffPane element-boundary selection (B2): maps span-end and code-body-level boundary endpoints to walked offsets and preserves the selection", () => {
+    const lines = [
+      { type: "context" as const, oldNumber: 1, newNumber: 1, text: "const value" },
+      { type: "add" as const, oldNumber: null, newNumber: 2, text: "return value;" },
+    ];
+    seedPrDiff(lines);
+    resetUi({ path, view: "unified" });
+
+    const rendered = render(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(DiffPane)),
+    );
+    const cleanup = setupSelectionOccurrences();
+    try {
+      const cell1 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td[data-code-cell]',
+      )!;
+      const cell2 = rendered.container.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:2"] td[data-code-cell]',
+      )!;
+
+      // 1. Span-end boundary: (textNode, 6) -> (codeSpan, codeSpan.childNodes.length)
+      const codeSpan = cell1.querySelector<HTMLElement>(".code-body > span:not(.marker)")!;
+      const textNode = codeSpan.firstChild!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(textNode, 6, codeSpan, codeSpan.childNodes.length); // "value"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      expect(useUi.getState().occurrence).toEqual({
+        term: "value",
+        wholeWord: true,
+        slotKey: "1:value",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path,
+          side: "RIGHT",
+          line: 1,
+          textLength: 11,
+          anchorOffset: 6,
+          focusOffset: 11,
+        },
+      });
+      expect([...cell1.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "value",
+      ]);
+      expect([...cell2.querySelectorAll("mark.occurrence")].map((m) => m.textContent)).toEqual([
+        "value",
+      ]);
+      expect(window.getSelection()?.toString()).toBe("value");
+
+      // 2. Code-body-level boundary: (codeBody, 1) -> (codeBody, codeBody.childNodes.length)
+      // (triple-click style across the whole code line while excluding .marker)
+      const codeBody = cell1.querySelector<HTMLElement>(".code-body")!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(codeBody, 1, codeBody, codeBody.childNodes.length); // "const value"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      expect(useUi.getState().occurrence).toEqual({
+        term: "const value",
+        wholeWord: false,
+        slotKey: "0:const value",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path,
+          side: "RIGHT",
+          line: 1,
+          textLength: 11,
+          anchorOffset: 0,
+          focusOffset: 11,
+        },
+      });
+      expect(window.getSelection()?.toString()).toBe("const value");
     } finally {
       cleanup();
+      rendered.unmount();
+    }
+  });
+
+  it("DiffPane split view & second panel: marks the selected cell, the opposite split side, and the same line in a second panel while restoring selection in the originating panel", () => {
+    const lines = [
+      { type: "context" as const, oldNumber: 1, newNumber: 1, text: "const value = 1;" },
+      { type: "add" as const, oldNumber: null, newNumber: 2, text: "return value + value;" },
+      { type: "add" as const, oldNumber: null, newNumber: 3, text: "const other = 0;" },
+    ];
+    seedPrDiff(lines);
+    const splitPanels = openSplit(initialLayout(path), path);
+    const mainPanelId = splitPanels.panels[0]!.id;
+    const secondPanelId = splitPanels.panels[1]!.id;
+    resetUi({ path, view: "split", panels: splitPanels });
+
+    const rendered = render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          "div",
+          null,
+          createElement(() => DiffPane({ panelId: mainPanelId })),
+          createElement(() => DiffPane({ panelId: secondPanelId })),
+        ),
+      ),
+    );
+    const cleanup = setupSelectionOccurrences();
+    try {
+      const mainPane = rendered.container.querySelector<HTMLElement>(
+        `[data-panel-id="${mainPanelId}"]`,
+      )!;
+      const secondPane = rendered.container.querySelector<HTMLElement>(
+        `[data-panel-id="${secondPanelId}"]`,
+      )!;
+
+      const mainRow1Left = mainPane.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="LEFT"]',
+      )!;
+      const mainRow1Right = mainPane.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="RIGHT"]',
+      )!;
+      const mainRow2Right = mainPane.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:2"] td.code[data-side="RIGHT"]',
+      )!;
+      const secondRow1Left = secondPane.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="LEFT"]',
+      )!;
+      const secondRow1Right = secondPane.querySelector<HTMLElement>(
+        'tr[data-right-key="RIGHT:1"] td.code[data-side="RIGHT"]',
+      )!;
+
+      const leftTextBefore = mainRow1Left.querySelector(".code-body > span")!.firstChild!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(leftTextBefore, 6, leftTextBefore, 11); // "value"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      // Selected LEFT cell on row 1 in main pane is marked AND has the restored selection
+      expect(
+        [...mainRow1Left.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["value"]);
+      expect(window.getSelection()?.toString()).toBe("value");
+      expect(mainRow1Left.contains(window.getSelection()!.anchorNode)).toBe(true);
+
+      // Opposite split side in main pane AND both sides of row 1 in the second panel are marked too!
+      expect(
+        [...mainRow1Right.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["value"]);
+      expect(
+        [...mainRow2Right.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["value", "value"]);
+      expect(
+        [...secondRow1Left.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["value"]);
+      expect(
+        [...secondRow1Right.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["value"]);
+
+      // Open ⌘F for "val" with current match on RIGHT:2 -> find marks nest inside occurrence marks
+      act(() => {
+        projectFind(mainPanelId, {
+          open: true,
+          query: "val",
+          current: { section: path, side: "RIGHT", line: 2, start: 7 },
+        });
+      });
+
+      const layeredCurrent = mainRow2Right.querySelector(
+        "mark.occurrence mark.find-match mark.find-current",
+      );
+      expect(layeredCurrent?.textContent).toBe("val");
+      expect(mainRow2Right.querySelectorAll("mark.occurrence mark.find-match")).toHaveLength(2);
+    } finally {
+      cleanup();
+      rendered.unmount();
+    }
+  });
+
+  it("CommitViewer and BlobPane: marks every occurrence including the selected line and restores the selection", () => {
+    const commitRef = {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      oid: "abcdef1234567890abcdef1234567890abcdef12",
+    };
+    const session = makeSession();
+    seedSessionFixture(queryClient, fixtureRef, session);
+    queryClient.setQueryData(commitDetailKey(fixtureRef, "unbound", commitRef.oid), {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      oid: commitRef.oid,
+      short: "abcdef1",
+      subject: "feat: test",
+      body: "",
+      author: "Alice",
+      authorTime: "2026-09-10T12:00:00Z",
+      parents: ["1234567"],
+      parent: null,
+      files: [makeFile(path, { additions: 2, deletions: 0 })],
+      churn: {
+        handwritten: { additions: 2, deletions: 0 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      },
+    });
+    queryClient.setQueryData(
+      commitDiffKey(fixtureRef, "unbound", commitRef.oid, path, false, undefined),
+      {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+        files: [
+          {
+            oldPath: path,
+            path,
+            displayPath: path,
+            status: "modified" as const,
+            binary: false,
+            additions: 2,
+            deletions: 0,
+            hunks: [
+              {
+                header: "",
+                oldStart: 1,
+                newStart: 1,
+                lines: [
+                  {
+                    type: "context" as const,
+                    oldNumber: 1,
+                    newNumber: 1,
+                    text: "const item = item + 1;",
+                  },
+                  { type: "add" as const, oldNumber: null, newNumber: 2, text: "return item;" },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    );
+
+    const rev = "c1oid00000000000000000000000000000000000";
+    queryClient.setQueryData(blobKey(fixtureRef, "unbound", path, rev), {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      rev,
+      oid: rev,
+      path,
+      content: "const item = item + 1;\nreturn item;\n",
+      lines: ["const item = item + 1;", "return item;"],
+      totalLines: 2,
+      binary: false,
+      size: 36,
+    });
+
+    resetUi({ view: "unified" });
+    const panelId = openBlobPanel(path, rev, 1);
+
+    const rendered = render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          "div",
+          null,
+          createElement(CommitViewer, { commit: commitRef, panelId: "commit-main" }),
+          createElement(BlobPane, { panelId }),
+        ),
+      ),
+    );
+    const cleanup = setupSelectionOccurrences();
+    try {
+      const commitCells = rendered.container.querySelectorAll<HTMLElement>(
+        "table[data-commit] td[data-code-cell]",
+      );
+      expect(commitCells).toHaveLength(2);
+      const blobCells = rendered.container.querySelectorAll<HTMLElement>(
+        "table[data-rev] td[data-code-cell]",
+      );
+      expect(blobCells).toHaveLength(2);
+
+      const commitFirstText = commitCells[0]!.firstChild!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(commitFirstText, 6, commitFirstText, 10); // first "item"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+
+      // Selected commit cell 0 marks BOTH occurrences of "item" AND restores the selection inside it
+      expect(
+        [...commitCells[0]!.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["item", "item"]);
+      expect(window.getSelection()?.toString()).toBe("item");
+      expect(commitCells[0]!.contains(window.getSelection()!.anchorNode)).toBe(true);
+
+      // Commit cell 1 and both BlobPane cells mark "item"
+      expect(commitCells[1]!.querySelector("mark.occurrence")?.textContent).toBe("item");
+      expect(
+        [...blobCells[0]!.querySelectorAll("mark.occurrence")].map((m) => m.textContent),
+      ).toEqual(["item", "item"]);
+      expect(blobCells[1]!.querySelector("mark.occurrence")?.textContent).toBe("item");
+
+      // Now select "return" in BlobPane cell 1 -> marks "return" in both panes and keeps selection in BlobPane cell 1
+      const blobSecondText = blobCells[1]!.firstChild!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectRange(blobSecondText, 0, blobSecondText, 6); // "return"
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        vi.advanceTimersByTime(20);
+      });
+      expect(blobCells[1]!.querySelector("mark.occurrence")?.textContent).toBe("return");
+      expect(commitCells[1]!.querySelector("mark.occurrence")?.textContent).toBe("return");
+      expect(window.getSelection()?.toString()).toBe("return");
+      expect(blobCells[1]!.contains(window.getSelection()!.anchorNode)).toBe(true);
+    } finally {
+      cleanup();
+      rendered.unmount();
     }
   });
 });

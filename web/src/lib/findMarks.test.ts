@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { findMarkedHtml } from "./findMarks.ts";
+import { findMarkedHtml, occurrenceMarkedHtml } from "./findMarks.ts";
 
 const markCalls = vi.hoisted(() => vi.fn());
 vi.mock("./markRanges.ts", async (importOriginal) => {
@@ -75,5 +75,20 @@ describe("findMarkedHtml", () => {
     const res2 = findMarkedHtml(html, segments, 6);
     expect(markCalls.mock.calls.length).toBe(calls);
     expect(res2).toBe(res1);
+  });
+
+  it("layers occurrence marks underneath find-match and find-current marks", () => {
+    const html = '<span class="hl-fn">compute</span>(targetValue) + targetValue';
+    const occSegs = Object.freeze([seg(8, 19), seg(23, 34)]);
+    expect(occurrenceMarkedHtml(html, [])).toBe(html);
+    expect(occurrenceMarkedHtml(html, occSegs)).toBe(
+      '<span class="hl-fn">compute</span>(<mark class="occurrence">targetValue</mark>) + <mark class="occurrence">targetValue</mark>',
+    );
+
+    const findSegs = Object.freeze([seg(8, 14), seg(23, 29)]); // "target" inside "targetValue"
+    const layered = findMarkedHtml(html, findSegs, 8, occSegs);
+    expect(layered).toBe(
+      '<span class="hl-fn">compute</span>(<mark class="occurrence"><mark class="find-match"><mark class="find-current" data-find="current">target</mark></mark>Value</mark>) + <mark class="occurrence"><mark class="find-match">target</mark>Value</mark>',
+    );
   });
 });

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { CommitRefPayload, DiffFile, DiffLine } from "@purr/api-types";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { CommitRefPayload, DiffFile, DiffLine, Side } from "@purr/api-types";
 import { ArrowUpDown, ChevronLeft, ChevronRight, FileCode, GitCommit, Split } from "lucide-react";
 
 import {
@@ -13,6 +13,13 @@ import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
 import { effectiveView } from "../lib/diff.ts";
+import { occurrenceMarkedHtml } from "../lib/findMarks.ts";
+import {
+  occurrenceKeyForCell,
+  occurrenceKeyForText,
+  occurrenceSegmentsForKey,
+  RestoreSelection,
+} from "../lib/selectionOccurrences.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { fetchNextCommit, useCommitDetail, useCommitDiff, useLineHistoryStep } from "../queries.ts";
@@ -24,7 +31,62 @@ import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 export interface CommitViewerProps {
   commit: CommitRefPayload;
+  panelId?: string;
 }
+
+const CommitCodeCell = memo(function CommitCodeCell({
+  pane,
+  oid,
+  path,
+  side,
+  lineNumber,
+  text,
+  baseHtml,
+  className,
+}: {
+  pane: string;
+  oid: string;
+  path: string;
+  side: Side;
+  lineNumber: number | null;
+  text: string;
+  baseHtml: string;
+  className?: string;
+}): ReactNode {
+  const occKey = useUi((s) =>
+    s.occurrence === null
+      ? ""
+      : s.occurrence.slotKey !== ""
+        ? occurrenceKeyForText(s.occurrence, text)
+        : occurrenceKeyForCell(s.occurrence, text, {
+            kind: "commit",
+            pane,
+            oid,
+            path,
+            side,
+            line: lineNumber,
+          }),
+  );
+  const html = occurrenceMarkedHtml(baseHtml, occurrenceSegmentsForKey(text, occKey));
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
+  return (
+    <>
+      <td
+        data-code-cell
+        className={className}
+        data-side={side}
+        data-line={lineNumber ?? undefined}
+        dangerouslySetInnerHTML={innerHtml}
+      />
+      {occKey !== "" && lineNumber !== null && (
+        <RestoreSelection
+          cell={{ kind: "commit", pane, oid, path, side, line: lineNumber }}
+          html={html}
+        />
+      )}
+    </>
+  );
+});
 
 /**
  * `◀ Earlier change to this line` and `Later change to this line ▶`, for a commit opened
@@ -95,7 +157,8 @@ const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
   );
 };
 
-export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
+export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode => {
+  const pane = panelId ?? "main";
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
@@ -409,7 +472,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           <LineSteps commit={commit} />
         </div>
 
-        <div className={styles.diffScroll} ref={scrollRef} data-code-pane>
+        <div className={styles.diffScroll} ref={scrollRef}>
           {focus &&
             hideWhitespace &&
             diffQuery.data !== undefined &&
@@ -443,7 +506,14 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
             currentFile &&
             fileView === "split" && (
-              <table ref={splitTableRef} className={styles.diffTable} data-wrap={wrap}>
+              <table
+                ref={splitTableRef}
+                className={styles.diffTable}
+                data-wrap={wrap}
+                data-panel-id={pane}
+                data-commit={commit.oid}
+                data-path={currentFile.path ?? currentFile.displayPath ?? ""}
+              >
                 {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
                 <colgroup>
                   <col className={styles.linenoCol} />
@@ -473,32 +543,48 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                           >
                             {pair.left?.oldNumber ?? ""}
                           </td>
-                          <td
-                            data-code-cell={pair.left ? "" : undefined}
-                            className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
-                            data-side="LEFT"
-                            dangerouslySetInnerHTML={{
-                              __html: pair.left
-                                ? lineHtml(highlighted.left, pair.left.oldNumber, pair.left.text)
-                                : "",
-                            }}
-                          />
+                          {pair.left ? (
+                            <CommitCodeCell
+                              pane={pane}
+                              oid={commit.oid}
+                              path={currentFile.path ?? currentFile.displayPath ?? ""}
+                              side="LEFT"
+                              lineNumber={pair.left.oldNumber}
+                              text={pair.left.text}
+                              baseHtml={lineHtml(
+                                highlighted.left,
+                                pair.left.oldNumber,
+                                pair.left.text,
+                              )}
+                              className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                            />
+                          ) : (
+                            <td className={styles.codeCell} data-side="LEFT" />
+                          )}
                           <td
                             className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
                             data-side="RIGHT"
                           >
                             {pair.right?.newNumber ?? ""}
                           </td>
-                          <td
-                            data-code-cell={pair.right ? "" : undefined}
-                            className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
-                            data-side="RIGHT"
-                            dangerouslySetInnerHTML={{
-                              __html: pair.right
-                                ? lineHtml(highlighted.right, pair.right.newNumber, pair.right.text)
-                                : "",
-                            }}
-                          />
+                          {pair.right ? (
+                            <CommitCodeCell
+                              pane={pane}
+                              oid={commit.oid}
+                              path={currentFile.path ?? currentFile.displayPath ?? ""}
+                              side="RIGHT"
+                              lineNumber={pair.right.newNumber}
+                              text={pair.right.text}
+                              baseHtml={lineHtml(
+                                highlighted.right,
+                                pair.right.newNumber,
+                                pair.right.text,
+                              )}
+                              className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                            />
+                          ) : (
+                            <td className={styles.codeCell} data-side="RIGHT" />
+                          )}
                         </tr>
                       );
                     }),
@@ -509,7 +595,13 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
             currentFile &&
             fileView !== "split" && (
-              <table className={styles.diffTable} data-wrap={wrap}>
+              <table
+                className={styles.diffTable}
+                data-wrap={wrap}
+                data-panel-id={pane}
+                data-commit={commit.oid}
+                data-path={currentFile.path ?? currentFile.displayPath ?? ""}
+              >
                 <colgroup>
                   <col className={styles.linenoCol} />
                   <col className={styles.linenoCol} />
@@ -536,14 +628,19 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                         >
                           <td className={styles.lineno}>{oldNum}</td>
                           <td className={styles.lineno}>{newNum}</td>
-                          <td
-                            data-code-cell
-                            className={styles.codeCell}
-                            dangerouslySetInnerHTML={{
-                              __html: isDel
+                          <CommitCodeCell
+                            pane={pane}
+                            oid={commit.oid}
+                            path={currentFile.path ?? currentFile.displayPath ?? ""}
+                            side={isDel ? "LEFT" : "RIGHT"}
+                            lineNumber={isDel ? line.oldNumber : line.newNumber}
+                            text={line.text}
+                            baseHtml={
+                              isDel
                                 ? lineHtml(highlighted.left, line.oldNumber, line.text)
-                                : lineHtml(highlighted.right, line.newNumber, line.text),
-                            }}
+                                : lineHtml(highlighted.right, line.newNumber, line.text)
+                            }
+                            className={styles.codeCell}
                           />
                         </tr>
                       );

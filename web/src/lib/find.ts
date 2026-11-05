@@ -5,6 +5,7 @@
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
+import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
 import type { Segment } from "./intraline.ts";
 
 export const FIND_CAP = 10_000;
@@ -34,49 +35,27 @@ export const foldCase = (text: string): string => {
 };
 
 // Per query, the segments of each text. A few queries stay live at once (one
-// per panel's bar), so the oldest is evicted past QUERY_SLOTS rather than
+// per panel's bar), so the oldest is evicted past 4 slots rather than
 // clearing on every new query, which made two bars evict each other.
-// At most 4 query slots, each holding the distinct line texts seen in the open panels.
-interface QuerySlot {
-  needle: string;
-  byText: Map<string, readonly Segment[]>;
-}
-
-const QUERY_SLOTS = 4;
-const segmentCache = new Map<string, QuerySlot>();
-const EMPTY: readonly Segment[] = Object.freeze([]);
+const cachedFindSegments = createSegmentCache(
+  (query) => foldCase(query),
+  (text, needle) => {
+    const haystack = foldCase(text);
+    const found: Segment[] = [];
+    for (
+      let at = haystack.indexOf(needle);
+      at !== -1;
+      at = haystack.indexOf(needle, at + needle.length)
+    ) {
+      found.push({ start: at, end: at + needle.length });
+    }
+    return found;
+  },
+);
 
 /** Every occurrence of `query` in `text`, case-insensitively, as plain-text offsets. Reference-stable per (query, text). */
-export const findSegments = (text: string, query: string): readonly Segment[] => {
-  if (query === "") return EMPTY;
-  let slot = segmentCache.get(query);
-  if (slot) {
-    segmentCache.delete(query);
-    segmentCache.set(query, slot);
-  } else {
-    if (segmentCache.size >= QUERY_SLOTS) {
-      const oldest = segmentCache.keys().next().value;
-      if (oldest !== undefined) segmentCache.delete(oldest);
-    }
-    slot = { needle: foldCase(query), byText: new Map() };
-    segmentCache.set(query, slot);
-  }
-  const hit = slot.byText.get(text);
-  if (hit) return hit;
-  const haystack = foldCase(text);
-  const needle = slot.needle;
-  const found: Segment[] = [];
-  for (
-    let at = haystack.indexOf(needle);
-    at !== -1;
-    at = haystack.indexOf(needle, at + needle.length)
-  ) {
-    found.push({ start: at, end: at + needle.length });
-  }
-  const result = found.length === 0 ? EMPTY : Object.freeze(found);
-  slot.byText.set(text, result);
-  return result;
-};
+export const findSegments = (text: string, query: string): readonly Segment[] =>
+  query === "" ? EMPTY_SEGMENTS : cachedFindSegments(query, text);
 
 export interface FindFile {
   path: string;

@@ -2279,13 +2279,16 @@ describe("button styling and action row fixes", () => {
     });
   });
 
-  describe("selection occurrence custom highlight", () => {
-    it("defines --occurrence-bg in light and dark mode blocks and styles ::highlight(purr-occurrence)", () => {
+  describe("selection occurrence marks", () => {
+    it("defines --occurrence-bg in light and dark mode blocks and styles mark.occurrence without layout shift", () => {
       expect(rootBlock).toContain("--occurrence-bg:");
       expect(darkBlock).toContain("--occurrence-bg:");
       const diff = read("styles/diff.css");
-      const rule = ruleBody("::highlight(purr-occurrence)", diff);
-      expect(rule).toMatch(/background-color:\s*var\(--occurrence-bg\)/);
+      const rule = ruleBody("mark.occurrence", diff);
+      expect(rule).toMatch(/background:\s*var\(--occurrence-bg\)/);
+      expect(rule).toMatch(/color:\s*inherit/);
+      expect(rule).not.toMatch(/padding|border/);
+      expect(diff).not.toContain("::highlight(purr-occurrence)");
     });
   });
 });

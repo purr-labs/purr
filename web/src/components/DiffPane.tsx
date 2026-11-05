@@ -209,7 +209,13 @@ import {
 import { markedLineHtml } from "../lib/pairHighlight.ts";
 import type { Segment } from "../lib/intraline.ts";
 import { findSegments } from "../lib/find.ts";
-import { findMarkedHtml } from "../lib/findMarks.ts";
+import { findMarkedHtml, occurrenceMarkedHtml } from "../lib/findMarks.ts";
+import {
+  occurrenceKeyForCell,
+  occurrenceKeyForText,
+  occurrenceSegmentsForKey,
+  RestoreSelection,
+} from "../lib/selectionOccurrences.ts";
 import { cssEscape } from "../lib/cssEscape.ts";
 import { publishReaderAnchor } from "../lib/readerAnchors.ts";
 import {
@@ -359,6 +365,7 @@ import {
   type ComposerTarget,
   type NoteFormTarget,
   type SvgDiffViewMode,
+  type UiState,
 } from "../store.ts";
 
 /* ------------------------------------------------- comment primitives
@@ -3928,6 +3935,79 @@ const lineHtml = (lines: readonly string[] | null, number: number | null, text: 
   (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
 
 /**
+ * Combined per-cell selector for find + occurrence marks: returns `""` immediately
+ * when neither find nor occurrence is active (zero allocations while scrolling).
+ */
+const diffCellMarksKey = (
+  state: UiState,
+  pane: string,
+  path: string,
+  side: Side,
+  line: number | null,
+  text: string,
+): string => {
+  const occ = state.occurrence;
+  const f = state.find[pane];
+  const findOpen = f !== undefined && f.open;
+  if (occ === null && !findOpen) return "";
+  const occKey =
+    occ === null
+      ? ""
+      : occ.slotKey !== ""
+        ? occurrenceKeyForText(occ, text)
+        : occurrenceKeyForCell(occ, text, { kind: "diff", pane, path, side, line });
+  if (!findOpen) return occKey;
+  const start = line !== null ? findCurrentStart(state, pane, path, side, line) : -1;
+  if (start === -1 && findSegments(text, f.query).length === 0) return occKey;
+  return `${occKey}\n${start}\n${f.query}`;
+};
+
+const renderDiffCellHtml = (baseHtml: string, text: string, marksKey: string): string => {
+  if (marksKey === "") return baseHtml;
+  const nl = marksKey.indexOf("\n");
+  if (nl === -1) {
+    return occurrenceMarkedHtml(baseHtml, occurrenceSegmentsForKey(text, marksKey));
+  }
+  const nl2 = marksKey.indexOf("\n", nl + 1);
+  const occKey = marksKey.slice(0, nl);
+  const findStart = Number(marksKey.slice(nl + 1, nl2));
+  const findQuery = marksKey.slice(nl2 + 1);
+  return findMarkedHtml(
+    baseHtml,
+    findSegments(text, findQuery),
+    findStart,
+    occurrenceSegmentsForKey(text, occKey),
+  );
+};
+
+const hasFindCurrent = (marksKey: string): boolean => {
+  const nl = marksKey.indexOf("\n");
+  return nl !== -1 && !marksKey.startsWith("-1\n", nl + 1);
+};
+
+const hasOccurrenceMark = (marksKey: string): boolean => marksKey !== "" && marksKey[0] !== "\n";
+
+const splitPairMarksKey = (
+  state: UiState,
+  pane: string,
+  path: string,
+  left: DiffLine | null,
+  right: DiffLine | null,
+): string => {
+  const occ = state.occurrence;
+  const f = state.find[pane];
+  if (occ === null && !(f !== undefined && f.open)) return "";
+  const leftKey = left
+    ? diffCellMarksKey(state, pane, path, "LEFT", left.oldNumber, left.text)
+    : "";
+  const rightKey = right
+    ? diffCellMarksKey(state, pane, path, "RIGHT", right.newNumber, right.text)
+    : "";
+  if (leftKey === "" && rightKey === "") return "";
+  return `${leftKey}\r${rightKey}`;
+};
+
+/**
  * One unified-view diff row (plus its adjacent composer/note-form/threads
  * rows). Memoized, with the focus/flash/composer/note-form store lookups
  * subscribed HERE as per-row booleans (or the one matching target) rather
@@ -3966,10 +4046,7 @@ const UnifiedRow = memo(function UnifiedRow({
     const rowKey = number !== null ? `${side}:${number}` : `line:${line.type}`;
     recordRender(`row:${pane}:${path}:${rowKey}`);
   }
-  const findQuery = useUi((s) => (s.find[pane]?.open ? s.find[pane].query : ""));
-  const findStart = useUi((s) =>
-    number !== null ? findCurrentStart(s, pane, path, side, number) : -1,
-  );
+  const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
@@ -4050,7 +4127,7 @@ const UnifiedRow = memo(function UnifiedRow({
       : lineHtml(highlighted.right, line.newNumber, line.text),
     marks,
   );
-  const html = findMarkedHtml(baseHtml, findSegments(line.text, findQuery), findStart);
+  const html = renderDiffCellHtml(baseHtml, line.text, marksKey);
   const rowSelected = useUi((state) => {
     const sel = state.lineSelection;
     if (!sel || sel.path !== path) return false;
@@ -4162,7 +4239,7 @@ const UnifiedRow = memo(function UnifiedRow({
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-reviewed={isCovered ? "true" : undefined}
-        data-pin={focused || flashed || findStart !== -1 || undefined}
+        data-pin={focused || flashed || hasFindCurrent(marksKey) || undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number, path, panelId);
         }}
@@ -4265,6 +4342,12 @@ const UnifiedRow = memo(function UnifiedRow({
           <div className="code-body">
             <span className="marker">{marker}</span>
             <CodeHtml html={html} />
+            {hasOccurrenceMark(marksKey) && number !== null && (
+              <RestoreSelection
+                cell={{ kind: "diff", pane, path, side, line: number }}
+                html={html}
+              />
+            )}
             <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
           </div>
         </td>
@@ -4575,6 +4658,7 @@ const SplitCell = ({
   side,
   notes,
   html,
+  hasOccurrence,
   annotationLevel,
 }: {
   path: string;
@@ -4584,6 +4668,7 @@ const SplitCell = ({
   notes: NotePayload[];
   /** Precomputed highlighted (+ intraline-marked) HTML for `line`. */
   html: string | null;
+  hasOccurrence?: boolean;
   annotationLevel?: CheckAnnotationLevel;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
@@ -4651,6 +4736,12 @@ const SplitCell = ({
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           <CodeHtml html={html ?? escapeHtml(line.text)} />
+          {hasOccurrence && number !== null && (
+            <RestoreSelection
+              cell={{ kind: "diff", pane: panelId ?? "main", path, side, line: number }}
+              html={html ?? ""}
+            />
+          )}
           <NoteChips notes={notes} dependencyItems={dependencyItems} />
         </div>
       </td>
@@ -4715,13 +4806,10 @@ const SplitRow = memo(function SplitRow({
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
-  const findQuery = useUi((s) => (s.find[pane]?.open ? s.find[pane].query : ""));
-  const leftStart = useUi((s) =>
-    left?.oldNumber != null ? findCurrentStart(s, pane, path, "LEFT", left.oldNumber) : -1,
-  );
-  const rightStart = useUi((s) =>
-    right?.newNumber != null ? findCurrentStart(s, pane, path, "RIGHT", right.newNumber) : -1,
-  );
+  const pairMarksKey = useUi((s) => splitPairMarksKey(s, pane, path, left, right));
+  const cr = pairMarksKey === "" ? -1 : pairMarksKey.indexOf("\r");
+  const leftMarksKey = cr === -1 ? "" : pairMarksKey.slice(0, cr);
+  const rightMarksKey = cr === -1 ? "" : pairMarksKey.slice(cr + 1);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
@@ -4776,17 +4864,17 @@ const SplitRow = memo(function SplitRow({
     (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
   const highlighted = useContext(BlobHighlightContext);
   const leftHtml = left
-    ? findMarkedHtml(
+    ? renderDiffCellHtml(
         markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text), leftMarks),
-        findSegments(left.text, findQuery),
-        leftStart,
+        left.text,
+        leftMarksKey,
       )
     : null;
   const rightHtml = right
-    ? findMarkedHtml(
+    ? renderDiffCellHtml(
         markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text), rightMarks),
-        findSegments(right.text, findQuery),
-        rightStart,
+        right.text,
+        rightMarksKey,
       )
     : null;
 
@@ -4802,7 +4890,13 @@ const SplitRow = memo(function SplitRow({
         className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
-        data-pin={focused || flashed || leftStart !== -1 || rightStart !== -1 || undefined}
+        data-pin={
+          focused ||
+          flashed ||
+          hasFindCurrent(leftMarksKey) ||
+          hasFindCurrent(rightMarksKey) ||
+          undefined
+        }
         onClick={() => {
           if (anchor !== null) focusOn("RIGHT", anchor, path, panelId);
           else if (leftAnchor !== null) focusOn("LEFT", leftAnchor, path, panelId);
@@ -4814,6 +4908,7 @@ const SplitRow = memo(function SplitRow({
           side="LEFT"
           notes={leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)}
           html={leftHtml}
+          hasOccurrence={hasOccurrenceMark(leftMarksKey)}
           annotationLevel={rowAnnotations.left}
         />
         <SplitCell
@@ -4823,6 +4918,7 @@ const SplitRow = memo(function SplitRow({
           side="RIGHT"
           notes={anchor === null ? [] : notesAt(noteGroups, "RIGHT", anchor)}
           html={rightHtml}
+          hasOccurrence={hasOccurrenceMark(rightMarksKey)}
           annotationLevel={rowAnnotations.right}
         />
       </tr>
@@ -7486,7 +7582,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     <PanelIdContext.Provider value={panelId}>
       <div
         data-diff-root
-        data-code-pane
+        data-panel-id={pane}
         className={`diff${findOpen ? " find-open" : ""}`}
         ref={container}
         /**

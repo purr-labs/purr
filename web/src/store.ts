@@ -462,6 +462,45 @@ export interface FindPanelState {
   current: FindCurrent | null;
 }
 
+export type CellIdentity =
+  | {
+      readonly kind: "diff";
+      readonly pane: string;
+      readonly path: string;
+      readonly side: Side;
+      readonly line: number | null;
+    }
+  | {
+      readonly kind: "commit";
+      readonly pane: string;
+      readonly oid: string;
+      readonly path: string;
+      readonly side: Side;
+      readonly line: number | null;
+    }
+  | {
+      readonly kind: "blob";
+      readonly panelId: string;
+      readonly path: string;
+      readonly rev: string;
+      readonly line: number;
+    };
+
+export type OccurrenceAt = CellIdentity & {
+  readonly line: number;
+  readonly textLength: number;
+  readonly anchorOffset: number;
+  readonly focusOffset: number;
+};
+
+/** Settled code-selection occurrence highlight state. */
+export interface OccurrenceState {
+  readonly term: string;
+  readonly wholeWord: boolean;
+  readonly slotKey: string;
+  readonly at: OccurrenceAt | null;
+}
+
 /** Window-local snapshot notice and an in-flight Refresh's held notices. */
 export interface SnapshotUiRecord {
   notice?: { pinned?: string };
@@ -480,6 +519,8 @@ export interface UiState extends PrSnapshot {
   snapshotUi: Readonly<Record<string, SnapshotUiRecord>>;
   /** Per-panel find state, keyed by panel id ("main" when none). */
   find: Record<string, FindPanelState>;
+  /** Settled selection occurrence highlight across code panes, or null when inactive. */
+  occurrence: OccurrenceState | null;
   /** One-shot search-sheet prefill consumed on the open edge. */
   searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
@@ -889,6 +930,7 @@ export const useUi = create<UiState>(() => ({
   notesPanelOpen: false,
   searchPanelOpen: false,
   find: {},
+  occurrence: null,
   searchPrefill: null,
   sessionsMenuOpen: false,
   sinceNotice: null,
@@ -1082,6 +1124,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
       modalOpener: null,
       modalOpenerFallback: null,
       find: {},
+      occurrence: null,
       ...(restored ?? snapshotForNewTab(key)),
     };
   });
@@ -1191,6 +1234,7 @@ const closeTabsInternal = (
       pr: null,
       lastReviewRef: null,
       find: {},
+      occurrence: null,
       sessionsMenuOpen: false,
       ...freshSnapshot(),
     };
@@ -1208,6 +1252,7 @@ const closeTabsInternal = (
     pr: next,
     lastReviewRef: next,
     find: {},
+    occurrence: null,
     ...(restored ?? snapshotForNewTab(nextKey)),
   };
 };
@@ -2782,6 +2827,41 @@ export const setSearchCtx = (searchCtx: number): void => {
 /** Writes `panelId`'s find projection (the panel's find controller is its only caller). */
 export const projectFind = (panelId: string, projection: FindPanelState): void => {
   useUi.setState((state) => ({ find: { ...state.find, [panelId]: projection } }));
+};
+
+export const sameCell = (a: CellIdentity | null, b: CellIdentity | null): boolean => {
+  if (a === b) return true;
+  if (a === null || b === null || a.kind !== b.kind) return false;
+  if (a.line === null || a.line !== b.line || a.path !== b.path) return false;
+  if (a.kind === "diff" && b.kind === "diff") return a.side === b.side && a.pane === b.pane;
+  if (a.kind === "commit" && b.kind === "commit") {
+    return a.side === b.side && a.oid === b.oid && a.pane === b.pane;
+  }
+  if (a.kind === "blob" && b.kind === "blob") return a.rev === b.rev && a.panelId === b.panelId;
+  return false;
+};
+
+export const sameOccurrenceAt = (a: OccurrenceAt | null, b: OccurrenceAt | null): boolean =>
+  sameCell(a, b) &&
+  a !== null &&
+  b !== null &&
+  a.textLength === b.textLength &&
+  a.anchorOffset === b.anchorOffset &&
+  a.focusOffset === b.focusOffset;
+
+/** Publishes settled selection occurrence state, skipping no-op writes. */
+export const setOccurrence = (next: OccurrenceState | null): void => {
+  const prev = useUi.getState().occurrence;
+  if (
+    prev === next ||
+    (prev !== null &&
+      next !== null &&
+      prev.slotKey === next.slotKey &&
+      sameOccurrenceAt(prev.at, next.at))
+  ) {
+    return;
+  }
+  useUi.setState({ occurrence: next });
 };
 
 export const openSearchSheet = (prefill: { query: string; path: string | null }): void => {

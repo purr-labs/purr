@@ -12,6 +12,13 @@ import type { BlameLine, LineBeforePayload } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, History, Pin, GitCommit, Undo2, X } from "lucide-react";
 
 import { retryText } from "../lib/lineHistory.ts";
+import { occurrenceMarkedHtml } from "../lib/findMarks.ts";
+import {
+  occurrenceKeyForCell,
+  occurrenceKeyForText,
+  occurrenceSegmentsForKey,
+  RestoreSelection,
+} from "../lib/selectionOccurrences.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import {
   fetchLineBefore,
@@ -58,6 +65,10 @@ const continues = (previous: BlameLine | undefined, line: BlameLine): boolean =>
   (previous.originalLine ?? previous.line) + 1 === (line.originalLine ?? line.line);
 
 interface BlobRowProps {
+  panelId: string;
+  path: string;
+  rev: string;
+  lineText: string;
   lineHtml: string;
   lineNum: number;
   isTarget: boolean;
@@ -71,6 +82,10 @@ interface BlobRowProps {
 }
 
 const BlobRow = memo(function BlobRow({
+  panelId,
+  path,
+  rev,
+  lineText,
   lineHtml: rowHtml,
   lineNum,
   isTarget,
@@ -82,6 +97,21 @@ const BlobRow = memo(function BlobRow({
   askFor,
   blameBefore,
 }: BlobRowProps) {
+  const occKey = useUi((s) =>
+    s.occurrence === null
+      ? ""
+      : s.occurrence.slotKey !== ""
+        ? occurrenceKeyForText(s.occurrence, lineText)
+        : occurrenceKeyForCell(s.occurrence, lineText, {
+            kind: "blob",
+            panelId,
+            path,
+            rev,
+            line: lineNum,
+          }),
+  );
+  const html = occurrenceMarkedHtml(rowHtml, occurrenceSegmentsForKey(lineText, occKey));
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
   const ask = blamed && blockStart ? askFor(blamed) : null;
   const kept = useCachedLineBefore(ask);
   const why =
@@ -118,7 +148,15 @@ const BlobRow = memo(function BlobRow({
         </td>
       )}
       <td className={styles.lineno}>{lineNum}</td>
-      <td data-code-cell className={styles.code} dangerouslySetInnerHTML={{ __html: rowHtml }} />
+      <td
+        data-code-cell
+        data-line={lineNum}
+        className={styles.code}
+        dangerouslySetInnerHTML={innerHtml}
+      />
+      {occKey !== "" && (
+        <RestoreSelection cell={{ kind: "blob", panelId, path, rev, line: lineNum }} html={html} />
+      )}
     </tr>
   );
 });
@@ -400,7 +438,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             </button>
           </Notice>
         )}
-      <div className={styles.scrollArea} data-code-pane>
+      <div className={styles.scrollArea}>
         {query.isPending && (
           <div className={styles.emptyState}>
             <LoadingLine text="Loading historical snapshot…" />
@@ -419,7 +457,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
         {(!query.isError || isSnapshotChangedError(query.error)) &&
           query.data &&
           !query.data.binary && (
-            <table className={styles.table}>
+            <table className={styles.table} data-panel-id={panelId} data-path={path} data-rev={rev}>
               <tbody>
                 {query.data.lines.map((lineText, idx) => {
                   const lineNum = idx + 1;
@@ -429,6 +467,10 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   return (
                     <BlobRow
                       key={lineNum}
+                      panelId={panelId}
+                      path={path}
+                      rev={rev}
+                      lineText={lineText}
                       lineHtml={lineHtml(highlightedLines, lineNum, lineText)}
                       lineNum={lineNum}
                       isTarget={targetLine === lineNum}

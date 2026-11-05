@@ -1699,6 +1699,7 @@ table.diff-table[data-one-sided="added"].nowrap:not(.split) td.num[data-side="RI
   left: 0;
 }
 
-::highlight(purr-occurrence) {
-  background-color: var(--occurrence-bg);
+mark.occurrence {
+  background: var(--occurrence-bg);
+  color: inherit;
 }

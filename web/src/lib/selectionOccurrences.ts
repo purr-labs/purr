@@ -1,26 +1,32 @@
-// Highlights every occurrence of the reader's selected text across all code
-// currently rendered on screen (single-file diff, folder view, both sides of
-// split view, commit view, and blob snapshots).
-//
-// Why the CSS Custom Highlight API (`CSS.highlights` + `::highlight(purr-occurrence)`):
-// rows' HTML is re-rendered by React (`dangerouslySetInnerHTML`), so marking
-// occurrences in row HTML would destroy the reader's own selection and cost
-// React commits; Highlight ranges leave the DOM untouched. No React state is
-// involved at all.
-//
-// Ranges are live `Range`s, not `StaticRange`s: WebKit (the desktop app's
-// engine) paints StaticRange highlights wrongly or not at all, while live
-// Ranges paint exactly. Live Ranges are fixed up on every DOM mutation, so a
-// rebuild keeps at most MAX_OCCURRENCES of them.
+// Publishes the reader's settled code-cell text selection to the UI store so
+// every rendered code row containing the term marks all occurrences in its HTML
+// (the same `<mark>` path ⌘F uses, avoiding WebKit's broken CSS Custom Highlight
+// API). When the selected cell itself re-renders with `<mark class="occurrence">`
+// (or unmarks on Escape), its `RestoreSelection` layout effect restores the DOM
+// Selection to its recorded plain-text anchor/focus offsets before paint. A
+// non-collapsed selection that doesn't qualify leaves the current marks
+// untouched until the selection collapses, on purpose (rewriting a line under a
+// live selection moves it).
 
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import type { Side } from "@purr/api-types";
 
-export const HIGHLIGHT_NAME = "purr-occurrence";
+import {
+  sameCell,
+  setOccurrence,
+  useUi,
+  type CellIdentity,
+  type OccurrenceAt,
+  type OccurrenceState,
+} from "../store.ts";
+import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
+import type { Segment } from "./intraline.ts";
+
 export const SELECTION_DEBOUNCE_MS = 150;
 export const MIN_TERM_LENGTH = 2;
 export const MAX_TERM_LENGTH = 200;
-/** The most occurrences one rebuild highlights (live Ranges cost per DOM mutation). */
-export const MAX_OCCURRENCES = 2000;
+/** Sentinel returned for the `at` cell after Escape clears `slotKey`, keeping `RestoreSelection` mounted while unmarked. */
+export const RESTORE_ONLY_KEY = "\t";
 
 const IDENTIFIER_RE = /^[\p{L}\p{N}_$]+$/u;
 const WORD_CHAR_RE = /[\p{L}\p{N}_$]/u;
@@ -29,11 +35,6 @@ const NON_WHITESPACE_RE = /\S/;
 export interface QualifiedTerm {
   readonly term: string;
   readonly wholeWord: boolean;
-}
-
-export interface OccurrenceOffset {
-  readonly start: number;
-  readonly end: number;
 }
 
 const hasWordCharBefore = (text: string, index: number): boolean => {
@@ -82,9 +83,9 @@ export const findOccurrenceOffsets = (
   text: string,
   term: string,
   wholeWord: boolean = isIdentifierTerm(term),
-): OccurrenceOffset[] => {
+): Segment[] => {
   if (term.length === 0 || text.length < term.length) return [];
-  const matches: OccurrenceOffset[] = [];
+  const matches: Segment[] = [];
   let pos = 0;
   const limit = text.length - term.length;
   while (pos <= limit) {
@@ -99,6 +100,135 @@ export const findOccurrenceOffsets = (
     }
   }
   return matches;
+};
+
+export const occurrenceSlotKey = (term: string, wholeWord: boolean): string =>
+  `${wholeWord ? "1" : "0"}:${term}`;
+
+const cachedOccurrenceSegments = createSegmentCache(
+  (slotKey) => ({ wholeWord: slotKey[0] === "1", term: slotKey.slice(2) }),
+  (text, { term, wholeWord }) =>
+    text.includes(term) ? findOccurrenceOffsets(text, term, wholeWord) : [],
+);
+
+/**
+ * Pure, reference-stable plain-text segments for every occurrence of `(term, wholeWord)`
+ * in `text` (keyed like `findSegments` so `occurrenceMarkedHtml`'s WeakMap hits).
+ */
+export const occurrenceSegments = (
+  text: string,
+  term: string,
+  wholeWord: boolean = isIdentifierTerm(term),
+): readonly Segment[] => {
+  if (term.length === 0 || text.length < term.length) return EMPTY_SEGMENTS;
+  return cachedOccurrenceSegments(occurrenceSlotKey(term, wholeWord), text);
+};
+
+/** Resolves cached segments directly from a slot key (`"1:term"` / `"0:term"` / `""` / `RESTORE_ONLY_KEY`). */
+export const occurrenceSegmentsForKey = (text: string, key: string): readonly Segment[] => {
+  if (key.length <= 2) return EMPTY_SEGMENTS;
+  return cachedOccurrenceSegments(key, text);
+};
+
+/**
+ * Returns `occurrence.slotKey` when `occurrence` has an active term and `text`
+ * contains at least one match for `(occurrence.term, occurrence.wholeWord)`, else `""`.
+ */
+export const occurrenceKeyForText = (occurrence: OccurrenceState | null, text: string): string => {
+  if (
+    occurrence === null ||
+    occurrence.slotKey === "" ||
+    text.length < occurrence.term.length ||
+    !text.includes(occurrence.term)
+  ) {
+    return "";
+  }
+  if (occurrence.wholeWord && cachedOccurrenceSegments(occurrence.slotKey, text).length === 0) {
+    return "";
+  }
+  return occurrence.slotKey;
+};
+
+/**
+ * Per-cell occurrence key: returns `occurrenceKeyForText` when a term is active,
+ * or `RESTORE_ONLY_KEY` for the `at` cell when Escape cleared the term (`slotKey === ""`)
+ * so `RestoreSelection` stays mounted across the unmarked re-render.
+ */
+export const occurrenceKeyForCell = (
+  occurrence: OccurrenceState | null,
+  text: string,
+  cell: CellIdentity,
+): string => {
+  if (occurrence === null) return "";
+  if (occurrence.slotKey === "") {
+    return sameCell(occurrence.at, cell) ? RESTORE_ONLY_KEY : "";
+  }
+  return occurrenceKeyForText(occurrence, text);
+};
+
+/**
+ * Reads the structured identity of a selected code cell from the attributes its
+ * pane, table, and row already render (layout-free attribute reads on settle only).
+ */
+export const cellAt = (
+  cell: HTMLElement,
+  textLength: number = 0,
+  anchorOffset: number = 0,
+  focusOffset: number = 0,
+): OccurrenceAt | null => {
+  const table = cell.closest("table");
+  const pane =
+    table?.getAttribute("data-panel-id") ??
+    cell.closest("[data-panel-id]")?.getAttribute("data-panel-id") ??
+    "main";
+  const commitOid = table?.getAttribute("data-commit");
+  if (commitOid) {
+    const line = Number(cell.getAttribute("data-line"));
+    if (!Number.isInteger(line)) return null;
+    return {
+      kind: "commit",
+      pane,
+      oid: commitOid,
+      path: table?.getAttribute("data-path") ?? "",
+      side: cell.getAttribute("data-side") === "LEFT" ? "LEFT" : "RIGHT",
+      line,
+      textLength,
+      anchorOffset,
+      focusOffset,
+    };
+  }
+  const rev = table?.getAttribute("data-rev");
+  if (rev) {
+    const line = Number(cell.getAttribute("data-line"));
+    if (!Number.isInteger(line)) return null;
+    return {
+      kind: "blob",
+      panelId: pane,
+      path: table?.getAttribute("data-path") ?? "",
+      rev,
+      line,
+      textLength,
+      anchorOffset,
+      focusOffset,
+    };
+  }
+  const cellSide = cell.getAttribute("data-side");
+  const row = cell.closest("tr");
+  const lineKey =
+    (cellSide === "LEFT"
+      ? row?.getAttribute("data-left-key")
+      : cellSide === "RIGHT"
+        ? row?.getAttribute("data-right-key")
+        : (row?.getAttribute("data-right-key") ?? row?.getAttribute("data-left-key"))) ?? null;
+  if (!lineKey) return null;
+  const side: Side = lineKey.startsWith("LEFT:") ? "LEFT" : "RIGHT";
+  const line = Number(lineKey.slice(side.length + 1));
+  if (!Number.isInteger(line)) return null;
+  const path =
+    table?.getAttribute("data-path") ??
+    cell.closest("[data-section-path]")?.getAttribute("data-section-path") ??
+    "";
+  return { kind: "diff", pane, path, side, line, textLength, anchorOffset, focusOffset };
 };
 
 const isFormControl = (el: Element): boolean => {
@@ -156,125 +286,293 @@ const codeTextWalkerFilter: NodeFilter = {
   },
 };
 
-/**
- * Checks whether the selection endpoints `(startNode, startOffset)` and
- * `(endNode, endOffset)` sit on word boundaries within `cell`'s concatenated
- * code text.
- */
-export const isSelectionWordBounded = (
+const codeTextRoot = (cell: Element): Element =>
+  cell.firstElementChild?.classList.contains("code-body") ? cell.firstElementChild : cell;
+
+const collectCodeTextNodes = (
   cell: Element,
-  startNode: Node,
-  startOffset: number,
-  endNode: Node,
-  endOffset: number,
-): boolean => {
+): { textNodes: Text[]; nodeStarts: number[]; fullText: string } => {
+  const root = codeTextRoot(cell);
   const walker = cell.ownerDocument.createTreeWalker(
-    cell,
+    root,
     NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
     codeTextWalkerFilter,
   );
-  let fullText = "";
-  let selStart = -1;
-  let selEnd = -1;
-  let current = walker.nextNode();
-  while (current !== null) {
-    if (current instanceof Text) {
-      if (current === startNode) selStart = fullText.length + startOffset;
-      if (current === endNode) selEnd = fullText.length + endOffset;
-      fullText += current.data;
-    }
-    current = walker.nextNode();
-  }
-  if (selStart === -1 || selEnd === -1) return true;
-  const from = Math.min(selStart, selEnd);
-  const to = Math.max(selStart, selEnd);
-  return !hasWordCharBefore(fullText, from) && !hasWordCharAfter(fullText, to);
-};
-
-/**
- * Walks a code cell's text nodes with a `TreeWalker`, concatenates their text
- * (so matches spanning syntax-highlight `<span>`s or `<mark>`s are found), and
- * maps each match back to a layout-free live `Range`.
- */
-export const collectCellOccurrenceRanges = (
-  cell: Element,
-  term: string,
-  wholeWord: boolean = isIdentifierTerm(term),
-): Range[] => {
-  if (term.length === 0) return [];
-  const rawContent = cell.textContent;
-  if (!rawContent || !rawContent.includes(term)) return [];
-
-  const doc = cell.ownerDocument;
-  const walker = doc.createTreeWalker(
-    cell,
-    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-    codeTextWalkerFilter,
-  );
-
   const textNodes: Text[] = [];
   const nodeStarts: number[] = [];
   let fullText = "";
   let current = walker.nextNode();
   while (current !== null) {
     if (current instanceof Text) {
-      const data = current.data;
       textNodes.push(current);
       nodeStarts.push(fullText.length);
-      fullText += data;
+      fullText += current.data;
     }
     current = walker.nextNode();
   }
-
-  if (fullText.length < term.length) return [];
-  const offsets = findOccurrenceOffsets(fullText, term, wholeWord);
-  if (offsets.length === 0) return [];
-
-  const ranges: Range[] = [];
-  let nodeIdx = 0;
-  const nodeCount = textNodes.length;
-
-  for (const { start, end } of offsets) {
-    while (nodeIdx + 1 < nodeCount && nodeStarts[nodeIdx + 1]! <= start) {
-      nodeIdx++;
-    }
-    const startNode = textNodes[nodeIdx]!;
-    const startOffset = start - nodeStarts[nodeIdx]!;
-
-    let endIdx = nodeIdx;
-    while (endIdx + 1 < nodeCount && nodeStarts[endIdx + 1]! < end) {
-      endIdx++;
-    }
-    const endNode = textNodes[endIdx]!;
-    const endOffset = end - nodeStarts[endIdx]!;
-
-    const range = doc.createRange();
-    range.setStart(startNode, startOffset);
-    range.setEnd(endNode, endOffset);
-    ranges.push(range);
-  }
-
-  return ranges;
+  return { textNodes, nodeStarts, fullText };
 };
 
-const supportsHighlightApi = (): boolean =>
-  typeof CSS !== "undefined" &&
-  "highlights" in CSS &&
-  CSS.highlights !== undefined &&
-  CSS.highlights !== null &&
-  typeof Highlight !== "undefined";
+const textNodePrecedesElementBoundary = (
+  textNode: Text,
+  container: Element,
+  offset: number,
+): boolean => {
+  if (offset <= 0) {
+    return (
+      !container.contains(textNode) &&
+      Boolean(textNode.compareDocumentPosition(container) & Node.DOCUMENT_POSITION_FOLLOWING)
+    );
+  }
+  const childCount = container.childNodes.length;
+  if (offset >= childCount) {
+    return (
+      container.contains(textNode) ||
+      Boolean(textNode.compareDocumentPosition(container) & Node.DOCUMENT_POSITION_FOLLOWING)
+    );
+  }
+  const childAtOffset = container.childNodes[offset]!;
+  return (
+    !childAtOffset.contains(textNode) &&
+    Boolean(textNode.compareDocumentPosition(childAtOffset) & Node.DOCUMENT_POSITION_FOLLOWING)
+  );
+};
 
-interface SettledSelection {
-  readonly qualified: QualifiedTerm;
-  readonly range: Range;
-}
+const resolveEndpointOffset = (
+  cell: Element,
+  textNodes: readonly Text[],
+  nodeStarts: readonly number[],
+  totalLength: number,
+  node: Node,
+  offset: number,
+): number => {
+  if (!cell.contains(node)) return -1;
+  let el: Element | null = node instanceof Element ? node : node.parentElement;
+  while (el !== null && el !== cell) {
+    if (el.classList.contains("marker") || el.classList.contains("chip-cluster")) {
+      return -1;
+    }
+    el = el.parentElement;
+  }
+  if (node instanceof Text) {
+    for (let i = 0; i < textNodes.length; i++) {
+      if (textNodes[i] === node) {
+        return nodeStarts[i]! + Math.max(0, Math.min(offset, node.data.length));
+      }
+    }
+    return offset === 0 ? 0 : -1;
+  }
+  if (node instanceof Element) {
+    if (offset < 0 || offset > node.childNodes.length) return -1;
+    let mapped = 0;
+    for (let i = 0; i < textNodes.length; i++) {
+      const t = textNodes[i]!;
+      if (textNodePrecedesElementBoundary(t, node, offset)) {
+        mapped = nodeStarts[i]! + t.data.length;
+      } else {
+        break;
+      }
+    }
+    return Math.min(mapped, totalLength);
+  }
+  return -1;
+};
+
+const inspectCellSelection = (
+  cell: Element,
+  startNode: Node,
+  startOffset: number,
+  endNode: Node,
+  endOffset: number,
+): {
+  fullText: string;
+  anchorOffset: number;
+  focusOffset: number;
+  wordBounded: boolean;
+} => {
+  const { textNodes, nodeStarts, fullText } = collectCodeTextNodes(cell);
+  const anchorOffset = resolveEndpointOffset(
+    cell,
+    textNodes,
+    nodeStarts,
+    fullText.length,
+    startNode,
+    startOffset,
+  );
+  const focusOffset = resolveEndpointOffset(
+    cell,
+    textNodes,
+    nodeStarts,
+    fullText.length,
+    endNode,
+    endOffset,
+  );
+  if (anchorOffset === -1 || focusOffset === -1) {
+    return { fullText, anchorOffset: -1, focusOffset: -1, wordBounded: true };
+  }
+  const from = Math.min(anchorOffset, focusOffset);
+  const to = Math.max(anchorOffset, focusOffset);
+  return {
+    fullText,
+    anchorOffset,
+    focusOffset,
+    wordBounded: !hasWordCharBefore(fullText, from) && !hasWordCharAfter(fullText, to),
+  };
+};
+
+/** Whether `window.getSelection()` is currently non-collapsed inside `cell` at `(anchorOffset, focusOffset)`. */
+export const isSelectionInCellAt = (
+  cell: Element,
+  anchorOffset: number,
+  focusOffset: number,
+): boolean => {
+  const sel = (cell.ownerDocument.defaultView ?? window).getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  const anchorNode = sel.anchorNode ?? range.startContainer;
+  const focusNode = sel.focusNode ?? range.endContainer;
+  const anchorNodeOffset = sel.anchorNode ? sel.anchorOffset : range.startOffset;
+  const focusNodeOffset = sel.focusNode ? sel.focusOffset : range.endOffset;
+  if (!cell.contains(anchorNode) || !cell.contains(focusNode)) return false;
+  const inspected = inspectCellSelection(
+    cell,
+    anchorNode,
+    anchorNodeOffset,
+    focusNode,
+    focusNodeOffset,
+  );
+  return inspected.anchorOffset === anchorOffset && inspected.focusOffset === focusOffset;
+};
+
+const resolveTextEndpoint = (
+  textNodes: readonly Text[],
+  nodeStarts: readonly number[],
+  targetOffset: number,
+  preferNextAtBoundary: boolean,
+): { node: Text; offset: number } | null => {
+  const count = textNodes.length;
+  if (count === 0) return null;
+  for (let i = 0; i < count; i++) {
+    const start = nodeStarts[i]!;
+    const node = textNodes[i]!;
+    const end = start + node.data.length;
+    if (preferNextAtBoundary ? targetOffset < end : targetOffset <= end) {
+      return { node, offset: Math.max(0, targetOffset - start) };
+    }
+  }
+  const last = textNodes[count - 1]!;
+  return { node: last, offset: last.data.length };
+};
 
 /**
- * Settle-only reader: validates the DOM selection and reads `Selection.toString()`
- * once when the selection settles (never on scroll/mutation frames, since
- * `Selection.toString()` forces style and layout in Blink/WebKit).
+ * Restores the DOM Selection inside `cell` to plain-text offsets `(anchorOffset, focusOffset)`
+ * (preserving forwards vs backwards selection direction) if `cell`'s walked text length still
+ * matches `expectedTextLength` and the selection is no longer at those offsets.
  */
-const readSettledSelection = (): SettledSelection | null => {
+export const restoreSelectionInCell = (
+  cell: Element,
+  anchorOffset: number,
+  focusOffset: number,
+  expectedTextLength?: number,
+): void => {
+  if (anchorOffset < 0 || focusOffset < 0 || anchorOffset === focusOffset) return;
+  if (isSelectionInCellAt(cell, anchorOffset, focusOffset)) return;
+  const doc = cell.ownerDocument;
+  const sel = (doc.defaultView ?? window).getSelection();
+  if (!sel) return;
+
+  const { textNodes, nodeStarts, fullText } = collectCodeTextNodes(cell);
+  if (textNodes.length === 0) return;
+  if (expectedTextLength !== undefined && fullText.length !== expectedTextLength) return;
+
+  const backward = anchorOffset > focusOffset;
+  const from = Math.min(anchorOffset, focusOffset);
+  const to = Math.max(anchorOffset, focusOffset);
+  if (to > fullText.length) return;
+  const startEp = resolveTextEndpoint(textNodes, nodeStarts, from, true);
+  const endEp = resolveTextEndpoint(textNodes, nodeStarts, to, false);
+  if (!startEp || !endEp) return;
+
+  const anchorEp = backward ? endEp : startEp;
+  const focusEp = backward ? startEp : endEp;
+
+  if (typeof sel.setBaseAndExtent === "function") {
+    sel.setBaseAndExtent(anchorEp.node, anchorEp.offset, focusEp.node, focusEp.offset);
+  } else {
+    const range = doc.createRange();
+    range.setStart(startEp.node, startEp.offset);
+    range.setEnd(endEp.node, endEp.offset);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+};
+
+/** The `<td data-code-cell>` where the latest selection settled, for O(1) layout-effect restore. */
+let settledCell: HTMLElement | null = null;
+
+const findCellInDom = (at: OccurrenceAt): HTMLElement | null => {
+  if (typeof document === "undefined") return null;
+  if (settledCell !== null && settledCell.isConnected && sameCell(cellAt(settledCell), at)) {
+    return settledCell;
+  }
+  const cells = document.querySelectorAll<HTMLElement>("td[data-code-cell]");
+  for (const candidate of cells) {
+    if (sameCell(cellAt(candidate), at)) {
+      settledCell = candidate;
+      return candidate;
+    }
+  }
+  return null;
+};
+
+/** Restores the selection if `useUi.getState().occurrence?.at` targets `identity`. */
+export const restoreCellSelection = (identity: CellIdentity): void => {
+  const at = useUi.getState().occurrence?.at ?? null;
+  if (at === null || !sameCell(at, identity)) return;
+  const cell = findCellInDom(at);
+  if (cell) restoreSelectionInCell(cell, at.anchorOffset, at.focusOffset, at.textLength);
+};
+
+/**
+ * Mounted only on cells with a non-empty occurrence key (`slotKey` or `RESTORE_ONLY_KEY`)
+ * so idle rows pay zero hook overhead while scrolling.
+ */
+export const RestoreSelection = ({
+  cell,
+  html,
+}: {
+  readonly cell: CellIdentity;
+  readonly html: string;
+}): null => {
+  // Restores only after this cell's html (or the line it shows) changes:
+  // other re-renders of the row (focus, active panel) must not re-apply an
+  // old selection over the reader's new click or drag.
+  const restoredFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const key = `${cellIdentityKey(cell)}\u0000${html}`;
+    if (restoredFor.current === key) return;
+    restoredFor.current = key;
+    restoreCellSelection(cell);
+  });
+  return null;
+};
+
+/** A cell identity as one string, for comparing renders of the same cell. */
+const cellIdentityKey = (cell: CellIdentity): string => {
+  const line = String(cell.line);
+  if (cell.kind === "diff")
+    return `d\u0000${cell.pane}\u0000${cell.path}\u0000${cell.side}\u0000${line}`;
+  if (cell.kind === "commit") {
+    return `c\u0000${cell.pane}\u0000${cell.oid}\u0000${cell.path}\u0000${cell.side}\u0000${line}`;
+  }
+  return `b\u0000${cell.panelId}\u0000${cell.path}\u0000${cell.rev}\u0000${line}`;
+};
+
+/**
+ * Settle-only reader: validates the DOM selection and reads the walked code text
+ * once when the selection settles.
+ */
+const readSettledSelection = (): OccurrenceState | null => {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
 
@@ -282,47 +580,39 @@ const readSettledSelection = (): SettledSelection | null => {
   if (range.collapsed) return null;
   const anchorNode = sel.anchorNode ?? range.startContainer;
   const focusNode = sel.focusNode ?? range.endContainer;
-  const anchorOffset = sel.anchorNode ? sel.anchorOffset : range.startOffset;
-  const focusOffset = sel.focusNode ? sel.focusOffset : range.endOffset;
+  const anchorNodeOffset = sel.anchorNode ? sel.anchorOffset : range.startOffset;
+  const focusNodeOffset = sel.focusNode ? sel.focusOffset : range.endOffset;
 
-  const anchorCell = codeCellOf(anchorNode, anchorOffset);
-  const focusCell = codeCellOf(focusNode, focusOffset);
+  const anchorCell = codeCellOf(anchorNode, anchorNodeOffset);
+  const focusCell = codeCellOf(focusNode, focusNodeOffset);
 
   if (anchorCell === null || anchorCell !== focusCell || !anchorCell.isConnected) {
     return null;
   }
 
-  const rawText = sel.toString() || range.toString();
-  const wordBounded = isSelectionWordBounded(
+  const { fullText, anchorOffset, focusOffset, wordBounded } = inspectCellSelection(
     anchorCell,
     anchorNode,
-    anchorOffset,
+    anchorNodeOffset,
     focusNode,
-    focusOffset,
+    focusNodeOffset,
   );
+  if (anchorOffset < 0 || focusOffset < 0 || anchorOffset === focusOffset) {
+    return null;
+  }
+  const from = Math.min(anchorOffset, focusOffset);
+  const to = Math.max(anchorOffset, focusOffset);
+  const rawText = fullText.slice(from, to);
   const qualified = qualifySelectionTerm(rawText, wordBounded);
   if (qualified === null) return null;
-  return { qualified, range };
-};
-
-const isTargetInCodePane = (target: Node): boolean => {
-  const el = target instanceof Element ? target : target.parentElement;
-  return el?.closest("[data-code-pane]") !== null;
-};
-
-const hasCodePaneMutation = (records: readonly MutationRecord[]): boolean => {
-  for (const record of records) {
-    if (isTargetInCodePane(record.target)) return true;
-    for (const added of record.addedNodes) {
-      if (
-        added instanceof Element &&
-        (added.matches("[data-code-pane]") || added.querySelector("[data-code-pane]") !== null)
-      ) {
-        return true;
-      }
-    }
-  }
-  return false;
+  settledCell = anchorCell;
+  const at = cellAt(anchorCell, fullText.length, anchorOffset, focusOffset);
+  return {
+    term: qualified.term,
+    wholeWord: qualified.wholeWord,
+    slotKey: occurrenceSlotKey(qualified.term, qualified.wholeWord),
+    at,
+  };
 };
 
 export interface SelectionOccurrencesOptions {
@@ -330,9 +620,8 @@ export interface SelectionOccurrencesOptions {
 }
 
 /**
- * Imperatively wires selection-occurrence highlighting for the document and
- * returns a cleanup function that removes all listeners, timers, observers,
- * and active highlights.
+ * Wires selection-settle listeners for the document and returns a cleanup
+ * function that removes all listeners, timers, and active occurrence state.
  */
 export const setupSelectionOccurrences = (
   options: SelectionOccurrencesOptions = {},
@@ -343,12 +632,8 @@ export const setupSelectionOccurrences = (
 
   const debounceMs = options.debounceMs ?? SELECTION_DEBOUNCE_MS;
   let isMouseDown = false;
-  let activeTerm: QualifiedTerm | null = null;
-  let settledRange: Range | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let mouseUpFrame: number | null = null;
-  let rebuildFrame: number | null = null;
-  let observer: MutationObserver | null = null;
 
   const cancelPendingTimers = (): void => {
     if (debounceTimer !== null) {
@@ -359,86 +644,12 @@ export const setupSelectionOccurrences = (
       cancelAnimationFrame(mouseUpFrame);
       mouseUpFrame = null;
     }
-    if (rebuildFrame !== null) {
-      cancelAnimationFrame(rebuildFrame);
-      rebuildFrame = null;
-    }
-  };
-
-  const disconnectObserver = (): void => {
-    if (observer !== null) {
-      observer.disconnect();
-      observer = null;
-    }
   };
 
   const clear = (): void => {
     cancelPendingTimers();
-    disconnectObserver();
-    activeTerm = null;
-    settledRange = null;
-    if (supportsHighlightApi()) {
-      CSS.highlights.delete(HIGHLIGHT_NAME);
-    }
-  };
-
-  const rebuildFromActiveTerm = (): void => {
-    if (!supportsHighlightApi() || activeTerm === null) return;
-    if (
-      settledRange === null ||
-      settledRange.collapsed ||
-      !settledRange.startContainer.isConnected ||
-      !settledRange.endContainer.isConnected
-    ) {
-      clear();
-      return;
-    }
-    const cells = document.querySelectorAll("td[data-code-cell]");
-    const highlight = new Highlight();
-    let count = 0;
-    // Fill outward from the selected line (i, i+1, i-1, i+2, …) so that when
-    // the cap is reached, the occurrences dropped are the farthest ones, not
-    // the ones the reader is looking at.
-    const selected = codeCellOf(settledRange.startContainer);
-    let origin = 0;
-    for (let i = 0; i < cells.length; i++) {
-      if (cells[i] === selected) {
-        origin = i;
-        break;
-      }
-    }
-    for (let step = 0; step < 2 * cells.length && count < MAX_OCCURRENCES; step++) {
-      const index = origin + (step % 2 === 0 ? step / 2 : -(step + 1) / 2);
-      const cell = cells[index];
-      if (cell === undefined) continue;
-      const cellRanges = collectCellOccurrenceRanges(cell, activeTerm.term, activeTerm.wholeWord);
-      for (const range of cellRanges) {
-        if (count >= MAX_OCCURRENCES) break;
-        highlight.add(range);
-        count++;
-      }
-    }
-    if (count > 0) {
-      CSS.highlights.set(HIGHLIGHT_NAME, highlight);
-    } else {
-      CSS.highlights.delete(HIGHLIGHT_NAME);
-    }
-  };
-
-  const onMutation = (records: MutationRecord[]): void => {
-    if (activeTerm === null || rebuildFrame !== null) return;
-    if (!hasCodePaneMutation(records)) return;
-    rebuildFrame = requestAnimationFrame(() => {
-      rebuildFrame = null;
-      if (activeTerm === null) return;
-      rebuildFromActiveTerm();
-    });
-  };
-
-  const ensureObserver = (): void => {
-    if (observer !== null || typeof MutationObserver === "undefined" || !document.body) return;
-    observer = new MutationObserver(onMutation);
-    observer.observe(document.body, { childList: true, subtree: true });
+    settledCell = null;
+    setOccurrence(null);
   };
 
   const settleSelection = (): void => {
@@ -446,43 +657,28 @@ export const setupSelectionOccurrences = (
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
-    if (!supportsHighlightApi()) return;
-
-    const settled = readSettledSelection();
-    if (settled === null) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0 || sel.getRangeAt(0).collapsed) {
       clear();
       return;
     }
-
-    activeTerm = settled.qualified;
-    settledRange = settled.range;
-    ensureObserver();
-    rebuildFromActiveTerm();
+    const settled = readSettledSelection();
+    if (settled === null) {
+      return;
+    }
+    setOccurrence(settled);
   };
 
   const onMouseDown = (event: MouseEvent): void => {
     if (event.button !== 0) return;
     isMouseDown = true;
-    if (debounceTimer !== null) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    if (mouseUpFrame !== null) {
-      cancelAnimationFrame(mouseUpFrame);
-      mouseUpFrame = null;
-    }
+    cancelPendingTimers();
   };
 
   const onMouseUp = (event: MouseEvent): void => {
     if (event.button !== 0) return;
     isMouseDown = false;
-    if (debounceTimer !== null) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-    if (mouseUpFrame !== null) {
-      cancelAnimationFrame(mouseUpFrame);
-    }
+    cancelPendingTimers();
     mouseUpFrame = requestAnimationFrame(() => {
       mouseUpFrame = null;
       if (!isMouseDown) {
@@ -492,14 +688,24 @@ export const setupSelectionOccurrences = (
   };
 
   const onSelectionChange = (): void => {
+    if (isMouseDown || mouseUpFrame !== null) return;
     const sel = window.getSelection();
+    const currentOcc = useUi.getState().occurrence;
+    if (currentOcc?.at) {
+      const cell = findCellInDom(currentOcc.at);
+      if (
+        cell &&
+        isSelectionInCellAt(cell, currentOcc.at.anchorOffset, currentOcc.at.focusOffset)
+      ) {
+        return;
+      }
+    }
     if (!sel || sel.isCollapsed) {
-      if (activeTerm !== null || debounceTimer !== null) {
+      if (currentOcc !== null || debounceTimer !== null) {
         clear();
       }
       return;
     }
-    if (isMouseDown || mouseUpFrame !== null) return;
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
     }
@@ -512,7 +718,18 @@ export const setupSelectionOccurrences = (
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.key === "Escape") {
+    if (event.key !== "Escape") return;
+    cancelPendingTimers();
+    const currentOcc = useUi.getState().occurrence;
+    if (!currentOcc) return;
+    const cell = currentOcc.at ? findCellInDom(currentOcc.at) : null;
+    if (
+      currentOcc.at &&
+      cell &&
+      isSelectionInCellAt(cell, currentOcc.at.anchorOffset, currentOcc.at.focusOffset)
+    ) {
+      setOccurrence({ term: "", wholeWord: false, slotKey: "", at: currentOcc.at });
+    } else {
       clear();
     }
   };
@@ -532,7 +749,7 @@ export const setupSelectionOccurrences = (
 };
 
 /**
- * Mounts selection-occurrence highlighting once at the app root.
+ * Mounts selection-occurrence tracking once at the app root.
  */
 export const useSelectionOccurrences = (): void => {
   useEffect(() => setupSelectionOccurrences(), []);
