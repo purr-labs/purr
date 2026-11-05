@@ -38,13 +38,13 @@
   --blame-4: #94a3b8;
   /* Syntax hues (see "syntax" section below) — ported onto seven semantic
      roles. */
-  --hl-keyword: #d73a49;
+  --hl-keyword: #c5263b;
   --hl-fn: #6f42c1;
   --hl-attr: #005cc5;
   --hl-string: #032f62;
-  --hl-builtin: #e36209;
-  --hl-comment: #6a737d;
-  --hl-tag: #22863a;
+  --hl-builtin: #ad4803;
+  --hl-comment: #5f6771;
+  --hl-tag: #05772b;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
   --fs-body: 13px;
@@ -61,7 +61,12 @@
   --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --control-raised: var(--bg-raised);
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
-  --occurrence-bg: color-mix(in srgb, var(--yellow) 18%, transparent);
+  /* Opaque, mixed with the page: a translucent mark stacks on the line
+     tint and the changed-word fill beneath it, and syntax colours lose
+     contrast there. The current find match carries plain text. */
+  --occurrence-bg: color-mix(in srgb, var(--yellow) 28%, var(--bg));
+  --find-match-bg: color-mix(in srgb, var(--accent) 35%, var(--bg));
+  --find-current-bg: color-mix(in srgb, var(--accent) 52%, var(--bg));
   --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
   --toolbar-h: 44px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
@@ -110,14 +115,15 @@
  * so every family — `github-light`/`github-dark` included — gets its own
  * `[data-theme="<mode>"][data-theme-family="<id>"]` block below, one per row
  * of the families table in the design doc. The `github-light`/`github-dark`
- * blocks are deliberately tint-only (just the six `--add-*`/`--del-*` hex
- * values GitHub has always shipped) because every OTHER chrome/syntax token
- * they'd otherwise repeat is already correct by inheritance: this mode
- * block and `:root` above are the fallback AND the shared "mode default" —
- * they hold the full chrome/syntax token set plus a `color-mix(...)`
- * DERIVATION for the six diff tints, so an unknown/missing family id (or a
- * family that only overrides one tint) still renders a complete, legible
- * theme instead of a hole in the cascade.
+ * blocks are deliberately tint-only (`github-light` pins its six `--add-*`/
+ * `--del-*` hex values; `github-dark` pins its four line/gutter hex values and
+ * inherits the 32% `--add-emph`/`--del-emph` mix below) because every OTHER
+ * chrome/syntax token they'd otherwise repeat is already correct by
+ * inheritance: this mode block and `:root` above are the fallback AND the
+ * shared "mode default" — they hold the full chrome/syntax token set plus a
+ * `color-mix(...)` DERIVATION for the six diff tints, so an unknown/missing
+ * family id (or a family that only overrides one tint) still renders a
+ * complete, legible theme instead of a hole in the cascade.
  *
  * Both this block and every family block below deliberately select on the
  * `[data-theme="dark"]` ATTRIBUTE rather than `:root[data-theme="dark"]` —
@@ -227,7 +233,6 @@
   --control-hover: color-mix(in srgb, var(--text) 10%, transparent);
   --control-raised: color-mix(in srgb, #ffffff 16%, transparent);
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
-  --occurrence-bg: color-mix(in srgb, var(--yellow) 20%, transparent);
   --chrome: color-mix(in srgb, var(--bg-raised) 70%, var(--bg));
   --toolbar-h: 44px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */

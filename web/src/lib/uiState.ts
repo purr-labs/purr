@@ -51,6 +51,7 @@ import type {
 
 import type { LastSeenMark } from "./activity.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
+import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
@@ -93,6 +94,10 @@ export interface GlobalUiState {
   /** Colour-blind diff palette. Mirrored to localStorage like `theme`, for the
    * same reason: the pre-paint snippet cannot await a fetch. */
   colorVision: ColorVisionPref;
+  /** How changed words within a line are emphasised (background fill or inset
+   * outline). Mirrored to localStorage like `colorVision` for the pre-paint
+   * snippet. */
+  intralineStyle: IntralineStylePref;
   /** The light-mode theme family pick (lib/themeFamilies.ts). Also mirrored
    * to localStorage, for the same pre-paint reason as `theme`. */
   lightTheme: LightFamilyId;
@@ -485,6 +490,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   const out: Partial<GlobalUiState> = {};
   set(out, "theme", asGuarded(raw.theme, isThemePref));
   set(out, "colorVision", asGuarded(raw.colorVision, isColorVisionPref));
+  set(out, "intralineStyle", asGuarded(raw.intralineStyle, isIntralineStylePref));
   set(out, "lightTheme", asGuarded(raw.lightTheme, isLightFamilyId));
   set(out, "darkTheme", asGuarded(raw.darkTheme, isDarkFamilyId));
   set(out, "view", asGuarded(raw.view, isViewMode));
@@ -955,6 +961,7 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   const out: Partial<GlobalUiState> = {};
   set(out, "theme", asGuarded(legacyItem("purr.theme"), isThemePref));
   set(out, "colorVision", asGuarded(legacyItem("purr.colorVision"), isColorVisionPref));
+  set(out, "intralineStyle", asGuarded(legacyItem("purr.intralineStyle"), isIntralineStylePref));
   set(out, "view", asGuarded(legacyItem("purr.view"), isViewMode));
   const sidebar = legacyItem("purr.sidebarOpen");
   if (sidebar !== null) out.sidebarOpen = sidebar === "1" || sidebar === "true";

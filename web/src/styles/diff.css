@@ -349,29 +349,19 @@ tr.focus td.code {
 }
 
 /* Intraline emphasis: the changed WORDS within an already-add/del-colored
-   line get a darker, more saturated tone of the same hue — GitHub's
-   "light line, darker change" convention — so e.g. a single added comma
-   pops instead of the whole line looking uniformly green.
-   `color: inherit` here used to be the rule (the idea being it keeps
-   syntax colors legible on top) — it wasn't: a syntax span can sit on
-   EITHER side of the nesting (`<span class="hl-tag"><mark>…` or
-   `<mark><span class="hl-string">…`), and syntax color rules are
-   more specific than an inherited value either way, so the emphasized
-   text routinely rendered in a syntax color never checked against
-   `--add-emph`/`--del-emph` (measured as low as ~1.9:1, confirmed live).
-   Forcing `--text` on the mark AND every descendant is the fix GitHub
-   itself uses: losing syntax color for the 2-5 emphasized characters is
-   the right trade for staying legible against the emphasis background.
-   `!important` because syntax selectors are just as capable of
-   out-specificity-ing a plain descendant selector — this has to win
-   unconditionally, not selector-golf against syntax stylesheets. */
+   line get either a stronger fill of the same hue (`--add-emph`/`--del-emph`,
+   the default "background" style) or an inset 1px outline with no fill
+   (`[data-intraline="outline"]`, using `box-shadow` so switching styles never
+   changes box metrics or row height). `color: inherit` overrides the browser
+   UA `mark` text color while letting syntax role spans (`--hl-*`) keep their
+   colors: every family's syntax palette clears 4.5:1 on `--bg` and on
+   `--add-bg`/`--del-bg`, and every role and `--text` clears 3:1 on
+   `--add-emph`/`--del-emph` across all 13 families × 2 color-vision modes
+   (pinned in `styles.test.ts`). */
 mark.intraline {
   border-radius: 2px;
   padding: 0 1px;
-}
-mark.intraline,
-mark.intraline * {
-  color: var(--text) !important;
+  color: inherit;
 }
 tr.add mark.intraline,
 td.code.add mark.intraline {
@@ -380,6 +370,16 @@ td.code.add mark.intraline {
 tr.del mark.intraline,
 td.code.del mark.intraline {
   background: var(--del-emph);
+}
+[data-intraline="outline"] tr.add mark.intraline,
+[data-intraline="outline"] td.code.add mark.intraline {
+  background: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 70%, var(--bg));
+}
+[data-intraline="outline"] tr.del mark.intraline,
+[data-intraline="outline"] td.code.del mark.intraline {
+  background: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 70%, var(--bg));
 }
 
 td.code .marker {
@@ -1673,13 +1673,17 @@ td.code.annotation-range-notice {
 }
 
 .diff mark.find-match {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: var(--find-match-bg);
   color: inherit;
   border-radius: 2px;
 }
 .diff mark.find-current {
-  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  background: var(--find-current-bg);
   outline: 1px solid var(--accent);
+}
+.diff mark.find-current,
+.diff mark.find-current * {
+  color: var(--text);
 }
 /* Find's padding (spec §10.6): open, room to centre the last match, never
    less than a tail held from an earlier close; closed, only the tail. */

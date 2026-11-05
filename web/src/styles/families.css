@@ -28,12 +28,13 @@
   --yellow: #876601;
   --purple: #5e409d;
   --green-fg: #ffffff;
-  --hl-keyword: #66800b;
-  --hl-fn: #bc5215;
+  --del-emph: color-mix(in srgb, var(--red) 37%, var(--bg));
+  --hl-keyword: #576d05;
+  --hl-fn: #ac4500;
   --hl-attr: #5e409d;
-  --hl-string: #24837b;
-  --hl-builtin: #ad8301;
-  --hl-comment: #878580;
+  --hl-string: #00716a;
+  --hl-builtin: #806002;
+  --hl-comment: #676560;
   --hl-tag: #205ea6;
 }
 
@@ -53,13 +54,13 @@
   --yellow: #896119;
   --purple: #8a6a9e;
   --green-fg: #ffffff;
-  --hl-keyword: #5e81ac;
-  --hl-fn: #7b5ea7;
-  --hl-attr: #8f6e9c;
-  --hl-string: #5f8a4a;
-  --hl-builtin: #b26a4a;
-  --hl-comment: #6c7a96;
-  --hl-tag: #3e7d8b;
+  --hl-keyword: #3e5f88;
+  --hl-fn: #6d5097;
+  --hl-attr: #71517e;
+  --hl-string: #3f6829;
+  --hl-builtin: #904b2c;
+  --hl-comment: #505d78;
+  --hl-tag: #256673;
 }
 
 [data-theme="light"][data-theme-family="dawn"] {
@@ -83,13 +84,13 @@
      family. */
   --add-emph: #c6d0bd;
   --del-emph: #e2c6c7;
-  --hl-keyword: #286983;
-  --hl-fn: #d16f6b;
-  --hl-attr: #56949f;
-  --hl-string: #c77c15;
-  --hl-builtin: #d16f6b;
-  --hl-comment: #908b9e;
-  --hl-tag: #907aa9;
+  --hl-keyword: #266881;
+  --hl-fn: #a04442;
+  --hl-attr: #296973;
+  --hl-string: #8a5404;
+  --hl-builtin: #a04442;
+  --hl-comment: #645f71;
+  --hl-tag: #6d5784;
 }
 
 [data-theme="light"][data-theme-family="latte"] {
@@ -110,27 +111,25 @@
   /* Overridden — same reason as dawn's above. */
   --add-emph: #b2cab1;
   --del-emph: #e6b6c4;
-  --hl-keyword: #8839ef;
-  --hl-fn: #1e66f5;
-  --hl-attr: #ef5801;
-  --hl-string: #3e9c2a;
-  --hl-builtin: #e64553;
-  --hl-comment: #868a9c;
-  --hl-tag: #179299;
+  --hl-keyword: #7d27e1;
+  --hl-fn: #0652e0;
+  --hl-attr: #a63b01;
+  --hl-string: #1d6d05;
+  --hl-builtin: #bd1232;
+  --hl-comment: #5b5e6f;
+  --hl-tag: #036a6f;
 }
 
 /* ---------- dark families ---------- */
 
-/* Tint-only — same reasoning as github-light's block above, re-pinning
-   GitHub Dark's own fixed hex over the [data-theme="dark"] mode default's
-   shared derivation. */
+/* Line and gutter tints only — re-pinning GitHub Dark's fixed hex over the
+   [data-theme="dark"] mode default's shared derivation, while inheriting its
+   32% --add-emph/--del-emph mix so every syntax role clears 3:1. */
 [data-theme="dark"][data-theme-family="github-dark"] {
   --add-bg: #0f2b1a;
   --add-gutter: #1b4721;
-  --add-emph: #275c2b;
   --del-bg: #2d1214;
   --del-gutter: #6a2529;
-  --del-emph: #7d2d29;
 }
 
 [data-theme="dark"][data-theme-family="ink"] {
@@ -152,13 +151,13 @@
      green (and against the fixed colorblind blue) — use the family's own
      near-black bg instead, same idiom the pastel-green dark families use. */
   --green-fg: #1c1b1a;
-  --hl-keyword: #879a39;
-  --hl-fn: #da702c;
-  --hl-attr: #8b7ec8;
-  --hl-string: #3aa99f;
+  --hl-keyword: #91a545;
+  --hl-fn: #eb803e;
+  --hl-attr: #9f92de;
+  --hl-string: #3eaca2;
   --hl-builtin: #d0a215;
-  --hl-comment: #6f6e69;
-  --hl-tag: #4385be;
+  --hl-comment: #9d9c97;
+  --hl-tag: #5fa1dc;
 }
 
 [data-theme="dark"][data-theme-family="nord"] {
@@ -176,13 +175,13 @@
   --yellow: #ebcb8b;
   --purple: #b48ead;
   --green-fg: #2e3440;
-  --hl-keyword: #81a1c1;
+  --hl-keyword: #99badb;
   --hl-fn: #88c0d0;
-  --hl-attr: #b48ead;
-  --hl-string: #a3be8c;
-  --hl-builtin: #d08770;
-  --hl-comment: #7b88a1;
-  --hl-tag: #8fbcbb;
+  --hl-attr: #d3abcb;
+  --hl-string: #a5c08e;
+  --hl-builtin: #f0a48d;
+  --hl-comment: #aab8d2;
+  --hl-tag: #92bfbe;
 }
 
 [data-theme="dark"][data-theme-family="rose-pine"] {
@@ -200,12 +199,13 @@
   --yellow: #f6c177;
   --purple: #ebbcba;
   --green-fg: #191724;
-  --hl-keyword: #31748f;
+  --add-emph: color-mix(in srgb, var(--green) 31%, var(--bg));
+  --hl-keyword: #63a5c1;
   --hl-fn: #ebbcba;
   --hl-attr: #c4a7e7;
   --hl-string: #f6c177;
-  --hl-builtin: #eb6f92;
-  --hl-comment: #6e6a86;
+  --hl-builtin: #f07497;
+  --hl-comment: #9e9ab7;
   --hl-tag: #9ccfd8;
 }
 
@@ -224,12 +224,13 @@
   --yellow: #f9e2af;
   --purple: #cba6f7;
   --green-fg: #1e1e2e;
+  --add-emph: color-mix(in srgb, var(--green) 30%, var(--bg));
   --hl-keyword: #cba6f7;
   --hl-fn: #89b4fa;
   --hl-attr: #fab387;
   --hl-string: #a6e3a1;
   --hl-builtin: #eba0ac;
-  --hl-comment: #6c7086;
+  --hl-comment: #a0a5bc;
   --hl-tag: #94e2d5;
 }
 
@@ -253,7 +254,7 @@
   --hl-attr: #ff9e64;
   --hl-string: #9ece6a;
   --hl-builtin: #2ac3de;
-  --hl-comment: #5c6692;
+  --hl-comment: #909ccb;
   --hl-tag: #f7768e;
 }
 
@@ -272,12 +273,12 @@
   --yellow: #fabd2f;
   --purple: #d3869b;
   --green-fg: #1d2021;
-  --hl-keyword: #fb4934;
+  --hl-keyword: #ff8875;
   --hl-fn: #fabd2f;
-  --hl-attr: #d3869b;
+  --hl-attr: #e294a9;
   --hl-string: #b8bb26;
-  --hl-builtin: #fe8019;
-  --hl-comment: #928374;
+  --hl-builtin: #ff8b3a;
+  --hl-comment: #b7a898;
   --hl-tag: #8ec07c;
 }
 
@@ -296,13 +297,13 @@
   --yellow: #e5c07b;
   --purple: #c678dd;
   --green-fg: #282c34;
-  --hl-keyword: #c678dd;
-  --hl-fn: #61afef;
-  --hl-attr: #d19a66;
+  --hl-keyword: #df8ff6;
+  --hl-fn: #66b4f4;
+  --hl-attr: #dba36f;
   --hl-string: #98c379;
-  --hl-builtin: #56b6c2;
-  --hl-comment: #6e7786;
-  --hl-tag: #e06c75;
+  --hl-builtin: #5bbbc7;
+  --hl-comment: #a4aebe;
+  --hl-tag: #ff8c93;
 }
 
 /*
@@ -343,53 +344,39 @@
  * order at every call site) — a plain `[data-theme="light"]` qualifier
  * would miss that case and leave colorblind mode unapplied.
  *
- * Both blocks were also SUBJECT of a percentage retune of their own during
- * the theme-families work (see the mode-default derivation's comment,
- * further up): they keep the ORIGINAL 46%/44% emph split, unchanged — the
- * fixed colorblind hues (blue/orange) are unaffected by the mode-default
- * tuning that fixed the dark default palette's near-black-specific 46%/44%.
- *
- * `--green`/`--red` on `--bg-sunken` (chip text) and `--text` on
- * `--add-emph`/`--del-emph`/`--add-bg`/`--del-bg` all clear WCAG AA
- * (>= 4.5:1) for every one of the 13 families — pinned by the
- * `contrastRatio` checks in styles.test.ts, not eyeballed. A family whose
- * derived emph tint fails that pin gets a small per-family override block
- * below (same idiom as the non-colorblind derivation overrides above), not
- * a change to these shared percentages. That does NOT cover every pixel
- * this recolors: syntax-highlighted (role class) text inside `mark.intraline` is
- * a separate legibility fix (see that rule's own comment) precisely
- * because it ISN'T one of the pairs above — a bare `--text`-on-background
- * check can't see color set by a syntax class.
+ * `--green`/`--red` on `--bg-sunken` (chip text), every `--hl-*` role and
+ * `--text` on `--bg`/`--add-bg`/`--del-bg`, and `--text` on
+ * `--add-emph`/`--del-emph` all clear WCAG AA (>= 4.5:1), and every `--hl-*`
+ * role and `--text` on `--add-emph`/`--del-emph` clears >= 3:1 across all
+ * 13 families × 2 color-vision modes — pinned in styles.test.ts.
  */
 [data-color-vision="colorblind"]:not([data-theme="dark"]) {
   --green: #0550ae;
   --red: #9a5510;
   --add-bg: color-mix(in srgb, var(--green) 14%, var(--bg));
   --add-gutter: color-mix(in srgb, var(--green) 28%, var(--bg));
-  --add-emph: color-mix(in srgb, var(--green) 46%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--green) 36%, var(--bg));
   --del-bg: color-mix(in srgb, var(--red) 12%, var(--bg));
   --del-gutter: color-mix(in srgb, var(--red) 24%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 42%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 40%, var(--bg));
 }
 [data-theme="dark"][data-color-vision="colorblind"] {
   --green: #58a6ff;
   --red: #ffa657;
   --add-bg: color-mix(in srgb, var(--green) 16%, var(--bg));
   --add-gutter: color-mix(in srgb, var(--green) 30%, var(--bg));
-  --add-emph: color-mix(in srgb, var(--green) 46%, var(--bg));
+  --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
   --del-bg: color-mix(in srgb, var(--red) 16%, var(--bg));
   --del-gutter: color-mix(in srgb, var(--red) 30%, var(--bg));
-  --del-emph: color-mix(in srgb, var(--red) 44%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 32%, var(--bg));
 }
 
-/* Per-family colorblind emph overrides: the shared derivations two blocks
-   up fail WCAG AA for --text on --add-emph/--del-emph in a handful of
-   families (their own --bg/--text pair is just less forgiving of the fixed
-   colorblind hues at the shared percentage) — same "override one tint,
-   don't touch the shared percentages" idiom, extended to colorblind mode.
-   Three attribute selectors' worth of specificity beats both the family
-   block and the colorblind block above, so these always win when both
-   attributes match, regardless of source order. */
+/* Per-family colorblind emph overrides: three attribute selectors' worth of
+   specificity beats both the family block and the colorblind block above, so
+   these always win when both attributes match, regardless of source order. */
+[data-theme="light"][data-theme-family="frost"][data-color-vision="colorblind"] {
+  --add-emph: color-mix(in srgb, var(--green) 37%, var(--bg));
+}
 [data-theme="light"][data-theme-family="dawn"][data-color-vision="colorblind"] {
   --add-emph: #bfcdde;
   --del-emph: #e0c9b1;
@@ -399,8 +386,7 @@
   --del-emph: #d4bfac;
 }
 [data-theme="dark"][data-theme-family="ink"][data-color-vision="colorblind"] {
-  --add-emph: #36587f;
-  --del-emph: #725031;
+  --add-emph: color-mix(in srgb, var(--green) 38%, var(--bg));
 }
 [data-theme="dark"][data-theme-family="nord"][data-color-vision="colorblind"] {
   /* The one --green override in this section (the rest are emph tints):
@@ -409,24 +395,27 @@
      it — under AA for the merge strip's headline and the tab card's counts
      (see the --bg-raised note in the theme-families comment above). Same
      hue, lightness only, so the blue-vs-orange hue distance every
-     colorblind pin checks is unchanged. --add-emph is re-pinned to the
-     value the OLD blue derived at 46%, so lifting the blue doesn't wash the
-     emph tint out from under --text. */
+     colorblind pin checks is unchanged. */
   --green: #72b4ff;
-  --add-emph: #416898;
-  --del-emph: #88654a;
+  --del-emph: color-mix(in srgb, var(--red) 35%, var(--bg));
+}
+[data-theme="dark"][data-theme-family="rose-pine"][data-color-vision="colorblind"] {
+  --add-emph: color-mix(in srgb, var(--green) 39%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
 }
 [data-theme="dark"][data-theme-family="mocha"][data-color-vision="colorblind"] {
-  --del-emph: #78543e;
+  --add-emph: color-mix(in srgb, var(--green) 40%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 36%, var(--bg));
 }
 [data-theme="dark"][data-theme-family="tokyo-night"][data-color-vision="colorblind"] {
-  --add-emph: #355885;
-  --del-emph: #6f4e38;
+  --add-emph: color-mix(in srgb, var(--green) 38%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 33%, var(--bg));
 }
 [data-theme="dark"][data-theme-family="gruvbox"][data-color-vision="colorblind"] {
-  --del-emph: #7c593a;
+  --add-emph: color-mix(in srgb, var(--green) 40%, var(--bg));
+  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
 }
 [data-theme="dark"][data-theme-family="one-dark"][data-color-vision="colorblind"] {
   --add-emph: #355885;
-  --del-emph: #78543e;
+  --del-emph: color-mix(in srgb, var(--red) 34%, var(--bg));
 }

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ROLE_CLASSES } from "@purr/highlight";
 
 import {
   DARK_FAMILIES,
@@ -16,7 +17,25 @@ import {
 // import order to verify whole-app rules and selectors.
 const tokensCss = readFileSync(join(dirname(__filename), "styles", "tokens.css"), "utf-8");
 const familiesCss = readFileSync(join(dirname(__filename), "styles", "families.css"), "utf-8");
+const baseCss = readFileSync(join(dirname(__filename), "styles", "base.css"), "utf-8");
 const tokensAndFamilies = tokensCss + familiesCss;
+
+/** Every `.hl-*` role class rule in base.css that sets `color:`, paired with its
+ * declared CSS color expression (`var(--...)` or `color-mix(in srgb, ...)`). */
+const roleColorRules: { role: string; colorExpr: string }[] = (() => {
+  const rules: { role: string; colorExpr: string }[] = [];
+  const re = /^\.(hl-[\w-]+)\s*\{([^}]*)\}/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(baseCss))) {
+    const [, role, body] = m;
+    if (!role || !body) continue;
+    const colorMatch = /\bcolor:\s*([^;]+);/.exec(body);
+    if (colorMatch?.[1]) {
+      rules.push({ role, colorExpr: colorMatch[1].trim() });
+    }
+  }
+  return rules;
+})();
 
 const STYLES_ORDER = [
   "tokens.css",
@@ -114,10 +133,26 @@ describe("intraline emphasis theme tokens", () => {
     expect(lightAdd).not.toBe(darkAdd);
   });
 
-  it("styles .intraline marks using the emphasis vars, scoped to add/del context", () => {
-    expect(css).toMatch(/mark\.intraline\s*{/);
+  it("styles .intraline marks using the emphasis vars in background mode and an inset box-shadow outline under [data-intraline='outline']", () => {
+    const baseMark = ruleBody("mark.intraline");
+    expect(baseMark).toMatch(/border-radius:\s*2px/);
+    expect(baseMark).toMatch(/color:\s*inherit/);
     expect(css).toContain("var(--add-emph)");
     expect(css).toContain("var(--del-emph)");
+    const outlineAdd = ruleBody(
+      '[data-intraline="outline"] tr.add mark.intraline,\n[data-intraline="outline"] td.code.add mark.intraline',
+    );
+    expect(outlineAdd).toMatch(/background:\s*none/);
+    expect(outlineAdd).toMatch(
+      /box-shadow:\s*inset 0 0 0 1px color-mix\(in srgb, var\(--green\) 70%, var\(--bg\)\)/,
+    );
+    const outlineDel = ruleBody(
+      '[data-intraline="outline"] tr.del mark.intraline,\n[data-intraline="outline"] td.code.del mark.intraline',
+    );
+    expect(outlineDel).toMatch(/background:\s*none/);
+    expect(outlineDel).toMatch(
+      /box-shadow:\s*inset 0 0 0 1px color-mix\(in srgb, var\(--red\) 70%, var\(--bg\)\)/,
+    );
   });
 });
 
@@ -235,17 +270,19 @@ const linearChannel = (value: number): number => {
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
 
-const relativeLuminance = (hex: string): number => {
-  const [rByte, gByte, bByte] = hexToRgb(hex);
+type Rgb = [number, number, number];
+
+const relativeLuminance = (color: string | Rgb): number => {
+  const [rByte, gByte, bByte] = typeof color === "string" ? hexToRgb(color) : color;
   const r = linearChannel(rByte);
   const g = linearChannel(gByte);
   const b = linearChannel(bByte);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 };
 
-const contrastRatio = (hexA: string, hexB: string): number => {
-  const a = relativeLuminance(hexA);
-  const b = relativeLuminance(hexB);
+const contrastRatio = (colorA: string | Rgb, colorB: string | Rgb): number => {
+  const a = relativeLuminance(colorA);
+  const b = relativeLuminance(colorB);
   const lighter = Math.max(a, b);
   const darker = Math.min(a, b);
   return (lighter + 0.05) / (darker + 0.05);
@@ -294,25 +331,40 @@ const channelToHex = (v: number): string =>
 const rgbToHex = (r: number, g: number, b: number): string =>
   `#${channelToHex(r)}${channelToHex(g)}${channelToHex(b)}`;
 
+/** Evaluates a CSS color expression (`#rrggbb`, `var(--token)`, or
+ * `color-mix(in srgb, var(--x) P%, var(--y))`) against a merged property map. */
+const resolveCssColor = (props: PropMap, expr: string): Rgb => {
+  if (HEX_RE.test(expr)) return hexToRgb(expr);
+  const varMatch = /^var\((--[\w-]+)\)$/.exec(expr);
+  if (varMatch?.[1]) return resolveRgb(props, varMatch[1]);
+  const mixMatch =
+    /^color-mix\(in srgb,\s*var\((--[\w-]+)\)\s*(\d+(?:\.\d+)?)%,\s*var\((--[\w-]+)\)\)$/.exec(
+      expr,
+    );
+  if (mixMatch) {
+    const [, xName, pctStr, yName] = mixMatch;
+    if (!xName || !pctStr || !yName) throw new Error(`unparseable color-mix: ${expr}`);
+    const [xr, xg, xb] = resolveRgb(props, xName);
+    const [yr, yg, yb] = resolveRgb(props, yName);
+    const pct = Number.parseFloat(pctStr);
+    return [mixChannel(xr, yr, pct), mixChannel(xg, yg, pct), mixChannel(xb, yb, pct)];
+  }
+  throw new Error(`unresolvable color expression: ${expr}`);
+};
+
+/** Resolves a token's sRGB channels (0-255, unrounded for `color-mix(in srgb, …)`
+ * just as CSS Color 4 evaluates it) from a merged property map. */
+const resolveRgb = (props: PropMap, name: string): Rgb => {
+  const raw = props[name];
+  if (!raw) throw new Error(`no ${name} in resolved palette`);
+  return resolveCssColor(props, raw);
+};
+
 /** Resolves a token's final hex color from a merged property map, evaluating
  * a single-level `color-mix(in srgb, var(--x) P%, var(--y))` if present. */
 const resolveToken = (props: PropMap, name: string): string => {
-  const raw = props[name];
-  if (!raw) throw new Error(`no ${name} in resolved palette`);
-  if (HEX_RE.test(raw)) return raw;
-  const mixMatch =
-    /^color-mix\(in srgb,\s*var\((--[\w-]+)\)\s*(\d+(?:\.\d+)?)%,\s*var\((--[\w-]+)\)\)$/.exec(raw);
-  if (mixMatch) {
-    const [, xName, pctStr, yName] = mixMatch;
-    if (!xName || !pctStr || !yName) throw new Error(`unparseable color-mix for ${name}: ${raw}`);
-    const x = resolveToken(props, xName);
-    const y = resolveToken(props, yName);
-    const pct = Number.parseFloat(pctStr);
-    const [xr, xg, xb] = hexToRgb(x);
-    const [yr, yg, yb] = hexToRgb(y);
-    return rgbToHex(mixChannel(xr, yr, pct), mixChannel(xg, yg, pct), mixChannel(xb, yb, pct));
-  }
-  throw new Error(`unresolvable value for ${name}: ${raw}`);
+  const [r, g, b] = resolveRgb(props, name);
+  return rgbToHex(r, g, b);
 };
 
 // ---- scan the stylesheet for every family / colorblind block ----
@@ -476,30 +528,38 @@ describe("theme families: registry shape", () => {
       for (const token of required) {
         expect(block.props, `${block.id} is missing ${token}`).toHaveProperty(token);
       }
-      const mixValues = Object.values(block.props).filter((v) => v.includes("color-mix"));
-      expect(mixValues, `${block.id} should only hex-override diff tints, never re-derive`).toEqual(
-        [],
-      );
+      const nonEmphMixKeys = Object.entries(block.props)
+        .filter(([k, v]) => k !== "--add-emph" && k !== "--del-emph" && v.includes("color-mix"))
+        .map(([k]) => k);
+      expect(
+        nonEmphMixKeys,
+        `${block.id} should only override --add-emph/--del-emph with color-mix, never re-derive line/gutter tints`,
+      ).toEqual([]);
     }
   });
 
-  it("the two github-* family blocks declare exactly the six diff tints, as hex, tint-only", () => {
-    const tintKeys = [
+  it("the two github-* family blocks declare only fixed hex diff tints", () => {
+    const ghLightBlock = familyBlocks.find((b) => b.id === DEFAULT_LIGHT_FAMILY);
+    expect(ghLightBlock).toBeTruthy();
+    expect(Object.keys(ghLightBlock?.props ?? {}).toSorted()).toEqual([
+      "--add-bg",
+      "--add-emph",
+      "--add-gutter",
+      "--del-bg",
+      "--del-emph",
+      "--del-gutter",
+    ]);
+    const ghDarkBlock = familyBlocks.find((b) => b.id === DEFAULT_DARK_FAMILY);
+    expect(ghDarkBlock).toBeTruthy();
+    expect(Object.keys(ghDarkBlock?.props ?? {}).toSorted()).toEqual([
       "--add-bg",
       "--add-gutter",
-      "--add-emph",
       "--del-bg",
       "--del-gutter",
-      "--del-emph",
-    ];
-    for (const id of [DEFAULT_LIGHT_FAMILY, DEFAULT_DARK_FAMILY]) {
-      const block = familyBlocks.find((b) => b.id === id);
-      expect(block, `${id} block should exist`).toBeTruthy();
-      expect(Object.keys(block?.props ?? {}).toSorted()).toEqual(tintKeys.toSorted());
-      for (const key of tintKeys) {
-        expect(block?.props[key], `${id} ${key} should be a fixed hex, not a derivation`).toMatch(
-          /^#[0-9a-fA-F]{6}$/,
-        );
+    ]);
+    for (const block of [ghLightBlock, ghDarkBlock]) {
+      for (const [key, value] of Object.entries(block?.props ?? {})) {
+        expect(value, `${block?.id} ${key} should be a fixed hex`).toMatch(/^#[0-9a-fA-F]{6}$/);
       }
     }
   });
@@ -731,13 +791,77 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
   });
 
-  it.each(palettes)("$name: every --hl-* clears 3:1 (AA large text) against --bg", ({ props }) => {
-    const bg = resolveToken(props, "--bg");
-    for (const role of ["keyword", "fn", "attr", "string", "builtin", "comment", "tag"]) {
-      const ratio = contrastRatio(resolveToken(props, `--hl-${role}`), bg);
-      expect(ratio, `--hl-${role} on --bg`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
-    }
+  it("derives syntax contrast coverage from every @purr/highlight ROLE_CLASSES rule in base.css", () => {
+    expect(roleColorRules.map((r) => r.role).toSorted()).toEqual([...ROLE_CLASSES].toSorted());
   });
+
+  it.each(palettes)(
+    "$name: every .hl-* role in base.css clears 4.5:1 (AA text) against --bg, --add-bg, and --del-bg",
+    ({ props }) => {
+      for (const surface of ["--bg", "--add-bg", "--del-bg"] as const) {
+        const bg = resolveRgb(props, surface);
+        for (const { role, colorExpr } of roleColorRules) {
+          const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
+          expect(ratio, `.${role} (${colorExpr}) on ${surface}`).toBeGreaterThanOrEqual(
+            WCAG_AA_TEXT,
+          );
+        }
+      }
+    },
+  );
+
+  it.each(palettes)(
+    "$name: every .hl-* role in base.css and --text clears 3:1 against --add-emph and --del-emph",
+    ({ props }) => {
+      const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
+      for (const emph of ["--add-emph", "--del-emph"] as const) {
+        const bg = resolveRgb(props, emph);
+        for (const { role, colorExpr } of fgs) {
+          const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
+          expect(ratio, `${role} (${colorExpr}) on ${emph}`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+        }
+      }
+    },
+  );
+});
+
+describe("find and occurrence marks stay readable on every surface", () => {
+  // The marks are opaque fills, so what sits beneath them (line tint,
+  // changed-word fill) doesn't matter: only the fill against its text.
+  it("keeps the mark fills opaque, so they never stack on the emphasis", () => {
+    for (const token of ["--occurrence-bg", "--find-match-bg", "--find-current-bg"]) {
+      expect(rootBlock, token).toMatch(
+        new RegExp(`${token}:\\s*color-mix\\([^;]*var\\(--bg\\)\\)`),
+      );
+    }
+    const diff = read("styles/diff.css");
+    expect(ruleBody(".diff mark.find-match", diff)).toMatch(/background:\s*var\(--find-match-bg\)/);
+    expect(ruleBody(".diff mark.find-current", diff)).toMatch(
+      /background:\s*var\(--find-current-bg\)/,
+    );
+    expect(ruleBody(".diff mark.find-current,\n.diff mark.find-current *", diff)).toMatch(
+      /color:\s*var\(--text\)/,
+    );
+  });
+
+  it.each(palettes)(
+    "$name: every .hl-* role and --text clear 3:1 on the occurrence and find-match fills; --text on the current match",
+    ({ props }) => {
+      const fgs = [{ role: "--text", colorExpr: "var(--text)" }, ...roleColorRules];
+      for (const fill of ["--occurrence-bg", "--find-match-bg"] as const) {
+        const bg = resolveRgb(props, fill);
+        for (const { role, colorExpr } of fgs) {
+          const ratio = contrastRatio(resolveCssColor(props, colorExpr), bg);
+          expect(ratio, `${role} (${colorExpr}) on ${fill}`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+        }
+      }
+      const current = contrastRatio(
+        resolveRgb(props, "--text"),
+        resolveRgb(props, "--find-current-bg"),
+      );
+      expect(current, "--text on --find-current-bg").toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+    },
+  );
 });
 
 describe("color-vision (colorblind) recolors --green/--red the same way for every family", () => {
@@ -874,8 +998,8 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
     expect(css).toContain("var(--hl-tag)");
   });
 
-  it("colors markdown/yaml list markers via .hl-bullet", () => {
-    expect(ruleBody(".hl-bullet")).toMatch(/color:\s*var\(--yellow\)/);
+  it("colors markdown/yaml list markers via .hl-bullet using the builtin palette role", () => {
+    expect(ruleBody(".hl-bullet")).toMatch(/color:\s*var\(--hl-builtin\)/);
   });
 
   it("bolds .hl-section (reusing the attr role) and resets/styles emphasis/strong", () => {
@@ -927,17 +1051,16 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
 
   it("colors .hl-addition/.hl-deletion with the diff hue+background pair", () => {
     const addition = ruleBody(".hl-addition");
-    expect(addition).toMatch(/color:\s*var\(--green\)/);
+    expect(addition).toMatch(/color:.*var\(--green\)/);
     expect(addition).toMatch(/background:\s*var\(--add-bg\)/);
     const deletion = ruleBody(".hl-deletion");
-    expect(deletion).toMatch(/color:\s*var\(--red\)/);
+    expect(deletion).toMatch(/color:.*var\(--red\)/);
     expect(deletion).toMatch(/background:\s*var\(--del-bg\)/);
   });
 
-  it("leaves mark.intraline's own --text-forcing rule untouched", () => {
-    expect(css).toMatch(
-      /mark\.intraline,\s*\n?mark\.intraline \*\s*{\s*\n?\s*color:\s*var\(--text\)\s*!important;/,
-    );
+  it("lets mark.intraline inherit syntax colors (no forced --text rule)", () => {
+    expect(css).not.toMatch(/mark\.intraline,\s*\n?mark\.intraline \*/);
+    expect(ruleBody("mark.intraline")).toMatch(/color:\s*inherit;/);
   });
 
   it("no highlight.js stylesheet import remains in theme.ts or main.tsx", () => {
@@ -2280,9 +2403,8 @@ describe("button styling and action row fixes", () => {
   });
 
   describe("selection occurrence marks", () => {
-    it("defines --occurrence-bg in light and dark mode blocks and styles mark.occurrence without layout shift", () => {
+    it("defines --occurrence-bg once for both modes and styles mark.occurrence without layout shift", () => {
       expect(rootBlock).toContain("--occurrence-bg:");
-      expect(darkBlock).toContain("--occurrence-bg:");
       const diff = read("styles/diff.css");
       const rule = ruleBody("mark.occurrence", diff);
       expect(rule).toMatch(/background:\s*var\(--occurrence-bg\)/);

@@ -53,12 +53,14 @@ const start = async (): Promise<void> => {
   root.render(<KrakenSplash />);
   await loadUiState();
   installUiStateFlush();
-  const [{ App }, { initTheme }, { initColorVision }, { toast }] = await Promise.all([
-    import("./App.tsx"),
-    import("./theme.ts"),
-    import("./colorVision.ts"),
-    import("./store.ts"),
-  ]);
+  const [{ App }, { initTheme }, { initColorVision }, { initIntralineStyle }, { toast }] =
+    await Promise.all([
+      import("./App.tsx"),
+      import("./theme.ts"),
+      import("./colorVision.ts"),
+      import("./intralineStyle.ts"),
+      import("./store.ts"),
+    ]);
   const client = queryClient;
   // A patch the server REJECTS (a value over its size cap, say) would otherwise
   // fail silently forever, and the user would only discover their layout was
@@ -70,9 +72,11 @@ const start = async (): Promise<void> => {
   // which sets `data-theme`/`data-theme-family` even earlier. Syntax colors
   // are plain CSS tokens now (styles.css), not an injected stylesheet.
   initTheme();
-  // Same no-flash treatment for the color-vision pref — see colorVision.ts
-  // and the same inline snippet, which sets `data-color-vision` even earlier.
+  // Same no-flash treatment for the color-vision and intraline style prefs —
+  // see colorVision.ts / intralineStyle.ts and the inline snippet in
+  // index.html, which sets `data-color-vision` / `data-intraline` even earlier.
   initColorVision();
+  initIntralineStyle();
   if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
     const { installPerfProbe } = await import("./perfProbe.ts");
     installPerfProbe(client);

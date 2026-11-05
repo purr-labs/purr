@@ -13,6 +13,7 @@ import type { GcResult, StoragePayload, StorageRepoStatus } from "@purr/api-type
 
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
+import { setIntralineStylePref, useIntralineStyle } from "../intralineStyle.ts";
 import { setThemePref } from "../theme.ts";
 import { queryClient } from "../queryClient.ts";
 import { closeActiveModal, openExclusiveModal, useUi } from "../store.ts";
@@ -86,6 +87,7 @@ describe("SettingsModal", () => {
     resetDismissStackForTests();
     setThemePref("system");
     setColorVisionPref("default");
+    setIntralineStylePref("background");
     useUi.setState({ activeModal: null });
     queryClient.clear();
     fetchSpy = vi.fn<FakeFetch>((url) =>
@@ -189,7 +191,7 @@ describe("SettingsModal", () => {
     expect(useUi.getState().activeModal).toBeNull();
   });
 
-  it("holds the theme control (reusing ThemeToggle) and the color-vision control", () => {
+  it("holds the theme control (reusing ThemeToggle), the color-vision control, and the changed-words control", () => {
     useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     fireEvent.click(screen.getByLabelText("Dark"));
@@ -203,6 +205,16 @@ describe("SettingsModal", () => {
     expect(screen.getByRole("button", { name: "Default" }).getAttribute("aria-pressed")).toBe(
       "false",
     );
+
+    const outlineBtn = screen.getByRole("button", { name: "Outline" });
+    const bgBtn = screen.getByRole("button", { name: "Background" });
+    expect(bgBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(outlineBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(outlineBtn);
+    expect(useIntralineStyle.getState().pref).toBe("outline");
+    expect(document.documentElement.dataset.intraline).toBe("outline");
+    expect(outlineBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(bgBtn.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("holds the theme family picker — both the light and dark swatch groups — below ThemeToggle", () => {
@@ -217,14 +229,15 @@ describe("SettingsModal", () => {
   // group is now wrapped in a `.settings-toggle-row` flex row so the
   // group itself (a row child) sizes to its buttons, not the section's
   // full column width. See `styles.test.ts` for the CSS-side pin.
-  it("wraps the theme and color-vision groups each in their own flex row", () => {
+  it("wraps the theme, color-vision, and changed-words groups each in their own flex row", () => {
     useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     const dialog = screen.getByRole("dialog");
     const rows = dialog.querySelectorAll(".settings-toggle-row");
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
     expect(rows[0]?.querySelector(".theme-toggle")).toBeTruthy();
     expect(rows[1]?.querySelector(".tree-toggle")).toBeTruthy();
+    expect(rows[2]?.querySelector(".tree-toggle")).toBeTruthy();
     // The family picker's swatch grids are deliberately outside both rows.
     expect(dialog.querySelector(".settings-toggle-row .theme-picker")).toBeNull();
   });

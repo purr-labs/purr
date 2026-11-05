@@ -46,6 +46,18 @@
           // localStorage unavailable — default (red/green) CSS applies.
         }
       })();
+      // Same no-flash treatment for the intraline emphasis style pref.
+      // intralineStyle.ts mirrors this exact resolution and takes over from
+      // here. Keep in sync with lib/intralineStyle.ts.
+      (function () {
+        try {
+          var pref = localStorage.getItem("purr.intralineStyle");
+          var effective = pref === "outline" ? "outline" : "background";
+          document.documentElement.setAttribute("data-intraline", effective);
+        } catch (err) {
+          // localStorage unavailable — default (background fill) CSS applies.
+        }
+      })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />

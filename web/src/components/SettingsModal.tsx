@@ -2,6 +2,8 @@ import { useId, type ReactNode } from "react";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
+import type { IntralineStylePref } from "../lib/intralineStyle.ts";
+import { setIntralineStylePref, useIntralineStyle } from "../intralineStyle.ts";
 import {
   closeActiveModal,
   setAutoGroupByBranch,
@@ -32,6 +34,23 @@ const COLOR_VISION_OPTIONS: Array<{ pref: ColorVisionPref; label: string; title:
   },
 ];
 
+const INTRALINE_STYLE_OPTIONS: Array<{
+  pref: IntralineStylePref;
+  label: string;
+  title: string;
+}> = [
+  {
+    pref: "background",
+    label: "Background",
+    title: "Emphasise changed words with a shaded background fill",
+  },
+  {
+    pref: "outline",
+    label: "Outline",
+    title: "Emphasise changed words with a 1px inset outline and no fill",
+  },
+];
+
 /**
  * The Settings sheet (⌘,): app-wide preferences for appearance (mode + family)
  * and color vision, plus local cache storage management.
@@ -40,6 +59,7 @@ const COLOR_VISION_OPTIONS: Array<{ pref: ColorVisionPref; label: string; title:
 export const SettingsModal = (): ReactNode => {
   const open = useUi((state) => state.activeModal === "settings");
   const colorVisionPref = useColorVision((state) => state.pref);
+  const intralineStylePref = useIntralineStyle((state) => state.pref);
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
@@ -96,6 +116,26 @@ export const SettingsModal = (): ReactNode => {
           Recolors diff additions/deletions (and the status, checks, and review chips that reuse the
           same hues) from red/green to blue/orange — easier to tell apart with the common forms of
           red-green color blindness.
+        </p>
+        <h3>Changed words</h3>
+        <div className={styles["settings-toggle-row"]}>
+          <div className="tree-toggle" role="group" aria-label="Changed words">
+            {INTRALINE_STYLE_OPTIONS.map((option) => (
+              <Tooltip key={option.pref} content={option.title}>
+                <button
+                  type="button"
+                  className="tree-toggle-btn btn-toggle"
+                  aria-pressed={intralineStylePref === option.pref}
+                  onClick={() => setIntralineStylePref(option.pref)}
+                >
+                  {option.label}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
+        </div>
+        <p className={styles["settings-hint"]}>
+          How changed words within an added or deleted line are emphasised.
         </p>
       </section>
       <section className={styles["settings-section"]}>

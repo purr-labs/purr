@@ -65,6 +65,33 @@ describe("index.html pre-paint snippet — data-color-vision", () => {
   });
 });
 
+describe("index.html pre-paint snippet — data-intraline", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    document.documentElement.removeAttribute("data-theme");
+    document.documentElement.removeAttribute("data-theme-family");
+    document.documentElement.removeAttribute("data-color-vision");
+    document.documentElement.removeAttribute("data-intraline");
+  });
+
+  it("defaults to 'background' when nothing is stored", () => {
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-intraline")).toBe("background");
+  });
+
+  it("applies a stored 'outline' pref", () => {
+    localStorage.setItem("purr.intralineStyle", "outline");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-intraline")).toBe("outline");
+  });
+
+  it("falls back to 'background' for a stored value that isn't a valid pref", () => {
+    localStorage.setItem("purr.intralineStyle", "garbage");
+    runPrePaintSnippet();
+    expect(document.documentElement.getAttribute("data-intraline")).toBe("background");
+  });
+});
+
 describe("index.html pre-paint snippet — data-theme-family", () => {
   beforeEach(() => {
     localStorage.clear();
