@@ -22,44 +22,38 @@ import {
   scopePathsOf,
   searchDiff,
   searchRepo,
-  toEreCompatible,
   type SearchSources,
 } from "../src/diffSearch.ts";
 import { grepAtRev, parseDiff, rawDiffOrNull } from "../src/git.ts";
+import { withEnv } from "./helpers/env.ts";
 import type { DiffFile } from "@purr/api-types";
 
 /* ------------------------------------------------------------- q/mode/ctx */
 
 void test("parseQuery is case-insensitive substring by default", () => {
   const query = parseQuery("Foo");
-  assert.equal(query.isRegex, false);
+  assert.equal(query.query.kind, "substring");
   assert.deepEqual(query.match("a FOO b"), { start: 2, end: 5 });
   assert.equal(query.match("no match here"), null);
 });
 
 void test("parseQuery treats a /wrapped/ query as a validated regex", () => {
   const query = parseQuery("/f.o/");
-  assert.equal(query.isRegex, true);
-  assert.equal(query.pattern, "f.o");
+  assert.equal(query.query.kind, "regex");
+  assert.equal(query.query.kind === "regex" && query.query.pattern, "f.o");
   assert.deepEqual(query.match("a foo b"), { start: 2, end: 5 });
 });
 
 void test("parseQuery case sensitivity: /Foo/ is case-sensitive, /Foo/i and plain Foo are case-insensitive", () => {
   const sensitive = parseQuery("/Foo/");
-  assert.equal(sensitive.isRegex, true);
-  assert.equal(sensitive.ignoreCase, false);
   assert.deepEqual(sensitive.match("Foo"), { start: 0, end: 3 });
   assert.equal(sensitive.match("foo"), null);
 
   const insensitive = parseQuery("/Foo/i");
-  assert.equal(insensitive.isRegex, true);
-  assert.equal(insensitive.ignoreCase, true);
   assert.deepEqual(insensitive.match("Foo"), { start: 0, end: 3 });
   assert.deepEqual(insensitive.match("foo"), { start: 0, end: 3 });
 
   const plain = parseQuery("Foo");
-  assert.equal(plain.isRegex, false);
-  assert.equal(plain.ignoreCase, true);
   assert.deepEqual(plain.match("Foo"), { start: 0, end: 3 });
   assert.deepEqual(plain.match("foo"), { start: 0, end: 3 });
 });
@@ -116,41 +110,6 @@ void test("pathMatches: a folder matches at a segment boundary only", () => {
   const file = { path: "src/app/x.ts", folder: false };
   assert.equal(pathMatches("src/app/x.ts", file), true);
   assert.equal(pathMatches("src/app/x.tsx", file), false);
-});
-
-/* --------------------------------------------------- toEreCompatible */
-
-void test("toEreCompatible rewrites \\d, \\w, \\s and their negations", () => {
-  assert.equal(toEreCompatible("\\d+"), "[0-9]+");
-  assert.equal(toEreCompatible("\\D+"), "[^0-9]+");
-  assert.equal(toEreCompatible("\\w+"), "[A-Za-z0-9_]+");
-  assert.equal(toEreCompatible("\\W+"), "[^A-Za-z0-9_]+");
-  assert.equal(toEreCompatible("\\s+"), "[[:space:]]+");
-  assert.equal(toEreCompatible("\\S+"), "[^[:space:]]+");
-});
-
-void test("toEreCompatible drops the word-boundary assertions ERE may not have", () => {
-  // macOS git compiles -E patterns without the GNU extensions, so `\\b`
-  // there would search for a literal "b". Dropping the zero-width assertion
-  // only widens what git grep returns; searchRepo re-checks every line in JS.
-  assert.equal(toEreCompatible("\\bfoo\\b"), "foo");
-  assert.equal(toEreCompatible("\\Bfoo"), "foo");
-});
-
-void test("toEreCompatible leaves other escapes untouched", () => {
-  assert.equal(toEreCompatible("a\\.b"), "a\\.b");
-  assert.equal(toEreCompatible("a\\(b\\)"), "a\\(b\\)");
-  assert.equal(toEreCompatible("foo|bar"), "foo|bar");
-});
-
-void test("toEreCompatible treats a literal double backslash correctly", () => {
-  // `\\d` (a literal backslash, then "d") consumes the first pair as `\\`
-  // (untranslated — backslash isn't in the table), leaving a bare "d".
-  assert.equal(toEreCompatible("\\\\d"), "\\\\d");
-});
-
-void test("toEreCompatible mixes translated and untranslated escapes in one pattern", () => {
-  assert.equal(toEreCompatible("v\\d+\\.\\d+"), "v[0-9]+\\.[0-9]+");
 });
 
 /* ---------------------------------------------------------- searchDiff */
@@ -318,6 +277,22 @@ const gitSources = (base: string, head: string, dir: string): SearchSources => {
   };
 };
 
+/** The paths `grepAtRev` streams for one fixed string. */
+const grepPaths = async (
+  rev: string,
+  text: string,
+  options: Parameters<typeof grepAtRev>[3],
+): Promise<string[]> => {
+  const paths: string[] = [];
+  await grepAtRev(rev, ["-e", text], (path) => paths.push(path), options);
+  return paths;
+};
+
+const commitAll = (root: string): string => {
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
+  return shell(root, "git rev-parse HEAD").trim();
+};
+
 void test("grepAtRev limits to literal pathspecs placed after --", async (t) => {
   const root = tmpDir(t, "purr-grep-paths-");
   shell(root, "git init -q -b main");
@@ -325,44 +300,187 @@ void test("grepAtRev limits to literal pathspecs placed after --", async (t) => 
   writeFileSync(join(root, "src/app/x.ts"), "needle\n");
   writeFileSync(join(root, "src/apple/y.ts"), "needle\n");
   writeFileSync(join(root, "src/a*.ts"), "needle\n");
-  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
-  const rev = shell(root, "git rev-parse HEAD").trim();
-  const only = await grepAtRev(rev, "needle", { dir: root, paths: ["src/app"] });
-  assert.match(only.stdout, /src\/app\/x\.ts/);
-  assert.doesNotMatch(only.stdout, /src\/apple/);
+  const rev = commitAll(root);
+  assert.deepEqual(await grepPaths(rev, "needle", { dir: root, paths: ["src/app"] }), [
+    "src/app/x.ts",
+  ]);
   // ':(literal)' keeps glob characters literal.
-  const literal = await grepAtRev(rev, "needle", { dir: root, paths: ["src/a*.ts"] });
-  assert.match(literal.stdout, /src\/a\*\.ts/);
-  assert.doesNotMatch(literal.stdout, /src\/app\/x\.ts/);
+  assert.deepEqual(await grepPaths(rev, "needle", { dir: root, paths: ["src/a*.ts"] }), [
+    "src/a*.ts",
+  ]);
 });
 
 void test("grepAtRev honors ignoreCase option", async (t) => {
   const root = tmpDir(t, "purr-grep-case-");
   shell(root, "git init -q -b main");
   writeFileSync(join(root, "file.txt"), "only lowercase foo\n");
-  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
-  const rev = shell(root, "git rev-parse HEAD").trim();
-
-  const caseSensitive = await grepAtRev(rev, "Foo", { dir: root, ignoreCase: false });
-  assert.equal(caseSensitive.status, 1);
-  assert.equal(caseSensitive.stdout, "");
-
-  const caseInsensitive = await grepAtRev(rev, "Foo", { dir: root, ignoreCase: true });
-  assert.equal(caseInsensitive.status, 0);
-  assert.match(caseInsensitive.stdout, /foo/);
+  const rev = commitAll(root);
+  assert.deepEqual(await grepPaths(rev, "Foo", { dir: root, ignoreCase: false }), []);
+  assert.deepEqual(await grepPaths(rev, "Foo", { dir: root, ignoreCase: true }), ["file.txt"]);
 });
 
 void test("searchRepo keeps only the lines the JS regex matches", async (t) => {
   const root = tmpDir(t, "purr-grep-boundary-");
   shell(root, "git init -q -b main");
   writeFileSync(join(root, "file.txt"), "foo bar\nfoobar\nxfoo\n");
-  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
-  const rev = shell(root, "git rev-parse HEAD").trim();
-  const results = await searchRepo(parseQuery("/\\bfoo\\b/"), { rev, dir: root });
+  const rev = commitAll(root);
+  const { results, total } = await searchRepo(parseQuery("/\\bfoo\\b/"), { rev, dir: root });
   assert.deepEqual(
     results.map((r) => [r.line, r.matchStart, r.matchEnd]),
     [[1, 0, 3]],
   );
+  assert.equal(total, 1);
+});
+
+void test("searchRepo keeps the first MAX_RESULTS matches and counts them all", async (t) => {
+  const root = tmpDir(t, "purr-grep-cap-");
+  shell(root, "git init -q -b main");
+  const lines = Array.from({ length: MAX_RESULTS + 70 }, (_, i) => `hit ${i}`);
+  writeFileSync(join(root, "many.txt"), `${lines.join("\n")}\n`);
+  const rev = commitAll(root);
+  // `.` has no required string, so git grep streams every line of the tree.
+  const { results, total } = await searchRepo(parseQuery("/h.t/"), { rev, dir: root });
+  assert.equal(results.length, MAX_RESULTS);
+  assert.equal(total, MAX_RESULTS + 70);
+  assert.deepEqual(results[0], {
+    path: "many.txt",
+    line: 1,
+    text: "hit 0",
+    matchStart: 0,
+    matchEnd: 3,
+    kind: "repo",
+  });
+});
+
+/**
+ * Lines that trip regex dialects and case folding: word boundaries, tabs,
+ * non-ASCII letters, the Kelvin sign (which JS's substring fold reads as
+ * "k"), an emoji (two UTF-16 units), CRLF endings.
+ */
+const TRICKY_LINES = [
+  "getName setName getname",
+  "foo = bar",
+  "foo=bar",
+  "foobar baz",
+  "a\tb\tc",
+  "x-y_z 123-4567",
+  "Ünïcödé café CAFÉ",
+  "\u212Aelvin only the sign",
+  "kelvin KELVIN",
+  "emoji 😀😀 here",
+  "crlf line\r",
+  "(paren) [bracket] {brace}",
+  "abcabc ababab",
+  "",
+  "   ",
+  "end.",
+];
+
+/** Queries built from JS-only syntax, or that fold case in odd ways. */
+const TRICKY_QUERIES = [
+  "/(?:get|set)Name\\b/",
+  "/foo\\s*=/",
+  "/foo(?=bar)/",
+  "/(?<!x)y/",
+  "/[\\w-]+_z/",
+  "/[^\\s]+/",
+  "/[^a ]+/",
+  "/a\\tb/",
+  "/\\x41/i",
+  "/(a|)b/",
+  "/(ab)\\1/",
+  "/(?<n>abc)\\k<n>/",
+  "/\\d{3}-\\d{4}/",
+  "/caf[éÉ]/i",
+  "/CAFÉ/i",
+  "/kelvin/i",
+  "/😀+/",
+  "/line\\r$/",
+  "/\\{brace\\}/",
+  "/a{,2}/",
+  "/^$/",
+  "/^\\s+$/",
+  "kelvin",
+  "CAFÉ",
+  "😀",
+  "foo = ",
+];
+
+/** Every line of `root`'s files a query matches, by a plain JS scan: the answer searchRepo must give. */
+const jsScan = (files: Record<string, string>, raw: string): string[] => {
+  const { match } = parseQuery(raw);
+  return Object.entries(files).flatMap(([path, content]) =>
+    content
+      .split("\n")
+      .slice(0, -1)
+      .flatMap((text, i) => (match(text) ? [`${path}:${i + 1}`] : [])),
+  );
+};
+
+/** A small random regex over the corpus's alphabet, built from the constructs JS supports. */
+const randomRegex = (random: () => number): string => {
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+  const atom = (depth: number): string => {
+    const roll = random();
+    if (depth < 2 && roll < 0.15)
+      return `(${pick(["", "?:", "?=", "?!", "?<="])}${seq(depth + 1)}|${seq(depth + 1)})`;
+    if (roll < 0.3) return pick(["\\w", "\\d", "\\s", "\\S", ".", "\\b", "^", "$", "\\t", "\\x61"]);
+    if (roll < 0.4) return pick(["[ab]", "[^a ]", "[a-c]", "[\\w-]", "[é]"]);
+    return pick(Array.from("abcfoKkeéÉ_- =😀"));
+  };
+  const seq = (depth: number): string =>
+    Array.from({ length: 1 + Math.floor(random() * 4) }, () => {
+      const a = atom(depth);
+      return random() < 0.25 ? a + pick(["?", "*", "+", "{2}", "{1,2}", "*?"]) : a;
+    }).join("");
+  return `/${seq(0)}/${random() < 0.5 ? "i" : ""}`;
+};
+
+void test("searchRepo finds exactly what a JS scan finds, for every query", async (t) => {
+  const root = tmpDir(t, "purr-grep-equivalence-");
+  shell(root, "git init -q -b main");
+  let seed = 7;
+  const random = (): number => {
+    seed = (seed * 1103515245 + 12345) % 2 ** 31;
+    return seed / 2 ** 31;
+  };
+  const alphabet = Array.from("abcfoKkeéÉ_- =😀\t");
+  const randomLines = Array.from({ length: 80 }, () =>
+    Array.from(
+      { length: Math.floor(random() * 12) },
+      () => alphabet[Math.floor(random() * alphabet.length)],
+    ).join(""),
+  );
+  const files = {
+    "tricky.txt": `${TRICKY_LINES.join("\n")}\n`,
+    "random.txt": `${randomLines.join("\n")}\n`,
+  };
+  for (const [path, content] of Object.entries(files)) writeFileSync(join(root, path), content);
+  const rev = commitAll(root);
+
+  const queries = [...TRICKY_QUERIES];
+  while (queries.length < TRICKY_QUERIES.length + 120) {
+    const candidate = randomRegex(random);
+    try {
+      parseQuery(candidate);
+      queries.push(candidate);
+    } catch {
+      // not a JS regex; draw again
+    }
+  }
+  // git's -i folds by locale: a UTF-8 locale folds more than C does (the
+  // Kelvin sign onto "k"), and a desktop app may start with no locale at all.
+  for (const locale of ["C", "C.UTF-8"]) {
+    withEnv(t, { LC_ALL: locale });
+    for (const raw of queries) {
+      const { results } = await searchRepo(parseQuery(raw), { rev, dir: root });
+      assert.deepEqual(
+        results.map((r) => `${r.path}:${r.line}`).toSorted(),
+        jsScan(files, raw).toSorted(),
+        `query ${raw} (LC_ALL=${locale})`,
+      );
+    }
+  }
 });
 
 void test("runSearch answers the revisions it searched", async (t) => {
@@ -544,17 +662,11 @@ void test("runSearch mode=repo supports a /regex/ query", async (t) => {
 });
 
 /**
- * The exact divergence this fixture exists to catch: `\d+` is valid JS regex
- * (and finds "42" in `diff`/`context` mode, which run through JS `RegExp`
- * directly), but untranslated POSIX ERE treats `\d` as a literal "d" — and
- * "REPO_ONLY_TOKEN" has no "d" in it — so before the ERE translation this
- * silently returned ZERO results rather than erroring or matching "42".
+ * `\d+` has no string every match must contain, so git grep returns every
+ * line and JS picks the matches — including "42" in a file outside the diff.
  */
-void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of silently finding nothing", async (t) => {
+void test("runSearch mode=repo finds /\\d+/ in files outside the diff, highlighted by JS", async (t) => {
   const { root, base, head } = buildFixture(t);
-  // `touched.ts` also has incidental digits ("const after = 1;", "= 2;"),
-  // which is fine — the point is that `untouched.ts`'s "42" is reachable too,
-  // which it wouldn't be if `\d` were passed straight through to `git grep`.
   const { results } = await runSearch(gitSources(base, head, root), {
     q: "/\\d+/",
     mode: "repo",
@@ -562,16 +674,16 @@ void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of sile
     path: null,
   });
   const match = results.find((r) => r.path === "untouched.ts");
-  assert.ok(match, "REPO_ONLY_TOKEN = 42 should match /\\d+/ once translated to POSIX ERE");
+  assert.ok(match, "REPO_ONLY_TOKEN = 42 should match /\\d+/");
   assert.equal(match.text, "const REPO_ONLY_TOKEN = 42;");
   assert.deepEqual(
     { start: match.matchStart, end: match.matchEnd },
     { start: 24, end: 26 },
-    "matchStart/End still highlight using JS regex semantics, not the ERE translation",
+    "matchStart/End are the JS match",
   );
 });
 
-void test("runSearch mode=repo on an invalid POSIX ERE throws a SearchQueryError, not a crash", async (t) => {
+void test("runSearch mode=repo rejects an invalid JS regex with a SearchQueryError, before git runs", async (t) => {
   const { root, base, head } = buildFixture(t);
   await assert.rejects(
     () =>

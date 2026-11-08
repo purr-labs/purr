@@ -25,7 +25,9 @@ export const searchQuery = (
     snapshotId,
     queryKey: searchKey(ref, snapshotId, p),
     staleTime: 0,
-    queryFn: () => {
+    // TanStack aborts a query nobody watches any more (the query changed);
+    // the server then stops its whole-tree grep.
+    queryFn: ({ signal }) => {
       const params = new URLSearchParams({ q: p.q, mode: p.mode });
       if (p.mode === "context") params.set("ctx", String(p.ctx));
       if (p.scope !== "head") params.set("scope", p.scope);
@@ -35,6 +37,7 @@ export const searchQuery = (
         ref,
         `${prPath(ref)}/search?${params.toString()}`,
         snapshotId,
+        { signal },
       );
     },
   });

@@ -17,6 +17,7 @@ import {
   type MatchSpan,
   type SearchQuery,
 } from "@purr/search-query";
+import { grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 
 /** Thrown for a bad `q`, `mode`, or `ctx`, or an invalid repo-mode regex — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
@@ -26,13 +27,10 @@ export const MAX_RESULTS = 500;
 export const DEFAULT_CONTEXT = 3;
 export const MAX_CONTEXT = 50;
 
-/** A validated, ready-to-run query: a JS matcher plus the raw pattern for `git grep`. */
+/** A validated, ready-to-run query: the parsed query and its JS matcher. */
 export interface ParsedQuery {
-  isRegex: boolean;
-  ignoreCase: boolean;
-  /** The pattern text as `git grep` should see it — unwrapped, no case flag (grep gets `-i` separately when ignoreCase is true). */
-  pattern: string;
-  /** First match span in `text`, honoring `ignoreCase`, or `null` if it doesn't match. */
+  query: SearchQuery;
+  /** First match span in `text`, or `null` if it doesn't match. */
   match: (text: string) => MatchSpan | null;
 }
 
@@ -56,67 +54,7 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
     }
     throw error;
   }
-  return {
-    isRegex: query.kind === "regex",
-    ignoreCase: query.kind === "substring" || query.ignoreCase,
-    pattern: query.kind === "regex" ? query.pattern : query.text,
-    match: (text) => matchSpans(query, text, 1)[0] ?? null,
-  };
-};
-
-/**
- * PCRE-style shorthand classes JS regex supports that POSIX ERE (what
- * `git grep -E` speaks) does not. This is NOT merely "unsupported and
- * rejected" — glibc's ERE engine treats an unrecognized `\<letter>` as that
- * letter with its backslash simply dropped (`\d` becomes a literal `d`), so
- * an untranslated `/\d+/` doesn't error in repo mode; it silently searches
- * for the letter "d" and returns different, wrong results with no error at
- * all. Translating these before they ever reach `git grep` is the only way
- * repo-mode search means the same thing `/\d+/` means in `diff`/`context`
- * mode (which run through JS `RegExp` directly, untouched).
- */
-const ERE_TRANSLATIONS: Readonly<Record<string, string>> = {
-  d: "[0-9]",
-  D: "[^0-9]",
-  w: "[A-Za-z0-9_]",
-  W: "[^A-Za-z0-9_]",
-  s: "[[:space:]]",
-  S: "[^[:space:]]",
-  // Word boundaries: glibc's ERE knows `\b`, but macOS git compiles `-E`
-  // without its extensions and reads it as a literal "b". Dropping the
-  // zero-width assertion only widens what git grep returns; `searchRepo`
-  // keeps a regex hit only when the JS pattern matches it.
-  b: "",
-  B: "",
-};
-
-/**
- * Rewrites `\d`/`\D`/`\w`/`\W`/`\s`/`\S` into their POSIX ERE bracket-class
- * equivalents and drops `\b`/`\B`; every other escape (`\.`, `\(`, `\\`, …) passes through
- * unchanged. Scans in escape PAIRS — a backslash always consumes exactly the
- * next character — so a literal double backslash (`\\d`, meaning "a literal
- * backslash, then d") is handled correctly: the first pair is `\\` (kept as
- * `\\`, since `\` isn't in the translation table), then `d` is emitted on
- * its own, untranslated. Regex features PCRE has that ERE has no equivalent
- * for at all (lookaheads, backreferences, named groups…) are left for
- * `git grep` itself to reject — `searchRepo` turns that failure into a
- * `SearchQueryError` naming POSIX ERE, rather than a silent wrong answer.
- */
-export const toEreCompatible = (pattern: string): string => {
-  let result = "";
-  let i = 0;
-  while (i < pattern.length) {
-    const char = pattern[i];
-    if (char === "\\" && i + 1 < pattern.length) {
-      const next = pattern[i + 1] ?? "";
-      result += ERE_TRANSLATIONS[next] ?? `\\${next}`;
-      i += 2;
-      continue;
-    }
-    result += char;
-    i += 1;
-  }
-  return result;
+  return { query, match: (text) => matchSpans(query, text, 1)[0] ?? null };
 };
 
 /** Validates the `mode` param. */
@@ -230,54 +168,50 @@ export interface RepoSearchScope {
   rev: string;
   dir?: string;
   paths?: readonly string[];
+  signal?: AbortSignal;
 }
 
-/** Runs `git grep` at `rev`, mapping its `-z --null` records into results. */
+/**
+ * Searches the tree at `rev`. `git grep -F` streams the lines holding the
+ * strings every match must contain (`prefilterFor`), and the JS matcher
+ * decides which of them match — so a query means the same here as in every
+ * other mode, whatever git and platform run it. The first `MAX_RESULTS`
+ * matches are kept and the rest only counted, so memory stays flat however
+ * many lines git grep returns.
+ */
 export const searchRepo = async (
-  query: ParsedQuery,
-  { rev, dir, paths }: RepoSearchScope,
-): Promise<SearchResult[]> => {
-  // `query.pattern` is JS-regex syntax (already validated by `parseQuery` via
-  // `RegExp`); `git grep -E` speaks POSIX ERE, so it's translated on the way
-  // in — never on `query.match`, which keeps the original JS semantics and
-  // decides which regex hits stand (the ERE may match more, e.g. without
-  // `\b`).
-  const pattern = query.isRegex ? toEreCompatible(query.pattern) : query.pattern;
-  const result = await git.grepAtRev(rev, pattern, {
-    regex: query.isRegex,
-    ignoreCase: query.ignoreCase,
-    dir,
-    paths,
-  });
-  if (result.status !== 0 && result.status !== 1) {
-    const detail = (result.stderr || "git grep failed").trim();
-    throw new SearchQueryError(
-      query.isRegex
-        ? `invalid regex for repo-mode search (git grep uses POSIX ERE, not JS regex): ${detail}`
-        : detail,
-    );
-  }
-  const prefix = `${rev}:`;
+  { query, match }: ParsedQuery,
+  { rev, dir, paths, signal }: RepoSearchScope,
+): Promise<{ results: SearchResult[]; total: number }> => {
   const results: SearchResult[] = [];
-  for (const record of result.stdout.split("\n")) {
-    if (!record.startsWith(prefix)) continue;
-    const [pathPart, linePart, ...textParts] = record.slice(prefix.length).split("\0");
-    if (pathPart === undefined || linePart === undefined) continue;
-    const text = textParts.join("\0");
-    const line = Number(linePart);
-    if (!Number.isInteger(line)) continue;
-    const span = query.match(text);
-    if (query.isRegex && span === null) continue;
-    results.push({
-      path: pathPart,
-      line,
-      text,
-      matchStart: span?.start,
-      matchEnd: span?.end,
-      kind: "repo",
-    });
-  }
-  return results;
+  let total = 0;
+  await git.grepAtRev(
+    rev,
+    grepPatternArgs(prefilterFor(query)),
+    (path, line, text) => {
+      const span = match(text);
+      if (span === null) return;
+      total += 1;
+      if (results.length < MAX_RESULTS) {
+        results.push({
+          path,
+          line,
+          text,
+          matchStart: span.start,
+          matchEnd: span.end,
+          kind: "repo",
+        });
+      }
+    },
+    {
+      // A case-sensitive regex is the only query git grep should match by case.
+      ignoreCase: query.kind === "substring" || query.ignoreCase,
+      ...(dir !== undefined ? { dir } : {}),
+      ...(paths !== undefined ? { paths } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    },
+  );
+  return { results, total };
 };
 
 /**
@@ -389,10 +323,11 @@ const capped = (results: SearchResult[], revs: SearchResponse["revs"]): SearchRe
   revs,
 });
 
-/** Runs a validated search and caps the results, flagging truncation. */
+/** Runs a validated search and caps the results, counting them all. `signal` stops a whole-tree grep. */
 export const runSearch = async (
   sources: SearchSources,
   { q, mode, ctx, path }: SearchOptions,
+  signal?: AbortSignal,
 ): Promise<SearchResponse> => {
   const query = parseQuery(q);
   const parsedMode = parseMode(mode);
@@ -401,11 +336,12 @@ export const runSearch = async (
   const revs = { left: sources.left, right: sources.right };
 
   if (parsedMode === "repo") {
-    const [results, inScope, addedLines] = await Promise.all([
+    const [{ results, total }, inScope, addedLines] = await Promise.all([
       searchRepo(query, {
         rev: sources.right,
-        dir: sources.dir,
-        paths: at ? [at.path] : undefined,
+        ...(sources.dir !== undefined ? { dir: sources.dir } : {}),
+        ...(at ? { paths: [at.path] } : {}),
+        ...(signal !== undefined ? { signal } : {}),
       }),
       sources.scopePaths(),
       // Which matches the diff adds; without the diff, none are marked.
@@ -414,8 +350,7 @@ export const runSearch = async (
         .then(addedLinesOf)
         .catch(() => new Map<string, Set<number>>()),
     ]);
-    const sliced = results.slice(0, MAX_RESULTS);
-    const uniquePaths = [...new Set(sliced.map((r) => r.path))];
+    const uniquePaths = [...new Set(results.map((r) => r.path))];
     const blobs: Record<string, string> =
       uniquePaths.length === 0
         ? {}
@@ -427,7 +362,7 @@ export const runSearch = async (
                 .catch((): Record<string, string> => ({}))
             : {};
     return {
-      results: sliced.map((r) => {
+      results: results.map((r) => {
         const blob = blobs[r.path];
         return {
           ...r,
@@ -436,7 +371,7 @@ export const runSearch = async (
           ...(addedLines.get(r.path)?.has(r.line) ? { added: true } : {}),
         };
       }),
-      total: results.length,
+      total,
       revs,
     };
   }

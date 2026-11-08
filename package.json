@@ -36,6 +36,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",
+    "@eslint-community/regexpp": "^4.12.3",
     "@purr/api-types": "workspace:*",
     "@purr/constants": "workspace:*",
     "@purr/diff": "workspace:*",

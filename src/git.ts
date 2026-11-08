@@ -2806,72 +2806,143 @@ export const fileBlobAt = async (
   };
 };
 
-/** The raw result of a `grepAtRev` call — the caller decides how to read the exit code. */
-export interface GrepResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
+/** Thrown when `git grep` couldn't run, or failed (e.g. a bad revision). Never for "no matches". */
+export class GrepError extends Error {}
 
-/** Thrown when `git grep` itself couldn't be run or was killed — never for "no matches". */
-export class GrepSpawnError extends Error {}
+/** Most of git grep's stderr kept for an error message. */
+const GREP_STDERR_CAP = 64 * 1024;
 
 /**
- * `git grep` at a rev — works against a bare clone too, since a rev-scoped
- * grep reads tree objects rather than the working tree. `-z --null` makes
- * every record `<rev>:<path>\0<line>\0<text>`, so the caller can split on the
- * rev-prefixed colon without any ambiguity from colons inside a path.
- * Exit 1 means "no matches" (not failure); the caller distinguishes that from
- * a genuine error (e.g. an invalid `-E` pattern, exit 128).
+ * `git grep -F` at a rev, streamed: `onLine(path, line, text)` runs for each
+ * matching line as git prints it, so memory stays flat however many lines
+ * match — the caller keeps what it needs. Works against a bare clone (a
+ * rev-scoped grep reads tree objects, not the working tree). Binary files are
+ * skipped (`-I`). `-z --null` makes every record `<rev>:<path>\0<line>\0<text>`,
+ * so a colon inside a path can't confuse the split. `patternArgs` are git
+ * grep's pattern arguments (`-e`, `--and`, `--or`, parentheses).
  *
- * Two OTHER failure shapes are neither: the process never ran at all
- * (missing binary, EACCES) or it was killed (most likely for exceeding
- * `MAX_BUFFER`, i.e. an enormous match set), which leaves no exit status.
- * Naively defaulting those to 1 would silently report "no matches", which is
- * worse than throwing — a search that quietly finds nothing is
- * indistinguishable from a search that's actually broken. Both throw
- * `GrepSpawnError` instead.
+ * Exit 1 means no matches and resolves like 0. Any other end rejects with a
+ * `GrepError` (or the signal's reason when `signal` aborted, which kills git).
  */
-export const grepAtRev = async (
+export const grepAtRev = (
   rev: string,
-  pattern: string,
+  patternArgs: readonly string[],
+  onLine: (path: string, line: number, text: string) => void,
   {
-    regex = false,
     ignoreCase = true,
     dir,
     paths,
-  }: { regex?: boolean; ignoreCase?: boolean; dir?: string; paths?: readonly string[] } = {},
-): Promise<GrepResult> => {
-  // git grep rejects --end-of-options in 2.43; rev is validated by callers.
-  // Pathspecs follow `--` and are literal, so a path is never read as a rev
-  // or a glob.
-  const args = inDir(dir, [
-    "grep",
-    "-n",
-    ...(ignoreCase ? ["-i"] : []),
-    "-z",
-    "--null",
-    regex ? "-E" : "-F",
-    "-e",
-    pattern,
-    rev,
-    ...(paths && paths.length > 0 ? ["--", ...paths.map((p) => `:(literal)${p}`)] : []),
-  ]);
-  let result: Awaited<ReturnType<typeof gitRaw>>;
-  try {
-    result = await gitRaw(args);
-  } catch (error) {
-    throw new GrepSpawnError(
-      `git grep failed to run: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  if (result.status === null) {
-    throw new GrepSpawnError(
-      `git grep was killed (its output may have exceeded the ${MAX_BUFFER}-byte cap)`,
-    );
-  }
-  return { status: result.status, stdout: result.stdout.toString("utf8"), stderr: result.stderr };
-};
+    signal,
+  }: {
+    ignoreCase?: boolean;
+    dir?: string;
+    paths?: readonly string[];
+    signal?: AbortSignal;
+  } = {},
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    // git grep rejects --end-of-options in 2.43; rev is validated by callers.
+    // Pathspecs follow `--` and are literal, so a path is never read as a rev
+    // or a glob.
+    const args = inDir(dir, [
+      "grep",
+      "-n",
+      "-I",
+      ...(ignoreCase ? ["-i"] : []),
+      "-z",
+      "--null",
+      "-F",
+      ...patternArgs,
+      rev,
+      ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
+    ]);
+    // The C locale pins what `-i` folds to ASCII A–Z alone, whatever locale
+    // purr was started in; the prefilter's strings are built for that rule.
+    const env = { ...gitEnv(), LC_ALL: "C" };
+    const child = spawnGit(args, { env, stdio: "pipe" });
+    const { stdout, stderr } = child;
+    if (!stdout || !stderr) {
+      child.kill();
+      reject(new GrepError("git grep: launched without stdout and stderr pipes"));
+      return;
+    }
+    const prefix = `${rev}:`;
+    let failed: { reason: unknown } | null = null;
+    const stop = (reason: unknown): void => {
+      if (failed) return;
+      failed = { reason };
+      child.kill();
+    };
+    // A record is `<rev>:<path>\0<line>\0<text>\n`. A path may hold a
+    // newline but never a NUL, and text never holds a newline, so each field
+    // ends at its own delimiter. Fields are read as bytes arrive, each byte
+    // scanned once, however long a line is.
+    const delimiters = [0x00, 0x00, 0x0a] as const;
+    let fields: Buffer[] = [];
+    let parts: Buffer[] = [];
+    const emit = ([name, line, text]: Buffer[]): void => {
+      const head = name!.toString("utf8");
+      const number = Number(line!.toString("utf8"));
+      if (!head.startsWith(prefix) || !Number.isInteger(number)) return;
+      try {
+        onLine(head.slice(prefix.length), number, text!.toString("utf8"));
+      } catch (error) {
+        stop(error);
+      }
+    };
+    const endField = (): void => {
+      fields.push(parts.length === 1 ? parts[0]! : Buffer.concat(parts));
+      parts = [];
+      if (fields.length < delimiters.length) return;
+      const record = fields;
+      fields = [];
+      emit(record);
+    };
+    stdout.on("data", (chunk: Buffer) => {
+      let from = 0;
+      while (from < chunk.length) {
+        if (failed) return;
+        const at = chunk.indexOf(delimiters[fields.length]!, from);
+        if (at === -1) {
+          parts.push(chunk.subarray(from));
+          return;
+        }
+        parts.push(chunk.subarray(from, at));
+        from = at + 1;
+        endField();
+      }
+    });
+    let errText = "";
+    stderr.on("data", (chunk: Buffer) => {
+      if (errText.length < GREP_STDERR_CAP) errText += chunk.toString("utf8");
+    });
+    const onAbort = (): void => stop(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // A child that never started may not emit `close`; settle here too.
+    child.on("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new GrepError(`git grep failed to run: ${error.message}`));
+    });
+    child.on("close", (status) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (failed) {
+        reject(failed.reason);
+        return;
+      }
+      // A last record without its newline is still whole.
+      if (fields.length === delimiters.length - 1) endField();
+      if (failed) {
+        reject((failed as { reason: unknown }).reason);
+        return;
+      }
+      if (status === 0 || status === 1) resolve();
+      else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
+    });
+  });
 
 /** One `git blame --line-porcelain` line, resolved against the requested rev. */
 export interface BlameLine {

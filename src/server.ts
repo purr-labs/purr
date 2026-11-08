@@ -5841,7 +5841,18 @@ export const startServer = async ({
       return diff;
     },
 
-    "GET search": async ({ session }, ref, url, body, scopes): Promise<SearchResponse> => {
+    "GET search": async (
+      { session },
+      ref,
+      url,
+      body,
+      scopes,
+      _op,
+      _req,
+      _gh,
+      _lease,
+      opts,
+    ): Promise<SearchResponse> => {
       const response = await diffSearch.runSearch(
         diffSearch.searchSourcesFor(
           session,
@@ -5854,6 +5865,7 @@ export const startServer = async ({
           ctx: url.searchParams.get("ctx"),
           path: url.searchParams.get("path"),
         },
+        opts?.signal,
       );
       highlightSides.remember(
         session.dir,

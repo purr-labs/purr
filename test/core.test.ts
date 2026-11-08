@@ -5,7 +5,9 @@ import { writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { ALL_CONTEXT } from "@purr/scope";
 
 import {
@@ -18,8 +20,9 @@ import {
   commitMeta,
   grepAtRev,
   gitOrNull,
-  GrepSpawnError,
+  GrepError,
   RepoMissingError,
+  setGitLauncherForTests,
 } from "../src/git.ts";
 import {
   stateDir,
@@ -772,46 +775,145 @@ void test("rawDiffOrNull scopes to a single commit", async (t) => {
 
 /* ------------------------------------------------------------------ grepAtRev */
 
-void test("grepAtRev finds a fixed-string match at a rev", async (t) => {
+/** Runs `grepAtRev` and collects what it streams. */
+const grepLines = async (
+  rev: string,
+  patternArgs: string[],
+  options: Parameters<typeof grepAtRev>[3],
+): Promise<[string, number, string][]> => {
+  const lines: [string, number, string][] = [];
+  await grepAtRev(rev, patternArgs, (path, line, text) => lines.push([path, line, text]), options);
+  return lines;
+};
+
+void test("grepAtRev streams each fixed-string match at a rev", async (t) => {
   const { root, head } = buildFixture(t);
-  const result = await grepAtRev(head, "churn", { dir: root });
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /churn\.ts/);
+  const lines = await grepLines(head, ["-e", "churn"], { dir: root });
+  assert.ok(lines.length > 0);
+  assert.ok(lines.every(([path, line]) => path.length > 0 && line > 0));
+  assert.ok(lines.some(([path]) => path === "src/churn.ts"));
 });
 
-void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", async (t) => {
+void test("grepAtRev resolves with no lines when nothing matches — not an error", async (t) => {
   const { root, head } = buildFixture(t);
-  const result = await grepAtRev(head, "zzz_definitely_absent_zzz", { dir: root });
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, "");
+  assert.deepEqual(await grepLines(head, ["-e", "zzz_definitely_absent_zzz"], { dir: root }), []);
 });
 
-void test("grepAtRev supports -E regex mode", async (t) => {
-  const { root, head } = buildFixture(t);
-  const result = await grepAtRev(head, "chur[nm]", { regex: true, dir: root });
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /churn\.ts/);
+void test("grepAtRev rejects with GrepError when git grep fails", async (t) => {
+  const { root } = buildFixture(t);
+  await assert.rejects(
+    grepLines("0000000000000000000000000000000000000000", ["-e", "x"], { dir: root }),
+    GrepError,
+  );
 });
 
-/**
- * `grepAtRev`'s defensive handling of a spawn-level failure (`result.error`,
- * e.g. a missing `git` binary) or a signal kill (`result.signal`, most likely
- * `SIGTERM` from exceeding `maxBuffer`) can't be exercised with a mock here:
- * `node:child_process`'s ESM named exports are non-writable AND
- * non-configurable (confirmed directly — both a plain property assignment
- * and `t.mock.method` throw "Cannot redefine/assign to read only property"),
- * and `git.ts` deliberately has no injectable spawn seam for one defensive
- * branch. The exit-code paths above (0, 1, and a real nonzero exit via `-E`
- * elsewhere in `test/diffSearch.test.ts`'s invalid-ERE case) are exercised
- * for real; the `error`/`signal` branches are reviewed by inspection against
- * Node's documented `SpawnSyncReturns` shape: `error` is set exactly when the
- * process never ran, and `signal` is non-null exactly when it was killed
- * (both leave `status` null, which is the one case `grepAtRev` must not
- * default to 1 — see the comment on `grepAtRev` itself).
- */
-void test("grepAtRev's spawn-failure handling: GrepSpawnError is exported for callers to catch", () => {
-  assert.equal(typeof GrepSpawnError, "function");
-  assert.ok(new GrepSpawnError("x") instanceof Error);
+void test("grepAtRev rejects with GrepError when git can't be started", async (t) => {
+  const { root, head } = buildFixture(t);
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (args, options) => spawn("purr-no-such-git-binary", args, options),
+  }));
+  try {
+    await assert.rejects(grepLines(head, ["-e", "churn"], { dir: root }), GrepError);
+  } finally {
+    restore();
+  }
+});
+
+void test("grepAtRev runs git grep in the C locale, whatever purr's own", async (t) => {
+  const { root, head } = buildFixture(t);
+  withEnv(t, { LC_ALL: "tr_TR.UTF-8" });
+  let locale: string | undefined;
+  const restore = setGitLauncherForTests((base) => ({
+    ...base,
+    spawn: (args, options) => {
+      locale = options.env?.LC_ALL;
+      return base.spawn(args, options);
+    },
+  }));
+  try {
+    await grepLines(head, ["-e", "churn"], { dir: root });
+  } finally {
+    restore();
+  }
+  assert.equal(locale, "C");
+});
+
+void test("grepAtRev reads a path holding a newline as one path", async (t) => {
+  const { root } = buildFixture(t);
+  writeFileSync(join(root, "odd\nname.txt"), "needle\n");
+  execFileSync("git", ["add", "-A"], { cwd: root });
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "odd"], {
+    cwd: root,
+  });
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root }).toString().trim();
+  assert.deepEqual(await grepLines(head, ["-e", "needle"], { dir: root }), [
+    ["odd\nname.txt", 1, "needle"],
+  ]);
+});
+
+void test(
+  "grepAtRev reads a long line in tiny chunks in linear time",
+  { timeout: 10_000 },
+  async () => {
+    // A fake git that prints one 1 MB matching line a byte at a time (a
+    // minified file): a reader that re-copies the unfinished line per chunk
+    // does ~500 GB of work and runs out the timeout.
+    const line = "x".repeat(1_000_000);
+    const output = Buffer.from(`rev:big.min.js\x001\x00${line}\n`);
+    const restore = setGitLauncherForTests((base) => ({
+      ...base,
+      spawn: () => {
+        const stdout = new PassThrough();
+        const child = Object.assign(new EventEmitter(), {
+          stdout,
+          stderr: new PassThrough(),
+          kill: () => true,
+        });
+        // Batches with a yield between them, so a slow reader hits the timeout.
+        const send = (from: number): void => {
+          const to = Math.min(from + 10_000, output.length);
+          for (let i = from; i < to; i++) stdout.emit("data", output.subarray(i, i + 1));
+          if (to < output.length) setImmediate(() => send(to));
+          else child.emit("close", 0);
+        };
+        setImmediate(() => send(0));
+        // oxlint-disable-next-line no-unsafe-type-assertion
+        return child as unknown as ChildProcess;
+      },
+    }));
+    try {
+      const lines = await grepLines("rev", ["-e", "x"], {});
+      assert.equal(lines.length, 1);
+      assert.equal(lines[0]![0], "big.min.js");
+      assert.equal(lines[0]![2].length, line.length);
+    } finally {
+      restore();
+    }
+  },
+);
+
+void test("grepAtRev stops when its signal aborts", async (t) => {
+  const { root, head } = buildFixture(t);
+  const before = new AbortController();
+  before.abort(new Error("gone"));
+  await assert.rejects(grepLines(head, ["-e", ""], { dir: root, signal: before.signal }), /gone/);
+
+  const during = new AbortController();
+  let seen = 0;
+  await assert.rejects(
+    grepAtRev(
+      head,
+      ["-e", ""],
+      () => {
+        seen += 1;
+        during.abort(new Error("typed on"));
+      },
+      { dir: root, signal: during.signal },
+    ),
+    /typed on/,
+  );
+  assert.ok(seen >= 1);
 });
 
 /* ------------------------------------------------------ whitespace toggle */
