@@ -12,6 +12,7 @@
         "@purr/github-refs": "workspace:*",
         "@purr/highlight": "workspace:*",
         "@purr/scope": "workspace:*",
+        "@purr/search-query": "workspace:*",
         "@purr/usage-wire": "workspace:*",
         "@tanstack/react-query": "^5.102.8",
         "dockview": "^8.2.0",
@@ -84,6 +85,10 @@
       "dependencies": {
         "zod": "^4.6.7",
       },
+    },
+    "packages/search-query": {
+      "name": "@purr/search-query",
+      "version": "0.1.0",
     },
     "packages/usage-wire": {
       "name": "@purr/usage-wire",
@@ -378,6 +383,8 @@
     "@purr/highlight": ["@purr/highlight@workspace:packages/highlight"],
 
     "@purr/scope": ["@purr/scope@workspace:packages/scope"],
+
+    "@purr/search-query": ["@purr/search-query@workspace:packages/search-query"],
 
     "@purr/usage-wire": ["@purr/usage-wire@workspace:packages/usage-wire"],
 

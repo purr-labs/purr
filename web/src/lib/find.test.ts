@@ -6,9 +6,9 @@ import {
   buildFindIndex,
   fileMatches,
   fileRows,
+  findQueryError,
   findSegments,
   firstAtOrAfterRow,
-  foldCase,
   indexOfCurrent,
 } from "./find.ts";
 
@@ -30,22 +30,18 @@ const file = (path: string, lines: DiffLine[]) => ({
   whitespace: undefined,
 });
 
-describe("foldCase", () => {
-  it("keeps the length of the text", () => {
-    for (const text of ["İstanbul", "ß", "ǅ", "ﬃ", "plain"]) {
-      expect(foldCase(text).length).toBe(text.length);
-    }
-  });
-  it("matches toLowerCase for ASCII strings", () => {
-    const t = "The Quick Brown Fox Jumps Over 123 Lazy Dogs!_";
-    expect(foldCase(t)).toBe(t.toLowerCase());
-  });
-  it("folds non-ASCII per code unit without Final_Sigma rewrite", () => {
-    expect(foldCase("ΟΔΟΣ")).toBe("οδοσ");
-  });
-});
-
 describe("findSegments", () => {
+  it("reads /regex/ queries", () => {
+    expect(findSegments("foo foobar Foo", String.raw`/\bfoo\b/i`)).toEqual([
+      { start: 0, end: 3 },
+      { start: 11, end: 14 },
+    ]);
+    expect(findSegments("a (b", "/(/")).toEqual([]);
+    expect(findQueryError("/(/")).not.toBeNull();
+    expect(findQueryError("/ok/")).toBeNull();
+    expect(findQueryError("(")).toBeNull();
+  });
+
   it("finds every case-insensitive occurrence with original offsets", () => {
     expect(findSegments("Foo foo FOO", "foo")).toEqual([
       { start: 0, end: 3 },

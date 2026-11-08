@@ -173,6 +173,22 @@ describe("PrDetailsPopover", () => {
     });
     expect(screen.queryByText(/→/)).toBeNull();
     expect(screen.getByText("Stack #131 · 3 layers · lands on main")).toBeTruthy();
+    // Every layer's branch can be copied from the stack map.
+    for (const branch of ["v1", "v2", "v3"]) {
+      expect(screen.getByRole("button", { name: `Copy branch name ${branch}` })).toBeTruthy();
+    }
+  });
+
+  it("copies the head branch name", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      renderDetails();
+      fireEvent.click(screen.getByRole("button", { name: "Copy branch name widgets" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("widgets"));
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("keeps the branch chips when stack is absent", () => {

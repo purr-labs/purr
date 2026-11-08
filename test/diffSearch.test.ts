@@ -21,6 +21,7 @@ import {
   runSearch,
   scopePathsOf,
   searchDiff,
+  searchRepo,
   toEreCompatible,
   type SearchSources,
 } from "../src/diffSearch.ts";
@@ -126,6 +127,14 @@ void test("toEreCompatible rewrites \\d, \\w, \\s and their negations", () => {
   assert.equal(toEreCompatible("\\W+"), "[^A-Za-z0-9_]+");
   assert.equal(toEreCompatible("\\s+"), "[[:space:]]+");
   assert.equal(toEreCompatible("\\S+"), "[^[:space:]]+");
+});
+
+void test("toEreCompatible drops the word-boundary assertions ERE may not have", () => {
+  // macOS git compiles -E patterns without the GNU extensions, so `\\b`
+  // there would search for a literal "b". Dropping the zero-width assertion
+  // only widens what git grep returns; searchRepo re-checks every line in JS.
+  assert.equal(toEreCompatible("\\bfoo\\b"), "foo");
+  assert.equal(toEreCompatible("\\Bfoo"), "foo");
 });
 
 void test("toEreCompatible leaves other escapes untouched", () => {
@@ -343,6 +352,19 @@ void test("grepAtRev honors ignoreCase option", async (t) => {
   assert.match(caseInsensitive.stdout, /foo/);
 });
 
+void test("searchRepo keeps only the lines the JS regex matches", async (t) => {
+  const root = tmpDir(t, "purr-grep-boundary-");
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "file.txt"), "foo bar\nfoobar\nxfoo\n");
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
+  const rev = shell(root, "git rev-parse HEAD").trim();
+  const results = await searchRepo(parseQuery("/\\bfoo\\b/"), { rev, dir: root });
+  assert.deepEqual(
+    results.map((r) => [r.line, r.matchStart, r.matchEnd]),
+    [[1, 0, 3]],
+  );
+});
+
 void test("runSearch answers the revisions it searched", async (t) => {
   const { root, base, head } = buildFixture(t);
   const response = await runSearch(gitSources(base, head, root), {
@@ -468,13 +490,13 @@ void test("runSearch rejects a bad path before touching git", async (t) => {
 
 void test("runSearch mode=diff finds only the changed line, scoped to base..head", async (t) => {
   const { root, base, head } = buildFixture(t);
-  const { results, truncated } = await runSearch(gitSources(base, head, root), {
+  const { results, total } = await runSearch(gitSources(base, head, root), {
     q: "before",
     mode: "diff",
     ctx: null,
     path: null,
   });
-  assert.equal(truncated, false);
+  assert.equal(total, results.length);
   assert.deepEqual(
     results.map((r) => [r.path, r.kind, r.side]),
     [["touched.ts", "del", "LEFT"]],
@@ -594,14 +616,14 @@ void test("runSearch caps results at MAX_RESULTS and flags truncation", async (t
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const { results, truncated } = await runSearch(gitSources(base, head, root), {
+  const { results, total } = await runSearch(gitSources(base, head, root), {
     q: "capword",
     mode: "diff",
     ctx: null,
     path: null,
   });
   assert.equal(results.length, MAX_RESULTS);
-  assert.equal(truncated, true);
+  assert.equal(total, MAX_RESULTS + 50);
 });
 
 void test("runSearch mode=diff throws when git diff fails", async (t: TestContext) => {

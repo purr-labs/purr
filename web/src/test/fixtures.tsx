@@ -578,7 +578,7 @@ export const makeSearchResponse = (
   overrides: Partial<SearchResponse> = {},
 ): SearchResponse => ({
   results,
-  truncated: false,
+  total: results.length,
   revs: { left: "0".repeat(40), right: "1".repeat(40) },
   ...overrides,
 });

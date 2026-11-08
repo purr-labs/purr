@@ -74,7 +74,10 @@ describe("StackMap", () => {
     const current = screen
       .getByText("fix(web): open multiline comments")
       .closest("[data-testid=stack-map-row]")!;
-    expect(current.querySelector("button")).toBeNull();
+    // The current row doesn't open anything; its only button copies the branch.
+    expect(
+      [...current.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
+    ).toEqual([expect.stringMatching(/^Copy branch name /)]);
     expect(current.getAttribute("data-current")).toBe("true");
     expect(current.getAttribute("aria-current")).toBe("true");
     // Exactly one row claims it.

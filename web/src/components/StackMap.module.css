@@ -25,6 +25,7 @@
 }
 .stack-map-row {
   display: flex;
+  align-items: center;
 }
 .stack-map-row-inner {
   display: flex;

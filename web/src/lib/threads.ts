@@ -132,15 +132,47 @@ export const pendingComments = (
  * A short, markdown-stripped, single-line preview of a comment body for the
  * ReviewBar's pending-comments list: strips the light markdown `markdown()`
  * understands down to plain text, collapses whitespace, and truncates to
- * `max` characters.
+ * `max` characters. Code keeps its text: a fenced block reads as its
+ * contents, a ```suggestion block as "Suggested change: …", so a comment
+ * that is only a suggestion still has a preview.
  */
 export const commentSnippet = (body: string, max = 80): string => {
-  const plain = body
-    .replace(/```[\s\S]*?```/g, " ")
-    .replace(/`([^`\n]+)`/g, "$1")
+  // Code is set aside behind NUL-delimited tokens so the markdown stripping
+  // below never touches it (`snake_case`, `*ptr`), then put back.
+  const code: string[] = [];
+  const setAside = (text: string): string => `\0${code.push(text) - 1}\0`;
+  const prose: string[] = [];
+  const lines = body.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/.exec(lines[i]!);
+    if (!open) {
+      prose.push(lines[i]!);
+      continue;
+    }
+    const fence = open[1]!;
+    const inside: string[] = [];
+    for (i++; i < lines.length; i++) {
+      const line = lines[i]!;
+      const trimmed = line.trim();
+      if (trimmed.startsWith(fence) && /^([`~])\1*$/.test(trimmed)) break;
+      inside.push(line);
+    }
+    const text = inside.join(" ").trim();
+    prose.push(
+      setAside(
+        open[2] === "suggestion"
+          ? `Suggested change: ${text === "" ? "remove the lines" : text}`
+          : text,
+      ),
+    );
+  }
+  const plain = prose
+    .join("\n")
+    .replace(/`([^`\n]+)`/g, (_, inline: string) => setAside(inline))
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s*[-*>#]+\s*/gm, "")
     .replace(/[*_~]/g, "")
+    .replace(/\0(\d+)\0/g, (_, index: string) => code[Number(index)] ?? "")
     .replace(/\s+/g, " ")
     .trim();
   // `Array.from` splits on code points rather than UTF-16 units, so slicing

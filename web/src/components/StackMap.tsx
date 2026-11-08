@@ -11,6 +11,7 @@ import { cx } from "../lib/cx.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { prStatusChip } from "../lib/prState.ts";
 import { layerIdentity, layerRef } from "../lib/stackLayers.ts";
+import { CopyBranchButton } from "./CopyBranchButton.tsx";
 import styles from "./StackMap.module.css";
 
 export interface StackMapProps {
@@ -96,6 +97,8 @@ export const StackMap = ({
                   {content}
                 </button>
               )}
+              {/* Beside the row, not in it: a row that opens its layer is a button already. */}
+              <CopyBranchButton branch={layer.headRefName} />
             </li>
           );
         })}

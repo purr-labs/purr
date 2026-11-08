@@ -20,6 +20,7 @@ import { Popover, type PopoverRoot } from "../ui/Popover/Popover.tsx";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { CopyBranchButton } from "./CopyBranchButton.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
@@ -250,7 +251,8 @@ export const PrDetailsPopover = ({
                     <>
                       <dt className={styles["pr-details-label"]}>Branches</dt>
                       <dd className={cx(styles["pr-details-value"], styles["pr-details-branches"])}>
-                        <span className="chip branch-chip">{pr.headRefName}</span>{" "}
+                        <span className="chip branch-chip">{pr.headRefName}</span>
+                        <CopyBranchButton branch={pr.headRefName} />{" "}
                         <span className={styles["pr-details-arrow"]} aria-hidden="true">
                           →
                         </span>{" "}

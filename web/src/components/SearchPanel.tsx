@@ -404,7 +404,7 @@ export const SearchPanel = (): ReactNode => {
   const axes = axesLabel(mode, ctx, revisionLabel, currentPath);
   const canWidenScope = currentScope !== "head";
   const canWidenPath = currentPath !== null;
-  const summary = summaryText(results.length, search.data?.truncated ?? false, axes);
+  const summary = summaryText(results.length, search.data?.total ?? results.length, axes);
 
   const status = searchStatus({
     query: debouncedQuery,
@@ -496,7 +496,7 @@ export const SearchPanel = (): ReactNode => {
             hover/focus away without hijacking the input's own focus state. */}
         <Tooltip
           layer="popover"
-          content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive regex, /regex/i for case-insensitive — Whole tree runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there)."
+          content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive regex, /regex/i for case-insensitive — Whole tree runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s/\b are translated for you; lookaheads and other JS-only syntax aren't supported there)."
         >
           <Button
             variant="ghost"

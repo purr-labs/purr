@@ -221,6 +221,13 @@ describe("FindBar", () => {
     act(() => findController("main").open("nomatch"));
     expect(countEl.textContent).toBe("No matches");
 
+    // A /regex/ query counts its matches; an invalid one says so.
+    act(() => findController("main").open(String.raw`/line 1\d? /`));
+    expect(countEl.textContent).toBe("1 of 9");
+    act(() => findController("main").open("/line (/"));
+    expect(countEl.textContent).toBe("Invalid regex");
+    expect(countEl.getAttribute("title")).not.toBeNull();
+
     // 3. Unloaded files note: folder view with 2 unloaded files
     const multiSession = makeSession({
       headFiles: [

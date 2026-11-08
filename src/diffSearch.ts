@@ -10,6 +10,13 @@ import * as marks from "./marks.ts";
 import * as review from "./review.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
+import {
+  InvalidRegexError,
+  matchSpans,
+  parseSearchQuery,
+  type MatchSpan,
+  type SearchQuery,
+} from "@purr/search-query";
 
 /** Thrown for a bad `q`, `mode`, or `ctx`, or an invalid repo-mode regex — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
@@ -18,14 +25,6 @@ export const MAX_QUERY_LENGTH = 200;
 export const MAX_RESULTS = 500;
 export const DEFAULT_CONTEXT = 3;
 export const MAX_CONTEXT = 50;
-
-/** A query wrapped like `/this/` or `/this/i` is a regex; anything else is a substring. */
-const REGEX_WRAP = /^\/(.*)\/(i?)$/s;
-
-interface MatchSpan {
-  start: number;
-  end: number;
-}
 
 /** A validated, ready-to-run query: a JS matcher plus the raw pattern for `git grep`. */
 export interface ParsedQuery {
@@ -38,9 +37,9 @@ export interface ParsedQuery {
 }
 
 /**
- * Validates and compiles the `q` param. Case-insensitive substring by default;
- * `/like this/` is treated as a case-sensitive regex, and `/like this/i` as
- * case-insensitive, validated by attempting to construct it (this is a local
+ * Validates and compiles the `q` param in the shared query language
+ * (`@purr/search-query`): case-insensitive substring by default, `/re/` a
+ * case-sensitive regex, `/re/i` a case-insensitive one (this is a local
  * tool, so no ReDoS mitigation beyond the length cap).
  */
 export const parseQuery = (raw: string | null): ParsedQuery => {
@@ -48,37 +47,20 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
   if (raw.length > MAX_QUERY_LENGTH) {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  const wrapped = REGEX_WRAP.exec(raw);
-  if (wrapped) {
-    const pattern = wrapped[1] ?? "";
-    const ignoreCase = wrapped[2] === "i";
-    let compiled: RegExp;
-    try {
-      compiled = new RegExp(pattern, ignoreCase ? "i" : "");
-    } catch (error) {
-      throw new SearchQueryError(
-        `invalid regex: ${error instanceof Error ? error.message : String(error)}`,
-      );
+  let query: SearchQuery;
+  try {
+    query = parseSearchQuery(raw);
+  } catch (error) {
+    if (error instanceof InvalidRegexError) {
+      throw new SearchQueryError(`invalid regex: ${error.message}`);
     }
-    return {
-      isRegex: true,
-      ignoreCase,
-      pattern,
-      match: (text) => {
-        const found = compiled.exec(text);
-        return found ? { start: found.index, end: found.index + found[0].length } : null;
-      },
-    };
+    throw error;
   }
-  const needle = raw.toLowerCase();
   return {
-    isRegex: false,
-    ignoreCase: true,
-    pattern: raw,
-    match: (text) => {
-      const index = text.toLowerCase().indexOf(needle);
-      return index === -1 ? null : { start: index, end: index + raw.length };
-    },
+    isRegex: query.kind === "regex",
+    ignoreCase: query.kind === "substring" || query.ignoreCase,
+    pattern: query.kind === "regex" ? query.pattern : query.text,
+    match: (text) => matchSpans(query, text, 1)[0] ?? null,
   };
 };
 
@@ -100,17 +82,23 @@ const ERE_TRANSLATIONS: Readonly<Record<string, string>> = {
   W: "[^A-Za-z0-9_]",
   s: "[[:space:]]",
   S: "[^[:space:]]",
+  // Word boundaries: glibc's ERE knows `\b`, but macOS git compiles `-E`
+  // without its extensions and reads it as a literal "b". Dropping the
+  // zero-width assertion only widens what git grep returns; `searchRepo`
+  // keeps a regex hit only when the JS pattern matches it.
+  b: "",
+  B: "",
 };
 
 /**
  * Rewrites `\d`/`\D`/`\w`/`\W`/`\s`/`\S` into their POSIX ERE bracket-class
- * equivalents; every other escape (`\.`, `\(`, `\\`, …) passes through
+ * equivalents and drops `\b`/`\B`; every other escape (`\.`, `\(`, `\\`, …) passes through
  * unchanged. Scans in escape PAIRS — a backslash always consumes exactly the
  * next character — so a literal double backslash (`\\d`, meaning "a literal
  * backslash, then d") is handled correctly: the first pair is `\\` (kept as
  * `\\`, since `\` isn't in the translation table), then `d` is emitted on
  * its own, untranslated. Regex features PCRE has that ERE has no equivalent
- * for at all (lookaheads, `\b`, backreferences, named groups…) are left for
+ * for at all (lookaheads, backreferences, named groups…) are left for
  * `git grep` itself to reject — `searchRepo` turns that failure into a
  * `SearchQueryError` naming POSIX ERE, rather than a silent wrong answer.
  */
@@ -251,8 +239,9 @@ export const searchRepo = async (
 ): Promise<SearchResult[]> => {
   // `query.pattern` is JS-regex syntax (already validated by `parseQuery` via
   // `RegExp`); `git grep -E` speaks POSIX ERE, so it's translated on the way
-  // in — never on `query.match`, which still highlights using the original
-  // JS semantics.
+  // in — never on `query.match`, which keeps the original JS semantics and
+  // decides which regex hits stand (the ERE may match more, e.g. without
+  // `\b`).
   const pattern = query.isRegex ? toEreCompatible(query.pattern) : query.pattern;
   const result = await git.grepAtRev(rev, pattern, {
     regex: query.isRegex,
@@ -278,6 +267,7 @@ export const searchRepo = async (
     const line = Number(linePart);
     if (!Number.isInteger(line)) continue;
     const span = query.match(text);
+    if (query.isRegex && span === null) continue;
     results.push({
       path: pathPart,
       line,
@@ -395,7 +385,7 @@ const withinPath = (files: DiffFile[], at: SearchPath | null): DiffFile[] =>
 
 const capped = (results: SearchResult[], revs: SearchResponse["revs"]): SearchResponse => ({
   results: results.slice(0, MAX_RESULTS),
-  truncated: results.length > MAX_RESULTS,
+  total: results.length,
   revs,
 });
 
@@ -446,7 +436,7 @@ export const runSearch = async (
           ...(addedLines.get(r.path)?.has(r.line) ? { added: true } : {}),
         };
       }),
-      truncated: results.length > MAX_RESULTS,
+      total: results.length,
       revs,
     };
   }

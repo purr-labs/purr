@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNod
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { pushDismissible } from "../lib/dismissStack.ts";
-import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
+import { FIND_CAP, findQueryError, indexOfCurrent } from "../lib/find.ts";
 import { findController } from "../lib/findController.ts";
 import { onSplitStrip } from "../lib/findGeometry.ts";
 import { panelPlace } from "../lib/findSources.ts";
@@ -78,8 +78,11 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
 
   const { draft, query, index, notLoaded, current, composing } = snapshot;
 
+  const queryError = query ? findQueryError(query) : null;
+
   const countText = (): string => {
     if (!query) return "";
+    if (queryError !== null) return "Invalid regex";
     let base: string;
     if (index.capped) base = `${FIND_CAP}+`;
     else if (index.matches.length === 0) base = "No matches";
@@ -103,7 +106,8 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
           {...NO_AUTOCORRECT}
           ref={inputRef}
           aria-label="Find in pane"
-          placeholder="Find"
+          placeholder="Find — /regex/ for a regex"
+          aria-invalid={queryError !== null}
           className={styles.input}
           value={draft}
           onChange={(e) => controller.typed(e.target.value)}
@@ -118,7 +122,12 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
             }
           }}
         />
-        <span role="status" aria-live="polite" className={styles.count}>
+        <span
+          role="status"
+          aria-live="polite"
+          className={styles.count}
+          title={queryError ?? undefined}
+        >
           {countText()}
         </span>
         <IconButton

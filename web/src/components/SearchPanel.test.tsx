@@ -385,13 +385,13 @@ describe("SearchPanel", () => {
         path: null,
         hideWhitespace: false,
       }),
-      makeSearchResponse([makeSearchResult()], { truncated: true }),
+      makeSearchResponse([makeSearchResult()], { total: 812 }),
     );
     type("test");
     settle();
     expect(
       screen.getByText(
-        "1+ matches — showing the first 1 · changed lines · All changes · narrow it with a folder or a /regex/",
+        "812 matches — showing the first 1 · changed lines · All changes · narrow it with a folder or a /regex/",
       ),
     ).toBeTruthy();
   });

@@ -209,6 +209,22 @@ describe("thread anchor and location lines", () => {
     expect(commentSnippet("short")).toBe("short");
   });
 
+  it("previews a comment that is only a suggestion or a code block", () => {
+    expect(commentSnippet("```suggestion\nconst total = a + b;\n```")).toBe(
+      "Suggested change: const total = a + b;",
+    );
+    expect(commentSnippet("```suggestion\n```")).toBe("Suggested change: remove the lines");
+    expect(commentSnippet("````suggestion\n  first();\n  second();\n````")).toBe(
+      "Suggested change: first(); second();",
+    );
+    expect(commentSnippet("```ts\nconst snake_case = *ptr;\n```")).toBe("const snake_case = *ptr;");
+    expect(commentSnippet("Rename this:\n```suggestion\nconst total = 1;\n```")).toBe(
+      "Rename this: Suggested change: const total = 1;",
+    );
+    expect(commentSnippet("~~~\nunclosed fence")).toBe("unclosed fence");
+    expect(commentSnippet("use `snake_case` here")).toBe("use snake_case here");
+  });
+
   it("truncates on code points, never splitting a surrogate pair", () => {
     // 🎉 is one code point but two UTF-16 units — placed right at a naive
     // slice(0, max - 1) boundary, a plain `.slice` would cut it in half and

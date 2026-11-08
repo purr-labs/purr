@@ -138,16 +138,16 @@ describe("summaryText", () => {
   const axes = "changed lines · All changes";
 
   it("formats 1 match singular", () => {
-    expect(summaryText(1, false, axes)).toBe("1 match · changed lines · All changes");
+    expect(summaryText(1, 1, axes)).toBe("1 match · changed lines · All changes");
   });
 
   it("formats 3 matches plural", () => {
-    expect(summaryText(3, false, axes)).toBe("3 matches · changed lines · All changes");
+    expect(summaryText(3, 3, axes)).toBe("3 matches · changed lines · All changes");
   });
 
-  it("formats truncated matches", () => {
-    expect(summaryText(50, true, axes)).toBe(
-      "50+ matches — showing the first 50 · changed lines · All changes · narrow it with a folder or a /regex/",
+  it("formats capped matches with the full count", () => {
+    expect(summaryText(50, 1234, axes)).toBe(
+      "1234 matches — showing the first 50 · changed lines · All changes · narrow it with a folder or a /regex/",
     );
   });
 });

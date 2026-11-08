@@ -1,59 +1,48 @@
 // Find in the pane: the one owner of "what matches" (spec 2026-10-11).
 // Rows mark their own text with `findSegments`; the bar orders and counts
-// with `buildFindIndex`. Both use the same fold, so a mark and its count
+// with `buildFindIndex`. Both use the same matcher, so a mark and its count
 // never disagree.
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
+import {
+  InvalidRegexError,
+  matchSpans,
+  parseSearchQuery,
+  type SearchQuery,
+} from "@purr/search-query";
 import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
 import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
 import type { Segment } from "./intraline.ts";
 
 export const FIND_CAP = 10_000;
 
-/**
- * Case folding that keeps every offset: each UTF-16 code unit is lowercased
- * alone, and kept as is when lowercasing would change its length ("İ").
- * An ASCII-only fast path uses whole-string `toLowerCase()`.
- */
-export const foldCase = (text: string): string => {
-  let isAscii = true;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) >= 0x80) {
-      isAscii = false;
-      break;
-    }
-  }
-  if (isAscii) return text.toLowerCase();
-
-  const out: string[] = [];
-  for (let i = 0; i < text.length; i++) {
-    const unit = text[i]!;
-    const lower = unit.toLowerCase();
-    out.push(lower.length === 1 ? lower : unit);
-  }
-  return out.join("");
-};
-
 // Per query, the segments of each text. A few queries stay live at once (one
 // per panel's bar), so the oldest is evicted past 4 slots rather than
-// clearing on every new query, which made two bars evict each other.
+// clearing on every new query, which made two bars evict each other. An
+// invalid `/regex/` matches nothing; the bar says why (`findQueryError`).
 const cachedFindSegments = createSegmentCache(
-  (query) => foldCase(query),
-  (text, needle) => {
-    const haystack = foldCase(text);
-    const found: Segment[] = [];
-    for (
-      let at = haystack.indexOf(needle);
-      at !== -1;
-      at = haystack.indexOf(needle, at + needle.length)
-    ) {
-      found.push({ start: at, end: at + needle.length });
+  (query): SearchQuery | null => {
+    try {
+      return parseSearchQuery(query);
+    } catch {
+      return null;
     }
-    return found;
   },
+  (text, parsed) => (parsed === null ? [] : matchSpans(parsed, text)),
 );
 
-/** Every occurrence of `query` in `text`, case-insensitively, as plain-text offsets. Reference-stable per (query, text). */
+/** Why `query` can't be searched (an invalid `/regex/`), or null when it can. */
+export const findQueryError = (query: string): string | null => {
+  try {
+    parseSearchQuery(query);
+    return null;
+  } catch (error) {
+    if (error instanceof InvalidRegexError) return error.message;
+    throw error;
+  }
+};
+
+/** Every occurrence of `query` (the shared query language: substring, `/regex/`) in `text`, as plain-text offsets. Reference-stable per (query, text). */
 export const findSegments = (text: string, query: string): readonly Segment[] =>
   query === "" ? EMPTY_SEGMENTS : cachedFindSegments(query, text);
 

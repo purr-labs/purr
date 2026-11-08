@@ -2606,7 +2606,8 @@ export interface SearchResult {
 /** The GET /api/pr/.../search response, capped server-side at a few hundred results. */
 export interface SearchResponse {
   results: SearchResult[];
-  truncated: boolean;
+  /** Every match found; more than `results.length` when the list was capped. */
+  total: number;
   /** The resolved sides searched: the diff's left and right, the grep's right. */
   revs: {
     left: string;

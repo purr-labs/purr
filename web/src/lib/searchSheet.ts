@@ -107,11 +107,11 @@ export const axesLabel = (
     ...(searchPath === null ? [] : [searchPath]),
   ].join(" · ");
 
-/** The summary line over a result list. A truncated answer carries exactly the server's cap. */
-export const summaryText = (count: number, truncated: boolean, axes: string): string =>
-  truncated
-    ? `${count}+ matches — showing the first ${count} · ${axes} · narrow it with a folder or a /regex/`
-    : `${count} match${count === 1 ? "" : "es"} · ${axes}`;
+/** The summary line over a result list: `shown` of `total` matches, all of them unless capped. */
+export const summaryText = (shown: number, total: number, axes: string): string =>
+  total > shown
+    ? `${total} matches — showing the first ${shown} · ${axes} · narrow it with a folder or a /regex/`
+    : `${total} match${total === 1 ? "" : "es"} · ${axes}`;
 
 /** What the sheet shows below the crumbs: exactly one of these at a time. */
 export type SearchStatus = "idle" | "searching" | "failed" | "empty" | "results";
