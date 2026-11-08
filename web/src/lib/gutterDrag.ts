@@ -254,13 +254,18 @@ export const onWindowPointerMove = (event: PointerEvent): void => {
   if (typeof document !== "undefined" && typeof document.elementFromPoint === "function") {
     const target = document.elementFromPoint(event.clientX, event.clientY);
     const cell = target?.closest<HTMLElement>("td[data-line-key]");
+    // Off a gutter cell, the row stands for the dragged side's line only: a
+    // split row with nothing on that side (the grey filler) keeps the head
+    // where it is rather than restarting the selection on the other side.
+    const dragSide = gutterDragSide ?? useUi.getState().lineSelection?.side ?? null;
+    const row = target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]");
     const lineKey =
       cell?.dataset.lineKey ??
-      (gutterDragSide === "LEFT"
-        ? target?.closest<HTMLElement>("tr[data-left-key]")?.dataset.leftKey
-        : target?.closest<HTMLElement>("tr[data-right-key]")?.dataset.rightKey) ??
-      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.rightKey ??
-      target?.closest<HTMLElement>("tr[data-right-key], tr[data-left-key]")?.dataset.leftKey;
+      (dragSide === "LEFT"
+        ? row?.dataset.leftKey
+        : dragSide === "RIGHT"
+          ? row?.dataset.rightKey
+          : (row?.dataset.rightKey ?? row?.dataset.leftKey));
 
     if (lineKey) {
       const colon = lineKey.indexOf(":");
