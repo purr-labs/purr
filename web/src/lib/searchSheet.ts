@@ -1,4 +1,5 @@
 import type { SearchMode, SessionPayload } from "@purr/api-types";
+import type { QueryProblem } from "@purr/search-query";
 import { sinceScopeOf } from "./scope.ts";
 import type { DirNode, TreeNode } from "./tree.ts";
 
@@ -107,6 +108,23 @@ export const axesLabel = (
     ...(searchPath === null ? [] : [searchPath]),
   ].join(" · ");
 
+/**
+ * What search and find say about a query they can't run: a short `label`
+ * (the find bar's count slot), the full `sentence`, and a `hint` at what to
+ * do instead where there is one. `surface` names the feature speaking.
+ */
+export const queryProblemText = (
+  problem: QueryProblem,
+  surface: "Search" | "Find",
+): { label: string; sentence: string; hint?: string } =>
+  problem.kind === "invalid-regex"
+    ? { label: "Invalid regex", sentence: `Invalid regex: ${problem.reason}` }
+    : {
+        label: "Can't match \\n",
+        sentence: `${surface} matches one line at a time, so \\n never matches.`,
+        hint: "Search for text within a single line.",
+      };
+
 /** The summary line over a result list: `shown` of `total` matches, all of them unless capped. */
 export const summaryText = (shown: number, total: number, axes: string): string =>
   total > shown
@@ -114,7 +132,7 @@ export const summaryText = (shown: number, total: number, axes: string): string 
     : `${total} match${total === 1 ? "" : "es"} · ${axes}`;
 
 /** What the sheet shows below the crumbs: exactly one of these at a time. */
-export type SearchStatus = "idle" | "searching" | "failed" | "empty" | "results";
+export type SearchStatus = "idle" | "unsearchable" | "searching" | "failed" | "empty" | "results";
 
 /**
  * One answer for the sheet's state. `stale` is TanStack's placeholder data: an earlier
@@ -123,12 +141,15 @@ export type SearchStatus = "idle" | "searching" | "failed" | "empty" | "results"
  */
 export const searchStatus = (s: {
   query: string;
+  /** The query can't be searched (`queryProblem`), so it never was. */
+  unsearchable: boolean;
   isError: boolean;
   isPending: boolean;
   stale: boolean;
   resultCount: number;
 }): SearchStatus => {
   if (s.query === "") return "idle";
+  if (s.unsearchable) return "unsearchable";
   if (s.isError) return "failed";
   if (s.stale || s.isPending) return "searching";
   return s.resultCount === 0 ? "empty" : "results";

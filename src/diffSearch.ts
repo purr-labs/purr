@@ -11,15 +11,15 @@ import * as review from "./review.ts";
 import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
 import {
-  InvalidRegexError,
   matchSpans,
   parseSearchQuery,
+  queryProblem,
   type MatchSpan,
   type SearchQuery,
 } from "@purr/search-query";
 import { grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 
-/** Thrown for a bad `q`, `mode`, or `ctx`, or an invalid repo-mode regex — mapped to an HTTP 400. */
+/** Thrown for a bad `q` (one `queryProblem` names), `mode`, or `ctx` — mapped to an HTTP 400. */
 export class SearchQueryError extends Error {}
 
 export const MAX_QUERY_LENGTH = 200;
@@ -45,15 +45,14 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
   if (raw.length > MAX_QUERY_LENGTH) {
     throw new SearchQueryError(`q must be at most ${MAX_QUERY_LENGTH} characters`);
   }
-  let query: SearchQuery;
-  try {
-    query = parseSearchQuery(raw);
-  } catch (error) {
-    if (error instanceof InvalidRegexError) {
-      throw new SearchQueryError(`invalid regex: ${error.message}`);
-    }
-    throw error;
+  const problem = queryProblem(raw);
+  if (problem?.kind === "invalid-regex") {
+    throw new SearchQueryError(`invalid regex: ${problem.reason}`);
   }
+  if (problem?.kind === "line-break") {
+    throw new SearchQueryError("search matches one line at a time, so a line break never matches");
+  }
+  const query = parseSearchQuery(raw);
   return { query, match: (text) => matchSpans(query, text, 1)[0] ?? null };
 };
 

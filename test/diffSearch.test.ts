@@ -60,6 +60,7 @@ void test("parseQuery case sensitivity: /Foo/ is case-sensitive, /Foo/i and plai
 
 void test("parseQuery rejects an unconstructible regex", () => {
   assert.throws(() => parseQuery("/(unclosed/"), SearchQueryError);
+  assert.throws(() => parseQuery(String.raw`/foo\nbar/`), /one line at a time/);
 });
 
 void test("parseQuery rejects an empty or oversized q", () => {

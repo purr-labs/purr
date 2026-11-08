@@ -226,7 +226,12 @@ describe("FindBar", () => {
     expect(countEl.textContent).toBe("1 of 9");
     act(() => findController("main").open("/line (/"));
     expect(countEl.textContent).toBe("Invalid regex");
-    expect(countEl.getAttribute("title")).not.toBeNull();
+    expect(countEl.getAttribute("title")).toMatch(/^Invalid regex: /);
+    act(() => findController("main").open(String.raw`/target\nline/`));
+    expect(countEl.textContent).toBe("Can't match \\n");
+    expect(countEl.getAttribute("title")).toBe(
+      "Find matches one line at a time, so \\n never matches.",
+    );
 
     // 3. Unloaded files note: folder view with 2 unloaded files
     const multiSession = makeSession({

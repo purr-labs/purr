@@ -4,12 +4,7 @@
 // never disagree.
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
-import {
-  InvalidRegexError,
-  matchSpans,
-  parseSearchQuery,
-  type SearchQuery,
-} from "@purr/search-query";
+import { matchSpans, parseSearchQuery, type SearchQuery } from "@purr/search-query";
 import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
 import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
 import type { Segment } from "./intraline.ts";
@@ -19,7 +14,7 @@ export const FIND_CAP = 10_000;
 // Per query, the segments of each text. A few queries stay live at once (one
 // per panel's bar), so the oldest is evicted past 4 slots rather than
 // clearing on every new query, which made two bars evict each other. An
-// invalid `/regex/` matches nothing; the bar says why (`findQueryError`).
+// invalid `/regex/` matches nothing; the bar says why (`queryProblem`).
 const cachedFindSegments = createSegmentCache(
   (query): SearchQuery | null => {
     try {
@@ -30,17 +25,6 @@ const cachedFindSegments = createSegmentCache(
   },
   (text, parsed) => (parsed === null ? [] : matchSpans(parsed, text)),
 );
-
-/** Why `query` can't be searched (an invalid `/regex/`), or null when it can. */
-export const findQueryError = (query: string): string | null => {
-  try {
-    parseSearchQuery(query);
-    return null;
-  } catch (error) {
-    if (error instanceof InvalidRegexError) return error.message;
-    throw error;
-  }
-};
 
 /** Every occurrence of `query` (the shared query language: substring, `/regex/`) in `text`, as plain-text offsets. Reference-stable per (query, text). */
 export const findSegments = (text: string, query: string): readonly Segment[] =>

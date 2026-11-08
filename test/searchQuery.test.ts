@@ -4,7 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { InvalidRegexError, foldCase, matchSpans, parseSearchQuery } from "@purr/search-query";
+import {
+  InvalidRegexError,
+  foldCase,
+  matchSpans,
+  parseSearchQuery,
+  queryProblem,
+} from "@purr/search-query";
 
 const spans = (raw: string, text: string) => matchSpans(parseSearchQuery(raw), text);
 
@@ -51,4 +57,40 @@ void test("matchSpans stops at the limit", () => {
 
 void test("an invalid /regex/ throws InvalidRegexError", () => {
   assert.throws(() => parseSearchQuery("/(/"), InvalidRegexError);
+});
+
+void test("queryProblem names an invalid regex with its reason", () => {
+  const problem = queryProblem("/(/");
+  assert.equal(problem?.kind, "invalid-regex");
+  assert.ok(problem?.kind === "invalid-regex" && problem.reason.length > 0);
+});
+
+void test("queryProblem flags a query every match of which holds a line break", () => {
+  for (const raw of [
+    String.raw`/foo\nbar/`,
+    String.raw`/a[\n]b/`,
+    String.raw`/(?:x\n|y\n)/`,
+    String.raw`/(\n)+/`,
+    String.raw`/a(?=\n)/`,
+    "two\nlines",
+  ]) {
+    assert.deepEqual(queryProblem(raw), { kind: "line-break" }, raw);
+  }
+});
+
+void test("queryProblem lets through a query some match of which fits on one line", () => {
+  for (const raw of [
+    "foo",
+    String.raw`/foo\s+bar/`,
+    String.raw`/a\n?b/`,
+    String.raw`/x|\n/`,
+    String.raw`/[^\n]+/`,
+    String.raw`/[\n\t]/`,
+    String.raw`/a(?!\n)/`,
+    String.raw`/line\r$/`,
+    String.raw`/\\n/`,
+    "/n/",
+  ]) {
+    assert.equal(queryProblem(raw), null, raw);
+  }
 });

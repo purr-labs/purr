@@ -316,6 +316,31 @@ describe("SearchPanel", () => {
     expect(screen.queryByRole("button", { name: "× all files" })).toBeNull();
   });
 
+  it("a query that can't run says why and sends no request", () => {
+    resetUi({ searchPanelOpen: true });
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response(JSON.stringify(makeSearchResponse([])))),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    renderPanel();
+
+    type(String.raw`/foo\nbar/`);
+    settle();
+    expect(
+      screen.getByText("Search matches one line at a time, so \\n never matches."),
+    ).toBeTruthy();
+    expect(screen.getByText("Search for text within a single line.")).toBeTruthy();
+
+    type("/(unclosed/");
+    settle();
+    expect(screen.getByText(/^Invalid regex: /)).toBeTruthy();
+
+    const searches = (fetchMock.mock.calls as unknown[][]).filter((call) =>
+      String(call[0]).includes("/search?"),
+    );
+    expect(searches).toEqual([]);
+  });
+
   it("summary shows match count, restates all three axes, context adds ±N, and truncated format (test 8)", () => {
     const session = makeSession({
       commits: [makeCommit({ oid: "c1oid", subject: "c1" })],

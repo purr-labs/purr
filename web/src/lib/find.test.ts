@@ -6,7 +6,6 @@ import {
   buildFindIndex,
   fileMatches,
   fileRows,
-  findQueryError,
   findSegments,
   firstAtOrAfterRow,
   indexOfCurrent,
@@ -37,9 +36,6 @@ describe("findSegments", () => {
       { start: 11, end: 14 },
     ]);
     expect(findSegments("a (b", "/(/")).toEqual([]);
-    expect(findQueryError("/(/")).not.toBeNull();
-    expect(findQueryError("/ok/")).toBeNull();
-    expect(findQueryError("(")).toBeNull();
   });
 
   it("finds every case-insensitive occurrence with original offsets", () => {

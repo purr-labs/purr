@@ -90,6 +90,9 @@
     "packages/search-query": {
       "name": "@purr/search-query",
       "version": "0.1.0",
+      "dependencies": {
+        "@eslint-community/regexpp": "^4.12.3",
+      },
     },
     "packages/usage-wire": {
       "name": "@purr/usage-wire",

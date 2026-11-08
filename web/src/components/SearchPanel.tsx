@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { SearchMode, SearchResponse, SearchResult, SessionPayload } from "@purr/api-types";
 import { escapeHtml, languageFor } from "@purr/highlight";
+import { queryProblem, type QueryProblem } from "@purr/search-query";
 
 import { jumpToSearchResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
@@ -25,6 +26,7 @@ import {
   LINE_LABELS,
   MODES,
   pathMenuEntries,
+  queryProblemText,
   revisionMenuEntries,
   searchStatus,
   summaryText,
@@ -111,6 +113,7 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 
 interface SearchStatusLineProps {
   status: SearchStatus;
+  problem?: QueryProblem | null;
   error?: unknown;
   hasResults?: boolean;
   axes: string;
@@ -124,6 +127,7 @@ interface SearchStatusLineProps {
 // oxlint-disable-next-line typescript/consistent-return
 export const SearchStatusLine = ({
   status,
+  problem = null,
   error,
   hasResults = false,
   axes,
@@ -136,6 +140,16 @@ export const SearchStatusLine = ({
   switch (status) {
     case "idle":
       return <div className="empty">Type to search.</div>;
+    case "unsearchable": {
+      if (problem === null) return null;
+      const text = queryProblemText(problem, "Search");
+      return (
+        <div className="empty">
+          {text.sentence}
+          {text.hint && <div>{text.hint}</div>}
+        </div>
+      );
+    }
     case "searching":
       return <LoadingLine text="Searching…" className="empty" />;
     case "failed":
@@ -381,11 +395,13 @@ export const SearchPanel = (): ReactNode => {
     if (open && prefill) useUi.setState({ searchPrefill: null });
   }, [open, prefill]);
 
+  // A query that can't run is never sent; the status line says why.
+  const problem = debouncedQuery ? queryProblem(debouncedQuery) : null;
   const search = useSearch(
     { q: debouncedQuery, mode, ctx, scope: currentScope, path: currentPath, hideWhitespace },
-    open,
+    open && problem === null,
   );
-  const results = search.data?.results ?? [];
+  const results = problem ? [] : (search.data?.results ?? []);
   const revs = search.data?.revs ?? null;
   const groups = useMemo(() => groupByPath(results), [results]);
   const indexOfResult = useMemo(() => new Map(results.map((r, i) => [r, i])), [results]);
@@ -408,6 +424,7 @@ export const SearchPanel = (): ReactNode => {
 
   const status = searchStatus({
     query: debouncedQuery,
+    unsearchable: problem !== null,
     isError: search.isError,
     isPending: search.isPending,
     stale: search.isPlaceholderData,
@@ -563,6 +580,7 @@ export const SearchPanel = (): ReactNode => {
       </div>
       <SearchStatusLine
         status={status}
+        problem={problem}
         error={search.error}
         hasResults={results.length > 0}
         axes={axes}

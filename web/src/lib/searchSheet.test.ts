@@ -7,6 +7,7 @@ import {
   MODES,
   pathMenuEntries,
   revisionMenuEntries,
+  queryProblemText,
   searchStatus,
   summaryText,
 } from "./searchSheet.ts";
@@ -152,10 +153,52 @@ describe("summaryText", () => {
   });
 });
 
+describe("queryProblemText", () => {
+  it("names the line-by-line rule for a line break, with what to do instead", () => {
+    expect(queryProblemText({ kind: "line-break" }, "Search")).toEqual({
+      label: "Can't match \\n",
+      sentence: "Search matches one line at a time, so \\n never matches.",
+      hint: "Search for text within a single line.",
+    });
+    expect(queryProblemText({ kind: "line-break" }, "Find").sentence).toBe(
+      "Find matches one line at a time, so \\n never matches.",
+    );
+  });
+
+  it("gives an invalid regex's reason", () => {
+    expect(
+      queryProblemText({ kind: "invalid-regex", reason: "Unterminated group" }, "Search"),
+    ).toEqual({
+      label: "Invalid regex",
+      sentence: "Invalid regex: Unterminated group",
+    });
+  });
+});
+
 describe("searchStatus", () => {
+  it("returns unsearchable for a query that can't run, whatever the request did", () => {
+    expect(
+      searchStatus({
+        query: "/a\\nb/",
+        unsearchable: true,
+        isError: true,
+        isPending: true,
+        stale: false,
+        resultCount: 0,
+      }),
+    ).toBe("unsearchable");
+  });
+
   it("returns idle when query is empty", () => {
     expect(
-      searchStatus({ query: "", isError: false, isPending: false, stale: false, resultCount: 0 }),
+      searchStatus({
+        query: "",
+        unsearchable: false,
+        isError: false,
+        isPending: false,
+        stale: false,
+        resultCount: 0,
+      }),
     ).toBe("idle");
   });
 
@@ -163,6 +206,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: true,
         isPending: false,
         stale: false,
@@ -175,6 +219,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: false,
         isPending: true,
         stale: false,
@@ -187,6 +232,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: false,
         isPending: false,
         stale: true,
@@ -199,6 +245,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: false,
         isPending: false,
         stale: false,
@@ -211,6 +258,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: false,
         isPending: false,
         stale: false,
@@ -223,6 +271,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: false,
         isPending: false,
         stale: true,
@@ -235,6 +284,7 @@ describe("searchStatus", () => {
     expect(
       searchStatus({
         query: "foo",
+        unsearchable: false,
         isError: true,
         isPending: false,
         stale: false,

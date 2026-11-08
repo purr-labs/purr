@@ -12,8 +12,8 @@
 // requires, an alternation requires one of its branches, and anything
 // optional, repeated from zero, or unknown requires nothing.
 
-import { RegExpParser, type AST } from "@eslint-community/regexpp";
-import { foldCase, type SearchQuery } from "@purr/search-query";
+import type { AST } from "@eslint-community/regexpp";
+import { foldCase, regexAst, type SearchQuery } from "@purr/search-query";
 
 /** What a line must contain: every string of an `and`, one branch of an `or`. */
 export type Prefilter =
@@ -238,8 +238,6 @@ const foldTargets = (): ReadonlySet<string> => {
   return targets;
 };
 
-const parser = new RegExpParser({ ecmaVersion: 2025 });
-
 /** The strings every line `query` matches must contain. */
 export const prefilterFor = (query: SearchQuery): Prefilter => {
   if (query.kind === "substring") {
@@ -248,17 +246,10 @@ export const prefilterFor = (query: SearchQuery): Prefilter => {
     const chars = Array.from(query.text);
     return capped(requiredOf(sequence(chars.map((char) => charInfo(char, rules)))));
   }
-  let pattern: AST.Pattern;
-  try {
-    pattern = parser.parsePattern(query.pattern, 0, query.pattern.length, {
-      unicode: false,
-      unicodeSets: false,
-    });
-  } catch {
-    // JS compiled it (parseSearchQuery checked), so this parser is the odd
-    // one out: search every line and let JS decide.
-    return ALL;
-  }
+  // JS compiled it (parseSearchQuery checked); if this parser can't read
+  // it, search every line and let JS decide.
+  const pattern = regexAst(query.pattern);
+  if (pattern === null) return ALL;
   const rules: CharRules = { ignoreCase: query.ignoreCase, foldTargets: new Set() };
   return capped(requiredOf(alternativesInfo(pattern.alternatives, rules)));
 };
