@@ -217,7 +217,11 @@
   background: var(--del-gutter);
 }
 
-.inbox-excerpt tr.excerpt-anchor td {
+/* As specific as the add/del cell tints above and after them, so the
+   commented line stays marked on added and removed rows too. */
+.inbox-excerpt tr.excerpt-anchor .excerpt-num,
+.inbox-excerpt tr.excerpt-anchor .excerpt-sign,
+.inbox-excerpt tr.excerpt-anchor .excerpt-code {
   background: color-mix(in srgb, var(--yellow) 22%, transparent);
 }
 
