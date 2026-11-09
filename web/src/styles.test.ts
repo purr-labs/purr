@@ -2396,7 +2396,10 @@ describe("button styling and action row fixes", () => {
 
     it("tints inbox-excerpt anchor cells with yellow mix across all columns", () => {
       const inbox = read("styles/inbox.css");
-      const anchor = ruleBody(".inbox-excerpt tr.excerpt-anchor td", inbox);
+      const anchor = ruleBody(
+        ".inbox-excerpt tr.excerpt-anchor .excerpt-num,\n.inbox-excerpt tr.excerpt-anchor .excerpt-sign,\n.inbox-excerpt tr.excerpt-anchor .excerpt-code",
+        inbox,
+      );
       expect(anchor).toMatch(
         /background:\s*color-mix\(in srgb, var\(--yellow\) 22%, transparent\)/,
       );
