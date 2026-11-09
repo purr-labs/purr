@@ -1826,16 +1826,16 @@ export interface PrRefPayload {
 /**
  * Where a PR-selector candidate came from, cheapest tier first: an open tab,
  * a saved session, the viewer's own open PRs (the query-independent `yours`
- * tier), or a scoped text search.
+ * tier), a scope prefetch, or a scoped text search.
  */
-export type PrSource = "open" | "session" | "yours" | "search";
+export type PrSource = "open" | "session" | "yours" | "scope" | "search";
 
 /** One entry of GET /api/prs/recent: a saved session or an open PR of the cwd repo. */
 export interface RecentPr extends PrRefPayload {
   title?: string;
   branch?: string;
   updatedAt?: string;
-  source: Exclude<PrSource, "search">;
+  source: Exclude<PrSource, "scope" | "search">;
 }
 
 /** The GET /api/prs/recent response. */
@@ -1858,7 +1858,53 @@ export interface SearchResultPr extends PrRefPayload {
   author?: string;
   isDraft?: boolean;
   source: PrSource;
+  /** 0-based index in the GitHub text-search response, when GitHub matched this PR. */
+  searchRank?: number;
 }
+
+/**
+ * Recents/tabs first, then remote hits, deduplicated case-insensitively by
+ * canonical `owner/repo#number` ref. A duplicate still contributes fields the
+ * kept entry lacks — a saved session carries no title, an open tab carries
+ * neither title nor branch, and an overlapping text-search hit contributes its
+ * `searchRank` (keeping the smallest defined rank).
+ */
+export const mergeSearchPrs = (...lists: SearchResultPr[][]): SearchResultPr[] => {
+  const byKey = new Map<string, SearchResultPr>();
+  for (const pr of lists.flat()) {
+    const key = `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...pr });
+      continue;
+    }
+    existing.title ??= pr.title;
+    existing.branch ??= pr.branch;
+    existing.updatedAt ??= pr.updatedAt;
+    existing.author ??= pr.author;
+    existing.isDraft ??= pr.isDraft;
+    if (pr.searchRank !== undefined) {
+      existing.searchRank =
+        existing.searchRank === undefined
+          ? pr.searchRank
+          : Math.min(existing.searchRank, pr.searchRank);
+    }
+  }
+  return [...byKey.values()];
+};
+
+const MIN_REMOTE_QUERY = 2;
+const DIGITS_ONLY = /^#?\d+$/;
+
+/**
+ * Whether `text` is worth a remote PR text search on GitHub. Queries shorter
+ * than two characters or consisting only of a bare/hash-prefixed number are
+ * answered locally without asking GitHub.
+ */
+export const isRemoteSearchable = (text: string): boolean => {
+  const trimmed = text.trim();
+  return trimmed.length >= MIN_REMOTE_QUERY && !DIGITS_ONLY.test(trimmed);
+};
 
 /**
  * The finder's scope chip, GitHub's command-palette model: a repo, its owner

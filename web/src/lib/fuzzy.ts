@@ -1,7 +1,20 @@
-// Pure fuzzy ranking for the PR selector. The server gathers candidates
-// (recents + yours + the scoped search); this scorer ranks the union
-// client-side against number, title, branch, and repo, so queries like
-// "purr theme", "faux-org/demo 42", or "1358" all land the right PR on top.
+// Pure fuzzy ranking for the PR selector and dashboard text filter. The server
+// gathers candidates (recents + yours + scope prefetch + text search); this
+// scorer ranks the union client-side against number, title, branch, author, and
+// repo, so queries like "purr theme", "faux-org/demo 42", or "1358" all land
+// the right PR on top.
+//
+// Candidates are ranked in three quality bands rather than hard source tiers:
+//
+//   band 0  every token matches strongly (number, exact, prefix, word-prefix,
+//           or substring on some field) — sorted by score desc, then tier
+//           (tab < recent < yours < scope < search), then searchRank, then
+//           input order
+//   band 1  a GitHub text-search hit (`searchRank !== undefined`) not in band 0
+//           (e.g. matched in the PR body) — never dropped, kept in GitHub's
+//           own relevance order (`searchRank` ascending) regardless of `source`
+//   band 2  every token matches, at least one only as a subsequence — sorted
+//           by score desc, then tier, then searchRank, then input order
 //
 // The scope chip changes WHICH fields carry information, which is the whole
 // reason it makes the scoring make sense (feedback #19):
@@ -21,6 +34,8 @@ export interface FuzzyPr {
   number: number;
   title?: string;
   branch?: string;
+  author?: string;
+  searchRank?: number;
 }
 
 /** True when every character of `needle` appears in `hay` in order. Shared with
@@ -35,27 +50,47 @@ export const isSubsequence = (needle: string, hay: string): boolean => {
   return true;
 };
 
+type QualityFn = (token: string, field: string | undefined) => number;
+
 /**
- * How well `token` matches one lowercase field, in [0, 1]:
- * exact > prefix > word-prefix > substring > subsequence. Subsequence needs
- * three characters — shorter tokens scatter-match almost anything.
+ * Strong match quality on one lowercase field, in [0, 1]:
+ * exact > prefix > word-prefix > substring. Excludes subsequence-only matches.
  */
-const matchQuality = (token: string, field: string | undefined): number => {
+const strongQuality: QualityFn = (token: string, field: string | undefined): number => {
   if (!field) return 0;
   if (field === token) return 1;
   if (field.startsWith(token)) return 0.8;
   const index = field.indexOf(token);
   if (index > 0 && !/[a-z0-9]/.test(field.charAt(index - 1))) return 0.7;
   if (index > 0) return 0.5;
+  return 0;
+};
+
+/**
+ * How well `token` matches one lowercase field, in [0, 1]:
+ * exact > prefix > word-prefix > substring > subsequence. Subsequence needs
+ * three characters — shorter tokens scatter-match almost anything.
+ */
+const matchQuality: QualityFn = (token: string, field: string | undefined): number => {
+  if (!field) return 0;
+  const strong = strongQuality(token, field);
+  if (strong > 0) return strong;
   return token.length >= 3 && isSubsequence(token, field) ? 0.25 : 0;
 };
 
 /**
  * Field weights: an exact PR number dominates everything; repo beats title
- * beats branch, so "faux-org/demo 42" and "purr theme" (repo + title) outrank
- * title-only or branch-only hits.
+ * beats branch beats author, so "faux-org/demo 42" and "purr theme" (repo +
+ * title) outrank title-only, branch-only, or author-only hits.
  */
-const WEIGHTS = { repoFull: 30, repoName: 25, title: 20, branch: 18, owner: 15 } as const;
+const WEIGHTS = {
+  repoFull: 30,
+  repoName: 25,
+  title: 20,
+  branch: 18,
+  author: 16,
+  owner: 15,
+} as const;
 const NUMBER_EXACT = 100;
 const NUMBER_PREFIX = 40;
 
@@ -66,6 +101,7 @@ interface Candidate {
   owner: string;
   title: string | undefined;
   branch: string | undefined;
+  author: string | undefined;
 }
 
 const toCandidate = (pr: FuzzyPr): Candidate => ({
@@ -75,6 +111,7 @@ const toCandidate = (pr: FuzzyPr): Candidate => ({
   owner: pr.owner.toLowerCase(),
   title: pr.title?.toLowerCase(),
   branch: pr.branch?.toLowerCase(),
+  author: pr.author?.toLowerCase(),
 });
 
 const numberScore = (token: string, pr: Candidate): number => {
@@ -85,19 +122,20 @@ const numberScore = (token: string, pr: Candidate): number => {
 };
 
 /** A token's best score against the repo-identifying fields only. */
-const repoScore = (token: string, pr: Candidate): number =>
+const repoScore = (token: string, pr: Candidate, quality: QualityFn = matchQuality): number =>
   Math.max(
-    WEIGHTS.repoFull * matchQuality(token, pr.repoFull),
-    WEIGHTS.repoName * matchQuality(token, pr.repoName),
-    WEIGHTS.owner * matchQuality(token, pr.owner),
+    WEIGHTS.repoFull * quality(token, pr.repoFull),
+    WEIGHTS.repoName * quality(token, pr.repoName),
+    WEIGHTS.owner * quality(token, pr.owner),
   );
 
-/** A token's best score against the non-repo fields: number, title, branch. */
-const contentScore = (token: string, pr: Candidate): number =>
+/** A token's best score against the non-repo fields: number, title, branch, author. */
+const contentScore = (token: string, pr: Candidate, quality: QualityFn = matchQuality): number =>
   Math.max(
     numberScore(token, pr),
-    WEIGHTS.title * matchQuality(token, pr.title),
-    WEIGHTS.branch * matchQuality(token, pr.branch),
+    WEIGHTS.title * quality(token, pr.title),
+    WEIGHTS.branch * quality(token, pr.branch),
+    WEIGHTS.author * quality(token, pr.author),
   );
 
 /**
@@ -106,12 +144,24 @@ const contentScore = (token: string, pr: Candidate): number =>
  * scoring them would only add the same number to everyone — noise that dilutes
  * the fields that actually distinguish PRs.
  */
-const tokenScore = (token: string, pr: Candidate, scope: FinderScope["kind"]): number => {
-  if (scope === "repo") return contentScore(token, pr);
+const tokenScore = (
+  token: string,
+  pr: Candidate,
+  scope: FinderScope["kind"],
+  quality: QualityFn = matchQuality,
+): number => {
+  if (scope === "repo") return contentScore(token, pr, quality);
   if (scope === "owner") {
-    return Math.max(contentScore(token, pr), WEIGHTS.repoName * matchQuality(token, pr.repoName));
+    return Math.max(
+      contentScore(token, pr, quality),
+      WEIGHTS.repoName * quality(token, pr.repoName),
+    );
   }
-  return Math.max(numberScore(token, pr), repoScore(token, pr), contentScore(token, pr));
+  return Math.max(
+    numberScore(token, pr),
+    repoScore(token, pr, quality),
+    contentScore(token, pr, quality),
+  );
 };
 
 /** The plain parse's whole-query score against a prepared candidate. */
@@ -119,12 +169,13 @@ const plainScore = (
   query: string,
   candidate: Candidate,
   scope: FinderScope["kind"] = "global",
+  quality: QualityFn = matchQuality,
 ): number => {
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!tokens.length) return 1;
   let total = 0;
   for (const token of tokens) {
-    const score = tokenScore(token, candidate, scope);
+    const score = tokenScore(token, candidate, scope, quality);
     if (score === 0) return 0;
     total += score;
   }
@@ -145,47 +196,55 @@ export const scorePr = (
 /**
  * The scoped parse: the text before the query's FIRST slash fuzzy-matches the
  * repo (owner and/or name), and everything after it — whitespace-tokenized —
- * matches title, branch, or number, so `purr/whitespa tog` finds "Whitespace
- * toggle" in faux-org/demo. An empty rest (`purr/`) scopes to the repo alone.
- * 0 when the query has no slash, no repo fragment, or either half misses.
+ * matches title, branch, author, or number, so `purr/whitespa tog` finds
+ * "Whitespace toggle" in faux-org/demo. An empty rest (`purr/`) scopes to the
+ * repo alone. 0 when the query has no slash, no repo fragment, or either half
+ * misses.
  */
-export const scorePrScoped = (query: string, pr: FuzzyPr): number => {
+const scopedScoreWith = (query: string, candidate: Candidate, quality: QualityFn): number => {
   const trimmed = query.trim().toLowerCase();
   const slash = trimmed.indexOf("/");
   if (slash <= 0) return 0;
-  const candidate = toCandidate(pr);
-  const repo = repoScore(trimmed.slice(0, slash), candidate);
+  const repo = repoScore(trimmed.slice(0, slash), candidate, quality);
   if (repo === 0) return 0;
   let total = repo;
   for (const token of trimmed
     .slice(slash + 1)
     .split(/\s+/)
     .filter(Boolean)) {
-    const score = contentScore(token, candidate);
+    const score = contentScore(token, candidate, quality);
     if (score === 0) return 0;
     total += score;
   }
   return total;
 };
 
+export const scorePrScoped = (query: string, pr: FuzzyPr): number =>
+  scopedScoreWith(query, toCandidate(pr), matchQuality);
+
 /**
  * A slash query parses BOTH ways and the results merge: scoped (repo before
  * the slash, content after) and plain (the slash is literal text — a branch
  * like `feat/foo`). One score per PR, so the merge cannot duplicate a PR.
- * The bonus outranks any achievable plain score, so WITHIN a tier a scoped
- * hit beats every plain-only hit — the hard tiers in `rankPrs` still
- * dominate: a plain-only open tab sits above a scoped remote hit.
+ * The bonus outranks any achievable plain score, so within band 0 (or band 2)
+ * a scoped hit beats every plain-only hit.
  */
 const SCOPED_BONUS = 100000;
 
 /** The default: no chip, every field informative. */
 const GLOBAL_SCOPE: FinderScope = { kind: "global" };
 
-const dualScore = (query: string, pr: FuzzyPr): number => {
-  const plain = scorePr(query, pr);
-  const scoped = scorePrScoped(query, pr);
+const dualScore = (query: string, candidate: Candidate): number => {
+  const plain = plainScore(query, candidate, "global", matchQuality);
+  const scoped = scopedScoreWith(query, candidate, matchQuality);
   return scoped > 0 ? SCOPED_BONUS + scoped + plain : plain;
 };
+
+const isStrongMatch = (query: string, candidate: Candidate, scope: FinderScope["kind"]): boolean =>
+  scope === "global"
+    ? plainScore(query, candidate, "global", strongQuality) > 0 ||
+      scopedScoreWith(query, candidate, strongQuality) > 0
+    : plainScore(query, candidate, scope, strongQuality) > 0;
 
 /**
  * Drops a repo fragment the chip has already made redundant.
@@ -216,21 +275,35 @@ export const withoutRedundantRepo = (query: string, scope: FinderScope): string 
   return names ? trimmed.slice(slash + 1) : query;
 };
 
+const rankTieBreak = (aRank: number | undefined, bRank: number | undefined): number => {
+  if (aRank === bRank) return 0;
+  if (aRank === undefined) return 1;
+  if (bRank === undefined) return -1;
+  return aRank - bRank;
+};
+
 /**
- * Candidates matching `query`, best first; ties keep the input order (the
- * server puts recents first, so equal scores favor them). A blank query
- * returns the input as-is (minus tier ordering, below).
+ * Ranks candidates matching `query` across three quality bands:
  *
- * `tierOf` imposes HARD tiers (lower first): a candidate in a better tier
- * sorts above every candidate in a worse one no matter the match quality —
- * the selector uses this for open tabs → recents → yours → remote hits, so a
- * remote result can never outrank what the user was just working on. Match
- * quality (then input order) sorts within a tier.
+ * - **Band 0 (all tokens strong):** Every token matches via number, exact,
+ *   prefix, word-prefix, or substring on some field. Sorted by score descending,
+ *   then `tierOf` ascending (tab < recent < yours < scope < search), then
+ *   `searchRank` ascending, then input order.
+ * - **Band 1 (GitHub search hit):** A candidate with a defined `searchRank` not
+ *   in band 0 (e.g. matched in the PR body on GitHub, even if also present in
+ *   prefetch/recents/tabs). Never dropped; ordered by `searchRank` ascending
+ *   (GitHub's own order).
+ * - **Band 2 (fuzzy subsequence):** Every token matches, with at least one
+ *   matching only as a subsequence. Sorted by score descending, then `tierOf`
+ *   ascending, then `searchRank` ascending, then input order.
+ *
+ * Candidates with no match and no `searchRank` are dropped. A blank query keeps
+ * every in-scope candidate ordered by `tierOf` then input order.
  *
  * `scope` is a HARD FILTER applied before any scoring: out-of-scope candidates
  * are gone, not demoted. Under a repo chip that also switches the scorer to
- * number/title/branch only and makes a slash literal, so `feat/foo` matches a
- * branch instead of being read as a repo fragment.
+ * number/title/branch/author only and makes a slash literal, so `feat/foo`
+ * matches a branch instead of being read as a repo fragment.
  */
 export const rankPrs = <T extends FuzzyPr>(
   query: string,
@@ -239,12 +312,41 @@ export const rankPrs = <T extends FuzzyPr>(
   { scope = GLOBAL_SCOPE }: { scope?: FinderScope } = {},
 ): T[] => {
   const effective = withoutRedundantRepo(query, scope);
-  const blank = !effective.trim();
-  const scoreOf = (pr: T): number =>
-    scope.kind === "global" ? dualScore(effective, pr) : scorePr(effective, pr, scope.kind);
-  const scored = prs
-    .filter((pr) => inScope(scope, pr))
-    .map((pr) => ({ pr, tier: tierOf(pr), score: blank ? 1 : scoreOf(pr) }))
-    .filter(({ score }) => score > 0);
-  return scored.toSorted((a, b) => a.tier - b.tier || b.score - a.score).map(({ pr }) => pr);
+  const inScopePrs = prs.filter((pr) => inScope(scope, pr));
+  if (!effective.trim()) {
+    return inScopePrs
+      .map((pr, index) => ({ pr, tier: tierOf(pr), index }))
+      .toSorted((a, b) => a.tier - b.tier || a.index - b.index)
+      .map(({ pr }) => pr);
+  }
+  const classified: { pr: T; band: 0 | 1 | 2; score: number; tier: number; index: number }[] = [];
+  for (let index = 0; index < inScopePrs.length; index++) {
+    const pr = inScopePrs[index]!;
+    const candidate = toCandidate(pr);
+    const score =
+      scope.kind === "global"
+        ? dualScore(effective, candidate)
+        : plainScore(effective, candidate, scope.kind, matchQuality);
+    if (score > 0 && isStrongMatch(effective, candidate, scope.kind)) {
+      classified.push({ pr, band: 0, score, tier: tierOf(pr), index });
+    } else if (pr.searchRank !== undefined) {
+      classified.push({ pr, band: 1, score: 0, tier: tierOf(pr), index });
+    } else if (score > 0) {
+      classified.push({ pr, band: 2, score, tier: tierOf(pr), index });
+    }
+  }
+  return classified
+    .toSorted((a, b) => {
+      if (a.band !== b.band) return a.band - b.band;
+      if (a.band === 1) {
+        return rankTieBreak(a.pr.searchRank, b.pr.searchRank) || a.index - b.index;
+      }
+      return (
+        b.score - a.score ||
+        a.tier - b.tier ||
+        rankTieBreak(a.pr.searchRank, b.pr.searchRank) ||
+        a.index - b.index
+      );
+    })
+    .map(({ pr }) => pr);
 };

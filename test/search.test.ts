@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { FinderScope, SearchResultPr } from "@purr/api-types";
+import {
+  isRemoteSearchable,
+  mergeSearchPrs,
+  type FinderScope,
+  type SearchResultPr,
+} from "@purr/api-types";
 
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -9,7 +14,6 @@ import {
   createPrSearcher,
   createRecentsProvider,
   formatScopeParam,
-  mergeSearchPrs,
   parseScopeParam,
   type PrSearcherDeps,
   type RemoteSearchRequest,
@@ -72,16 +76,29 @@ void test("mergeSearchPrs keeps earlier tiers first and dedupes case-insensitive
   assert.equal(merged[1]?.owner, "other");
 });
 
-void test("mergeSearchPrs backfills fields a kept duplicate lacks", () => {
+void test("mergeSearchPrs backfills fields a kept duplicate lacks, including the smaller searchRank", () => {
   // A saved session knows the branch but not the title; the search hit for
-  // the same PR knows the title. The merged entry carries both.
+  // the same PR knows the title and searchRank. The merged entry carries all.
   const recents = [result({ number: 7, source: "session", branch: "fix-thing" })];
-  const remote = [result({ number: 7, title: "Fix the thing", updatedAt: "2026-08-30" })];
+  const remote = [
+    result({ number: 7, title: "Fix the thing", updatedAt: "2026-08-30", searchRank: 3 }),
+    result({ number: 7, searchRank: 1 }),
+  ];
   const [merged] = mergeSearchPrs(recents, remote);
   assert.equal(merged?.source, "session");
   assert.equal(merged?.branch, "fix-thing");
   assert.equal(merged?.title, "Fix the thing");
   assert.equal(merged?.updatedAt, "2026-08-30");
+  assert.equal(merged?.searchRank, 1);
+});
+
+void test("isRemoteSearchable rejects empty, 1-char, and digits-only queries and accepts real text", () => {
+  for (const q of ["", " ", "t", " a ", "42", "#42", "1358", " #99 "]) {
+    assert.equal(isRemoteSearchable(q), false, JSON.stringify(q));
+  }
+  for (const q of ["th", "theme", "42a", "#42 fix", "purr/theme"]) {
+    assert.equal(isRemoteSearchable(q), true, JSON.stringify(q));
+  }
 });
 
 /* ------------------------------------------------------------ scope params */
@@ -179,8 +196,8 @@ void test("a global query fetches the yours tier once and one text search per qu
   assert.deepEqual(
     asked.map((request) => [request.involvement ?? "-", request.text ?? "-"]),
     [
-      ["involves", "-"],
       ["-", "theme"],
+      ["involves", "-"],
     ],
     "the involves set is query-INDEPENDENT: one call, not one per keystroke",
   );
@@ -202,22 +219,377 @@ void test("a global query fetches the yours tier once and one text search per qu
   );
 });
 
-void test("the yours tier's rows are marked as their own source", async (t) => {
+void test("the yours and scope-prefetch tiers mark their rows with their own PrSource, and overlapping prefetch + text hits carry searchRank", async (t) => {
   const { search } = stubSearcher({
     t,
-    rows: (request) =>
-      request.involvement === "involves"
-        ? [result({ number: 5 })]
-        : [result({ number: 6, owner: "x", repo: "y" })],
+    total: () => 250,
+    rows: (request) => {
+      if (request.involvement === "involves") return [result({ number: 5 })];
+      if (request.text !== undefined) {
+        return [
+          result({ number: 6, owner: "x", repo: "y" }),
+          result({ number: 7 }), // also in prefetch!
+        ];
+      }
+      return [result({ number: 7 }), result({ number: 8 })];
+    },
   });
-  const { prs } = await search({ query: "theme", scope: GLOBAL });
+  const { prs } = await search({ query: "cache", scope: PURR });
   assert.deepEqual(
-    prs.map((pr) => [pr.number, pr.source]),
+    prs.map((pr) => [pr.number, pr.source, pr.searchRank]),
     [
-      [5, "yours"],
-      [6, "search"],
+      [5, "yours", undefined],
+      [7, "scope", 1],
+      [8, "scope", undefined],
+      [6, "search", 0],
     ],
   );
+});
+
+void test("with a stale prefetch, a query answers without awaiting the remote refresh and starts exactly one background refresh; first call with no prefetch awaits it; complete stale scope spends zero text/yours calls", async (t) => {
+  let clock = 0;
+  let prefetchCalls = 0;
+  let yoursCalls = 0;
+  let textCalls = 0;
+  let firstPrefetchResolved = false;
+  let releaseFirstPrefetch!: () => void;
+
+  const search = makeSearch({
+    t,
+    recents: () => [],
+    budget: openBudget(() => clock),
+    now: () => clock,
+    remote: async (request) => {
+      if (request.involvement === "involves") {
+        yoursCalls++;
+        return { prs: [result({ number: 2 })], total: 1 };
+      }
+      if (request.text !== undefined) {
+        textCalls++;
+        return { prs: [result({ number: 3 })], total: 1 };
+      }
+      prefetchCalls++;
+      if (prefetchCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstPrefetch = resolve;
+        });
+        firstPrefetchResolved = true;
+        return { prs: [result({ number: 1, title: "Initial prefetch" })], total: 42 };
+      }
+      // Subsequent refresh never resolves: a caller that awaits it would hang forever.
+      return new Promise(() => {});
+    },
+  });
+
+  // 1. With NO prefetch at all, the first call awaits it before deciding completeness:
+  let firstDone = false;
+  const firstPromise = search({ query: "theme", scope: PURR }).then((res) => {
+    firstDone = true;
+    return res;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(firstDone, false, "first call with no prefetch awaits the initial load");
+  assert.equal(prefetchCalls, 1);
+  assert.equal(yoursCalls, 0);
+  assert.equal(textCalls, 0);
+
+  releaseFirstPrefetch();
+  const firstRes = await firstPromise;
+  assert.equal(firstPrefetchResolved, true);
+  assert.equal(firstRes.remote.complete, true);
+  assert.equal(firstRes.prs[0]?.source, "scope");
+  assert.equal(yoursCalls, 0, "complete scope skips yours");
+  assert.equal(textCalls, 0, "complete scope skips text");
+
+  // 2. Advance past the 5-minute scope prefetch TTL so the entry is stale:
+  clock = 300_001;
+  // Remote refresh will never resolve, yet the query answers immediately from stale
+  // and starts exactly one background refresh, spending zero yours/text calls:
+  const staleRes1 = await Promise.race([
+    search({ query: "theme", scope: PURR }),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("blocked awaiting stale refresh")), 50),
+    ),
+  ]);
+  assert.equal(staleRes1.remote.complete, true);
+  assert.equal(staleRes1.remote.status, "local-complete");
+  assert.equal(staleRes1.prs[0]?.title, "Initial prefetch");
+  assert.equal(prefetchCalls, 2, "started exactly one background refresh");
+  assert.equal(yoursCalls, 0, "still zero yours calls on stale complete scope");
+  assert.equal(textCalls, 0, "still zero text calls on stale complete scope");
+
+  // A second query while the background refresh is still in-flight also answers
+  // immediately from the stale entry and joins single-flight (no duplicate refresh):
+  const staleRes2 = await search({ query: "another", scope: PURR });
+  assert.equal(staleRes2.remote.complete, true);
+  assert.equal(prefetchCalls, 2, "single-flight prevents duplicate background refresh");
+  assert.equal(yoursCalls, 0);
+  assert.equal(textCalls, 0);
+});
+
+void test("in an incomplete scope with all three tiers stale, only the text call is in flight until it settles", async (t) => {
+  let clock = 0;
+  const inFlight: string[] = [];
+  let releaseText!: () => void;
+  let recentsCalls = 0;
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  const recents = createRecentsProvider(
+    async () => {
+      recentsCalls++;
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "faux-org/demo",
+          openPrs: [{ number: 99, title: "Recent PR", updatedAt: "2026-08-30" }],
+        },
+      };
+    },
+    { account, scope, ttlMs: 300_000, now: () => clock },
+  );
+
+  const search = makeSearch({
+    t,
+    account,
+    scope,
+    recents,
+    budget: openBudget(() => clock),
+    now: () => clock,
+    remote: async (request) => {
+      const tag =
+        request.text !== undefined
+          ? `text:${request.text}`
+          : request.involvement === "involves"
+            ? "yours"
+            : "prefetch";
+      inFlight.push(tag);
+      if (request.text === "theme") {
+        await new Promise<void>((resolve) => {
+          releaseText = resolve;
+        });
+      }
+      return {
+        prs: [result({ number: tag === "prefetch" ? 1 : tag === "yours" ? 2 : 3 })],
+        total: 250,
+      };
+    },
+  });
+
+  // 1. Warm prefetch, yours, and recents at t = 0:
+  await search({ query: "", scope: PURR });
+  assert.deepEqual(inFlight, ["prefetch", "yours"]);
+  assert.equal(recentsCalls, 1);
+
+  // 2. Expire all three 5-minute TTLs:
+  clock = 300_001;
+  inFlight.length = 0;
+
+  // 3. Fire a text query: while text is in flight, ONLY text may have started:
+  const pendingSearch = search({ query: "theme", scope: PURR });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    inFlight,
+    ["text:theme"],
+    "only the text search is in flight before text settles — prefetch, yours, and recents refreshes wait",
+  );
+  assert.equal(recentsCalls, 1, "recents refresh has not started while text is in flight");
+
+  // 4. Settle text: the response returns immediately with stale data (not awaiting
+  // the background chain), and the background refreshes then run sequentially:
+  releaseText();
+  const res = await pendingSearch;
+  assert.equal(res.remote.status, "ok");
+  assert.deepEqual(
+    res.prs.map((pr) => pr.number),
+    [99, 2, 1, 3],
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(inFlight, ["text:theme", "prefetch", "yours"]);
+  assert.equal(recentsCalls, 2);
+});
+
+void test("when all three tiers are stale and the prefetch refresh hits a 403 after text settles, yours and recents refreshes are refused by the gate", async (t) => {
+  let clock = 0;
+  const resetAt = "2026-09-02T00:10:00.000Z";
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const budget = openBudget(() => clock);
+
+  let recentsCalls = 0;
+  const recents = createRecentsProvider(
+    async () => {
+      recentsCalls++;
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "faux-org/demo",
+          openPrs: [{ number: 99, title: "Recent PR", updatedAt: "2026-08-30" }],
+        },
+      };
+    },
+    { account, scope, budget, ttlMs: 300_000, now: () => clock },
+  );
+
+  const backgroundCalls: string[] = [];
+  let rateLimitPrefetchRefresh = false;
+
+  const search = makeSearch({
+    t,
+    account,
+    scope,
+    recents,
+    budget,
+    now: () => clock,
+    remote: async (request) => {
+      if (request.text !== undefined) {
+        return { prs: [result({ number: 3, title: "Text hit" })], total: 1 };
+      }
+      if (request.involvement === "involves") {
+        if (rateLimitPrefetchRefresh) backgroundCalls.push("yours");
+        return { prs: [result({ number: 2, title: "Yours PR" })], total: 5 };
+      }
+      if (rateLimitPrefetchRefresh) {
+        backgroundCalls.push("prefetch");
+        await new Promise((resolve) => setImmediate(resolve));
+        budget.markExhausted("graphql", resetAt);
+        throw new RateLimitedError("HTTP 403: API rate limit exceeded", {
+          resetAt,
+          secondary: false,
+        });
+      }
+      return { prs: [result({ number: 1, title: "Prefetch PR" })], total: 250 };
+    },
+  });
+
+  // 1. Warm prefetch, yours, and recents at t = 0:
+  await search({ query: "", scope: PURR });
+  assert.equal(recentsCalls, 1);
+
+  // 2. Expire all three 5-minute TTLs and arm the 403 on the prefetch refresh:
+  clock = 300_001;
+  rateLimitPrefetchRefresh = true;
+  const recentsBefore = recentsCalls;
+
+  // 3. Run a text query: text settles ok, then the background refresh chain starts:
+  const res = await search({ query: "theme", scope: PURR });
+  assert.equal(res.remote.status, "ok");
+  assert.deepEqual(
+    res.prs.map((pr) => pr.number),
+    [99, 2, 1, 3],
+    "stale data from all three tiers + fresh text hit served immediately",
+  );
+
+  // Wait for the background chain to finish:
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    backgroundCalls,
+    ["prefetch"],
+    "only the prefetch refresh ran; yours refresh was refused by the closed gate",
+  );
+  assert.equal(
+    recentsCalls - recentsBefore,
+    0,
+    "recents GitHub refresh was also refused by the closed gate",
+  );
+});
+
+void test("a prefetch refresh that finds the scope complete skips the yours refresh", async (t) => {
+  let clock = 0;
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  let scopeTotal = 250;
+  const calls: string[] = [];
+  const search = makeSearch({
+    t,
+    account,
+    scope,
+    budget: openBudget(() => clock),
+    recents: () => [],
+    now: () => clock,
+    remote: async (request) => {
+      if (request.text !== undefined) {
+        calls.push("text");
+        return { prs: [result({ number: 3, title: "Text hit" })], total: 1 };
+      }
+      if (request.involvement === "involves") {
+        calls.push("yours");
+        return { prs: [result({ number: 2, title: "Yours PR" })], total: 5 };
+      }
+      calls.push("prefetch");
+      return { prs: [result({ number: 1, title: "Prefetch PR" })], total: scopeTotal };
+    },
+  });
+
+  // An incomplete scope: prefetch, then yours.
+  await search({ query: "", scope: PURR });
+  assert.deepEqual(calls, ["prefetch", "yours"]);
+
+  // Five minutes later the scope has shrunk to 80 open PRs.
+  clock = 300_001;
+  scopeTotal = 80;
+  calls.length = 0;
+  await search({ query: "theme", scope: PURR });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    calls,
+    ["text", "prefetch"],
+    "the refreshed prefetch holds the whole scope, so yours is not refreshed",
+  );
+});
+
+void test("a failed background refresh of a complete prefetch keeps serving local-complete from the stale rows with zero calls", async (t) => {
+  let clock = 0;
+  let calls = 0;
+  let shouldRateLimit = false;
+  const resetAt = "2026-09-02T00:10:00.000Z";
+  const budget = openBudget(() => clock);
+
+  const search = makeSearch({
+    t,
+    recents: () => [],
+    budget,
+    now: () => clock,
+    remote: async () => {
+      calls++;
+      if (shouldRateLimit) {
+        budget.markExhausted("graphql", resetAt);
+        throw new RateLimitedError("HTTP 403: API rate limit exceeded", {
+          resetAt,
+          secondary: false,
+        });
+      }
+      return { prs: [result({ number: 42, title: "Cached PR" })], total: 15 };
+    },
+  });
+
+  // 1. Initial open populates a complete prefetch (total: 15 <= 100):
+  const first = await search({ query: "", scope: PURR });
+  assert.equal(first.remote.complete, true);
+  assert.equal(calls, 1);
+
+  // 2. Expire the 5-minute prefetch TTL and make the background refresh fail with 403:
+  clock = 300_001;
+  shouldRateLimit = true;
+  const duringRefresh = await search({ query: "cached", scope: PURR });
+  assert.equal(duringRefresh.remote.complete, true);
+  assert.equal(duringRefresh.remote.status, "local-complete");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 2, "one background refresh attempted and rate-limited");
+
+  // 3. Subsequent query while the refresh failure entry is still active:
+  // still answers local-complete from the preserved stale prefetch, spending zero calls!
+  clock = 300_500;
+  const afterFailedRefresh = await search({ query: "cached pr", scope: PURR });
+  assert.equal(afterFailedRefresh.remote.complete, true);
+  assert.equal(afterFailedRefresh.remote.status, "local-complete");
+  assert.equal(afterFailedRefresh.prs[0]?.number, 42);
+  assert.equal(calls, 2, "zero additional calls spent");
 });
 
 void test("a complete repo-scope prefetch answers every keystroke with zero calls", async (t) => {
@@ -251,10 +623,10 @@ void test("an incomplete scope falls through to text searches and keeps the your
     asked.map((request) => [request.involvement ?? "-", request.text ?? "-", request.first]),
     [
       ["-", "-", 100],
-      ["involves", "-", 100],
       ["-", "theme", 25],
+      ["involves", "-", 100],
     ],
-    "a >100-PR scope needs all three tiers",
+    "a >100-PR scope needs all three tiers (prefetch, then text, then yours)",
   );
 });
 
@@ -605,34 +977,94 @@ void test("the per-(scope, query) cache is capped, evicting the oldest entries",
   assert.equal(texts.length, 61, "the oldest query was evicted by the cap");
 });
 
-void test("createRecentsProvider caches within the TTL and never caches failures", async () => {
+void test("createRecentsProvider caches the GitHub part within the TTL, refreshes stale in background, and never caches thrown failures", async () => {
   let loads = 0;
   let clock = 0;
-  let fail = false;
+  let fail = true;
   const account = fakeAccount();
   const scope = createDisposerScope();
   const recents = createRecentsProvider(
     async () => {
       loads++;
       if (fail) throw new Error("gh down");
-      return { kind: "ok", value: [result()] };
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "octo/purr",
+          openPrs: [{ number: loads, title: "Open", updatedAt: "2026-08-30" }],
+        },
+      };
     },
     { account, scope, ttlMs: 30_000, now: () => clock },
   );
 
-  await recents();
-  await recents();
-  assert.equal(loads, 1, "a fresh entry is shared");
-  clock = 30_001;
-  await recents();
-  assert.equal(loads, 2, "an expired entry reloads");
-
-  clock = 90_000;
-  fail = true;
+  // Cold failure is not cached
   await assert.rejects(recents());
   fail = false;
-  assert.deepEqual(await recents(), [result()], "the failure was not cached");
-  assert.equal(loads, 4);
+  const first = await recents();
+  assert.equal(first[0]?.number, 2, "the failure was not cached");
+  await recents();
+  assert.equal(loads, 2, "a fresh entry is shared");
+
+  // Past the TTL, serves the stale ok entry immediately and starts a background refresh
+  clock = 30_001;
+  const staleServed = await recents();
+  assert.equal(staleServed[0]?.number, 2, "stale ok answer served without blocking");
+  assert.equal(loads, 3, "background refresh started");
+  const refreshed = await recents();
+  assert.equal(refreshed[0]?.number, 3, "refreshed answer now in cache");
+  scope.dispose();
+});
+
+void test("recents: sessions are read fresh on every call while the GitHub part stays cached", async (t) => {
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let ghLoads = 0;
+  let savedSessions: { repo: string; pr: number; title?: string }[] = [
+    { repo: "other/repo", pr: 10, title: "First session" },
+  ];
+  const recents = createRecentsProvider(
+    async () => {
+      ghLoads++;
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "octo/purr",
+          openPrs: [{ number: 1, title: "Cwd PR", updatedAt: "2026-08-30" }],
+        },
+      };
+    },
+    { account, scope, sessions: () => savedSessions },
+  );
+
+  const call1 = await recents();
+  assert.equal(ghLoads, 1);
+  assert.deepEqual(
+    call1.map((pr) => [pr.repo, pr.number, pr.source]),
+    [
+      ["purr", 1, "open"],
+      ["repo", 10, "session"],
+    ],
+  );
+
+  // A new session is opened locally while the GitHub half is still cached:
+  savedSessions = [
+    { repo: "other/repo", pr: 11, title: "Just opened" },
+    { repo: "other/repo", pr: 10, title: "First session" },
+  ];
+  const call2 = await recents();
+  assert.equal(ghLoads, 1, "GitHub part was not refetched");
+  assert.deepEqual(
+    call2.map((pr) => [pr.repo, pr.number, pr.source]),
+    [
+      ["purr", 1, "open"],
+      ["repo", 11, "session"],
+      ["repo", 10, "session"],
+    ],
+    "new local session appears immediately without waiting on GitHub TTL",
+  );
 });
 
 void test("recents: an ok answer under account A is not served under B", async (t) => {
@@ -645,7 +1077,13 @@ void test("recents: an ok answer under account A is not served under B", async (
   const recents = createRecentsProvider(
     async () => {
       loads++;
-      return { kind: "ok", value: [{ ...result(), number: loads }] };
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "octo/purr",
+          openPrs: [{ number: loads, title: "Open", updatedAt: "2026-08-30" }],
+        },
+      };
     },
     { account, scope, ttlMs: 30_000 },
   );
@@ -677,7 +1115,13 @@ void test("recents: a signed-out answer is not served after sign-in", async (t) 
       if (!account.state() || account.state().kind !== "signed-in") {
         throw new SignedOutError("signed out");
       }
-      return { kind: "ok", value: [{ ...result(), number: loads }] };
+      return {
+        kind: "ok",
+        value: {
+          cwdRepo: "octo/purr",
+          openPrs: [{ number: loads, title: "Open", updatedAt: "2026-08-30" }],
+        },
+      };
     },
     { account, scope, ttlMs: 30_000 },
   );
@@ -949,7 +1393,7 @@ void test("a reopening window is not greeted with a burst: the current query goe
     status: 403,
     body: { message: "API rate limit exceeded for user ID 1." },
   };
-  // ONE 403 is all it takes: it closes the bucket, so the text tier behind it
+  // ONE 403 is all it takes: it closes the bucket, so the tier behind it
   // is refused by the gate without spending a call of its own. Both tiers end
   // up holding a rate-limited entry off the same `resetAt` — which is exactly
   // the burst risk the stagger exists for.
@@ -980,6 +1424,39 @@ void test("a reopening window is not greeted with a burst: the current query goe
   assert.equal(searches() - atLimit, 2, "`yours` follows a beat later");
 });
 
+void test("a reopening window in a repo scope runs text first at resetAt and staggers prefetch + yours recovery", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const RATE_LIMITED = {
+    status: 403,
+    body: { message: "API rate limit exceeded for user ID 1." },
+  };
+  gh.respondWhen("search(query:$q", RATE_LIMITED);
+  gh.respondAlways("GET /rate_limit", JSON.stringify({ resources: { graphql: { reset: 60 } } }));
+  for (let i = 0; i < 10; i++) gh.respondWhen("search(query:$q", RESPONSE(1200));
+
+  let clock = 0;
+  const budget = createTestBudget(gh, () => clock);
+  const search = graphqlSearcher(budget, () => clock, gh, t);
+
+  const limited = await search({ query: "theme", scope: PURR });
+  assert.equal(limited.remote.status, "rate-limited");
+  const searches = (): number =>
+    getSearchRequests(gh).filter((call) => graphqlBody(call).q.startsWith("is:pr")).length;
+  assert.equal(searches(), 1, "prefetch 403 closed the gate before text or yours could fire");
+  const atLimit = searches();
+
+  // At resetAt (60s), prefetch and yours are still staggered (+5s), so only text runs:
+  clock = 60_000;
+  const recovered = await search({ query: "theme", scope: PURR });
+  assert.equal(recovered.remote.status, "ok");
+  assert.equal(searches() - atLimit, 1, "only text runs at resetAt");
+
+  // Past the 5s stagger (65_001), prefetch and yours both recover (1 + 2 = 3 total since atLimit):
+  clock = 60_000 + 5_001;
+  await search({ query: "theme", scope: PURR });
+  assert.equal(searches() - atLimit, 3, "prefetch and yours both recover after the stagger");
+});
+
 /* ------------------------------------------------------------------------- */
 
 void test("eviction-after-resetAt holds a repeated query on its own, with the gate wide open", async (t) => {
@@ -995,13 +1472,13 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
   const gh = fakeGitHub(t, { defaultDeny: true });
   // Every search sends the same GraphQL query TEXT (only the `q` variable
   // differs), so a rule cannot be aimed by content — only by position. The
-  // tiers run in order, so rule 0 answers `yours` and rule 1 answers the text
-  // search, which is the one that must be rate-limited here.
-  gh.respondWhen("search(query:$q", RESPONSE(1200));
+  // text tier runs first and `yours` runs second, so rule 0 rate-limits the
+  // text search and rule 1 answers `yours`.
   gh.respondWhen("search(query:$q", {
     status: 403,
     body: { message: "API rate limit exceeded for user ID 1." },
   });
+  gh.respondWhen("search(query:$q", RESPONSE(1200));
   gh.respondAlways("GET /rate_limit", JSON.stringify({ resources: { graphql: { reset: 600 } } }));
   gh.respond(
     ...Array.from({ length: 20 }, () => JSON.stringify({ resources: { graphql: { reset: 600 } } })),

@@ -95,6 +95,7 @@ import type {
   ReviewCommentPayload,
   ReviewEventState,
   ReviewThreadPayload,
+  SearchResultPr,
   Side,
   SubmitEvent,
   TimelineCommitEntry,
@@ -481,9 +482,13 @@ const failureMessage = (reason: unknown): string =>
       ? reason.message
       : String(reason);
 
+export type PrSearchSelection = "browse" | "finder";
+
 /** What a caller asks the search for. Everything but `scope` has a default. */
 export interface PrSearchRequest {
   scope: FinderScope;
+  /** Which surface's GraphQL selection to request. Defaults to `"browse"`. */
+  selection?: PrSearchSelection;
   /** An involvement qualifier (`involves:@me` &c). Omitted = no such filter. */
   involvement?: PrInvolvement;
   /** Free text, whitespace-tokenized; GitHub ANDs the tokens. */
@@ -510,8 +515,8 @@ export interface PrSearchRequest {
   withUnresolvedThreads?: boolean;
 }
 
-export interface PrSearchResult {
-  rows: BrowsePrRow[];
+export interface PrSearchResult<Row extends SearchResultPr = BrowsePrRow> {
+  rows: Row[];
   /** GitHub's `issueCount` — the FULL match count, not `rows.length`. */
   total: number;
   /** `endCursor`, present only when another page exists. */
@@ -606,6 +611,82 @@ const oneOf = <T extends string>(
   allowed: readonly T[],
   value: string | null | undefined,
 ): T | null => allowed.find((option) => option === value) ?? null;
+
+interface WireSearchNode {
+  __typename?: string;
+  number?: number;
+  title?: string;
+  isDraft?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  headRefName?: string;
+  reviewDecision?: string | null;
+  mergeable?: string | null;
+  /** `courtOf`'s lifecycle inputs — cheap scalars/single-relations, unlike
+   * the full merge-attribution `PrLifecyclePayload` normally carries (no
+   * `commitOid` here; the dashboard's adapter fills that in null). */
+  state?: string;
+  closedAt?: string | null;
+  mergedAt?: string | null;
+  mergedBy?: { login?: string } | null;
+  /** `into` for a merged row's court text ("merged … into main") — also a
+   * cheap scalar. */
+  baseRefName?: string;
+  author?: { login?: string; avatarUrl?: string } | null;
+  repository?: { nameWithOwner?: string };
+  comments?: { totalCount?: number };
+  labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
+  reviewRequests?: {
+    nodes?: ({
+      asCodeOwner?: boolean;
+      requestedReviewer?: { __typename?: string; login?: string; slug?: string } | null;
+    } | null)[];
+  };
+  latestReviews?: {
+    nodes?: ({
+      state?: string;
+      submittedAt?: string | null;
+      author?: { login?: string } | null;
+    } | null)[];
+  };
+  commits?: {
+    nodes?: ({
+      commit?: { committedDate?: string; statusCheckRollup?: { state?: string } | null };
+    } | null)[];
+  };
+  /** Present only when the query was built with `withUnresolvedThreads`. */
+  reviewThreads?: { nodes?: ({ isResolved?: boolean } | null)[] };
+  stackEntry?: { position?: number } | null;
+  stack?: { number?: number; size?: number; baseRefName?: string } | null;
+}
+
+/**
+ * Maps one search node to a finder row (`SearchResultPr`), or null when purr
+ * could never open it: a non-PullRequest node (the ISSUE search type covers
+ * issues too), a missing number, or a repo name that doesn't split into two
+ * safe segments — such a ref would break the feed path and gh argv, so it
+ * must not be offered.
+ */
+const finderNodeToRow = (
+  node: WireSearchNode | null,
+): (SearchResultPr & { updatedAt: string; isDraft: boolean }) | null => {
+  // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
+  if (!node || node.__typename !== "PullRequest") return null;
+  if (typeof node.number !== "number") return null;
+  const name = splitRepoName(node.repository?.nameWithOwner ?? "");
+  if (!name) return null;
+  return {
+    owner: name.owner,
+    repo: name.repo,
+    number: node.number,
+    title: node.title ?? "",
+    branch: node.headRefName ?? undefined,
+    updatedAt: node.updatedAt ?? "",
+    author: node.author?.login,
+    isDraft: node.isDraft === true,
+    source: "search",
+  };
+};
 
 /**
  * A `PrStackSummary` off one SEARCH node's `stack`/`stackEntry` pair — no
@@ -1624,7 +1705,10 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     () => "",
   );
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
-  const inflightSearches = new Map<string, Promise<PrSearchResult>>();
+  const inflightSearches = new Map<
+    string,
+    Promise<PrSearchResult | PrSearchResult<SearchResultPr>>
+  >();
 
   const trackedHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
     let res: GitHubResponse;
@@ -2298,53 +2382,27 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   rateLimit{cost remaining resetAt}
 }`;
 
-    interface WireSearchNode {
-      __typename?: string;
-      number?: number;
-      title?: string;
-      isDraft?: boolean;
-      createdAt?: string;
-      updatedAt?: string;
-      headRefName?: string;
-      reviewDecision?: string | null;
-      mergeable?: string | null;
-      /** `courtOf`'s lifecycle inputs — cheap scalars/single-relations, unlike
-       * the full merge-attribution `PrLifecyclePayload` normally carries (no
-       * `commitOid` here; the dashboard's adapter fills that in null). */
-      state?: string;
-      closedAt?: string | null;
-      mergedAt?: string | null;
-      mergedBy?: { login?: string } | null;
-      /** `into` for a merged row's court text ("merged … into main") — also a
-       * cheap scalar. */
-      baseRefName?: string;
-      author?: { login?: string; avatarUrl?: string } | null;
-      repository?: { nameWithOwner?: string };
-      comments?: { totalCount?: number };
-      labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
-      reviewRequests?: {
-        nodes?: ({
-          asCodeOwner?: boolean;
-          requestedReviewer?: { __typename?: string; login?: string; slug?: string } | null;
-        } | null)[];
-      };
-      latestReviews?: {
-        nodes?: ({
-          state?: string;
-          submittedAt?: string | null;
-          author?: { login?: string } | null;
-        } | null)[];
-      };
-      commits?: {
-        nodes?: ({
-          commit?: { committedDate?: string; statusCheckRollup?: { state?: string } | null };
-        } | null)[];
-      };
-      /** Present only when the query was built with `withUnresolvedThreads`. */
-      reviewThreads?: { nodes?: ({ isResolved?: boolean } | null)[] };
-      stackEntry?: { position?: number } | null;
-      stack?: { number?: number; size?: number; baseRefName?: string } | null;
+    /**
+     * Slim GraphQL selection for the PR finder (⌘K, `PrSelector`), which only
+     * displays number, title, draft status, updated time, branch, author login,
+     * and repo nameWithOwner. Omitting the dashboard's nested connections
+     * (`labels`, `reviewRequests`, `latestReviews`, `statusCheckRollup`, `stack`)
+     * avoids GitHub 502s and multi-second latency on large orgs.
+     */
+    const prFinderSearchQuery = `query($q:String!,$first:Int!,$after:String){
+  search(query:$q,type:ISSUE,first:$first,after:$after){
+    issueCount
+    nodes{
+      __typename
+      ... on PullRequest {
+        number title isDraft updatedAt headRefName
+        author{login}
+        repository{nameWithOwner}
+      }
     }
+  }
+  rateLimit{cost remaining resetAt}
+}`;
 
     interface WireSearchResponse {
       data?: {
@@ -2363,29 +2421,17 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
 
     /**
-     * Maps one search node to a row, or null when purr could never open it: a
-     * non-PullRequest node (the ISSUE search type covers issues too), a missing
-     * number, or a repo name that doesn't split into two safe segments — such a
-     * ref would break the feed path and gh argv, so it must not be offered.
+     * Maps one search node to a dashboard browse row, or null when purr could
+     * never open it.
      */
     const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
-      // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field, not our naming choice
-      if (!node || node.__typename !== "PullRequest") return null;
-      if (typeof node.number !== "number") return null;
-      const name = splitRepoName(node.repository?.nameWithOwner ?? "");
-      if (!name) return null;
+      const base = finderNodeToRow(node);
+      if (!base || !node) return null;
       const headCommit = node.commits?.nodes?.[0]?.commit;
       const stack = stackSummaryFromNode(node);
       return {
-        owner: name.owner,
-        repo: name.repo,
-        number: node.number,
-        title: node.title ?? "",
-        branch: node.headRefName ?? undefined,
-        updatedAt: node.updatedAt ?? "",
-        author: node.author?.login,
-        isDraft: node.isDraft === true,
-        source: "search",
+        ...base,
+        source: "scope",
         createdAt: node.createdAt ?? "",
         authorAvatarUrl: node.author?.avatarUrl,
         headRefName: node.headRefName ?? "",
@@ -2476,9 +2522,16 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * `resetAt` (the caller must NOT retry), anything else throws with gh's
      * stderr (the caller may). Success records the in-band budget report.
      */
-    const runSearch = async (lease: Lease, request: PrSearchRequest): Promise<PrSearchResult> => {
+    const runSearch = async (
+      lease: Lease,
+      request: PrSearchRequest,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> => {
+      const selection = request.selection ?? "browse";
       const first = Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE);
-      const query = prSearchQuery(request.withUnresolvedThreads === true);
+      const query =
+        selection === "finder"
+          ? prFinderSearchQuery
+          : prSearchQuery(request.withUnresolvedThreads === true);
       const variables = {
         q: prSearchQueryString(request),
         first,
@@ -2500,26 +2553,38 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         typeof rawRate?.remaining === "number" && typeof rawRate?.resetAt === "string"
           ? { remaining: rawRate.remaining, resetAt: rawRate.resetAt }
           : undefined;
-      return {
-        rows: (search.nodes ?? []).flatMap((node) => searchNodeToRow(node) ?? []),
+      const tail = {
         total: search.issueCount ?? 0,
         ...(pageInfo?.hasNextPage === true && pageInfo.endCursor
           ? { cursor: pageInfo.endCursor }
           : {}),
         ...(rateLimit ? { rateLimit } : {}),
       };
+      if (selection === "finder") {
+        return {
+          rows: (search.nodes ?? []).flatMap((node) => finderNodeToRow(node) ?? []),
+          ...tail,
+        };
+      }
+      return {
+        rows: (search.nodes ?? []).flatMap((node) => searchNodeToRow(node) ?? []),
+        ...tail,
+      };
     };
 
     /** Exactly the request fields that vary the outbound GraphQL body, joined
      * into one key — the same signature two calls need to be the byte-identical
      * request `runSearch` would otherwise spawn twice. */
-    const searchKey = (request: PrSearchRequest): string =>
-      [
+    const searchKey = (request: PrSearchRequest): string => {
+      const selection = request.selection ?? "browse";
+      return [
+        selection,
         prSearchQueryString(request),
         Math.min(Math.max(request.first ?? 25, 1), MAX_SEARCH_PAGE),
         request.after ?? "",
-        request.withUnresolvedThreads === true ? "threads" : "-",
+        selection === "browse" && request.withUnresolvedThreads === true ? "threads" : "-",
       ].join("|");
+    };
 
     /**
      * `runSearch`, deduped across CONCURRENT identical requests (F9 of the
@@ -2539,7 +2604,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * touch either caller's own staleness/refresh semantics; their own caches
      * still decide when to call this again after that.
      */
-    const searchPrs = async (request: PrSearchRequest): Promise<PrSearchResult> => {
+    function searchPrs(
+      request: PrSearchRequest & { selection: "finder" },
+    ): Promise<PrSearchResult<SearchResultPr>>;
+    function searchPrs(
+      request: PrSearchRequest & { selection?: "browse" },
+    ): Promise<PrSearchResult>;
+    function searchPrs(
+      request: PrSearchRequest,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>>;
+    async function searchPrs(
+      request: PrSearchRequest,
+    ): Promise<PrSearchResult | PrSearchResult<SearchResultPr>> {
       const lease = await getLease();
       const key = `${lease.generation}:${searchKey(request)}`;
       const pending = inflightSearches.get(key);
@@ -2549,7 +2625,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       });
       inflightSearches.set(key, promise);
       return promise;
-    };
+    }
 
     const listPullRequests = async (limit = 30): Promise<PullRequestListItem[]> => {
       const repo = await currentRepo();

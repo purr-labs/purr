@@ -30,13 +30,16 @@
 // Text relevance stays the client's job (fuzzy ranking); this module gathers,
 // merges and rations.
 
-import type {
-  FinderScope,
-  PrInvolvement,
-  RemoteSearchState,
-  RemoteSearchStatus,
-  SearchPrsPayload,
-  SearchResultPr,
+import {
+  isRemoteSearchable,
+  mergeSearchPrs,
+  type FinderScope,
+  type PrInvolvement,
+  type RecentPr,
+  type RemoteSearchState,
+  type RemoteSearchStatus,
+  type SearchPrsPayload,
+  type SearchResultPr,
 } from "@purr/api-types";
 
 import { AccountChangedError, type Account } from "./account/account.ts";
@@ -45,7 +48,7 @@ import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
 import { responseError } from "./responseErrors.ts";
 import { isValidRepoSegment } from "@purr/github-refs";
-import { refKey } from "./sessions.ts";
+import { mergeRecentPrs } from "./sessions.ts";
 import {
   captureCurrency,
   classifyRemoteError,
@@ -53,32 +56,11 @@ import {
   createCache,
   DisposedError,
   registerAccountScoped,
+  type Cache,
   type Classified,
   type CurrencyCheck,
   type DisposerScope,
 } from "./cache.ts";
-
-/**
- * Recents first, then remote hits, deduplicated by canonical ref. A duplicate
- * still contributes fields the kept entry lacks — a saved session carries no
- * title, but the search hit for the same PR does.
- */
-export const mergeSearchPrs = (...lists: SearchResultPr[][]): SearchResultPr[] => {
-  const byKey = new Map<string, SearchResultPr>();
-  for (const pr of lists.flat()) {
-    const existing = byKey.get(refKey(pr));
-    if (!existing) {
-      byKey.set(refKey(pr), { ...pr });
-      continue;
-    }
-    existing.title ??= pr.title;
-    existing.branch ??= pr.branch;
-    existing.updatedAt ??= pr.updatedAt;
-    existing.author ??= pr.author;
-    existing.isDraft ??= pr.isDraft;
-  }
-  return [...byKey.values()];
-};
 
 /* ------------------------------------------------------------- scope params */
 
@@ -131,7 +113,7 @@ export interface PrSearcherDeps {
   /** The gh-backed scoped search. Rejects; the searcher classifies. */
   remote: (request: RemoteSearchRequest) => Promise<RemoteSearchOutcome>;
   /** Recents load asynchronously — gh calls must never block the event loop. */
-  recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
+  recents: (() => SearchResultPr[] | Promise<SearchResultPr[]>) | RecentsProvider;
   account: Account;
   scope: DisposerScope;
   /** The shared rate budget. Defaults to the process-wide meter. */
@@ -175,18 +157,6 @@ export interface PrSearcher {
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
 const MAX_CACHE_ENTRIES = 50;
-
-/**
- * A query shorter than this matches too much to be worth a round trip — and
- * the local tiers already answer it.
- */
-const MIN_REMOTE_QUERY = 2;
-
-/**
- * Digits-only queries never reach GitHub: text-searching "42" returns noise,
- * and a PR NUMBER is served by the local tiers plus the pasted-ref row.
- */
-const DIGITS_ONLY = /^#?\d+$/;
 
 /** GitHub's own per-page search cap — and the completeness threshold. */
 const SCOPE_PREFETCH_FIRST = 100;
@@ -255,6 +225,45 @@ interface ScopeQueue {
   pending: ParkedSlot | null;
 }
 
+type StaleLookup<V> =
+  | { immediate: V; refresh?: () => Promise<void> }
+  | { pending: () => Promise<V> };
+
+/**
+ * Uses a fresh `"ok"` cache entry when one exists; when the fresh entry is a
+ * failure and a prior `"ok"` answer from the current generation exists, serves
+ * the stale `"ok"` value without starting another load; when the entry has
+ * expired and a stale `"ok"` answer exists, returns it immediately along with
+ * a `refresh()` thunk returning the load's settlement promise so the caller can
+ * chain background refreshes sequentially after the user-awaited text search
+ * settles; awaits a load only when nothing usable is cached yet.
+ */
+const readOrRefresh = <V>(
+  cache: Cache<string, V>,
+  cacheKey: string,
+  load: () => Promise<Classified<V>>,
+): StaleLookup<V> => {
+  const fresh = cache.peek(cacheKey);
+  if (fresh !== undefined) {
+    if (fresh.kind === "ok") return { immediate: fresh.value };
+    const stale = cache.peekStale(cacheKey);
+    if (stale !== undefined) return { immediate: stale.value };
+    return { immediate: fresh.value };
+  }
+  const stale = cache.peekStale(cacheKey);
+  if (stale !== undefined) {
+    return {
+      immediate: stale.value,
+      refresh: () =>
+        cache.get(cacheKey, load).then(
+          () => {},
+          () => {},
+        ),
+    };
+  }
+  return { pending: () => cache.get(cacheKey, load).then((ans) => ans.value) };
+};
+
 /**
  * The scope-aware searcher. Every remote call passes the budget gate, every
  * result is cached per its own key, and the scope prefetch's completeness is
@@ -271,7 +280,7 @@ export const createPrSearcher = ({
   connectivity,
   viewerKey = () => "@me",
   ttlMs = 60_000,
-  scopeTtlMs = 60_000,
+  scopeTtlMs = 300_000,
   yoursTtlMs = 300_000,
   now = Date.now,
 }: PrSearcherDeps): PrSearcher => {
@@ -518,7 +527,10 @@ export const createPrSearcher = ({
       return {
         kind: "ok",
         value: {
-          prs: source === "search" ? prs : prs.map((pr) => ({ ...pr, source })),
+          prs:
+            source === "search"
+              ? prs.map((pr, index) => ({ ...pr, source, searchRank: index }))
+              : prs.map((pr) => ({ ...pr, source })),
           total,
           state: { status: "ok" },
         },
@@ -598,44 +610,41 @@ export const createPrSearcher = ({
    * zero calls. Meaningless globally — "every open PR on GitHub" is not a set
    * anyone can hold — so `global` has no prefetch.
    */
-  const scopePrefetch = (scope: FinderScope): Promise<TierOutcome> | null =>
+  const scopePrefetch = (scope: FinderScope): StaleLookup<TierOutcome | null> =>
     scope.kind === "global"
-      ? null
-      : scopeCache
-          .get(formatScopeParam(scope), () =>
-            attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search", RECOVERY_STAGGER_MS),
-          )
-          .then((ans) => ans.value);
+      ? { immediate: null }
+      : readOrRefresh(scopeCache, formatScopeParam(scope), () =>
+          attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "scope", RECOVERY_STAGGER_MS),
+        );
 
   /** The viewer's own open PRs in this scope — query-independent, so cached long. */
-  const yoursTier = (scope: FinderScope): Promise<TierOutcome> =>
-    yoursCache
-      .get(`${viewerKey()} ${formatScopeParam(scope)}`, () =>
-        attempt(
-          { scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST },
-          "yours",
-          RECOVERY_STAGGER_MS,
-        ),
-      )
-      .then((ans) => ans.value);
+  const yoursTier = (scope: FinderScope): StaleLookup<TierOutcome> =>
+    readOrRefresh(yoursCache, `${viewerKey()} ${formatScopeParam(scope)}`, () =>
+      attempt(
+        { scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST },
+        "yours",
+        RECOVERY_STAGGER_MS,
+      ),
+    );
 
   const searcher: PrSearcher = async ({ query, scope, signal }) => {
     if (disposed) throw new Error("search disposed");
     const key = formatScopeParam(scope);
     const trimmed = query.trim();
 
-    // The prefetch runs first because its answer decides whether anything
-    // else needs to run at all.
-    const prefetch = await (scopePrefetch(scope) ?? Promise.resolve(null));
+    // When a fresh or stale prefetch answer exists (or scope is global),
+    // completeness is decided from it immediately. Only when NO prefetch
+    // answer exists at all (first open of a scope) await the prefetch first.
+    const prefetchLookup = scopePrefetch(scope);
+    const prefetch =
+      "immediate" in prefetchLookup ? prefetchLookup.immediate : await prefetchLookup.pending();
     const complete =
       prefetch !== null && prefetch.state.status === "ok" && prefetch.total <= SCOPE_PREFETCH_FIRST;
 
-    // A complete prefetch already CONTAINS the viewer's PRs in this scope;
-    // fetching them again would spend a call to learn nothing.
-    const yours = complete ? null : await yoursTier(scope);
-
+    // The text tier (what the user is waiting on) starts first and alone so a
+    // 403 closes the budget gate before any background tier can fire.
     const text = await (async (): Promise<TierOutcome> => {
-      if (trimmed.length < MIN_REMOTE_QUERY || DIGITS_ONLY.test(trimmed)) {
+      if (!isRemoteSearchable(trimmed)) {
         return { prs: [], total: 0, state: { status: "skipped" } };
       }
       if (complete) return { prs: [], total: 0, state: { status: "local-complete" } };
@@ -652,7 +661,43 @@ export const createPrSearcher = ({
       );
     })();
 
-    const prs = mergeSearchPrs(await recents(), yours?.prs ?? [], prefetch?.prs ?? [], text.prs);
+    const yoursLookup = complete ? null : yoursTier(scope);
+    let yours: TierOutcome | null = null;
+    if (yoursLookup !== null) {
+      yours = "immediate" in yoursLookup ? yoursLookup.immediate : await yoursLookup.pending();
+    }
+
+    const recentResult: { prs: SearchResultPr[]; refresh?: () => Promise<void> } =
+      "withDeferredRefresh" in recents
+        ? await recents.withDeferredRefresh()
+        : { prs: await recents() };
+
+    const prefetchRefresh = "immediate" in prefetchLookup ? prefetchLookup.refresh : undefined;
+    const yoursRefresh =
+      yoursLookup !== null && "immediate" in yoursLookup ? yoursLookup.refresh : undefined;
+    const recentsRefresh = recentResult.refresh;
+
+    // Custom sequential chain (AGENTS.md §7): `GitHubBudget` only learns about a
+    // 403 after the call that earned it settles and calls `markExhausted`.
+    // Firing background refreshes concurrently in the same tick let all three
+    // pass `reserveFor` before the first 403 returned; chaining them
+    // sequentially (off the response path) ensures a 403 on an earlier refresh
+    // closes the gate before the next one starts.
+    if (prefetchRefresh || yoursRefresh || recentsRefresh) {
+      void (async () => {
+        if (prefetchRefresh) await prefetchRefresh();
+        // A scope that the refresh just found complete already holds the
+        // viewer's PRs, so its `yours` refresh is a call the tier skips.
+        const refreshed = prefetchRefresh ? scopeCache.peek(key)?.value : undefined;
+        const nowComplete =
+          refreshed?.state.status === "ok" && refreshed.total <= SCOPE_PREFETCH_FIRST;
+        if (yoursRefresh && !nowComplete) await yoursRefresh();
+        // The recents load reserves its own budget (`gatedLoad`).
+        if (recentsRefresh) await recentsRefresh();
+      })();
+    }
+
+    const prs = mergeSearchPrs(recentResult.prs, yours?.prs ?? [], prefetch?.prs ?? [], text.prs);
 
     // Whose failure the user hears about. The text tier is the one they are
     // waiting on: if it answered, the search is NOT degraded, even while a
@@ -680,30 +725,45 @@ export const createPrSearcher = ({
   return searcher;
 };
 
+export interface CwdOpenPrs {
+  cwdRepo: string | null;
+  openPrs: { number: number; title: string; updatedAt: string; headRefName?: string }[];
+}
+
 export interface RecentsProviderDeps {
   account: Account;
   scope: DisposerScope;
+  sessions?: () => Parameters<typeof mergeRecentPrs>[0];
+  budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted">;
   ttlMs?: number;
   failureTtlMs?: number;
   now?: () => number;
 }
 
+export interface RecentsProvider {
+  (): Promise<RecentPr[]>;
+  withDeferredRefresh(): Promise<{ prs: RecentPr[]; refresh?: () => Promise<void> }>;
+}
+
 /**
- * A single-flight TTL cache around the recents loader, so the search hot path
- * neither re-runs gh per keystroke nor ever awaits more than one load at a
- * time. Failures are not cached — the next request retries.
+ * A single-flight TTL cache around the GitHub half of recents (`currentRepo` +
+ * `listPullRequests`), merged on every call with fresh local sessions
+ * (`store.listSessions`) so a just-opened PR appears immediately while typing
+ * never blocks on a refresh once a stale `"ok"` entry exists.
  */
-export const createRecentsProvider = <T extends SearchResultPr>(
-  load: () => Promise<Classified<T[]>>,
+export const createRecentsProvider = (
+  load: () => Promise<Classified<CwdOpenPrs>>,
   deps: RecentsProviderDeps,
-): (() => Promise<T[]>) => {
-  const ttlMs = deps.ttlMs ?? 30_000;
+): RecentsProvider => {
+  const ttlMs = deps.ttlMs ?? 300_000;
   const failureTtlMs = deps.failureTtlMs ?? 10_000;
   const account = deps.account;
   const scope = deps.scope;
+  const sessions = deps.sessions ?? (() => []);
+  const budget = deps.budget;
   const now = deps.now ?? Date.now;
 
-  const cache = createCache<string, T[]>(
+  const cache = createCache<string, CwdOpenPrs>(
     {
       name: "recents",
       invalidation: { on: "generation" },
@@ -715,8 +775,46 @@ export const createRecentsProvider = <T extends SearchResultPr>(
     () => "",
   );
 
-  return async (): Promise<T[]> => {
-    const answer = await cache.get("", load);
-    return answer.value;
+  const gatedLoad = (): Promise<Classified<CwdOpenPrs>> => {
+    if (budget) {
+      const reservation = budget.reserveFor("graphql", 1);
+      if (!reservation.ok) {
+        const denial = classifyReservationDenial(reservation, {
+          now,
+          errorTtlMs: failureTtlMs,
+          treatBudgetAsRateLimit: true,
+        });
+        return Promise.resolve({
+          kind: "failure",
+          value: { cwdRepo: null, openPrs: [] },
+          retryAt: denial.retryAt,
+        });
+      }
+    }
+    return load();
   };
+
+  const withDeferredRefresh = async (): Promise<{
+    prs: RecentPr[];
+    refresh?: () => Promise<void>;
+  }> => {
+    const lookup = readOrRefresh(cache, "", gatedLoad);
+    if ("immediate" in lookup) {
+      return {
+        prs: mergeRecentPrs(sessions(), lookup.immediate.cwdRepo, lookup.immediate.openPrs),
+        ...(lookup.refresh ? { refresh: lookup.refresh } : {}),
+      };
+    }
+    const { cwdRepo, openPrs } = await lookup.pending();
+    return { prs: mergeRecentPrs(sessions(), cwdRepo, openPrs) };
+  };
+
+  return Object.assign(
+    async (): Promise<RecentPr[]> => {
+      const { prs, refresh } = await withDeferredRefresh();
+      void refresh?.();
+      return prs;
+    },
+    { withDeferredRefresh },
+  );
 };

@@ -50,6 +50,13 @@ export interface Cache<K, V> {
    */
   peek(k: K): Answer<V> | undefined;
 
+  /**
+   * Returns the last settled `"ok"` answer for `k` from the current account
+   * generation, even if its TTL has expired, or `undefined` if none exists
+   * (or if the cache is disposed).
+   */
+  peekStale(k: K): Answer<V> | undefined;
+
   /** Deletes the entry for key `k`. */
   delete(k: K): void;
 
@@ -347,6 +354,7 @@ interface CacheEntryInternal<V> {
   retryAt?: number;
   expiresAt?: number;
   settledAt?: number;
+  staleOk?: { value: V; generation?: number };
   promise: Promise<Answer<V>>;
 }
 
@@ -463,9 +471,14 @@ function createCacheCore<K, SK, V>(
   let disposed = false;
   let unregisterScoped: (() => void) | undefined;
 
+  const isGenerationCurrent = (generation: number | undefined): boolean => {
+    if (!isAccountBound) return true;
+    return account !== undefined && generation === account.generation();
+  };
+
   const isEntryValid = (entry: CacheEntryInternal<V>): boolean => {
     if (!entry.settled) return false;
-    if (isAccountBound && account !== undefined && entry.generation !== account.generation()) {
+    if (!isGenerationCurrent(entry.generation)) {
       return false;
     }
     if (entry.expiresAt !== undefined && now() >= entry.expiresAt) {
@@ -492,6 +505,28 @@ function createCacheCore<K, SK, V>(
         return undefined;
       }
       return toAnswer(entry);
+    },
+
+    peekStale(k: K): Answer<V> | undefined {
+      if (disposed) return undefined;
+      const sk = toStorageKey(k);
+      const entry = storage.get(sk);
+      if (!entry) return undefined;
+      if (entry.settled && entry.kind === "ok") {
+        if (!isGenerationCurrent(entry.generation)) {
+          return undefined;
+        }
+        return toAnswer(entry);
+      }
+      if (entry.staleOk && isGenerationCurrent(entry.staleOk.generation)) {
+        return {
+          value: entry.staleOk.value,
+          kind: "ok",
+          retryAt: undefined,
+          isCurrent: makeIsCurrent(isAccountBound, account, entry.staleOk.generation),
+        };
+      }
+      return undefined;
     },
 
     async get(k: K, load: () => Promise<Classified<V>>): Promise<Answer<V>> {
@@ -524,9 +559,17 @@ function createCacheCore<K, SK, V>(
         rejectPromise = rej;
       });
 
+      const staleOk =
+        existing?.settled && existing.kind === "ok" && isGenerationCurrent(existing.generation)
+          ? { value: existing.value!, generation: existing.generation }
+          : existing?.staleOk && isGenerationCurrent(existing.staleOk.generation)
+            ? existing.staleOk
+            : undefined;
+
       const newEntry: CacheEntryInternal<V> = {
         settled: false,
         generation: startGen,
+        ...(staleOk ? { staleOk } : {}),
         promise,
       };
       storage.set(sk, newEntry);
@@ -561,6 +604,9 @@ function createCacheCore<K, SK, V>(
             newEntry.retryAt = effectiveRetryAt;
             newEntry.expiresAt = expiresAt;
             newEntry.settledAt = settledAt;
+            if (classified.kind === "ok") {
+              delete newEntry.staleOk;
+            }
             storage.onSettled?.(sk, newEntry);
           } else if (isStillOurEntry) {
             storage.delete(sk);
@@ -713,6 +759,7 @@ export function createWeakCache<K extends object, V>(
 export interface PartitionedCache<O extends object, K, V> {
   get(owner: O, k: K, load: () => Promise<Classified<V>>): Promise<Answer<V>>;
   peek(owner: O, k: K): Answer<V> | undefined;
+  peekStale(owner: O, k: K): Answer<V> | undefined;
   put(owner: O, k: K, value: Classified<V>): void;
   delete(owner: O, k?: K): void; // without k: drops the owner's whole partition
   clear(): void;
@@ -800,6 +847,9 @@ export function createPartitionedCache<O extends object, K, V>(
   return {
     peek(owner: O, k: K): Answer<V> | undefined {
       return core.peek([owner, k]);
+    },
+    peekStale(owner: O, k: K): Answer<V> | undefined {
+      return core.peekStale([owner, k]);
     },
     get(owner: O, k: K, load: () => Promise<Classified<V>>): Promise<Answer<V>> {
       return core.get([owner, k], load);

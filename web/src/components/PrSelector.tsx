@@ -6,10 +6,11 @@
 // the repo fields are constant, so the scorer spends its signal on
 // number/title/branch and a slash is just a branch character.
 //
-// Tiers, hard (a better tier always sorts above a worse one): open tabs →
-// recents → `yours` (the viewer's own open PRs, query-independent) → the scoped
-// remote search. Local tiers render instantly; the remote tier streams in
-// BELOW them, and selection is keyed so nothing reshuffles under the cursor.
+// Quality bands (`rankPrs` in `lib/fuzzy.ts`): strong matches sort by score
+// then recency/source tier (open tabs → recents → `yours` → `scope` prefetch →
+// `search` hits), followed by GitHub text-search hits in GitHub's own order,
+// then subsequence-only fuzzy matches. Local tiers render instantly; selection
+// is keyed so nothing jumps under the cursor when remote results arrive.
 // A pasted PR URL/ref renders an immediate "Open …" row on top.
 //
 // `dialog` is the only variant the live app ever mounts — via ⌘K, the tab
@@ -31,7 +32,14 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { FinderScope, PrIdentity, RemoteSearchState, SearchResultPr } from "@purr/api-types";
+import {
+  isRemoteSearchable,
+  mergeSearchPrs,
+  type FinderScope,
+  type PrIdentity,
+  type RemoteSearchState,
+  type SearchResultPr,
+} from "@purr/api-types";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import {
@@ -82,36 +90,14 @@ const RETRY_GRACE_MS = 500;
 const keyOf = (pr: SearchResultPr): string => `${pr.owner}/${pr.repo}#${pr.number}`;
 
 /**
- * Hard recency tiers (lower ranks first, see `rankPrs`): currently open tabs,
- * then recents (saved sessions + the cwd repo's open PRs — the server serves
- * them most-recently-used first), then the viewer's own open PRs, then the
- * scoped remote search. A remote hit never outranks a local tier, so the
- * instantly rendered tiers hold still while the remote tier streams in BELOW.
+ * Source tiers (lower ranks first, see `rankPrs`): order a blank query and
+ * break score ties within a quality band (`tab < recent < yours < scope < search`).
  */
 const TIER_TAB = 0;
 const TIER_RECENT = 1;
 const TIER_YOURS = 2;
-const TIER_REMOTE = 3;
-
-/** Earlier lists win, deduplicated by ref; a duplicate still backfills fields
- * the kept entry lacks (an open tab carries no title; its recents/search
- * duplicate does) — mirrors the server's `mergeSearchPrs`. */
-const mergeCandidates = (...lists: SearchResultPr[][]): SearchResultPr[] => {
-  const byKey = new Map<string, SearchResultPr>();
-  for (const pr of lists.flat()) {
-    const existing = byKey.get(keyOf(pr));
-    if (!existing) {
-      byKey.set(keyOf(pr), { ...pr });
-      continue;
-    }
-    existing.title ??= pr.title;
-    existing.branch ??= pr.branch;
-    existing.updatedAt ??= pr.updatedAt;
-    existing.author ??= pr.author;
-    existing.isDraft ??= pr.isDraft;
-  }
-  return [...byKey.values()];
-};
+const TIER_SCOPE = 3;
+const TIER_SEARCH = 4;
 
 /**
  * Opens a hit. When the hit knows a title (every tier but the local `open`-tab
@@ -274,15 +260,28 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     inputRef.current?.focus();
   };
 
-  const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
-  const search = usePrSearch(debouncedQuery, scopeParam(scope));
+  const client = useQueryClient();
+  const currentScopeParam = scopeParam(scope);
+  const trimmedQuery = query.trim();
+  const debouncedQuery = useDebouncedValue(trimmedQuery, SEARCH_DEBOUNCE_MS);
+  const search = usePrSearch(debouncedQuery, currentScopeParam);
+  // The scope's blank-query answer (fetched on every open) says whether the
+  // server holds the whole scope; subscribing keeps that reactive while a
+  // typed query's own answer is still a placeholder.
+  const blankScopeSearch = usePrSearch("", currentScopeParam, { passive: true });
+  const currentScopeRemote = !search.isPlaceholderData ? search.data?.remote : undefined;
+  const blankScopeRemote = !blankScopeSearch.isPlaceholderData
+    ? blankScopeSearch.data?.remote
+    : undefined;
+  const scopeComplete =
+    scope.kind !== "global" &&
+    (currentScopeRemote?.complete === true || blankScopeRemote?.complete === true);
 
   // Recents are server-side MRU (state-file mtime), but this query would
   // otherwise be fetched once per page load (staleTime Infinity): a PR
   // opened and closed since would appear in NO tier until a full reload.
   // Every (re)appearance of the selector — dialog mount, landing mount, and
   // an inline ⌘K focus request — refetches the cheap local endpoint.
-  const client = useQueryClient();
   useEffect(() => {
     void client.invalidateQueries({ queryKey: recentPrsKey() });
   }, [client]);
@@ -320,21 +319,27 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // debounce: `keepPreviousData` would otherwise keep the last query's hits (and
   // its warning) on screen next to an empty box. Once the empty query itself
   // settles, its payload — the scope prefetch and `yours` — is used normally.
-  const justCleared = !query.trim() && debouncedQuery !== "";
+  const justCleared = !trimmedQuery && debouncedQuery !== "";
   const remoteData = justCleared ? undefined : search.data;
+  const staleRemoteQuery = search.isPlaceholderData || trimmedQuery !== debouncedQuery;
 
   const candidates = useMemo(() => {
     const tabCandidates = tabs.map((tab): SearchResultPr => ({ ...tab, source: "open" }));
+    const rawRemotePrs = remoteData?.prs ?? [];
+    const remotePrs = staleRemoteQuery
+      ? rawRemotePrs.map(({ searchRank: _dropped, ...rest }) => rest)
+      : rawRemotePrs;
     return {
-      tabKeys: new Set(tabCandidates.map(keyOf)),
-      merged: mergeCandidates(tabCandidates, recents.data?.prs ?? [], remoteData?.prs ?? []),
+      tabKeys: new Set(tabCandidates.map((pr) => keyOf(pr).toLowerCase())),
+      merged: mergeSearchPrs(tabCandidates, recents.data?.prs ?? [], remotePrs),
     };
-  }, [tabs, recents.data, remoteData]);
+  }, [tabs, recents.data, remoteData, staleRemoteQuery]);
 
   const results = useMemo(() => {
     const tierOf = (pr: SearchResultPr): number => {
-      if (candidates.tabKeys.has(keyOf(pr))) return TIER_TAB;
-      if (pr.source === "search") return TIER_REMOTE;
+      if (candidates.tabKeys.has(keyOf(pr).toLowerCase())) return TIER_TAB;
+      if (pr.source === "search") return TIER_SEARCH;
+      if (pr.source === "scope") return TIER_SCOPE;
       return pr.source === "yours" ? TIER_YOURS : TIER_RECENT;
     };
     // Always deduped against the pasted row — a bare `#42` resolves to a full
@@ -532,7 +537,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     }
   };
 
-  const searching = search.isFetching || query.trim() !== debouncedQuery;
+  const searching =
+    isRemoteSearchable(trimmedQuery) &&
+    !scopeComplete &&
+    (trimmedQuery !== debouncedQuery || search.isFetching);
   const remote: RemoteSearchState =
     search.isError && !justCleared
       ? { status: "error", message: search.error.message }
@@ -579,7 +587,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         </p>
       );
     if (!rowCount) {
-      if (searching || recents.isPending)
+      if (searching || recents.isPending || (search.isFetching && search.data === undefined))
         return (
           <LoadingLine
             text="Searching…"

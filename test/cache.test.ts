@@ -145,6 +145,7 @@ function createPartitionedHarness(
         );
   const cache: Cache<string, string> = {
     peek: (k) => partCache.peek(owner, k),
+    peekStale: (k) => partCache.peekStale(owner, k),
     get: (k, load) => partCache.get(owner, k, load),
     put: (k, val) => partCache.put(owner, k, val),
     delete: (k) => partCache.delete(owner, k),
@@ -2334,4 +2335,66 @@ void test("classifyRemoteError classifies error types and protects budget writes
     assert.equal(c5.error, generic);
     assert.equal(c5.retryAt, fixedNow + 5_000);
   }
+});
+
+void test("peekStale returns an expired ok answer, never a failure answer, and never across a generation bump", async () => {
+  let clock = 1000;
+  let gen = 1;
+  const scopedEntries: { reset(g: number): void }[] = [];
+  const account: CacheAccount = {
+    generation: () => gen,
+    registerScoped(entry) {
+      scopedEntries.push(entry);
+      return () => {
+        const idx = scopedEntries.indexOf(entry);
+        if (idx !== -1) scopedEntries.splice(idx, 1);
+      };
+    },
+  };
+  const scope = createDisposerScope();
+  const cache = createCache<string, string>(
+    {
+      name: "peek-stale-test",
+      invalidation: { on: "generation" },
+      okTtlMs: 5_000,
+      failureTtlMs: 2_000,
+      maxEntries: 10,
+    },
+    { account, scope, now: () => clock },
+    (k) => k,
+  );
+
+  // Absent key returns undefined
+  assert.equal(cache.peekStale("ok-key"), undefined);
+
+  // Fresh ok entry is returned by both peek and peekStale
+  await cache.get("ok-key", async () => ({ kind: "ok", value: "v1" }));
+  assert.equal(cache.peek("ok-key")?.value, "v1");
+  assert.equal(cache.peekStale("ok-key")?.value, "v1");
+  assert.equal(cache.peekStale("ok-key")?.kind, "ok");
+
+  // Expired ok entry: peek is undefined, peekStale still returns it
+  clock = 10_000;
+  assert.equal(cache.peek("ok-key"), undefined);
+  const stale = cache.peekStale("ok-key");
+  assert.notEqual(stale, undefined);
+  assert.equal(stale?.value, "v1");
+  assert.equal(stale?.kind, "ok");
+  assert.equal(stale?.isCurrent(), true);
+
+  // Failure answer (both fresh and expired): peekStale returns undefined
+  await cache.get("fail-key", async () => ({ kind: "failure", value: "err-val" }));
+  assert.equal(cache.peek("fail-key")?.kind, "failure");
+  assert.equal(cache.peekStale("fail-key"), undefined);
+  clock = 20_000;
+  assert.equal(cache.peek("fail-key"), undefined);
+  assert.equal(cache.peekStale("fail-key"), undefined);
+
+  // Generation bump: peekStale never serves an older generation's answer
+  gen = 2;
+  assert.equal(cache.peekStale("ok-key"), undefined);
+  for (const entry of scopedEntries) entry.reset(gen);
+  assert.equal(cache.peekStale("ok-key"), undefined);
+
+  scope.dispose();
 });

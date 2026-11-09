@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
-import { bootKey, prSearchKey, recentPrsKey } from "../queries.ts";
+import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
@@ -67,7 +67,7 @@ const renderSelector = ({
   recentPrs = recents,
   global: startGlobal = false,
   onOuterKeyDown,
-}: RenderOptions = {}): void => {
+}: RenderOptions = {}): QueryClient => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
@@ -88,6 +88,7 @@ const renderSelector = ({
     </QueryClientProvider>,
   );
   if (startGlobal) widenToGlobal();
+  return client;
 };
 
 const input = (): HTMLInputElement => screen.getByRole("combobox");
@@ -755,18 +756,19 @@ describe("PrSelector", () => {
     expect(useUi.getState().activeModal).toBeNull();
   });
 
-  describe("hard recency tiers", () => {
+  describe("bands and recency tiers", () => {
     const tab = { owner: "faux-org", repo: "demo", number: 99 };
 
-    it("open tabs rank above recents, which rank above yours, above remote hits", () => {
+    it("breaks score ties in band 0 by tier: open tabs → recents → yours → scope → search", () => {
       resetUi({ pr: null, booted: false, tabs: [tab] });
       renderSelector({
         global: true,
         searchPayloads: {
           "all purr": {
             prs: [
-              // The strongest possible match on the query, in each remote tier.
+              // Equal match score on "purr" (repoName exact = 25), in each remote tier.
               { owner: "me", repo: "purr", number: 8, title: "purr", source: "yours" },
+              { owner: "org", repo: "purr", number: 6, title: "purr", source: "scope" },
               { owner: "cli", repo: "purr", number: 7, title: "purr", source: "search" },
             ],
           },
@@ -780,13 +782,14 @@ describe("PrSelector", () => {
         expect(texts[0]).toContain("#99"); // tier 0: the open tab
         expect(texts[1]).toContain("#42"); // tier 1: the recents hit
         expect(texts[2]).toContain("#8"); // tier 2: yours
-        expect(texts.at(-1)).toContain("#7"); // tier 3: the remote hit, below
+        expect(texts[3]).toContain("#6"); // tier 3: scope prefetch
+        expect(texts.at(-1)).toContain("#7"); // tier 4: the search hit, below
       } finally {
         vi.useRealTimers();
       }
     });
 
-    it("streamed-in remote results append below without moving a non-zero selection", () => {
+    it("streamed-in remote results keep a non-zero selection on its PR", () => {
       vi.useFakeTimers();
       try {
         renderSelector({
@@ -794,8 +797,15 @@ describe("PrSelector", () => {
           searchPayloads: {
             "all t": {
               prs: [
-                // Strongest possible remote match — must still land BELOW.
-                { owner: "cli", repo: "t", number: 9, title: "t", source: "search" },
+                // GitHub text-search hit (band 1) — lands below the strong local matches.
+                {
+                  owner: "cli",
+                  repo: "cli",
+                  number: 9,
+                  title: "Body match",
+                  source: "search",
+                  searchRank: 0,
+                },
               ],
             },
           },
@@ -816,6 +826,53 @@ describe("PrSelector", () => {
         const after = options.find((option) => option.getAttribute("aria-selected") === "true");
         expect(after?.textContent).toBe(selectedText);
         expect(options.at(-1)?.textContent).toContain("#9"); // remote appended below
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("preserves searchRank when a tab or recent duplicates a text hit so body-only matches survive", () => {
+      resetUi({
+        pr: null,
+        booted: false,
+        tabs: [{ owner: "faux-org", repo: "demo", number: 77 }],
+      });
+      vi.useFakeTimers();
+      try {
+        renderSelector({
+          global: true,
+          searchPayloads: {
+            "all cache": {
+              prs: [
+                // #5 is in recents (title "Fix flaky tests") and #77 is an open tab;
+                // neither matches "cache" locally, but GitHub text search matched both.
+                {
+                  owner: "faux-org",
+                  repo: "purr",
+                  number: 77,
+                  title: "Worker pool",
+                  source: "scope",
+                  searchRank: 1,
+                },
+                {
+                  owner: "other",
+                  repo: "tools",
+                  number: 5,
+                  title: "Fix flaky tests",
+                  source: "scope",
+                  searchRank: 0,
+                },
+              ],
+            },
+          },
+        });
+        type("cache");
+        settle();
+        const texts = rowTexts();
+        expect(texts).toHaveLength(2);
+        // Ordered by searchRank ascending (0 then 1) in band 1:
+        expect(texts[0]).toContain("#5");
+        expect(texts[1]).toContain("#77");
       } finally {
         vi.useRealTimers();
       }
@@ -1025,16 +1082,16 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  // Both the mount's own empty-query prefetch and the "theme" query
+  // Both the mount's own empty-query prefetch (incomplete, so typing a
+  // remote-searchable query really does need GitHub) and the "theme" query
   // (matching recents' #42 so `rowCount` stays > 0 the whole time — the
   // exact case rows shifted under the pointer) are pre-seeded in the cache
   // (`staleTime: Infinity`, so a seeded key never fetches) — `searching`
-  // still goes true for a beat on typing regardless, since it also covers
-  // `query !== debouncedQuery`, the plain debounce gap `settle()` closes
-  // below. No `fetch` stub is needed either way.
+  // goes true for a beat on typing while `query !== debouncedQuery`, then
+  // `settle()` closes the debounce gap.
   const seeded: RenderOptions = {
     searchPayloads: {
-      "repo:faux-org/demo": { prs: [], remote: { status: "local-complete", complete: true } },
+      "repo:faux-org/demo": { prs: [], remote: { status: "ok" } },
       "repo:faux-org/demo theme": { prs: [], remote: { status: "ok" } },
     },
   };
@@ -1077,6 +1134,207 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     // the slot above it is idle or searching — nothing was inserted or
     // removed, only attributes on the ALREADY-mounted slot changed.
     expect(listboxIndexOf()).toBe(before);
+  });
+
+  it("never shows 'Searching…' while typing in a complete scope, nor for digits-only or 1-char queries", () => {
+    renderSelector({
+      searchPayloads: {
+        "repo:faux-org/demo": {
+          prs: [],
+          remote: { status: "local-complete", complete: true, scopeTotal: 12 },
+        },
+        "repo:faux-org/demo theme": {
+          prs: [],
+          remote: { status: "local-complete", complete: true, scopeTotal: 12 },
+        },
+      },
+    });
+    expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+
+    // Typing in a complete scope never flashes the spinner during debounce or after settle:
+    for (const q of ["t", "th", "the", "them", "theme"]) {
+      type(q);
+      expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+    }
+    settle();
+    expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+
+    // Widen to global (never complete): non-searchable queries (1-char, digits-only) still stay idle,
+    // while a remote-searchable query shows Searching… while pending.
+    type("");
+    settle();
+    widenToGlobal();
+    type("t");
+    expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+    type("42");
+    expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+    type("theme");
+    expect(remoteStatus().getAttribute("aria-hidden")).toBe("false");
+  });
+
+  it("keeps the spinner off while a typed query is still loading in a scope the blank query found complete", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    try {
+      renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo": {
+            prs: [],
+            remote: { status: "skipped", complete: true, scopeTotal: 12 },
+          },
+        },
+      });
+      type("theme");
+      settle();
+      // "theme" has no answer yet (its fetch never resolves), so only the
+      // scope's blank-query answer can say the scope is complete.
+      expect(remoteStatus().getAttribute("aria-hidden")).toBe("true");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the scope-completeness subscription never fetches the blank query on its own", () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        urls.push(url);
+        return new Promise(() => {});
+      }),
+    );
+    try {
+      const client = renderSelector({
+        searchPayloads: {
+          "repo:faux-org/demo": {
+            prs: [],
+            remote: { status: "skipped", complete: true, scopeTotal: 12 },
+          },
+        },
+      });
+      type("theme");
+      settle();
+      // A focus, reconnect or rate-limit retry refetches every ENABLED
+      // observer; the completeness subscription must not be one of them,
+      // or its request would run next to the typed query's.
+      act(() => {
+        void client.invalidateQueries({ queryKey: prSearchPrefix });
+      });
+      expect(urls.filter((url) => url.includes("q=&"))).toEqual([]);
+      expect(urls.some((url) => url.includes("q=theme"))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows 'Searching…' on a cold first open with a blank query and no local rows while the prefetch is pending", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise(() => {})),
+    );
+    try {
+      renderSelector({ recentPrs: [] });
+      expect(screen.queryAllByRole("option")).toHaveLength(0);
+      expect(screen.getByText("Searching…")).toBeDefined();
+      expect(screen.queryByText(/No open pull requests/)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("strips searchRank from previous-query placeholder data while typing so stale GitHub body hits do not linger", async () => {
+    let resolveNext!: (val: unknown) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("q=cachez")) {
+          return new Promise((resolve) => {
+            resolveNext = resolve;
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
+        });
+      }),
+    );
+    try {
+      renderSelector({
+        global: true,
+        recentPrs: [],
+        searchPayloads: {
+          "all cache": {
+            prs: [
+              // Body-only hit for "cache" (no local match on "cache" or "cachez")
+              {
+                owner: "octo",
+                repo: "purr",
+                number: 88,
+                title: "Worker pool",
+                source: "search",
+                searchRank: 0,
+              },
+              // Title match for both "cache" and "cachez"
+              {
+                owner: "octo",
+                repo: "purr",
+                number: 89,
+                title: "Fix cachez invalidation",
+                source: "search",
+                searchRank: 1,
+              },
+            ],
+          },
+        },
+      });
+      type("cache");
+      settle();
+      // Settled on "cache": both #89 (band 0) and #88 (band 1 via searchRank) appear:
+      expect(rowTexts()).toHaveLength(2);
+
+      // Type "cachez": during debounce AND after debounce while "cachez" is fetching
+      // (`search.isPlaceholderData` is true), #88's stale searchRank is stripped so #88
+      // is dropped while #89 (which matches "cachez" locally) remains:
+      type("cachez");
+      expect(rowTexts()).toHaveLength(1);
+      expect(rowTexts()[0]).toContain("#89");
+
+      settle();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(rowTexts()).toHaveLength(1);
+      expect(rowTexts()[0]).toContain("#89");
+
+      // Once "cachez" settles with its own GitHub body hit (#90), band 1 shows #90:
+      await act(async () => {
+        resolveNext({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              prs: [
+                {
+                  owner: "octo",
+                  repo: "purr",
+                  number: 90,
+                  title: "Unrelated title",
+                  source: "search",
+                  searchRank: 0,
+                },
+              ],
+              remote: { status: "ok" },
+            }),
+        });
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        vi.advanceTimersByTime(10);
+      });
+      expect(rowTexts()).toHaveLength(1);
+      expect(rowTexts()[0]).toContain("#90");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("allows adding a PR to a group from the ⋯ menu without closing the selector", () => {

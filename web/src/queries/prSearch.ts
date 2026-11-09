@@ -29,7 +29,18 @@ export const prSearchQuery = (
       ),
   });
 
-export const usePrSearch = (query: string, scope: string): UseQueryResult<SearchPrsPayload> => {
+/**
+ * `passive` subscribes without ever fetching: the observer only reads what
+ * another observer of the same key loaded. The finder uses it to learn
+ * whether a scope is complete from its blank-query answer without that
+ * observer refetching on its own (focus, reconnect, account switch) next to
+ * the typed query's request, where a 403 on one could not gate the other.
+ */
+export const usePrSearch = (
+  query: string,
+  scope: string,
+  { passive = false }: { passive?: boolean } = {},
+): UseQueryResult<SearchPrsPayload> => {
   const client = useQueryClient();
   const account = useAccountRevision();
   const queryDef = useMemo(() => prSearchQuery(scope, query), [scope, query, account]);
@@ -37,6 +48,7 @@ export const usePrSearch = (query: string, scope: string): UseQueryResult<Search
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery({
     ...queryDef,
+    ...(passive ? { enabled: false } : {}),
     placeholderData: (previous) =>
       (query.length > 0 ? previous : undefined) ??
       previousGithubData<SearchPrsPayload>(client, queryDef.queryKey),

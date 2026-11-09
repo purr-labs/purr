@@ -30,7 +30,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   owner: "octo",
   repo: "purr",
   number: 1,
-  source: "search",
+  source: "scope",
   title: "Fix the bug",
   createdAt: "2026-08-01T00:00:00Z",
   updatedAt: "2026-08-30T00:00:00Z",

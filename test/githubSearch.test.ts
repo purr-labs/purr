@@ -279,7 +279,7 @@ void test("searchPrs maps every field the two surfaces need from one response", 
       updatedAt: "2026-08-30T00:00:00Z",
       author: "octocat",
       isDraft: false,
-      source: "search",
+      source: "scope",
       createdAt: "2026-08-01T00:00:00Z",
       authorAvatarUrl: "https://avatars/1",
       headRefName: "theme-switch",
@@ -387,6 +387,69 @@ void test("searchPrs does NOT dedupe a call that starts after the first one sett
   // staleness; a call that starts once the first has already settled must
   // spawn its own gh call, not silently reuse a stale settled promise.
   assert.equal(gh.requests().length, 2);
+});
+
+void test("searchPrs with selection 'finder' sends a slim query without statusCheckRollup/labels and does not dedupe with 'browse'", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse(
+      [
+        {
+          __typename: "PullRequest",
+          number: 42,
+          title: "Theme switcher",
+          isDraft: false,
+          updatedAt: "2026-08-30T00:00:00Z",
+          headRefName: "theme-switch",
+          author: { login: "octocat" },
+          repository: { nameWithOwner: "Faux-org/Demo" },
+        },
+      ],
+      { issueCount: 15 },
+    ),
+  );
+  gh.respondWhen("search(query:$q", searchResponse([prNode()], { issueCount: 15 }));
+
+  const baseReq = { scope: { kind: "global" as const }, involvement: "involves" as const };
+  const [finderRes, browseRes] = await Promise.all([
+    gh.github.searchPrs({ ...baseReq, selection: "finder" }),
+    gh.github.searchPrs({ ...baseReq, selection: "browse" }),
+  ]);
+
+  assert.equal(
+    gh.requests().length,
+    2,
+    "finder and browse selections have distinct dedupe keys so neither receives the other's shape",
+  );
+  const req0 = gh.requests()[0];
+  // oxlint-disable-next-line no-unsafe-type-assertion -- fake recorded searchPrs's own body
+  const finderBody = (typeof req0?.body === "string" ? JSON.parse(req0.body) : req0?.body) as {
+    query: string;
+  };
+  assert.equal(finderBody.query.includes("statusCheckRollup"), false);
+  assert.equal(finderBody.query.includes("labels"), false);
+  assert.equal(finderBody.query.includes("reviewRequests"), false);
+  assert.equal(finderBody.query.includes("latestReviews"), false);
+  assert.equal(finderBody.query.includes("stack"), false);
+  assert.equal(finderBody.query.includes("issueCount"), true);
+  assert.equal(finderBody.query.includes("rateLimit{cost remaining resetAt}"), true);
+
+  assert.equal(finderRes.total, 15);
+  assert.deepEqual(finderRes.rows, [
+    {
+      owner: "faux-org",
+      repo: "purr",
+      number: 42,
+      title: "Theme switcher",
+      branch: "theme-switch",
+      updatedAt: "2026-08-30T00:00:00Z",
+      author: "octocat",
+      isDraft: false,
+      source: "search",
+    },
+  ]);
+  assert.equal(browseRes.rows[0]?.checks, "SUCCESS");
 });
 
 void test("searchPrs maps commentsCount from the comments connection's totalCount", async (t) => {

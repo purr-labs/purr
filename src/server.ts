@@ -153,7 +153,6 @@ import {
   isManagedCloneDir,
   isValidRepoSegment,
   LocalCopyGoneError,
-  mergeRecentPrs,
   parsePrRef,
   refKey,
   UnmanagedCloneError,
@@ -162,7 +161,12 @@ import {
   type ViewerRefreshOutcome,
   type SessionManager,
 } from "./sessions.ts";
-import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
+import {
+  createPrSearcher,
+  createRecentsProvider,
+  parseScopeParam,
+  type CwdOpenPrs,
+} from "./search.ts";
 import {
   HEAD_SCOPE,
   isPrRev,
@@ -266,7 +270,6 @@ import type {
   PrStatusPayload,
   RangeViewPayload,
   ReactionContent,
-  RecentPr,
   RecentPrsPayload,
   ReviewPayload,
   ReviewedBulkResult,
@@ -2562,18 +2565,18 @@ export const asAttachmentBody = (body: unknown): AttachmentRequest => {
  */
 
 /**
- * Saved purr sessions plus the cwd repo's open PRs, scoped by gh's base-repo
- * resolution (upstream over origin), so fork clones list the base repo's PRs.
- * gh being unauthenticated or offline degrades to saved sessions only. The
- * gh calls are async — this runs on request paths, where a synchronous gh
- * exec would stall every other request for its duration.
+ * The GitHub half of `/api/prs/recent`: the cwd repo's resolved name plus its
+ * open PRs, scoped by gh's base-repo resolution (upstream over origin) so fork
+ * clones list the base repo's PRs. Cached for 5 minutes by
+ * `createRecentsProvider`, which merges it on every call with fresh local
+ * sessions (`store.listSessions`).
  */
-const recentPrs = async (gh: GitHub): Promise<Classified<RecentPr[]>> => {
+const recentPrs = async (gh: GitHub): Promise<Classified<CwdOpenPrs>> => {
   const curState = gh.account.state();
   if (curState.kind !== "signed-in") {
     return {
       kind: "account",
-      value: mergeRecentPrs(store.listSessions(gh.account.host().host), null, []),
+      value: { cwdRepo: null, openPrs: [] },
     };
   }
   let cwdRepo: string | null = null;
@@ -2588,7 +2591,7 @@ const recentPrs = async (gh: GitHub): Promise<Classified<RecentPr[]>> => {
     ) {
       return {
         kind: "account",
-        value: mergeRecentPrs(store.listSessions(gh.account.host().host), null, []),
+        value: { cwdRepo: null, openPrs: [] },
       };
     }
     if (err instanceof Error && err.message === "unable to determine current repository") {
@@ -2610,14 +2613,15 @@ const recentPrs = async (gh: GitHub): Promise<Classified<RecentPr[]>> => {
       ) {
         return {
           kind: "account",
-          value: mergeRecentPrs(store.listSessions(gh.account.host().host), cwdRepo, []),
+          value: { cwdRepo, openPrs: [] },
         };
       }
       degraded = true;
     }
   }
-  const prs = mergeRecentPrs(store.listSessions(gh.account.host().host), cwdRepo, openPrs);
-  return degraded ? { kind: "failure", value: prs } : { kind: "ok", value: prs };
+  return degraded
+    ? { kind: "failure", value: { cwdRepo, openPrs } }
+    : { kind: "ok", value: { cwdRepo, openPrs } };
 };
 
 /**
@@ -4740,6 +4744,8 @@ export const startServer = async ({
   const cachedRecents = createRecentsProvider(() => recentPrs(unadmittedRootGithub), {
     account,
     scope: serverDisposerScope,
+    sessions: () => store.listSessions(unadmittedRootGithub.account.host().host),
+    budget: unadmittedRootGithub.budget,
   });
 
   const searchPrs = createPrSearcher({
@@ -4761,7 +4767,10 @@ export const startServer = async ({
     // swallowed here: the searcher classifies them (rate limit vs offline vs
     // error) to decide whether anything may retry.
     remote: async (request) => {
-      const { rows, total } = await unadmittedRootGithub.searchPrs(request);
+      const { rows, total } = await unadmittedRootGithub.searchPrs({
+        ...request,
+        selection: "finder",
+      });
       return { prs: rows, total };
     },
     budget: unadmittedRootGithub.budget,

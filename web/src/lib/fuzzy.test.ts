@@ -84,6 +84,29 @@ describe("scorePr", () => {
     expect(scorePr("purr", bare)).toBeGreaterThan(0);
     expect(scorePr("theme", bare)).toBe(0);
   });
+
+  it("scores author with weight 16 (below branch 18) under every scope kind", () => {
+    const byAuthor = pr({
+      owner: "org",
+      repo: "app",
+      title: "Unrelated",
+      branch: "main",
+      author: "alice-dev",
+    });
+    const byBranch = pr({
+      owner: "org",
+      repo: "app",
+      title: "Unrelated",
+      branch: "alice-dev",
+    });
+
+    expect(scorePr("alice-dev", byAuthor, "global")).toBe(16);
+    expect(scorePr("alice-dev", byAuthor, "owner")).toBe(16);
+    expect(scorePr("alice-dev", byAuthor, "repo")).toBe(16);
+    expect(scorePr("alice-dev", byBranch, "global")).toBeGreaterThan(
+      scorePr("alice-dev", byAuthor, "global"),
+    );
+  });
 });
 
 describe("rankPrs", () => {
@@ -201,7 +224,7 @@ describe("rankPrs with slash queries (try both, scoped wins)", () => {
   });
 });
 
-/* ------------------------------------------------------- hard recency tiers */
+/* ---------------------------------------------------- quality bands & tiers */
 
 interface Tiered extends FuzzyPr {
   tier: number;
@@ -212,13 +235,28 @@ const tiered = (tier: number, overrides: Partial<FuzzyPr> = {}): Tiered => ({
 });
 const tierOf = (entry: Tiered): number => entry.tier;
 
-describe("rankPrs tiers", () => {
-  it("a remote (worse-tier) result never outranks a better tier, whatever its score", () => {
-    // The remote hit matches exactly by number — the strongest score there is —
-    // while the tab hit only matches the title loosely.
-    const tab = tiered(0, { number: 7, title: "Theme switcher" });
-    const remote = tiered(2, { owner: "other", repo: "x", number: 42, title: "theme" });
-    expect(rankPrs("theme", [remote, tab], tierOf)).toEqual([tab, remote]);
+describe("rankPrs bands and tiers", () => {
+  it("ranks a strong remote match above a weaker recent/tab match, and breaks score ties by tier", () => {
+    const weakRecent = tiered(1, { number: 7, title: "Theme switcher" }); // prefix match (16)
+    const strongRemote = tiered(4, { owner: "other", repo: "x", number: 42, title: "theme" }); // exact match (20)
+    expect(rankPrs("theme", [weakRecent, strongRemote], tierOf)).toEqual([
+      strongRemote,
+      weakRecent,
+    ]);
+
+    // When scores tie in band 0, tier breaks the tie (tab < recent < yours < scope < search):
+    const tabTie = tiered(0, { number: 1, title: "Theme switcher" });
+    const recentTie = tiered(1, { number: 2, title: "Theme switcher" });
+    const yoursTie = tiered(2, { number: 3, title: "Theme switcher" });
+    const scopeTie = tiered(3, { number: 4, title: "Theme switcher" });
+    const searchTie = tiered(4, { number: 5, title: "Theme switcher" });
+    expect(rankPrs("theme", [searchTie, scopeTie, yoursTie, recentTie, tabTie], tierOf)).toEqual([
+      tabTie,
+      recentTie,
+      yoursTie,
+      scopeTie,
+      searchTie,
+    ]);
   });
 
   it("match quality sorts WITHIN a tier", () => {
@@ -234,16 +272,65 @@ describe("rankPrs tiers", () => {
     expect(rankPrs("", [a, b, c], tierOf)).toEqual([b, a, c]);
   });
 
-  it("appending worse-tier results below never reorders the better tiers (no reshuffle)", () => {
-    const tabs = [tiered(0, { number: 1, title: "Theme one" })];
-    const recents = [tiered(1, { number: 2, title: "Theme two" })];
-    const before = rankPrs("theme", [...tabs, ...recents], tierOf);
-    const remote = [
-      tiered(2, { owner: "o", repo: "r", number: 42, title: "Theme exact" }),
-      tiered(2, { owner: "o", repo: "r", number: 43, title: "theme" }),
-    ];
-    const after = rankPrs("theme", [...tabs, ...recents, ...remote], tierOf);
-    expect(after.slice(0, before.length)).toEqual(before);
+  it("keeps candidates with searchRank in band 1 in searchRank order regardless of source, below band 0 strong matches and above band 2 subsequence matches", () => {
+    // Subsequence-only match in band 2 ("filter" scattered across "refactor(rpc): tRPC pilot runner")
+    const subseqTab = tiered(0, {
+      number: 10,
+      title: "refactor(rpc): tRPC pilot runner",
+      branch: "main",
+    });
+    // Scope-prefetch row that GitHub text search ALSO matched in PR body (searchRank: 1) — band 1
+    const overlappedScopeHit = tiered(3, {
+      number: 21,
+      title: "Worker queue cleanup",
+      branch: "queue-2",
+      searchRank: 1,
+    });
+    // Pure text-search hit that matched in PR body (searchRank: 0) — band 1, ahead of searchRank: 1
+    const ghBodyHit0 = tiered(4, {
+      number: 20,
+      title: "Improve cache invalidation",
+      branch: "cache-1",
+      searchRank: 0,
+    });
+    // Non-search candidate with 0 local score and no searchRank — dropped
+    const unmatchedScope = tiered(3, {
+      number: 30,
+      title: "Unrelated scope row",
+      branch: "misc",
+    });
+    // Strong matches in band 0 with equal score and tier, using searchRank as final tie-break
+    const strongScopeUnranked = tiered(3, {
+      number: 40,
+      title: "Add filter bar to dashboard",
+      branch: "filter-bar",
+    });
+    const strongScopeRanked = tiered(3, {
+      number: 41,
+      title: "Add filter bar to settings",
+      branch: "filter-bar",
+      searchRank: 2,
+    });
+
+    const ranked = rankPrs(
+      "filter",
+      [
+        subseqTab,
+        overlappedScopeHit,
+        ghBodyHit0,
+        unmatchedScope,
+        strongScopeUnranked,
+        strongScopeRanked,
+      ],
+      tierOf,
+    );
+    expect(ranked).toEqual([
+      strongScopeRanked,
+      strongScopeUnranked,
+      ghBodyHit0,
+      overlappedScopeHit,
+      subseqTab,
+    ]);
   });
 });
 
