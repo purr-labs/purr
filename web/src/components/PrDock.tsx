@@ -29,6 +29,7 @@ import {
   type DockviewApi,
   type DockviewReadyEvent,
   type DockviewTheme,
+  type IDockviewPanel,
   type IDockviewPanelHeaderProps,
   type IDockviewPanelProps,
   type SerializedDockview,
@@ -87,6 +88,18 @@ const BlobPanel = (props: IDockviewPanelProps): ReactNode => {
 };
 
 const components = { diff: DiffPanel, blob: BlobPanel };
+
+/**
+ * Makes `panel` dockview's active panel. When it already shows in its group
+ * (a lone split panel always does), only the group is activated: dockview's
+ * `panel.api.setActive()` re-appends a shown panel's content element, and
+ * moving a node in the DOM resets every scroll position inside it — the
+ * panel jumped to the top from under the click that activated it.
+ */
+const activateDockPanel = (panel: IDockviewPanel): void => {
+  if (panel.group.activePanel === panel) panel.group.api.setActive();
+  else panel.api.setActive();
+};
 
 export type PrDockTabApi = Pick<
   IDockviewPanelHeaderProps["api"],
@@ -360,7 +373,8 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
           });
           previous = panel.id;
         }
-        api.getPanel(layout.active)?.api.setActive();
+        const active = api.getPanel(layout.active);
+        if (active) activateDockPanel(active);
       };
 
       /** Brings dockview's panels in line with the store layout. Idempotent. */
@@ -399,7 +413,9 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
           (panel) => !layout.panels.some((entry) => entry.id === panel.id),
         );
         for (const panel of stale) api.removePanel(panel);
-        if (api.activePanel?.id !== layout.active) api.getPanel(layout.active)?.api.setActive();
+        const active =
+          api.activePanel?.id === layout.active ? undefined : api.getPanel(layout.active);
+        if (active) activateDockPanel(active);
         updateHeaderVisibility();
       };
 

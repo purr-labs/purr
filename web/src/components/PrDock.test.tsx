@@ -38,12 +38,15 @@ import { readPr } from "../lib/uiState.ts";
 interface FakePanel {
   id: string;
   title: string;
+  readonly group: FakeGroup;
   api: { setActive: () => void; setTitle: (title: string) => void };
 }
 
 interface FakeGroup {
   id: string;
   panels: FakePanel[];
+  activePanel: FakePanel | undefined;
+  api: { setActive: () => void };
   model: {
     header: { hidden: boolean };
   };
@@ -96,12 +99,17 @@ class FakeDockviewApi {
         `dockview: referencePanel '${options.position.referencePanel}' does not exist`,
       );
     }
+    const groups = this.panelToGroup;
     const panel: FakePanel = {
       id: options.id,
       title: options.title,
+      get group(): FakeGroup {
+        return groups.get(panel.id)!;
+      },
       api: {
         setActive: () => {
           this.activePanelId = panel.id;
+          panel.group.activePanel = panel;
         },
         setTitle: (title) => {
           panel.title = title;
@@ -115,6 +123,12 @@ class FakeDockviewApi {
       const group: FakeGroup = {
         id: `group-${this.nextGroupId++}`,
         panels: [panel],
+        activePanel: panel,
+        api: {
+          setActive: () => {
+            this.activePanelId = group.activePanel?.id;
+          },
+        },
         model: { header: { hidden: false } },
       };
       this.groupList.push(group);
@@ -123,6 +137,7 @@ class FakeDockviewApi {
     } else {
       const targetGroup = this.groupList[0]!;
       targetGroup.panels.push(panel);
+      targetGroup.activePanel = panel;
       this.panelToGroup.set(panel.id, targetGroup);
     }
 
@@ -150,6 +165,7 @@ class FakeDockviewApi {
     const group = this.panelToGroup.get(panel.id);
     if (group) {
       group.panels = group.panels.filter((p) => p.id !== panel.id);
+      if (group.activePanel === panel) group.activePanel = group.panels.at(-1);
       this.panelToGroup.delete(panel.id);
       if (group.panels.length === 0) {
         const index = this.groupList.indexOf(group);
