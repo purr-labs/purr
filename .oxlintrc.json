@@ -29,7 +29,7 @@
       }
     ]
   },
-  "ignorePatterns": ["web/dist", ".smoke/run", "desktop"],
+  "ignorePatterns": ["web/dist", ".smoke/run", "desktop", ".claude/helpers/graft-*.cjs"],
   "overrides": [
     {
       "files": ["src/**"],
