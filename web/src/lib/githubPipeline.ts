@@ -40,6 +40,12 @@ export interface GithubPipelineOptions {
    * Defaults to `https://github.com/<login>` when omitted.
    */
   resolveMentionUrl?: (login: string) => string;
+
+  /**
+   * Defaults to "comment". In "file" mode, @mentions and issue/PR refs (#123, GH-123,
+   * owner/repo#123) are not linked.
+   */
+  mode?: "comment" | "file";
 }
 
 /**
@@ -189,6 +195,7 @@ const hasValidGfmEmailTail = (email: string): boolean => !/[-_]$/.test(email);
 export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = {}): void => {
   const repo = options.repo;
   const hasRepo = Boolean(repo?.owner?.trim() && repo?.repo?.trim());
+  const isFileMode = options.mode === "file";
   const resolveMention =
     options.resolveMentionUrl ?? ((login: string) => `https://github.com/${login}`);
 
@@ -212,15 +219,23 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
     //      Only enabled when `hasRepo` is true. With no repository context, bare numbers
     //      must remain plain text so callers never guess a repository.
     const pattern = new RegExp(
-      hasRepo
-        ? String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:(^|[^\w])(?:GH|gh)-(\d+)(?!\w))|(?:(^|[^\w])#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
-        : String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`,
+      isFileMode
+        ? String.raw`(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
+        : hasRepo
+          ? String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:(^|[^\w])(?:GH|gh)-(\d+)(?!\w))|(?:(^|[^\w])#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`
+          : String.raw`(?:(^|[^\w@])@([A-Za-z0-9-]+))|(?:(^|[^\w/])([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)#(\d+)(?!\w))|(?:${WWW_AUTOLINK})|(?:${EMAIL_AUTOLINK})`,
       "g",
     );
 
     for (const blockToken of state.tokens) {
-      if (blockToken.type === "html_block" && /<\/?script\b/i.test(blockToken.content)) {
-        blockToken.type = "text";
+      if (blockToken.type === "html_block") {
+        const withoutComments = blockToken.content.replace(/<!--[\s\S]*?-->/g, "");
+        if (/<\/?script\b/i.test(withoutComments)) {
+          blockToken.content = withoutComments;
+          blockToken.type = "text";
+        } else if (withoutComments !== blockToken.content) {
+          blockToken.content = withoutComments;
+        }
       }
 
       if (blockToken.type !== "inline" || !blockToken.children) continue;
@@ -240,12 +255,19 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         // written instead of silently swallowing it. `sanitizeHtml` runs last and
         // remains the boundary that makes any script element inert regardless.
         if (token.type === "html_inline") {
-          if (/<\/?script\b/i.test(token.content)) {
+          const withoutComments = token.content.replace(/<!--[\s\S]*?-->/g, "");
+          if (/<\/?script\b/i.test(withoutComments)) {
+            token.content = withoutComments;
             token.type = "text";
-          } else if (/^<a[\s>]/i.test(token.content)) {
-            linkDepth++;
-          } else if (/^<\/a\s*>/i.test(token.content)) {
-            if (linkDepth > 0) linkDepth--;
+          } else {
+            if (withoutComments !== token.content) {
+              token.content = withoutComments;
+            }
+            if (/^<a[\s>]/i.test(token.content)) {
+              linkDepth++;
+            } else if (/^<\/a\s*>/i.test(token.content)) {
+              if (linkDepth > 0) linkDepth--;
+            }
           }
         }
 
@@ -304,13 +326,9 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
           // match[7]: GH boundary prefix, match[8]: GH issue num
           // match[9]: bare issue boundary prefix, match[10]: bare issue num
           const prefix =
-            match[1] ||
-            match[3] ||
-            match[7] ||
-            match[9] ||
             match.groups?.wwwPrefix ||
             match.groups?.emailPrefix ||
-            "";
+            (isFileMode ? "" : match[1] || match[3] || match[7] || match[9] || "");
           const linkStart = match.index + prefix.length;
           const linkEnd = match.index + match[0].length;
           const linkText = match[0].slice(prefix.length);

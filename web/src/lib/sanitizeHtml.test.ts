@@ -213,5 +213,46 @@ describe("sanitizeHtml", () => {
       const img = host.querySelector("img");
       expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
+
+    it("keeps <picture>, <source>, and <ins class='md-intraline-add'>, and strips unsafe URLs in srcset", () => {
+      const clean = sanitizeHtml(
+        '<picture><source media="(prefers-color-scheme: dark)" srcset="https://x.test/dark.png 1x, https://x.test/dark@2x.png 2x"><img src="https://x.test/light.png"></picture><p><del class="md-intraline-del">old</del><ins class="md-intraline-add">new</ins></p>',
+      );
+      const host = parse(clean);
+      expect(host.querySelector("picture > source")?.getAttribute("srcset")).toBe(
+        "https://x.test/dark.png 1x, https://x.test/dark@2x.png 2x",
+      );
+      expect(host.querySelector("ins.md-intraline-add")?.textContent).toBe("new");
+      const bad = parse('<picture><source srcset="javascript:alert(1) 1x"></picture>');
+      expect(bad.querySelector("source")?.hasAttribute("srcset")).toBe(false);
+      const badSecond = parse(
+        '<picture><source media="all" srcset="https://x.test/ok.png 1x, javascript:alert(1) 2x"></picture>',
+      );
+      expect(badSecond.querySelector("source")?.hasAttribute("srcset")).toBe(false);
+      expect(badSecond.querySelector("source")?.hasAttribute("media")).toBe(false);
+    });
+
+    it("allows Unicode user-content- prefixed id attributes, rejects unprefixed ids, and keeps #fragment links without target=_blank only in file mode", () => {
+      const commentHost = parse(
+        '<h2 id="user-content-секция-1">Секция 1</h2><div id="root">x</div><a href="#секция-1">jump</a>',
+      );
+      expect(commentHost.querySelector("h2")?.getAttribute("id")).toBe("user-content-секция-1");
+      expect(commentHost.querySelector("div")?.hasAttribute("id")).toBe(false);
+      const commentLink = commentHost.querySelector("a");
+      expect(commentLink?.getAttribute("href")).toBe("#секция-1");
+      expect(commentLink?.getAttribute("target")).toBe("_blank");
+      expect(commentLink?.getAttribute("rel")).toBe("nofollow noreferrer");
+
+      const fileHost = document.createElement("div");
+      fileHost.innerHTML = sanitizeHtml(
+        '<h2 id="user-content-секция-1">Секция 1</h2><div id="root">x</div><a href="#секция-1">jump</a>',
+        undefined,
+        { mode: "file" },
+      );
+      const fileLink = fileHost.querySelector("a");
+      expect(fileLink?.getAttribute("href")).toBe("#секция-1");
+      expect(fileLink?.hasAttribute("target")).toBe(false);
+      expect(fileLink?.hasAttribute("rel")).toBe(false);
+    });
   });
 });

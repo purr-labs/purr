@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { escapeHtml } from "@purr/highlight";
 
-import { markdown } from "./markdown.ts";
+import { markdown, markdownFile } from "./markdown.ts";
+import { parseHash } from "./lib/hash.ts";
+import { useUi } from "./store.ts";
 
 /** Renders a comment body and hands back the parsed DOM to assert against. */
 const parse = (source: string): HTMLElement => {
@@ -637,6 +639,47 @@ describe("markdown", () => {
     it("enforces referrerpolicy on markdown images", () => {
       const mdHost = parse("![a](https://x.example/a.png)");
       expect(mdHost.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    });
+
+    it("preserves target=_blank on #fragment links in comment mode so clicking a comment fragment never changes the active PR route", async () => {
+      expect(markdown("[link](#section)").html).toBe(
+        '<p><a href="#section" target="_blank" rel="nofollow noreferrer">link</a></p>',
+      );
+      expect(markdownFile("[link](#section)").html).toBe('<p><a href="#section">link</a></p>');
+
+      const prevHash = window.location.hash;
+      const prevPr = useUi.getState().pr;
+      window.history.replaceState(null, "", "#pr=faux-org/demo/42");
+      useUi.setState({ pr: { owner: "faux-org", repo: "demo", number: 42 } });
+
+      let hashChangeCount = 0;
+      const onHashChange = (): void => {
+        hashChangeCount++;
+        const next = parseHash(window.location.hash);
+        if (!next.pr) {
+          useUi.setState({ pr: null });
+        }
+      };
+      window.addEventListener("hashchange", onHashChange);
+      const host = parse("[link](#section)");
+      document.body.appendChild(host);
+      try {
+        const anchor = host.querySelector("a")!;
+        expect(anchor.getAttribute("target")).toBe("_blank");
+        expect(anchor.getAttribute("rel")).toBe("nofollow noreferrer");
+        // Native jsdom click follows hyperlinks asynchronously when target is empty/_self
+        // and skips same-window navigation when target="_blank".
+        anchor.click();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(hashChangeCount).toBe(0);
+        expect(window.location.hash).toBe("#pr=faux-org/demo/42");
+        expect(useUi.getState().pr).toEqual({ owner: "faux-org", repo: "demo", number: 42 });
+      } finally {
+        window.removeEventListener("hashchange", onHashChange);
+        host.remove();
+        window.history.replaceState(null, "", prevHash || "#");
+        useUi.setState({ pr: prevPr });
+      }
     });
   });
 

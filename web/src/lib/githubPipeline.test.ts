@@ -30,6 +30,11 @@ const render = (
   return host;
 };
 
+const renderWithPipeline = (
+  source: string,
+  options: Parameters<typeof githubPipeline>[1] = {},
+): string => render(source, options).innerHTML;
+
 const repo = { owner: "faux-org", repo: "demo" };
 
 describe("githubPipeline", () => {
@@ -284,6 +289,44 @@ describe("githubPipeline", () => {
       const host = render("before\n\n<script>alert(1)</script>\n\nafter");
       expect(host.querySelector("script")).toBeNull();
       expect(host.textContent).toContain("<script>alert(1)</script>");
+    });
+
+    it("does not turn an HTML comment containing <script> into visible text", () => {
+      const html = renderWithPipeline("before\n\n<!-- <script>alert(1)</script> -->\n\nafter");
+      expect(html).not.toContain("script");
+      expect(html).not.toContain("&lt;!--");
+      expect(html).toContain("<p>before</p>");
+      expect(html).toContain("<p>after</p>");
+
+      const inlineHtml = renderWithPipeline("hi <!-- <script>alert(1)</script> --> there");
+      expect(inlineHtml).not.toContain("script");
+      expect(inlineHtml).not.toContain("&lt;!--");
+      expect(inlineHtml).toContain("<p>hi  there</p>");
+    });
+
+    it("still demotes a real <script> tag outside an HTML comment to visible escaped text", () => {
+      const html = renderWithPipeline("<!-- safe --><script>alert(1)</script>");
+      expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(html).not.toContain("&lt;!--");
+      expect(html).not.toContain("<script>");
+
+      const inlineHtml = renderWithPipeline("hi <!-- safe --> <script>alert(1)</script>");
+      expect(inlineHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(inlineHtml).not.toContain("&lt;!--");
+      expect(inlineHtml).not.toContain("<script>");
+    });
+  });
+
+  describe("file mode", () => {
+    it("does not link @mentions or #123 / GH-123 / owner/repo#123 in file mode, but keeps emojis and autolinks", () => {
+      const html = renderWithPipeline(
+        "cc @octocat on #123, GH-45, cli/cli#9 :tada: www.example.com a@b.example",
+        { mode: "file", repo: { owner: "octo", repo: "smoke" } },
+      );
+      expect(html).toContain("cc @octocat on #123, GH-45, cli/cli#9 🎉");
+      expect(html).toContain('href="http://www.example.com"');
+      expect(html).toContain('href="mailto:a@b.example"');
+      expect(html).not.toContain("github.com");
     });
   });
 });

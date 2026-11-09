@@ -2,19 +2,29 @@ import DOMPurify from "dompurify";
 import MarkdownIt, {
   type MarkdownIt as MarkdownItInstance,
   type RendererRule,
+  type StateBlock,
   type StateCore,
+  type Token,
 } from "markdown-it";
 
 const pendingOlStart = new WeakMap<Node, string>();
+const trustedParserImages = new WeakSet<Element>();
+let activeParserImgNonce: string | null = null;
+let parserImgNonceSeq = 0;
 
-// Hook into DOMPurify to preserve `start` on <ol> elements, which GFM uses for ordered lists starting at numbers > 1
+// Hook into DOMPurify to preserve `start` on <ol> elements, which GFM uses for ordered lists starting at numbers > 1,
+// and to record parser-emitted <img> elements carrying the current render's nonce before DOMPurify strips data-* attributes.
 DOMPurify.addHook("beforeSanitizeAttributes", (node) => {
-  if (
-    node instanceof Element &&
-    node.tagName.toLowerCase() === "ol" &&
-    node.hasAttribute("start")
-  ) {
+  if (!(node instanceof Element)) return;
+  const tag = node.tagName.toLowerCase();
+  if (tag === "ol" && node.hasAttribute("start")) {
     pendingOlStart.set(node, node.getAttribute("start") ?? "");
+  } else if (
+    tag === "img" &&
+    activeParserImgNonce !== null &&
+    node.getAttribute("data-purr-img") === activeParserImgNonce
+  ) {
+    trustedParserImages.add(node);
   }
 });
 
@@ -41,6 +51,82 @@ export interface MarkdownRendered {
   fences: MarkdownFence[];
 }
 
+export type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
+
+export interface MarkdownFileOptions {
+  /** Repo-relative path of the markdown file being rendered (e.g. "docs/guide.md"). */
+  filePath?: string;
+  /** Active app theme for selecting <picture><source media="(prefers-color-scheme: ...)">. */
+  theme?: "light" | "dark";
+  /** Resolves a repo-relative image path (already normalized relative to filePath) or raw URL. */
+  resolveImageUrl?: (repoRelativeOrRawUrl: string) => string;
+  /** Resolves a repo-relative file link (path normalized relative to filePath + optional #hash). */
+  resolveLinkUrl?: (repoRelativePath: string, hash: string) => string;
+}
+
+export const slugifyHeading = (text: string, used?: Set<string>): string => {
+  const base =
+    text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\-_ ]/gu, "")
+      .replace(/ /g, "-") || "section";
+  if (!used) return base;
+  let candidate = base;
+  let n = 1;
+  while (used.has(candidate)) {
+    candidate = `${base}-${n++}`;
+  }
+  used.add(candidate);
+  return candidate;
+};
+
+const decodeRepoPathOnce = (encodedPath: string): string | null => {
+  try {
+    return decodeURIComponent(encodedPath.replace(/%(?![0-9A-Fa-f]{2})/g, "%25"));
+  } catch {
+    return null;
+  }
+};
+
+export const resolveRepoRelativePath = (
+  baseFilePath: string,
+  targetPath: string,
+): string | null => {
+  const trimmed = targetPath.trim();
+  if (!trimmed || trimmed.startsWith("#") || /^[/\\]{2}/.test(trimmed)) {
+    return null;
+  }
+  const firstSegment = trimmed.split(/[/?#]/, 1)[0] ?? "";
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(firstSegment)) {
+    return null;
+  }
+  const pathOnly = trimmed.split(/[?#]/, 1)[0] ?? "";
+  if (!pathOnly) return null;
+
+  const decoded = decodeRepoPathOnce(pathOnly);
+  if (!decoded || decoded.includes("\0") || decoded.includes("\\") || decoded.startsWith("//")) {
+    return null;
+  }
+
+  const baseSegments = decoded.startsWith("/")
+    ? []
+    : baseFilePath.replace(/^\/+/, "").split("/").slice(0, -1).filter(Boolean);
+  const rawSegments = (decoded.startsWith("/") ? decoded.slice(1) : decoded).split("/");
+  const resolved: string[] = [...baseSegments];
+
+  for (const seg of rawSegments) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (resolved.length === 0) return null;
+      resolved.pop();
+    } else {
+      resolved.push(seg);
+    }
+  }
+
+  return resolved.length > 0 ? resolved.join("/") : null;
+};
+
 /**
  * Validates URLs for links and images using a SCHEME DENYLIST.
  *
@@ -63,6 +149,15 @@ const isAllowedScheme = (url: string): boolean => {
   return /^(?:https?|mailto)$/i.test(scheme[1] ?? "");
 };
 
+const isExternalSchemeUrl = (url: string): boolean => {
+  const trimmed = url.trim();
+  if (!trimmed || /^[/\\]{2}/.test(trimmed)) return false;
+  const firstSegment = trimmed.split(/[/?#]/, 1)[0] ?? "";
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(firstSegment);
+  if (!scheme) return false;
+  return /^(?:https?|mailto)$/i.test(scheme[1] ?? "");
+};
+
 /**
  * Renderer rule converting markdown-it's `style="text-align:X"` into GFM's `align="X"`.
  */
@@ -81,12 +176,15 @@ const alignCellRule: RendererRule = (tokens, idx, options, _env, self) => {
 };
 
 interface RenderEnv {
-  resolveImageUrl?: (url: string) => string;
+  resolveImageUrl?: (url: string) => string | null;
   fences?: MarkdownFence[];
+  imgNonce?: string;
 }
 
 const isRenderEnv = (env: unknown): env is RenderEnv =>
-  typeof env === "object" && env !== null && ("resolveImageUrl" in env || "fences" in env);
+  typeof env === "object" &&
+  env !== null &&
+  ("resolveImageUrl" in env || "fences" in env || "imgNonce" in env);
 
 /**
  * Renderer rule for images: resolves image URLs, adds the `comment-image` class,
@@ -103,9 +201,20 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
   }
 
   const rawSrc = String(token.attrGet("src") ?? "");
-  const resolver = isRenderEnv(env) ? env.resolveImageUrl : undefined;
+  const renderEnv = isRenderEnv(env) ? env : undefined;
+  const resolver = renderEnv?.resolveImageUrl;
   const finalSrc = resolver ? resolver(rawSrc) : rawSrc;
-  token.attrSet("src", finalSrc);
+  if (finalSrc !== null && isAllowedScheme(finalSrc)) {
+    token.attrSet("src", finalSrc);
+  } else if (token.attrs) {
+    const srcIndex = token.attrIndex("src");
+    if (srcIndex >= 0) {
+      token.attrs.splice(srcIndex, 1);
+    }
+  }
+  if (renderEnv?.imgNonce) {
+    token.attrSet("data-purr-img", renderEnv.imgNonce);
+  }
 
   token.attrSet("class", "comment-image");
   token.attrSet("loading", "lazy");
@@ -172,67 +281,483 @@ const taskListPlugin = (md: MarkdownItInstance): void => {
   });
 };
 
-/**
- * Resolves the URL of raw `<img>` tags an author wrote, and marks any anchor
- * (whatever produced it) whose text is `@login` and whose href equals the
- * mention resolver's answer with `mention-link`; it sets no link attributes —
- * `sanitizeHtml`'s hook owns those.
- *
- * It runs as a per-element decorator DURING sanitization rather than as its own
- * pass. Two earlier shapes were wrong, for instructive reasons:
- *   - Scanning the raw string character by character and rebuilding each tag by
- *     interpolation (the retired `scanImgTag` machinery) truncated an
- *     `alt='b" c'` at the embedded quote.
- *   - Parsing the document into a `<template>` fixed correctness but parsed and
- *     re-serialized the whole document a second time, on top of the parse
- *     DOMPurify already performs — roughly doubling render cost.
- * Riding the sanitizer's own walk gets the HTML parser's quoting rules for free
- * at no extra parse.
- *
- * Idempotent with the markdown paths: an `<img>` the `image` rule already
- * produced carries `comment-image` and is skipped, so `resolveImageUrl` is
- * never applied twice to the same URL.
- */
+const frontMatterPlugin = (md: MarkdownItInstance): void => {
+  md.block.ruler.before(
+    "hr",
+    "front_matter",
+    (state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean => {
+      if (startLine !== 0 || state.blkIndent !== 0) return false;
+      const openLine = state.src.slice(state.bMarks[0], state.eMarks[0]);
+      if (!/^---[ \t]*$/.test(openLine)) return false;
+
+      let closeLine = -1;
+      for (let line = 1; line < endLine; line++) {
+        const lineText = state.src.slice(state.bMarks[line], state.eMarks[line]);
+        if (/^(?:---|\.\.\.)[ \t]*$/.test(lineText)) {
+          closeLine = line;
+          break;
+        }
+      }
+      if (closeLine === -1) return false;
+      if (silent) return true;
+
+      const token = state.push("fence", "code", 0);
+      token.info = "yaml";
+      token.content = state.getLines(1, closeLine, 0, true);
+      token.markup = "---";
+      token.map = [0, closeLine + 1];
+      state.line = closeLine + 1;
+      return true;
+    },
+  );
+};
+
+const ALERT_TITLES: Record<AlertKind, string> = {
+  note: "Note",
+  tip: "Tip",
+  important: "Important",
+  warning: "Warning",
+  caution: "Caution",
+};
+
+const isAlertKind = (value: string): value is AlertKind =>
+  value === "note" ||
+  value === "tip" ||
+  value === "important" ||
+  value === "warning" ||
+  value === "caution";
+
+interface AlertTokenMeta {
+  alertKind?: AlertKind;
+  isAlertTitle?: boolean;
+  inAlert?: boolean;
+}
+
+const isAlertTokenMeta = (meta: unknown): meta is AlertTokenMeta =>
+  typeof meta === "object" && meta !== null;
+
+const githubAlertsPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.after("inline", "github_alerts", (state: StateCore): void => {
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length; i++) {
+      const openToken = tokens[i];
+      if (openToken?.type !== "blockquote_open") continue;
+
+      const pOpen = tokens[i + 1];
+      const inlineToken = tokens[i + 2];
+      const pClose = tokens[i + 3];
+      if (pOpen?.type !== "paragraph_open" || inlineToken?.type !== "inline" || !pClose) {
+        continue;
+      }
+
+      const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\n|$)/i.exec(
+        inlineToken.content,
+      );
+      if (!match) continue;
+
+      // Find matching blockquote_close
+      let depth = 1;
+      let closeIdx = -1;
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (tokens[j]?.type === "blockquote_open") depth++;
+        else if (tokens[j]?.type === "blockquote_close") {
+          depth--;
+          if (depth === 0) {
+            closeIdx = j;
+            break;
+          }
+        }
+      }
+      if (closeIdx === -1) continue;
+
+      const rawKind = match[1]!.toLowerCase();
+      if (!isAlertKind(rawKind)) continue;
+      const kind = rawKind;
+      const titleText = ALERT_TITLES[kind];
+
+      openToken.type = "alert_open";
+      openToken.tag = "div";
+      openToken.info = kind;
+      openToken.attrSet("class", `markdown-alert markdown-alert-${kind}`);
+      openToken.meta = { alertKind: kind } satisfies AlertTokenMeta;
+
+      const closeToken = tokens[closeIdx]!;
+      closeToken.type = "alert_close";
+      closeToken.tag = "div";
+      closeToken.info = kind;
+      closeToken.meta = { alertKind: kind } satisfies AlertTokenMeta;
+
+      for (let j = i + 1; j < closeIdx; j++) {
+        const inner = tokens[j];
+        if (inner?.type === "paragraph_close") {
+          const existingMeta = isAlertTokenMeta(inner.meta) ? inner.meta : {};
+          inner.meta = { ...existingMeta, inAlert: true } satisfies AlertTokenMeta;
+        }
+      }
+
+      const origMap = pOpen.map ?? openToken.map ?? [0, 1];
+      const titleOpen = new state.Token("paragraph_open", "p", 1);
+      titleOpen.attrSet("class", "markdown-alert-title");
+      titleOpen.map = [origMap[0], origMap[0] + 1];
+      titleOpen.meta = { alertKind: kind, isAlertTitle: true } satisfies AlertTokenMeta;
+
+      const titleInline = new state.Token("inline", "", 0);
+      titleInline.content = titleText;
+      titleInline.map = [origMap[0], origMap[0] + 1];
+      const titleChild = new state.Token("text", "", 0);
+      titleChild.content = titleText;
+      titleInline.children = [titleChild];
+
+      const titleClose = new state.Token("paragraph_close", "p", -1);
+      titleClose.meta = { inAlert: true } satisfies AlertTokenMeta;
+
+      inlineToken.content = inlineToken.content.slice(match[0].length);
+      if (inlineToken.children && inlineToken.children.length > 0) {
+        const firstChild = inlineToken.children[0]!;
+        if (firstChild.type === "text") {
+          const childPrefix = /^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*/i.exec(
+            firstChild.content,
+          );
+          if (childPrefix) {
+            firstChild.content = firstChild.content.slice(childPrefix[0].length);
+          }
+          if (firstChild.content.length === 0) {
+            inlineToken.children.shift();
+            if (
+              inlineToken.children[0]?.type === "softbreak" ||
+              inlineToken.children[0]?.type === "hardbreak"
+            ) {
+              inlineToken.children.shift();
+            }
+          }
+        }
+      }
+
+      const hasRemainingBody =
+        inlineToken.content.length > 0 || (inlineToken.children?.length ?? 0) > 0;
+      if (hasRemainingBody) {
+        const nextStart = Math.min(origMap[0] + 1, origMap[1]);
+        pOpen.map = [nextStart, origMap[1]];
+        inlineToken.map = [nextStart, origMap[1]];
+        tokens.splice(i + 1, 0, titleOpen, titleInline, titleClose);
+      } else {
+        tokens.splice(i + 1, 3, titleOpen, titleInline, titleClose);
+      }
+    }
+  });
+};
+
+const extractInlineText = (children: Token[] | null | undefined): string => {
+  if (!children) return "";
+  let out = "";
+  for (const child of children) {
+    if (child.type === "text" || child.type === "code_inline") {
+      out += child.content;
+    } else if (child.children && child.children.length > 0) {
+      out += extractInlineText(child.children);
+    }
+  }
+  return out;
+};
+
+const headingSlugsPlugin = (md: MarkdownItInstance): void => {
+  md.core.ruler.push("heading_slugs", (state: StateCore): void => {
+    const used = new Set<string>();
+    const tokens = state.tokens;
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token?.type !== "heading_open") continue;
+      const inlineToken = tokens[i + 1];
+      const headingText =
+        inlineToken?.type === "inline"
+          ? extractInlineText(inlineToken.children) || inlineToken.content
+          : "";
+      const slug = slugifyHeading(headingText, used);
+      token.attrSet("id", `user-content-${slug}`);
+    }
+  });
+};
+
+const resolveDefaultBlockquoteRule = () => {
+  const ref = new MarkdownIt();
+  ref.block.ruler.enableOnly(["blockquote"]);
+  const rule = ref.block.ruler.getRules("")[0];
+  if (!rule) {
+    throw new Error("markdown-it default blockquote rule not found");
+  }
+  return rule;
+};
+
+const DEFAULT_BLOCKQUOTE_RULE = resolveDefaultBlockquoteRule();
+
+let imgGuardCharsScanned = 0;
+let imgGuardLookupSteps = 0;
+
+export const resetImgScanStatsForTests = (): void => {
+  imgGuardCharsScanned = 0;
+  imgGuardLookupSteps = 0;
+};
+
+export const getImgScanStatsForTests = (): { charsScanned: number; lookupSteps: number } => ({
+  charsScanned: imgGuardCharsScanned,
+  lookupSteps: imgGuardLookupSteps,
+});
+
+const sourceImgSpansCache = new WeakMap<StateBlock, ReadonlyArray<readonly [number, number]>>();
+
+const getSourceImgSpans = (state: StateBlock): ReadonlyArray<readonly [number, number]> => {
+  const cached = sourceImgSpansCache.get(state);
+  if (cached !== undefined) return cached;
+
+  const src = state.src;
+  const n = src.length;
+  imgGuardCharsScanned += n;
+
+  if (!/<img\b/i.test(src)) {
+    const empty: ReadonlyArray<readonly [number, number]> = [];
+    sourceImgSpansCache.set(state, empty);
+    return empty;
+  }
+
+  const spans: Array<readonly [number, number]> = [];
+  const openRe = /<img\b/gi;
+  let minPos = 0;
+  let openMatch: RegExpExecArray | null;
+
+  while ((openMatch = openRe.exec(src)) !== null) {
+    const tagStart = openMatch.index;
+    if (tagStart < minPos) continue;
+
+    let j = tagStart + openMatch[0].length;
+    let quote: string | null = null;
+    let hasNewline = false;
+    let closed = false;
+
+    while (j < n) {
+      const ch = src[j]!;
+      if (ch === "\n") {
+        hasNewline = true;
+        // An inline <img> never spans a blank line (\n[ \t]*\r?\n)
+        let k = j + 1;
+        while (k < n && (src[k] === " " || src[k] === "\t" || src[k] === "\r")) {
+          k++;
+        }
+        if (k < n && src[k] === "\n") {
+          j = k;
+          break;
+        }
+      }
+
+      if (quote !== null) {
+        if (ch === quote) {
+          quote = null;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "<") {
+        break;
+      } else if (ch === ">") {
+        j++;
+        closed = true;
+        break;
+      }
+      j++;
+    }
+
+    minPos = j;
+    openRe.lastIndex = j;
+
+    if (closed && hasNewline) {
+      spans.push([tagStart, j]);
+    }
+  }
+
+  sourceImgSpansCache.set(state, spans);
+  return spans;
+};
+
+const isInsideMultilineImgTag = (state: StateBlock, nextLine: number): boolean => {
+  if (state.parentType !== "paragraph" || nextLine <= state.line) return false;
+  const paraStart = state.bMarks[state.line];
+  const lineStart = state.bMarks[nextLine];
+  if (paraStart === undefined || lineStart === undefined) return false;
+
+  const spans = getSourceImgSpans(state);
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    imgGuardLookupSteps++;
+    const mid = (lo + hi) >> 1;
+    const span = spans[mid]!;
+    if (span[1] <= lineStart) {
+      lo = mid + 1;
+    } else if (span[0] >= lineStart) {
+      hi = mid - 1;
+    } else {
+      return span[0] >= paraStart;
+    }
+  }
+  return false;
+};
+
+const multilineImgBlockquotePlugin = (md: MarkdownItInstance): void => {
+  md.block.ruler.at(
+    "blockquote",
+    (state: StateBlock, startLine: number, endLine: number, silent: boolean): boolean => {
+      const matched = DEFAULT_BLOCKQUOTE_RULE(state, startLine, endLine, silent);
+      if (!matched) return false;
+      if (silent && isInsideMultilineImgTag(state, startLine)) {
+        return false;
+      }
+      return true;
+    },
+    { alt: ["paragraph", "reference", "blockquote", "list"] },
+  );
+};
+
+const matchedPictureSrc = new WeakMap<Element, string>();
+
+const resolveSrcsetValue = (
+  srcset: string,
+  resolveImageUrl?: (url: string) => string | null,
+): string | null => {
+  const candidates = srcset.split(",");
+  const resolved: string[] = [];
+  for (const candidate of candidates) {
+    const parts = candidate.trim().split(/\s+/).filter(Boolean);
+    const url = parts[0] ?? "";
+    if (!url || !isAllowedScheme(url)) return null;
+    const nextUrl = resolveImageUrl ? resolveImageUrl(url) : url;
+    if (nextUrl === null || !isAllowedScheme(nextUrl)) return null;
+    resolved.push([nextUrl, ...parts.slice(1)].join(" "));
+  }
+  return resolved.length > 0 ? resolved.join(", ") : null;
+};
+
 const decorateRawElement = (
   element: Element,
-  resolveImageUrl?: (url: string) => string,
+  resolveImageUrl?: (url: string) => string | null,
   resolveMention?: (login: string) => string,
+  fileOptions?: MarkdownFileOptions,
+  isFileMode = false,
 ): void => {
   const tag = element.tagName.toLowerCase();
 
-  if (tag === "img" && !element.classList.contains("comment-image")) {
-    const src = element.getAttribute("src");
-    if (src !== null) {
-      // Re-checked here because a decorator writes AFTER the sanitizer has
-      // validated the attribute, so the sanitizer's own scheme check no longer
-      // covers what this sets.
-      if (isAllowedScheme(src)) {
-        element.setAttribute("src", resolveImageUrl ? resolveImageUrl(src) : src);
+  if (tag === "source") {
+    const srcset = element.getAttribute("srcset");
+    let resolvedSrcset: string | null = null;
+    if (srcset !== null) {
+      resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl);
+      if (resolvedSrcset !== null) {
+        element.setAttribute("srcset", resolvedSrcset);
       } else {
-        element.removeAttribute("src");
+        element.removeAttribute("srcset");
       }
     }
-    element.classList.add("comment-image");
-    element.setAttribute("loading", "lazy");
-  } else if (tag === "a" && resolveMention) {
-    const text = element.textContent ?? "";
-    const match = /^@([A-Za-z0-9-]+)$/.exec(text);
-    if (match && element.children.length === 0) {
-      const login = match[1]!;
-      if (element.getAttribute("href") === resolveMention(login)) {
-        element.classList.add("mention-link");
+
+    const theme = fileOptions?.theme;
+    const parent = element.parentElement;
+    if (theme && parent?.tagName.toLowerCase() === "picture") {
+      const media = element.getAttribute("media") ?? "";
+      const schemeMatch = /prefers-color-scheme:\s*(dark|light)/i.exec(media);
+      if (schemeMatch) {
+        const sourceTheme = schemeMatch[1]!.toLowerCase();
+        if (sourceTheme !== theme) {
+          parent.removeChild(element);
+          return;
+        }
+        element.removeAttribute("media");
+        const activeSrcset = resolvedSrcset ?? "";
+        const firstUrl = activeSrcset.split(",")[0]?.trim().split(/\s+/)[0] ?? "";
+        if (firstUrl && isAllowedScheme(firstUrl)) {
+          matchedPictureSrc.set(parent, firstUrl);
+          const existingImg = parent.querySelector("img");
+          if (existingImg?.classList.contains("comment-image")) {
+            existingImg.setAttribute("src", firstUrl);
+          }
+        }
+      }
+    }
+  } else if (tag === "img") {
+    if (!trustedParserImages.has(element)) {
+      const src = element.getAttribute("src");
+      if (src !== null) {
+        // Re-checked here because a decorator writes AFTER the sanitizer has
+        // validated the attribute, so the sanitizer's own scheme check no longer
+        // covers what this sets.
+        if (isAllowedScheme(src)) {
+          const nextSrc = resolveImageUrl ? resolveImageUrl(src) : src;
+          if (nextSrc !== null && isAllowedScheme(nextSrc)) {
+            element.setAttribute("src", nextSrc);
+          } else {
+            element.removeAttribute("src");
+          }
+        } else {
+          element.removeAttribute("src");
+        }
+      }
+      const srcset = element.getAttribute("srcset");
+      if (srcset !== null) {
+        const resolvedSrcset = resolveSrcsetValue(srcset, resolveImageUrl);
+        if (resolvedSrcset !== null) {
+          element.setAttribute("srcset", resolvedSrcset);
+        } else {
+          element.removeAttribute("srcset");
+        }
+      }
+      element.classList.add("comment-image");
+      element.setAttribute("loading", "lazy");
+    }
+    const parent = element.parentElement;
+    if (parent && matchedPictureSrc.has(parent)) {
+      element.setAttribute("src", matchedPictureSrc.get(parent)!);
+    }
+  } else if (tag === "a") {
+    if (resolveMention) {
+      const text = element.textContent ?? "";
+      const match = /^@([A-Za-z0-9-]+)$/.exec(text);
+      if (match && element.children.length === 0) {
+        const login = match[1]!;
+        if (element.getAttribute("href") === resolveMention(login)) {
+          element.classList.add("mention-link");
+        }
+      }
+    }
+    if (isFileMode) {
+      const href = element.getAttribute("href");
+      if (href !== null) {
+        const trimmedHref = href.trim();
+        if (!trimmedHref.startsWith("#") && !isExternalSchemeUrl(trimmedHref)) {
+          const resolvedPath = resolveRepoRelativePath(fileOptions?.filePath ?? "", trimmedHref);
+          if (resolvedPath === null) {
+            element.removeAttribute("href");
+          } else if (fileOptions?.resolveLinkUrl) {
+            const hashIndex = trimmedHref.indexOf("#");
+            const hash = hashIndex >= 0 ? trimmedHref.slice(hashIndex) : "";
+            const nextHref = fileOptions.resolveLinkUrl(resolvedPath, hash);
+            if (isAllowedScheme(nextHref)) {
+              element.setAttribute("href", nextHref);
+            } else {
+              element.removeAttribute("href");
+            }
+          }
+        }
       }
     }
   }
 };
 
-const createMarkdownParser = (
-  resolveMention?: (login: string) => string,
-  repo?: { owner: string; repo: string },
-): MarkdownItInstance => {
+interface MarkdownParserOptions {
+  mode: "comment" | "file";
+  resolveMention?: (login: string) => string;
+  repo?: { owner: string; repo: string };
+}
+
+export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownItInstance => {
+  const isFileMode = options.mode === "file";
   const md = new MarkdownIt({
     html: true,
-    breaks: true,
+    breaks: !isFileMode,
     linkify: true,
   });
 
@@ -255,6 +780,9 @@ const createMarkdownParser = (
   // Scheme denylist: allow only http, https, mailto, and scheme-less relative paths
   md.validateLink = isAllowedScheme;
 
+  // Guard blockquote termination inside multi-line raw <img> tags in paragraphs
+  multilineImgBlockquotePlugin(md);
+
   // GFM alignment attributes for table headers and cells
   md.renderer.rules.th_open = alignCellRule;
   md.renderer.rules.td_open = alignCellRule;
@@ -270,36 +798,48 @@ const createMarkdownParser = (
   md.renderer.rules.code_inline = (tokens, idx) =>
     `<code>${escapeHtml(tokens[idx]!.content)}</code>`;
 
-  // Headings close: don't emit trailing \n
-  md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx]!.tag}>`;
-
   // Lists: compact tags without internal newlines
   md.renderer.rules.bullet_list_open = () => "<ul>";
   md.renderer.rules.bullet_list_close = () => "</ul>";
-  md.renderer.rules.list_item_open = (tokens, idx, options, _env, self) =>
-    self.renderToken(tokens, idx, options);
+  md.renderer.rules.list_item_open = (tokens, idx, renderOptions, _env, self) =>
+    self.renderToken(tokens, idx, renderOptions);
   md.renderer.rules.list_item_close = () => "</li>";
 
   // Code fence highlighting delegation
   md.renderer.rules.fence = fenceRule;
 
-  // Paragraphs are emitted as real <p> elements, exactly as GitHub does.
-  //
-  // Suppressing them (an imitation of the retired renderer, which emitted no
-  // block elements at all) silently concatenated adjacent paragraphs: "one\n\ntwo"
-  // rendered as "onetwo", because nothing replaced the separation the <p> tags
-  // had provided. `.comment-body` correspondingly drops `white-space: pre-wrap`
-  // — with real <p> and <br> in the markup, preserving source newlines on top of
-  // them double-spaced every soft break.
-
   // Task lists (- [ ] / - [x])
   md.use(taskListPlugin);
 
-  // Apply GitHub pipeline decorations (emojis, issue/PR references, mentions)
+  if (isFileMode) {
+    md.renderer.rules.alert_open = (tokens, idx) =>
+      `<div class="markdown-alert markdown-alert-${tokens[idx]!.info}">`;
+    md.renderer.rules.alert_close = () => "</div>\n";
+    md.renderer.rules.paragraph_close = (tokens, idx, renderOptions, _env, self) => {
+      const meta = tokens[idx]?.meta;
+      if (isAlertTokenMeta(meta) && meta.inAlert) {
+        return "</p>";
+      }
+      return self.renderToken(tokens, idx, renderOptions);
+    };
+
+    md.use(frontMatterPlugin);
+    md.use(githubAlertsPlugin);
+  } else {
+    // Headings close in comment mode: don't emit trailing \n
+    md.renderer.rules.heading_close = (tokens, idx) => `</${tokens[idx]!.tag}>`;
+  }
+
+  // Apply GitHub pipeline decorations (emojis, autolinks, and in comment mode issue/PR refs & mentions)
   md.use(githubPipeline, {
-    repo,
-    resolveMentionUrl: resolveMention,
+    mode: options.mode,
+    repo: options.repo,
+    resolveMentionUrl: options.resolveMention,
   });
+
+  if (isFileMode) {
+    md.use(headingSlugsPlugin);
+  }
 
   return md;
 };
@@ -320,20 +860,66 @@ export const markdown = (
 ): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };
 
-  // Normalize newlines inside raw <img> tags so a closing > on a new line is not mistaken for a blockquote
-  const normalized = text.replace(/<img\b[\s\S]*?>/gi, (m) => m.replace(/\r?\n/g, " "));
-
   const fences: MarkdownFence[] = [];
-  const md = createMarkdownParser(resolveUrl, repo);
+  const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
+  const md = createMarkdownParser({ mode: "comment", resolveMention: resolveUrl, repo });
   // Raw-HTML decoration rides the sanitizer's element walk (see
   // `decorateRawElement`), so there is no second parse of the document here.
-  const untrustedHtml = md.render(normalized, { resolveImageUrl, fences });
-  // Trimmed: markdown-it terminates every block with a newline, so the result
-  // would otherwise end in stray whitespace that lands inside whatever element
-  // the caller injects it into — visible as a trailing blank in `textContent`
-  // and as an extra space where a comment abuts adjacent chrome.
-  const html = sanitizeHtml(untrustedHtml, (element) =>
-    decorateRawElement(element, resolveImageUrl, resolveUrl),
-  ).trim();
-  return { html, fences };
+  const untrustedHtml = md.render(text, { resolveImageUrl, fences, imgNonce });
+  activeParserImgNonce = imgNonce;
+  try {
+    // Trimmed: markdown-it terminates every block with a newline, so the result
+    // would otherwise end in stray whitespace that lands inside whatever element
+    // the caller injects it into — visible as a trailing blank in `textContent`
+    // and as an extra space where a comment abuts adjacent chrome.
+    const html = sanitizeHtml(untrustedHtml, (element) =>
+      decorateRawElement(element, resolveImageUrl, resolveUrl, undefined, false),
+    ).trim();
+    return { html, fences };
+  } finally {
+    activeParserImgNonce = null;
+  }
+};
+
+const createFileImageResolver = (
+  options?: MarkdownFileOptions,
+): ((rawUrl: string) => string | null) => {
+  return (rawUrl: string): string | null => {
+    if (!isAllowedScheme(rawUrl)) return null;
+    if (isExternalSchemeUrl(rawUrl)) return rawUrl;
+    const repoRel = resolveRepoRelativePath(options?.filePath ?? "", rawUrl);
+    if (repoRel === null) return null;
+    const resolved = options?.resolveImageUrl ? options.resolveImageUrl(repoRel) : repoRel;
+    return isAllowedScheme(resolved) ? resolved : null;
+  };
+};
+
+export const parseMarkdownFileTokens = (text: string, options?: MarkdownFileOptions): Token[] => {
+  if (!text) return [];
+  const withoutBom = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const md = createMarkdownParser({ mode: "file" });
+  const resolveImageUrl = createFileImageResolver(options);
+  return md.parse(withoutBom, { resolveImageUrl, fences: [] });
+};
+
+export const markdownFile = (text: string, options?: MarkdownFileOptions): MarkdownRendered => {
+  if (!text) return { html: "", fences: [] };
+
+  const withoutBom = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  const fences: MarkdownFence[] = [];
+  const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
+  const md = createMarkdownParser({ mode: "file" });
+  const resolveImageUrl = createFileImageResolver(options);
+  const untrustedHtml = md.render(withoutBom, { resolveImageUrl, fences, imgNonce });
+  activeParserImgNonce = imgNonce;
+  try {
+    const html = sanitizeHtml(
+      untrustedHtml,
+      (element) => decorateRawElement(element, resolveImageUrl, undefined, options, true),
+      { mode: "file" },
+    ).trim();
+    return { html, fences };
+  } finally {
+    activeParserImgNonce = null;
+  }
 };

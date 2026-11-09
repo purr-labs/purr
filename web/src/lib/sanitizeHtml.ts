@@ -58,13 +58,16 @@ const ALLOWED_TAGS: string[] = [
   "i",
   "img",
   "input",
+  "ins",
   "kbd",
   "li",
   "mark",
   "ol",
   "p",
+  "picture",
   "pre",
   "s",
+  "source",
   "span",
   "strike",
   "strong",
@@ -96,10 +99,13 @@ const ALLOWED_ATTR: string[] = [
   "disabled",
   "height",
   "href",
+  "id",
   "loading",
+  "media",
   "open",
   "rowspan",
   "src",
+  "srcset",
   "title",
   "type",
   "width",
@@ -120,7 +126,9 @@ const ADD_URI_SAFE_ATTR: string[] = [
   "colspan",
   "disabled",
   "height",
+  "id",
   "loading",
+  "media",
   "open",
   "rowspan",
   "type",
@@ -145,6 +153,19 @@ const ALLOWED_EXACT_CLASSES = new Set<string>([
   "task-list-item-checkbox",
   "contains-task-list",
   "hl-fence",
+  "markdown-alert",
+  "markdown-alert-title",
+  "markdown-alert-note",
+  "markdown-alert-tip",
+  "markdown-alert-important",
+  "markdown-alert-warning",
+  "markdown-alert-caution",
+  "md-intraline-del",
+  "md-intraline-add",
+  "md-form-badge",
+  "md-cell-add",
+  "md-cell-del",
+  "md-source-meta",
   ...ROLE_CLASSES,
 ]);
 
@@ -205,6 +226,31 @@ purify.addHook(
     // DOMPurify allows data: URLs on <img> by default; rejecting here closes that bypass.
     if (hookEvent.attrName === "src" || hookEvent.attrName === "href") {
       if (!isAllowedUrl(hookEvent.attrValue)) {
+        hookEvent.keepAttr = false;
+      }
+    }
+
+    if (hookEvent.attrName === "srcset") {
+      const candidates = hookEvent.attrValue.split(",");
+      const valid =
+        candidates.length > 0 &&
+        candidates.every((candidate) => {
+          const url = candidate.trim().split(/\s+/)[0] ?? "";
+          return url.length > 0 && isAllowedUrl(url);
+        });
+      if (!valid) {
+        hookEvent.keepAttr = false;
+      }
+    }
+
+    if (hookEvent.attrName === "id") {
+      if (!/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue)) {
+        hookEvent.keepAttr = false;
+      }
+    }
+
+    if (hookEvent.attrName === "media") {
+      if (!/^\(\s*prefers-color-scheme:\s*(?:dark|light)\s*\)$/i.test(hookEvent.attrValue)) {
         hookEvent.keepAttr = false;
       }
     }
@@ -274,6 +320,17 @@ const SANITIZE_CONFIG: Config = {
  */
 export type ElementDecorator = (element: Element) => void;
 
+export interface SanitizeHtmlOptions {
+  /**
+   * Rendering mode. Defaults to `"comment"`.
+   * In `"file"` mode, in-page `#fragment` links (and inert `<a>` elements with no `href`)
+   * omit `target="_blank"` and `rel` so clicking a heading link scrolls within the pane.
+   * In `"comment"` mode, every `<a>` carries `target="_blank" rel="nofollow noreferrer"`
+   * so clicking a `#fragment` link in a comment never mutates the app window's hash route.
+   */
+  mode?: "comment" | "file";
+}
+
 /**
  * Set for the duration of one synchronous `sanitizeHtml` call. DOMPurify hooks
  * are registered once, globally, so the active decorator has to be reachable
@@ -281,6 +338,7 @@ export type ElementDecorator = (element: Element) => void;
  * is synchronous and the value is always cleared in `finally`.
  */
 let activeDecorator: ElementDecorator | null = null;
+let activeMode: "comment" | "file" = "comment";
 
 purify.addHook("afterSanitizeAttributes", (node: Node) => {
   if (!(node instanceof Element)) return;
@@ -291,19 +349,31 @@ purify.addHook("afterSanitizeAttributes", (node: Node) => {
   // `target="_self"` would hand the opened page this window, or navigate it.
   const tag = node.tagName.toLowerCase();
   if (tag === "a") {
-    node.setAttribute("target", "_blank");
-    node.setAttribute("rel", "nofollow noreferrer");
+    const href = node.getAttribute("href");
+    if (activeMode === "file" && (href === null || href.startsWith("#"))) {
+      node.removeAttribute("target");
+      node.removeAttribute("rel");
+    } else {
+      node.setAttribute("target", "_blank");
+      node.setAttribute("rel", "nofollow noreferrer");
+    }
   } else if (tag === "img") {
     node.setAttribute("referrerpolicy", "no-referrer");
   }
 });
 
-export const sanitizeHtml = (html: string, decorate?: ElementDecorator): string => {
+export const sanitizeHtml = (
+  html: string,
+  decorate?: ElementDecorator,
+  options?: SanitizeHtmlOptions,
+): string => {
   if (!html) return "";
   activeDecorator = decorate ?? null;
+  activeMode = options?.mode ?? "comment";
   try {
     return purify.sanitize(html, SANITIZE_CONFIG);
   } finally {
     activeDecorator = null;
+    activeMode = "comment";
   }
 };
