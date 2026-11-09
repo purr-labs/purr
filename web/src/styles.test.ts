@@ -1910,9 +1910,10 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       const folderTd = ruleBody(".file-section .hunk-head td");
       expect(folderTd).toMatch(/top:\s*0/);
 
-      // Folder view: locked 37px file head with hunks sticking below it.
-      expect(ruleBody(".file-section-head")).toMatch(/height:\s*37px/);
-      expect(ruleBody(".file-section tr.hunk-head")).toMatch(/top:\s*37px/);
+      // Folder view: locked 37px file head (--file-section-head-h) with hunks sticking below it.
+      expect(css).toMatch(/--file-section-head-h:\s*37px/);
+      expect(ruleBody(".file-section-head")).toMatch(/height:\s*var\(--file-section-head-h\)/);
+      expect(ruleBody(".file-section tr.hunk-head")).toMatch(/top:\s*var\(--file-section-head-h\)/);
     });
   });
 

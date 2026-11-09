@@ -95,8 +95,12 @@ export interface ComposerTarget {
   side: Side;
   /** The anchor (END) line of the comment. */
   line: number;
-  /** Present for a multi-line comment: the range starts here (< line). */
+  /** Present for a multi-line comment: the range starts here (< line on same side, or on startSide). */
   startLine?: number;
+  /** Present for a cross-side multi-line comment (e.g. LEFT -> RIGHT on an edited unified markdown row). */
+  startSide?: Side;
+  /** Present for a cross-side LEFT -> RIGHT comment: the first selected RIGHT line for RIGHT-only fallback. */
+  rightStartLine?: number;
   /**
    * The revs of the rows the composer was opened on (`DiffResponse.revs`),
    * recorded when it first renders: its line is numbered in those rows'
@@ -2109,7 +2113,12 @@ export const lineDraftKey = (
   side: Side,
   line: number,
   startLine?: number,
-): string => `line|${path ?? ""}|${side}:${startLine === undefined ? "" : `${startLine}-`}${line}`;
+  startSide?: Side,
+): string => {
+  const crossSide =
+    startLine !== undefined && startSide !== undefined && startSide !== side ? `:${startSide}` : "";
+  return `line|${path ?? ""}|${side}:${startLine === undefined ? "" : `${startLine}-`}${line}${crossSide}`;
+};
 
 /** The draft key for a whole-file comment composer. */
 export const fileDraftKey = (path: string): string => `file|${path}`;

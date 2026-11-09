@@ -1187,6 +1187,8 @@ export interface CommentAnchorTarget {
   side: Side;
   line: number;
   startLine?: number;
+  startSide?: Side;
+  rightStartLine?: number;
   revs?: { left: string; right: string; leftCommit: string | null };
 }
 

@@ -147,4 +147,105 @@ describe("readFindSources", () => {
     useUi.setState({ view: "split" });
     expect(sameSources(a, readFindSources("main"))).toBe(false);
   });
+
+  it("uses renderedFind in sameSources and matchExists so rendered text offsets validate pending reveals", () => {
+    const mdPath = "docs/guide.md";
+    setup({
+      path: mdPath,
+      panels: { active: "main", panels: [{ id: "main", path: mdPath, dir: null }] },
+    });
+    seedSession(
+      queryClient,
+      fixtureRef,
+      makeSession({ headFiles: [makeFile(mdPath, { additions: 1 })] }),
+    );
+    const mdDiff = diff(mdPath, [line(1, "**bold text**")]);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", mdDiff.files[0]!.path!, 3, false),
+      mdDiff,
+    );
+
+    const renderedCells = [[{ side: "RIGHT" as const, line: 1, text: "bold text" }]];
+    const renderedKeys = new Map([["RIGHT:1", 0]]);
+    const renderedFind = {
+      unified: { cells: renderedCells, keys: renderedKeys },
+      split: { cells: renderedCells, keys: renderedKeys },
+    };
+
+    const off = publishReviewModel("main", {
+      ...model(mdDiff, [line(1, "**bold text**")]),
+      path: mdPath,
+      renderedFind,
+    });
+
+    const renderedSources = readFindSources("main");
+    // Rendered text starts "bold text" at offset 0 (raw text has "**" so it starts at 2)
+    expect(
+      matchExists(
+        renderedSources,
+        { section: mdPath, side: "RIGHT", line: 1, start: 0 },
+        "bold text",
+      ),
+    ).toBe(true);
+    expect(
+      matchExists(
+        renderedSources,
+        { section: mdPath, side: "RIGHT", line: 1, start: 2 },
+        "bold text",
+      ),
+    ).toBe(false);
+
+    // Toggling to Raw changes sources and validates raw offset 2
+    useUi.setState({ svgDiffMode: { [mdPath]: "raw" } });
+    const rawSources = readFindSources("main");
+    expect(sameSources(renderedSources, rawSources)).toBe(false);
+    expect(
+      matchExists(rawSources, { section: mdPath, side: "RIGHT", line: 1, start: 2 }, "bold text"),
+    ).toBe(true);
+    off();
+  });
+
+  it("rejects line-break queries in matchExists on rendered multiline paragraph text", () => {
+    const mdPath = "docs/guide.md";
+    setup({
+      path: mdPath,
+      panels: { active: "main", panels: [{ id: "main", path: mdPath, dir: null }] },
+    });
+    seedSession(
+      queryClient,
+      fixtureRef,
+      makeSession({ headFiles: [makeFile(mdPath, { additions: 2 })] }),
+    );
+    const mdDiff = diff(mdPath, [line(1, "**foo**"), line(2, "bar")]);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", mdDiff.files[0]!.path!, 3, false),
+      mdDiff,
+    );
+
+    const renderedCells = [[{ side: "RIGHT" as const, line: 1, text: "foo\nbar" }]];
+    const renderedKeys = new Map([
+      ["RIGHT:1", 0],
+      ["RIGHT:2", 0],
+    ]);
+    const off = publishReviewModel("main", {
+      ...model(mdDiff, [line(1, "**foo**"), line(2, "bar")]),
+      path: mdPath,
+      renderedFind: {
+        unified: { cells: renderedCells, keys: renderedKeys },
+        split: { cells: renderedCells, keys: renderedKeys },
+      },
+    });
+
+    const sources = readFindSources("main");
+    expect(
+      matchExists(sources, { section: mdPath, side: "RIGHT", line: 1, start: 0 }, "/foo\\nbar/"),
+    ).toBe(false);
+    expect(
+      matchExists(sources, { section: mdPath, side: "RIGHT", line: 1, start: 0 }, "foo\nbar"),
+    ).toBe(false);
+    expect(
+      matchExists(sources, { section: mdPath, side: "RIGHT", line: 1, start: 0 }, "/foo\\s+bar/"),
+    ).toBe(true);
+    off();
+  });
 });

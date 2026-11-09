@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { getFreePort } from "../.smoke/cdp.mjs";
-import { APP_DIR, BIG_FILE, LOCKFILE, bootFixture } from "./fixture.mjs";
+import { APP_DIR, BIG_FILE, BIG_MD, LOCKFILE, bootFixture } from "./fixture.mjs";
 import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
 const PR = "octo%2Fsmoke%2F42";
@@ -131,6 +131,36 @@ export const SCENARIOS = [
       await setContext("Full");
       await until(() => rows() > 0);
       return scrollProbe(100, 600);`,
+  },
+  {
+    name: "markdown-scroll",
+    hash: `#pr=${PR}&file=${encodeURIComponent(BIG_MD)}&view=unified`,
+    heap: true,
+    setup: String.raw`
+      await until(() => pane());
+      await until(() => document.querySelector(".md-diff-table") && rows() > 0);
+      button("Raw").click();
+      await until(() => !document.querySelector(".md-diff-table"));
+      await wait(100);
+      const t0 = performance.now();
+      button("Rendered").click();
+      window.__mdFirstRenderMs = await new Promise((resolve, reject) => {
+        const tick = () => {
+          if (document.querySelector(".md-diff-table") && rows() > 0) {
+            resolve(performance.now() - t0);
+            return;
+          }
+          if (performance.now() - t0 > 20000) {
+            reject(new Error("timeout waiting for .md-diff-table"));
+            return;
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });`,
+    body: String.raw`
+      const probe = await scrollProbe(100, 600);
+      return { firstRenderMs: window.__mdFirstRenderMs, ...probe };`,
   },
   {
     name: "find-scroll",

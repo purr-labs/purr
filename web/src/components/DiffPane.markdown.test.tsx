@@ -1,0 +1,2591 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type {
+  BlobPayload,
+  DiffFile,
+  DiffResponse,
+  MarksPayload,
+  NotesPayload,
+  ReviewPayload,
+  SessionPayload,
+} from "@purr/api-types";
+import { queryProblem } from "@purr/search-query";
+import { jumpToSearchResult, toggleCurrentHunkReviewed, toggleLineMark } from "../actions.ts";
+import { findController } from "../lib/findController.ts";
+import { matchExists, readFindSources } from "../lib/findSources.ts";
+import { captureContextAnchors, queryLineElement, stickyTopEdge } from "../lib/panels.ts";
+import { resetNav } from "../navTransaction.ts";
+import { navigateUnreviewed } from "../reviewNavigation.ts";
+import { prBlobQuery } from "../queries/blob.ts";
+import {
+  highlightSnippetQuery,
+  type CachedHighlightSnippet,
+} from "../queries/highlightSnippets.ts";
+import { diffKey } from "../queries.ts";
+import { queryClient } from "../queryClient.ts";
+import { setOccurrence, useUi } from "../store.ts";
+import { useTheme } from "../theme.ts";
+import {
+  emptyMarks,
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeComment,
+  makeFile,
+  makeMarks,
+  makeNote,
+  makeNotes,
+  makeReview,
+  makeSession,
+  makeThread,
+  renderWithData,
+  resetUi,
+  stubReviewFetch,
+} from "../test/fixtures.tsx";
+import { DiffPane, openComposer } from "./DiffPane.tsx";
+import { FindBar } from "./FindBar.tsx";
+import { createTableScrollStore } from "./MarkdownDiffView.tsx";
+
+const MD_PATH = "docs/deploying.md";
+const SNAPSHOT = "unbound";
+
+const BASE_MD = [
+  "# Deploying Purr",
+  "",
+  "Follow this checklist before promoting a build.",
+  "",
+  "## Environments",
+  "",
+  "| Environment | URL | Rollout |",
+  "| --- | --- | --- |",
+  "| staging | https://staging.purr.dev | auto |",
+  "| production | https://app.purr.dev | manual |",
+  "",
+  "## Checklist",
+  "",
+  "- Verify CI passes on main",
+  "- Tell #releases in Slack",
+  "",
+  "```ts",
+  "const env = 'staging';",
+  "```",
+  "",
+  "## Contacts",
+  "",
+  "Reach out to the on-call engineer if rollout stalls.",
+  "",
+].join("\n");
+
+const HEAD_MD = [
+  "# Deploying Purr",
+  "",
+  "Follow this checklist before promoting a release build.",
+  "",
+  "## Environments",
+  "",
+  "| Environment | URL | Rollout |",
+  "| --- | --- | --- |",
+  "| staging | https://staging.purr.dev | auto |",
+  "| canary | https://canary.purr.dev | 10% |",
+  "| production | https://app.purr.dev | manual |",
+  "",
+  "## Checklist",
+  "",
+  "- Verify CI passes on main",
+  "- Post the release notes in #releases",
+  "",
+  "```ts",
+  "const env = 'production';",
+  "```",
+  "",
+  "## Contacts",
+  "",
+  "Reach out to the on-call engineer if rollout stalls.",
+  "",
+].join("\n");
+
+const makeBlobPayload = (text: string, path = MD_PATH, rev = "head-sha"): BlobPayload => {
+  const lines = text.replace(/\n$/, "").split("\n");
+  return {
+    owner: fixtureRef.owner,
+    repo: fixtureRef.repo,
+    rev,
+    oid: `blob-${rev}`,
+    path,
+    content: text,
+    lines,
+    totalLines: lines.length,
+    binary: false,
+    size: text.length,
+  };
+};
+
+const makeMdDiffFile = (overrides: Partial<DiffFile> = {}): DiffFile => ({
+  oldPath: MD_PATH,
+  path: MD_PATH,
+  oldBlob: "blob-base",
+  newBlob: "blob-head",
+  status: "modified",
+  binary: false,
+  displayPath: MD_PATH,
+  additions: 4,
+  deletions: 3,
+  hunks: [
+    {
+      header: "@@ -1,20 +1,21 @@",
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: "context", oldNumber: 1, newNumber: 1, text: "# Deploying Purr" },
+        { type: "context", oldNumber: 2, newNumber: 2, text: "" },
+        {
+          type: "del",
+          oldNumber: 3,
+          newNumber: null,
+          text: "Follow this checklist before promoting a build.",
+        },
+        {
+          type: "add",
+          oldNumber: null,
+          newNumber: 3,
+          text: "Follow this checklist before promoting a release build.",
+        },
+        { type: "context", oldNumber: 4, newNumber: 4, text: "" },
+        { type: "context", oldNumber: 5, newNumber: 5, text: "## Environments" },
+        { type: "context", oldNumber: 6, newNumber: 6, text: "" },
+        { type: "context", oldNumber: 7, newNumber: 7, text: "| Environment | URL | Rollout |" },
+        { type: "context", oldNumber: 8, newNumber: 8, text: "| --- | --- | --- |" },
+        {
+          type: "context",
+          oldNumber: 9,
+          newNumber: 9,
+          text: "| staging | https://staging.purr.dev | auto |",
+        },
+        {
+          type: "add",
+          oldNumber: null,
+          newNumber: 10,
+          text: "| canary | https://canary.purr.dev | 10% |",
+        },
+        {
+          type: "context",
+          oldNumber: 10,
+          newNumber: 11,
+          text: "| production | https://app.purr.dev | manual |",
+        },
+        { type: "context", oldNumber: 11, newNumber: 12, text: "" },
+        { type: "context", oldNumber: 12, newNumber: 13, text: "## Checklist" },
+        { type: "context", oldNumber: 13, newNumber: 14, text: "" },
+        { type: "context", oldNumber: 14, newNumber: 15, text: "- Verify CI passes on main" },
+        { type: "del", oldNumber: 15, newNumber: null, text: "- Tell #releases in Slack" },
+        {
+          type: "add",
+          oldNumber: null,
+          newNumber: 16,
+          text: "- Post the release notes in #releases",
+        },
+        { type: "context", oldNumber: 16, newNumber: 17, text: "" },
+        { type: "context", oldNumber: 17, newNumber: 18, text: "```ts" },
+        { type: "del", oldNumber: 18, newNumber: null, text: "const env = 'staging';" },
+        { type: "add", oldNumber: null, newNumber: 19, text: "const env = 'production';" },
+        { type: "context", oldNumber: 19, newNumber: 20, text: "```" },
+      ],
+    },
+  ],
+  ...overrides,
+});
+
+const seedMdBlobs = (baseText = BASE_MD, headText = HEAD_MD, oldPath = MD_PATH, path = MD_PATH) => {
+  queryClient.setQueryData(
+    prBlobQuery(fixtureRef, SNAPSHOT, oldPath, "base-sha").queryKey,
+    makeBlobPayload(baseText),
+  );
+  queryClient.setQueryData(
+    prBlobQuery(fixtureRef, SNAPSHOT, path, "head-sha").queryKey,
+    makeBlobPayload(headText),
+  );
+};
+
+const defaultMdMarks = makeMarks({}, { base: "base-sha", head: "head-sha" });
+
+const renderMdPane = (opts?: {
+  file?: DiffFile | null;
+  diffResponse?: DiffResponse;
+  session?: SessionPayload;
+  review?: ReviewPayload;
+  notes?: NotesPayload;
+  marks?: MarksPayload;
+  context?: number;
+  hideWhitespace?: boolean;
+}) => {
+  const session =
+    opts?.session ??
+    makeSession({
+      base: "base-sha",
+      head: "head-sha",
+      headFiles: [makeFile(MD_PATH, { additions: 4, deletions: 3 })],
+    });
+  const context = opts?.context ?? useUi.getState().context;
+  const hideWhitespace = opts?.hideWhitespace ?? useUi.getState().hideWhitespace;
+  const diffResponse: DiffResponse = opts?.diffResponse ?? {
+    revs: { left: "base-sha", right: "head-sha" },
+    files: opts?.file === null ? [] : [opts?.file ?? makeMdDiffFile()],
+    whitespaceOnly: false,
+  };
+  queryClient.setQueryData(
+    diffKey(fixtureRef, SNAPSHOT, "head", MD_PATH, context, hideWhitespace),
+    diffResponse,
+  );
+  return renderWithData(<DiffPane />, {
+    client: queryClient,
+    session,
+    review: opts?.review ?? emptyReview,
+    notes: opts?.notes ?? emptyNotes,
+    marks: opts?.marks ?? defaultMdMarks,
+  });
+};
+
+describe("DiffPane rendered markdown view (Part 2)", () => {
+  beforeEach(() => {
+    queryClient.clear();
+    resetNav();
+    resetUi({
+      scope: "head",
+      path: MD_PATH,
+      booted: true,
+      panels: { active: "main", panels: [{ id: "main", path: MD_PATH, dir: null }] },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("always waits for full blobs and renders pure-rename or whitespace-hidden markdown files from blobs (Review Focus #3)", async () => {
+    const file = makeMdDiffFile();
+    // 1. Cold blob cache: even at FULL_CONTEXT (100000), must show loading state with data-place-placeholder
+    //    and never render partial hunks as the whole file.
+    useUi.setState({ context: 100000 });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(() => new Promise<Response>(() => {}));
+
+    try {
+      const { container } = renderMdPane({ file, context: 100000 });
+
+      expect(container.querySelector("[data-place-placeholder]")).not.toBeNull();
+      expect(container.querySelector(".md-diff-table")).toBeNull();
+
+      // Resolve blobs in cache -> full rendered markdown table mounts
+      act(() => {
+        seedMdBlobs();
+      });
+
+      await waitFor(() => {
+        expect(container.querySelector(".md-diff-table")).not.toBeNull();
+      });
+      expect(container.textContent).toContain("Contacts");
+      expect(container.textContent).toContain("Reach out to the on-call engineer");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    cleanup();
+    queryClient.clear();
+    resetUi({ scope: "head", path: MD_PATH, booted: true });
+
+    // 2. Pure rename (status: "renamed", hunks: []) renders full markdown from blobs
+    const renamedFile = makeMdDiffFile({
+      status: "renamed",
+      oldPath: "docs/old-deploying.md",
+      path: MD_PATH,
+      hunks: [],
+      additions: 0,
+      deletions: 0,
+    });
+    const renameSession = makeSession({
+      base: "base-sha",
+      head: "head-sha",
+      headFiles: [
+        makeFile(MD_PATH, {
+          status: "renamed",
+          oldPath: "docs/old-deploying.md",
+          additions: 0,
+          deletions: 0,
+        }),
+      ],
+    });
+    seedMdBlobs(HEAD_MD, HEAD_MD, "docs/old-deploying.md", MD_PATH);
+    const { container: renameContainer } = renderMdPane({
+      file: renamedFile,
+      session: renameSession,
+    });
+    expect(renameContainer.querySelector(".md-diff-table")).not.toBeNull();
+    expect(renameContainer.textContent).toContain("Deploying Purr");
+
+    cleanup();
+    queryClient.clear();
+    resetUi({ scope: "head", path: MD_PATH, hideWhitespace: true, booted: true });
+
+    // 3. Whitespace-hidden empty diff (files: [], whitespaceOnly: true) renders full markdown from blobs
+    seedMdBlobs(HEAD_MD, HEAD_MD, MD_PATH, MD_PATH);
+    const wsDiff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      files: [],
+      whitespaceOnly: true,
+    };
+    const { container: wsContainer } = renderMdPane({
+      diffResponse: wsDiff,
+      hideWhitespace: true,
+    });
+    expect(wsContainer.querySelector(".md-diff-table")).not.toBeNull();
+    expect(wsContainer.textContent).toContain("Deploying Purr");
+  });
+
+  it("renders a .md file in Rendered mode by default with the Rendered | Raw switch, and remembers Raw per file in svgDiffMode", () => {
+    seedMdBlobs();
+    const { container } = renderMdPane();
+
+    expect(container.querySelector(".md-diff-table")).not.toBeNull();
+    const rawRadio = screen.getByRole("radio", { name: "Raw" });
+    const renderedRadio = screen.getByRole("radio", { name: "Rendered" });
+    expect(renderedRadio.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(rawRadio);
+    expect(useUi.getState().svgDiffMode[MD_PATH]).toBe("raw");
+    expect(container.querySelector(".md-diff-table")).toBeNull();
+    expect(container.querySelector("table.diff-table")).not.toBeNull();
+  });
+
+  it("places existing threads (including threads on unchanged lines outside the 3-line raw hunk context) and notes beneath their containing rendered row", () => {
+    seedMdBlobs();
+
+    // Thread on RIGHT:10 ("canary" table row) and live thread on unchanged RIGHT:24 ("Contacts" paragraph, outside the hunk!)
+    const canaryThread = makeThread({
+      id: "t-canary",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 10,
+      originalLine: 10,
+      comments: [makeComment({ id: "c-1", body: "Check canary rollout percentage" })],
+    });
+    const contactsThread = makeThread({
+      id: "t-contacts",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 24,
+      originalLine: 24,
+      comments: [makeComment({ id: "c-2", body: "Add pagerduty link to contacts" })],
+    });
+    const outdatedThread = makeThread({
+      id: "t-outdated",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: null,
+      originalLine: 5,
+      isOutdated: true,
+      comments: [makeComment({ id: "c-3", body: "Old outdated note" })],
+    });
+    const note = makeNote({
+      id: "note-1",
+      blobSha: `blob-${MD_PATH}`,
+      side: "RIGHT",
+      line: 10,
+      name: "canary-note",
+    });
+
+    const reviewPayload = makeReview({
+      threads: [canaryThread, contactsThread, outdatedThread],
+    });
+    const fetchSpy = stubReviewFetch(() => reviewPayload);
+    const { container } = renderMdPane({
+      review: reviewPayload,
+      notes: makeNotes([note]),
+    });
+
+    // No GET .../lines expansion request should be fired because the full file is already present
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).includes("/lines?"))).toBe(false);
+
+    const canaryRow = container.querySelector('tr.md-row[data-right-key="RIGHT:10"]');
+    expect(canaryRow).not.toBeNull();
+    expect(canaryRow?.nextElementSibling?.classList.contains("comment-row")).toBe(true);
+    expect(canaryRow?.nextElementSibling?.textContent).toContain("Check canary rollout percentage");
+    expect(canaryRow?.textContent).toContain("canary-note");
+
+    const contactsRow = container.querySelector('tr.md-row[data-right-key="RIGHT:24"]');
+    expect(contactsRow).not.toBeNull();
+    expect(contactsRow?.nextElementSibling?.textContent).toContain(
+      "Add pagerduty link to contacts",
+    );
+
+    const unplacedDetails = container.querySelector("details.unplaced-threads");
+    expect(unplacedDetails?.textContent).toContain("Old outdated note");
+  });
+
+  it("publishes rendered ReviewModel hooks from DiffTableWithMarks so an edited row's comment posts LEFT->RIGHT and its ✓ marks both sides", async () => {
+    seedMdBlobs();
+
+    const postedBodies: unknown[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/review/comments") && init?.method === "POST") {
+        if (typeof init.body === "string") postedBodies.push(JSON.parse(init.body));
+        return new Response(
+          JSON.stringify({
+            threads: [],
+            conversationComments: [],
+            reviews: [],
+            pendingReview: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/marks/batch") && init?.method === "POST") {
+        if (typeof init.body === "string") postedBodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify(emptyMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    try {
+      renderMdPane();
+
+      // Open composer on the edited list item (LEFT 15 -> RIGHT 16)
+      act(() => {
+        openComposer("RIGHT", 16, MD_PATH);
+      });
+
+      expect(screen.getByText("New comment on lines L15–R16")).toBeTruthy();
+
+      const textarea = screen.getByPlaceholderText("Leave a comment…");
+      fireEvent.change(textarea, { target: { value: "Great wording improvement" } });
+      const singleBtn = screen.getByRole("button", { name: /Add single comment/i });
+      fireEvent.click(singleBtn);
+
+      await waitFor(() => {
+        expect(postedBodies.length).toBeGreaterThanOrEqual(1);
+      });
+      expect(postedBodies[0]).toMatchObject({
+        path: MD_PATH,
+        side: "RIGHT",
+        line: 16,
+        startLine: 15,
+        startSide: "LEFT",
+        body: "Great wording improvement",
+      });
+
+      // Toggle review mark on the edited list item (RIGHT 16) -> marks both LEFT 15 and RIGHT 16
+      postedBodies.length = 0;
+      await act(async () => {
+        await toggleLineMark(MD_PATH, "RIGHT", 16);
+      });
+
+      expect(postedBodies).toHaveLength(1);
+      expect(postedBodies[0]).toMatchObject({
+        changes: expect.arrayContaining([
+          { path: MD_PATH, side: "LEFT", start: 15, end: 15, on: true },
+          { path: MD_PATH, side: "RIGHT", start: 16, end: 16, on: true },
+        ]),
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("maps git's real hunks onto rendered lines: 1 header (26 left) on docs/deploying.md, 2 headers on far-apart hunks, mid-table widening, list merging, and exact total count", () => {
+    // 1. docs/deploying.md fixture from /tmp/md-mock/docs.mjs: 1 raw hunk (18 additions + 8 deletions = 26) -> 1 rendered header ("26 left")
+    const mockBase = [
+      "# Deploying",
+      "",
+      "This guide covers how a release goes from a merged PR to production.",
+      "",
+      "## Before you start",
+      "",
+      "- You need write access to the `deploy` repo.",
+      "- Make sure CI is green on `main`.",
+      "- Tell #releases you are starting.",
+      "",
+      "## Environments",
+      "",
+      "| Environment | URL | Who can deploy |",
+      "| --- | --- | --- |",
+      "| staging | staging.example.com | anyone |",
+      "| production | example.com | release managers |",
+      "",
+      "## Running a deploy",
+      "",
+      "Run the deploy script from the repo root:",
+      "",
+      "```bash",
+      "./scripts/deploy.sh production",
+      "```",
+      "",
+      "The script builds the image, pushes it and restarts every node at once.",
+      "",
+      "## Rolling back",
+      "",
+      "If something breaks, run the deploy script again with the previous tag.",
+      "",
+      "## Contacts",
+      "",
+      "Ask in #releases if anything is unclear.",
+      "",
+    ].join("\n");
+    const mockHead = [
+      "# Deploying",
+      "",
+      "This guide covers how a release goes from a merged PR to production.",
+      "",
+      "## Before you start",
+      "",
+      "- You need write access to the `deploy` repo.",
+      "- Make sure CI is green on `main`.",
+      "  - Flaky jobs count as red; rerun them first.",
+      "- Post the release notes in #releases before you start.",
+      "",
+      "## Environments",
+      "",
+      "| Environment | URL | Who can deploy | Rollout |",
+      "| --- | --- | --- | --- |",
+      "| staging | staging.example.com | anyone | all at once |",
+      "| canary | canary.example.com | release managers | 5% of traffic |",
+      "| production | example.com | release managers | staged |",
+      "",
+      "## Running a deploy",
+      "",
+      "Run the deploy script from the repo root:",
+      "",
+      "```bash",
+      "./scripts/deploy.sh production --staged",
+      "# watch the canary dashboard before continuing",
+      "./scripts/deploy.sh production --promote",
+      "```",
+      "",
+      "The script builds the image, pushes it and restarts nodes in waves of 10%.",
+      "",
+      "### Rollout waves",
+      "",
+      "1. Canary takes 5% of traffic for 15 minutes.",
+      "2. Production rolls out in waves of 10%.",
+      "3. Each wave waits for health checks before the next.",
+      "",
+      "## Rolling back",
+      "",
+      "If something breaks, run `./scripts/deploy.sh rollback`. It stops the current wave and restores the previous tag.",
+      "",
+      "## Contacts",
+      "",
+      "Ask in #releases if anything is unclear.",
+      "",
+    ].join("\n");
+
+    const oneHunkFile = makeMdDiffFile({
+      additions: 18,
+      deletions: 8,
+      hunks: [
+        {
+          header: "@@ -7,28 +7,38 @@",
+          oldStart: 7,
+          newStart: 7,
+          lines: [
+            { type: "context", oldNumber: 7, newNumber: 7, text: "- You need write access" },
+            { type: "context", oldNumber: 8, newNumber: 8, text: "- Make sure CI is green" },
+            { type: "del", oldNumber: 9, newNumber: null, text: "- Tell #releases" },
+            { type: "add", oldNumber: null, newNumber: 9, text: "  - Flaky jobs count" },
+            { type: "add", oldNumber: null, newNumber: 10, text: "- Post the release notes" },
+            { type: "del", oldNumber: 13, newNumber: null, text: "| Environment | URL | Who |" },
+            { type: "del", oldNumber: 14, newNumber: null, text: "| --- | --- | --- |" },
+            { type: "del", oldNumber: 15, newNumber: null, text: "| staging |" },
+            { type: "del", oldNumber: 16, newNumber: null, text: "| production |" },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 14,
+              text: "| Environment | URL | Who | Rollout |",
+            },
+            { type: "add", oldNumber: null, newNumber: 15, text: "| --- | --- | --- | --- |" },
+            { type: "add", oldNumber: null, newNumber: 16, text: "| staging |" },
+            { type: "add", oldNumber: null, newNumber: 17, text: "| canary |" },
+            { type: "add", oldNumber: null, newNumber: 18, text: "| production |" },
+            { type: "del", oldNumber: 23, newNumber: null, text: "./scripts/deploy.sh production" },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 25,
+              text: "./scripts/deploy.sh production --staged",
+            },
+            { type: "add", oldNumber: null, newNumber: 26, text: "# watch the canary" },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 27,
+              text: "./scripts/deploy.sh production --promote",
+            },
+            { type: "del", oldNumber: 26, newNumber: null, text: "The script builds..." },
+            { type: "add", oldNumber: null, newNumber: 30, text: "The script builds..." },
+            { type: "add", oldNumber: null, newNumber: 31, text: "" },
+            { type: "add", oldNumber: null, newNumber: 32, text: "### Rollout waves" },
+            { type: "add", oldNumber: null, newNumber: 33, text: "" },
+            { type: "add", oldNumber: null, newNumber: 34, text: "1. Canary" },
+            { type: "add", oldNumber: null, newNumber: 35, text: "2. Production" },
+            { type: "add", oldNumber: null, newNumber: 36, text: "3. Each wave" },
+            { type: "del", oldNumber: 30, newNumber: null, text: "If something breaks..." },
+            { type: "add", oldNumber: null, newNumber: 40, text: "If something breaks..." },
+          ],
+        },
+        // Synthetic thread-context hunk must NOT create a header in Rendered
+        {
+          header: "@@ -1,2 +1,2 @@",
+          oldStart: 1,
+          newStart: 1,
+          synthetic: true,
+          expanded: true,
+          lines: [{ type: "context", oldNumber: 1, newNumber: 1, text: "# Deploying" }],
+        },
+      ],
+    });
+    seedMdBlobs(mockBase, mockHead);
+    const { container } = renderMdPane({ file: oneHunkFile });
+
+    const headers1 = [...container.querySelectorAll<HTMLElement>("tr.hunk-head")];
+    expect(headers1).toHaveLength(1);
+    expect(headers1[0]?.querySelector(".hunk-progress")?.textContent?.trim()).toBe("26 left");
+    // Unchanged rows (# Deploying, This guide..., ## Before you start) sit BEFORE the single hunk header
+    const rowsBeforeHeader = [];
+    let prev = headers1[0]?.previousElementSibling ?? null;
+    while (prev) {
+      if (prev.classList.contains("md-row")) rowsBeforeHeader.push(prev);
+      prev = prev.previousElementSibling;
+    }
+    expect(rowsBeforeHeader).toHaveLength(3);
+
+    cleanup();
+
+    // 2. Two far-apart single-line changes -> 2 headers matching Raw's 2 hunks
+    const twoHunkBase =
+      "# Title\n\nFirst old para.\n\nMiddle 1.\n\nMiddle 2.\n\nMiddle 3.\n\nSecond old para.\n";
+    const twoHunkHead =
+      "# Title\n\nFirst new para.\n\nMiddle 1.\n\nMiddle 2.\n\nMiddle 3.\n\nSecond new para.\n";
+    const twoHunkFile = makeMdDiffFile({
+      additions: 2,
+      deletions: 2,
+      hunks: [
+        {
+          header: "@@ -3,1 +3,1 @@",
+          oldStart: 3,
+          newStart: 3,
+          lines: [
+            { type: "del", oldNumber: 3, newNumber: null, text: "First old para." },
+            { type: "add", oldNumber: null, newNumber: 3, text: "First new para." },
+          ],
+        },
+        {
+          header: "@@ -11,1 +11,1 @@",
+          oldStart: 11,
+          newStart: 11,
+          lines: [
+            { type: "del", oldNumber: 11, newNumber: null, text: "Second old para." },
+            { type: "add", oldNumber: null, newNumber: 11, text: "Second new para." },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(twoHunkBase, twoHunkHead);
+    const { container: twoContainer } = renderMdPane({ file: twoHunkFile });
+    const headers2 = [...twoContainer.querySelectorAll<HTMLElement>("tr.hunk-head")];
+    expect(headers2).toHaveLength(2);
+    expect(headers2.map((h) => h.querySelector(".hunk-progress")?.textContent?.trim())).toEqual([
+      "2 left",
+      "2 left",
+    ]);
+
+    cleanup();
+
+    // 3. Hunk starting mid-table widens to the whole table, and two hunks touching one list merge into one summed header
+    const tableAndListBase = [
+      "| A | B |",
+      "| --- | --- |",
+      "| r1 | 1 |",
+      "| r2 | 2 |",
+      "| r3 | 3 |",
+      "| r4 | old-4 |",
+      "",
+      "- item 1 old",
+      "- item 2",
+      "- item 3",
+      "- item 4",
+      "- item 5",
+      "- item 6",
+      "- item 7",
+      "- item 8 old",
+      "",
+    ].join("\n");
+    const tableAndListHead = [
+      "| A | B |",
+      "| --- | --- |",
+      "| r1 | 1 |",
+      "| r2 | 2 |",
+      "| r3 | 3 |",
+      "| r4 | new-4 |",
+      "",
+      "- item 1 new",
+      "- item 2",
+      "- item 3",
+      "- item 4",
+      "- item 5",
+      "- item 6",
+      "- item 7",
+      "- item 8 new",
+      "- item 9 added",
+      "",
+    ].join("\n");
+    const tableAndListFile = makeMdDiffFile({
+      additions: 4,
+      deletions: 3,
+      hunks: [
+        // Starts mid-table at row 4 (line 6) -> widens to table header at line 1
+        {
+          header: "@@ -6,1 +6,1 @@",
+          oldStart: 6,
+          newStart: 6,
+          lines: [
+            { type: "del", oldNumber: 6, newNumber: null, text: "| r4 | old-4 |" },
+            { type: "add", oldNumber: null, newNumber: 6, text: "| r4 | new-4 |" },
+          ],
+        },
+        // First hunk in list (line 8: 2 changes)
+        {
+          header: "@@ -8,1 +8,1 @@",
+          oldStart: 8,
+          newStart: 8,
+          lines: [
+            { type: "del", oldNumber: 8, newNumber: null, text: "- item 1 old" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "- item 1 new" },
+          ],
+        },
+        // Second hunk in the SAME list (line 15: 3 changes) -> merges with first list hunk into 5 left
+        {
+          header: "@@ -15,1 +15,2 @@",
+          oldStart: 15,
+          newStart: 15,
+          lines: [
+            { type: "del", oldNumber: 15, newNumber: null, text: "- item 8 old" },
+            { type: "add", oldNumber: null, newNumber: 15, text: "- item 8 new" },
+            { type: "add", oldNumber: null, newNumber: 16, text: "- item 9 added" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(tableAndListBase, tableAndListHead);
+    const { container: tlContainer } = renderMdPane({ file: tableAndListFile });
+    const tlHeaders = [...tlContainer.querySelectorAll<HTMLElement>("tr.hunk-head")];
+    expect(tlHeaders).toHaveLength(2);
+    // First header sits immediately before the table's first row (widened from line 6 to line 1)
+    expect(tlHeaders[0]?.nextElementSibling?.getAttribute("data-table-first")).toBe("true");
+    expect(tlHeaders[0]?.querySelector(".hunk-progress")?.textContent?.trim()).toBe("2 left");
+    // Second header merges both list hunks (2 + 3 = 5 left) and sits before the list's first item
+    expect(tlHeaders[1]?.nextElementSibling?.classList.contains("md-kind-list")).toBe(true);
+    expect(tlHeaders[1]?.querySelector(".hunk-progress")?.textContent?.trim()).toBe("5 left");
+    // Sum of header counts (2 + 5 = 7) == file total (additions 4 + deletions 3 = 7)
+  });
+
+  it("highlights code fence lines via highlightSnippetQuery across RowChunk boundaries and retains intraline marks after remount", () => {
+    const codeLines = Array.from({ length: 60 }, (_, idx) =>
+      idx === 0 ? "const env = 'production';" : `const item${idx} = ${idx};`,
+    );
+    const baseCodeLines = Array.from({ length: 60 }, (_, idx) =>
+      idx === 0 ? "const env = 'staging';" : `const item${idx} = ${idx};`,
+    );
+    const baseFenceMd = `\`\`\`ts\n${baseCodeLines.join("\n")}\n\`\`\`\n`;
+    const headFenceMd = `\`\`\`ts\n${codeLines.join("\n")}\n\`\`\`\n`;
+
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -1,3 +1,3 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "```ts" },
+            { type: "del", oldNumber: 2, newNumber: null, text: "const env = 'staging';" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "const env = 'production';" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseFenceMd, headFenceMd);
+
+    const snippetTarget = { kind: "pr" as const, pr: fixtureRef };
+    const baseSnippet: CachedHighlightSnippet = {
+      status: "ok",
+      lines: baseCodeLines.map((l) =>
+        l.replace(/^const\b/, '<span class="hl-keyword">const</span>'),
+      ),
+    };
+    const headSnippet: CachedHighlightSnippet = {
+      status: "ok",
+      lines: codeLines.map((l) => l.replace(/^const\b/, '<span class="hl-keyword">const</span>')),
+    };
+    queryClient.setQueryData(
+      highlightSnippetQuery(snippetTarget, "typescript", `${baseCodeLines.join("\n")}\n`, true)
+        .queryKey,
+      baseSnippet,
+    );
+    queryClient.setQueryData(
+      highlightSnippetQuery(snippetTarget, "typescript", `${codeLines.join("\n")}\n`, true)
+        .queryKey,
+      headSnippet,
+    );
+
+    const { container } = renderMdPane({ file });
+
+    const firstFenceRow = container.querySelector('tr.md-kind-fence[data-right-range="1-2"]');
+    expect(firstFenceRow?.innerHTML).toContain('<span class="hl-keyword">const</span>');
+    expect(firstFenceRow?.innerHTML).toContain("md-intraline-del");
+    expect(firstFenceRow?.innerHTML).toContain("md-intraline-add");
+
+    // 60th line is in the second 50-row RowChunk and also highlighted
+    const lastFenceRow = container.querySelector('tr.md-kind-fence[data-right-range="61-62"]');
+    expect(lastFenceRow?.innerHTML).toContain('<span class="hl-keyword">const</span>');
+  });
+
+  it("scrolls to the target heading scoped to the current file section when clicking an in-page #slug link", () => {
+    const mdWithLink = `${HEAD_MD}\nSee [Environments](#environments) above.\n`;
+    seedMdBlobs(BASE_MD, mdWithLink);
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const { container } = renderMdPane();
+
+    const link = container.querySelector('a[href="#environments"]');
+    expect(link).not.toBeNull();
+    fireEvent.click(link!);
+
+    expect(scrollSpy).toHaveBeenCalled();
+    const rawInstance: unknown = scrollSpy.mock.instances[0];
+    const scrolledEl = rawInstance instanceof HTMLElement ? rawInstance : null;
+    expect(
+      scrolledEl?.querySelector("#user-content-environments") ??
+        (scrolledEl?.id === "user-content-environments" ? scrolledEl : null),
+    ).not.toBeNull();
+  });
+
+  it("n / p / g navigation steps once per changed rendered line or block, not once per raw source line", async () => {
+    const basePara = "# Title\n\nUnchanged intro.\n\nOld final line.\n";
+    const headPara = [
+      "# Title",
+      "",
+      "Unchanged intro.",
+      "",
+      "Added paragraph line one",
+      "added paragraph line two",
+      "added paragraph line three",
+      "added paragraph line four.",
+      "",
+      "New final line.",
+      "",
+    ].join("\n");
+
+    const file = makeMdDiffFile({
+      additions: 5,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -3,3 +3,8 @@",
+          oldStart: 3,
+          newStart: 3,
+          lines: [
+            { type: "context", oldNumber: 3, newNumber: 3, text: "Unchanged intro." },
+            { type: "context", oldNumber: 4, newNumber: 4, text: "" },
+            { type: "add", oldNumber: null, newNumber: 5, text: "Added paragraph line one" },
+            { type: "add", oldNumber: null, newNumber: 6, text: "added paragraph line two" },
+            { type: "add", oldNumber: null, newNumber: 7, text: "added paragraph line three" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "added paragraph line four." },
+            { type: "context", oldNumber: null, newNumber: 9, text: "" },
+            { type: "del", oldNumber: 5, newNumber: null, text: "Old final line." },
+            { type: "add", oldNumber: null, newNumber: 10, text: "New final line." },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(basePara, headPara);
+
+    const postedMarks: unknown[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/marks/batch") && init?.method === "POST") {
+        if (typeof init.body === "string") postedMarks.push(JSON.parse(init.body));
+        return new Response(JSON.stringify(defaultMdMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/marks")) {
+        return new Response(JSON.stringify(defaultMdMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    try {
+      renderMdPane({ file });
+
+      // First n lands on the 4-line added paragraph's primary line (RIGHT:5)
+      await act(async () => {
+        await navigateUnreviewed(1);
+      });
+      expect(useUi.getState().flashLine).toBe("RIGHT:5");
+
+      // Second n skips lines 6..8 of the same paragraph and lands on RIGHT:10!
+      await act(async () => {
+        await navigateUnreviewed(1);
+      });
+      expect(useUi.getState().flashLine).toBe("RIGHT:10");
+
+      // Pressing g on the focused line marks its real hunk reviewed (both RIGHT 5..10 and LEFT 5)
+      useUi.setState({ focusLine: "RIGHT:5" });
+      await act(async () => {
+        await toggleCurrentHunkReviewed();
+      });
+      expect(postedMarks).toHaveLength(1);
+      expect(postedMarks[0]).toMatchObject({
+        changes: [
+          { path: MD_PATH, side: "RIGHT", start: 5, end: 10, on: true },
+          { path: MD_PATH, side: "LEFT", start: 5, end: 5, on: true },
+        ],
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("⌘F searches rendered text, validates matchExists, lands on the rendered row, and updates when switching to Raw", async () => {
+    const baseText = "# Heading\n";
+    const headText = "# Heading\n\n**bold text** in paragraph.\n";
+    const file = makeMdDiffFile({
+      additions: 2,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -1,1 +1,3 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "# Heading" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "**bold text** in paragraph." },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseText, headText);
+
+    const { container } = renderMdPane({ file });
+    const ctrl = findController("main");
+
+    act(() => {
+      ctrl.open("bold text");
+    });
+
+    await waitFor(() => {
+      const findState = useUi.getState().find["main"];
+      expect(findState?.current).not.toBeNull();
+    });
+    // In Rendered mode, "bold text" starts at offset 0 (no "**" syntax characters)
+    expect(useUi.getState().find["main"]?.current?.start).toBe(0);
+    expect(container.querySelector("mark.find-current")?.textContent).toBe("bold text");
+
+    // Switching to Raw mode updates the match start to 2 ("**bold text**")
+    const rawRadio = screen.getByRole("radio", { name: "Raw" });
+    fireEvent.click(rawRadio);
+
+    await waitFor(() => {
+      expect(useUi.getState().find["main"]?.current?.start).toBe(2);
+    });
+  });
+
+  it("jumping from a Search pane source hit on an interior paragraph line (RIGHT:9) scrolls to and flashes the rendered row covering 7-10", async () => {
+    const lines = [
+      "# Doc",
+      "",
+      "Intro",
+      "",
+      "## Section",
+      "",
+      "Paragraph line seven",
+      "paragraph line eight",
+      "paragraph line nine with search hit",
+      "paragraph line ten.",
+    ];
+    const docText = `${lines.join("\n")}\n`;
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -7,4 +7,4 @@",
+          oldStart: 7,
+          newStart: 7,
+          lines: [
+            { type: "context", oldNumber: 7, newNumber: 7, text: "Paragraph line seven" },
+            { type: "context", oldNumber: 8, newNumber: 8, text: "paragraph line eight" },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 9,
+              text: "paragraph line nine with search hit",
+            },
+            { type: "context", oldNumber: 10, newNumber: 10, text: "paragraph line ten." },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(docText, docText);
+
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const { container } = renderMdPane({ file });
+
+    const paraRow = container.querySelector<HTMLElement>('tr.md-row[data-right-range="7-10"]');
+    expect(paraRow).not.toBeNull();
+
+    act(() => {
+      jumpToSearchResult(
+        {
+          path: MD_PATH,
+          line: 9,
+          side: "RIGHT",
+          kind: "add",
+          text: "paragraph line nine with search hit",
+          matchStart: 0,
+          matchEnd: 9,
+        },
+        {
+          scope: "head",
+          revs: { left: "base-sha", right: "head-sha" },
+        },
+      );
+    });
+
+    await waitFor(() => {
+      expect(paraRow?.classList.contains("note-flash")).toBe(true);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+  });
+
+  it("switching Raw to Rendered and back on an interior paragraph line (RIGHT:9) keeps 0px drift with nonzero row geometry (Review Focus #5)", () => {
+    const lines = [
+      "# Doc",
+      "",
+      "Intro",
+      "",
+      "## Section",
+      "",
+      "Paragraph line seven",
+      "paragraph line eight",
+      "paragraph line nine",
+      "paragraph line ten.",
+    ];
+    const docText = `${lines.join("\n")}\n`;
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -1,10 +1,10 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: lines.map((text, idx) => ({
+            type: idx === 8 ? ("add" as const) : ("context" as const),
+            oldNumber: idx === 8 ? null : idx + 1,
+            newNumber: idx + 1,
+            text,
+          })),
+        },
+      ],
+    });
+    seedMdBlobs(docText, docText);
+
+    // Start in Raw mode with focus on interior paragraph line RIGHT:9
+    useUi.setState({ svgDiffMode: { [MD_PATH]: "raw" }, focusLine: "RIGHT:9" });
+
+    let paneEl: HTMLElement | null = null;
+    // Mock nonzero row geometry (28px per row) relative to scrollTop
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        if (this.classList.contains("diff")) {
+          return new DOMRect(0, 0, 800, 600);
+        }
+        if (this.tagName === "TR" || this.tagName === "TD") {
+          const tr = this.tagName === "TR" ? this : this.closest("tr");
+          const allRows = [...(this.closest("table")?.querySelectorAll<HTMLElement>("tr") ?? [])];
+          const idx = tr ? Math.max(0, allRows.indexOf(tr)) : 0;
+          const scrollTop = paneEl?.scrollTop ?? 0;
+          const top = idx * 28 - scrollTop + 200;
+          return new DOMRect(0, top, 800, 28);
+        }
+        return new DOMRect(0, 0, 0, 0);
+      });
+
+    try {
+      const { container } = renderMdPane({ file });
+      paneEl = container.querySelector<HTMLElement>(".diff")!;
+      paneEl.scrollTop = 200;
+      fireEvent.scroll(paneEl);
+
+      const rawRow = queryLineElement(paneEl, "RIGHT:9", null);
+      expect(rawRow).not.toBeNull();
+      const beforeOffsetTop =
+        rawRow!.getBoundingClientRect().top - paneEl.getBoundingClientRect().top;
+
+      // Toggle Raw -> Rendered
+      const renderedRadio = screen.getByRole("radio", { name: "Rendered" });
+      fireEvent.click(renderedRadio);
+
+      const renderedRow = queryLineElement(paneEl, "RIGHT:9", null);
+      expect(renderedRow).not.toBeNull();
+      expect(renderedRow?.getAttribute("data-right-range")).toBe("7-10");
+      const renderedOffsetTop =
+        renderedRow!.getBoundingClientRect().top - paneEl.getBoundingClientRect().top;
+      expect(renderedOffsetTop - beforeOffsetTop).toBe(0);
+
+      // Re-capture after settling and toggle Rendered -> Raw
+      fireEvent.scroll(paneEl);
+      const rawRadio = screen.getByRole("radio", { name: "Raw" });
+      fireEvent.click(rawRadio);
+
+      const rawRowAgain = queryLineElement(paneEl, "RIGHT:9", null);
+      expect(rawRowAgain).not.toBeNull();
+      const afterOffsetTop =
+        rawRowAgain!.getBoundingClientRect().top - paneEl.getBoundingClientRect().top;
+      expect(afterOffsetTop - beforeOffsetTop).toBe(0);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it("pressing g (toggleCurrentHunkReviewed) when focused on an interior source line (RIGHT:9) of a multi-line paragraph marks its owning block reviewed (Finding #4)", async () => {
+    const baseLines = [
+      "# Doc",
+      "",
+      "Intro",
+      "",
+      "## Section",
+      "",
+      "Paragraph line seven",
+      "old paragraph line eight",
+      "paragraph line nine",
+      "paragraph line ten.",
+    ];
+    const headLines = [
+      "# Doc",
+      "",
+      "Intro",
+      "",
+      "## Section",
+      "",
+      "Paragraph line seven",
+      "new paragraph line eight",
+      "paragraph line nine",
+      "paragraph line ten.",
+    ];
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -7,4 +7,4 @@",
+          oldStart: 7,
+          newStart: 7,
+          lines: [
+            { type: "context", oldNumber: 7, newNumber: 7, text: "Paragraph line seven" },
+            { type: "del", oldNumber: 8, newNumber: null, text: "old paragraph line eight" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "new paragraph line eight" },
+            { type: "context", oldNumber: 9, newNumber: 9, text: "paragraph line nine" },
+            { type: "context", oldNumber: 10, newNumber: 10, text: "paragraph line ten." },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(`${baseLines.join("\n")}\n`, `${headLines.join("\n")}\n`);
+
+    const postedMarks: unknown[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/marks/batch") && init?.method === "POST") {
+        if (typeof init.body === "string") postedMarks.push(JSON.parse(init.body));
+        return new Response(JSON.stringify(emptyMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/marks")) {
+        return new Response(JSON.stringify(emptyMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    try {
+      renderMdPane({ file });
+
+      // Focus an unchanged interior line (RIGHT:9) of the 7..10 paragraph whose only diff change is on line 8
+      useUi.setState({ focusLine: "RIGHT:9" });
+      await act(async () => {
+        await toggleCurrentHunkReviewed();
+      });
+
+      expect(postedMarks).toHaveLength(1);
+      expect(postedMarks[0]).toMatchObject({
+        changes: expect.arrayContaining([
+          { path: MD_PATH, side: "LEFT", start: 8, end: 8, on: true },
+          { path: MD_PATH, side: "RIGHT", start: 8, end: 8, on: true },
+        ]),
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("places a review thread anchored on an unchanged blank separator line (RIGHT:2) visibly on exactly one rendered row (Finding #5)", () => {
+    seedMdBlobs();
+
+    const blankLineThread = makeThread({
+      id: "t-blank-sep",
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 2,
+      originalLine: 2,
+      comments: [makeComment({ id: "c-blank-sep", body: "Comment on blank separator line 2" })],
+    });
+    const reviewPayload = makeReview({
+      threads: [blankLineThread],
+    });
+    stubReviewFetch(() => reviewPayload);
+    const { container } = renderMdPane({ review: reviewPayload });
+
+    const commentRows = [...container.querySelectorAll("tr.comment-row")].filter((row) =>
+      row.textContent?.includes("Comment on blank separator line 2"),
+    );
+    expect(commentRows).toHaveLength(1);
+  });
+
+  it("applies ⌘F find marks and selection occurrence marks inside markdown table cells (Finding #6)", async () => {
+    seedMdBlobs();
+    const { container } = renderMdPane();
+    const ctrl = findController("main");
+
+    act(() => {
+      ctrl.open("canary");
+      setOccurrence({
+        term: "staging",
+        wholeWord: true,
+        slotKey: "1:staging",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: MD_PATH,
+          side: "RIGHT",
+          line: 8,
+          textLength: 7,
+          anchorOffset: 0,
+          focusOffset: 7,
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector(".md-table mark.find-current")?.textContent).toBe("canary");
+    });
+    expect(container.querySelector(".md-table mark.occurrence")?.textContent).toBe("staging");
+  });
+
+  it("mounts an unmounted distant RowChunk and scrolls to the target heading when clicking an in-page #slug link (Finding #7)", () => {
+    const sections = Array.from(
+      { length: 120 },
+      (_, idx) => `## Section ${idx + 1}\n\nParagraph body for section ${idx + 1}.`,
+    );
+    const docText = `# Top\n\nJump to [Section 110](#section-110).\n\n${sections.join("\n\n")}\n`;
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: "# Old Top" },
+            { type: "add", oldNumber: null, newNumber: 1, text: "# Top" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(docText, docText);
+
+    const origIO = globalThis.IntersectionObserver;
+    class NoopIntersectionObserver implements IntersectionObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly scrollMargin = "";
+      readonly thresholds: readonly number[] = [];
+    }
+    globalThis.IntersectionObserver = NoopIntersectionObserver;
+    const scrollSpy = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+
+    try {
+      const { container } = renderMdPane({ file });
+
+      // Before clicking, #user-content-section-110 is in an unmounted RowChunk (beyond chunkSeedPx)
+      expect(container.querySelector("#user-content-section-110")).toBeNull();
+
+      const link = container.querySelector('a[href="#section-110"]');
+      expect(link).not.toBeNull();
+      fireEvent.click(link!);
+
+      // After clicking, the chunk containing Section 110 is mounted and scrolled into view
+      expect(container.querySelector("#user-content-section-110")).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalled();
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
+
+  it("resolves interior line range lookups in queryLineElement via O(log N) binary search without linear DOM scans (Finding #8)", () => {
+    const paras = Array.from(
+      { length: 200 },
+      (_, idx) => `Paragraph ${idx + 1} line one\nParagraph ${idx + 1} line two`,
+    );
+    const docText = `${paras.join("\n\n")}\n`;
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [{ type: "context", oldNumber: 1, newNumber: 1, text: "Paragraph 1 line one" }],
+        },
+      ],
+    });
+    seedMdBlobs(docText, docText);
+
+    const { container } = renderMdPane({ file });
+    const paneEl = container.querySelector<HTMLElement>(".diff")!;
+
+    let domOps = 0;
+    const attrSpy = vi.spyOn(Element.prototype, "getAttribute").mockImplementation(function (
+      this: Element,
+      name: string,
+    ): string | null {
+      domOps++;
+      return this.attributes.getNamedItem(name)?.value ?? null;
+    });
+    const hasAttrSpy = vi.spyOn(Element.prototype, "hasAttribute").mockImplementation(function (
+      this: Element,
+      name: string,
+    ): boolean {
+      domOps++;
+      return this.attributes.getNamedItem(name) !== null;
+    });
+    const classContainsSpy = vi
+      .spyOn(DOMTokenList.prototype, "contains")
+      .mockImplementation(function (this: DOMTokenList, token: string): boolean {
+        domOps++;
+        return ` ${this.value} `.includes(` ${token} `);
+      });
+
+    try {
+      // Line 198 is the second line of Paragraph 66 (start=196, end=198), so its primary key is RIGHT:196
+      // and RIGHT:197 is an interior line resolved via data-right-range
+      domOps = 0;
+      const targetRow = queryLineElement(paneEl, "RIGHT:197", null);
+      expect(targetRow).not.toBeNull();
+      expect(targetRow?.getAttribute("data-right-key")).toBe("RIGHT:196");
+      // Binary search over chunks + 50 rows performs < 30 total DOM checks (a linear scan would perform >= 66)
+      expect(domOps).toBeLessThan(30);
+
+      // 1. 5,000 LEFT-only placeholders before a RIGHT target (Round 4 Finding #1):
+      const rootDiv = document.createElement("div");
+      const otherSection = document.createElement("section");
+      otherSection.setAttribute("data-section-path", "docs/other.md");
+      otherSection.innerHTML =
+        '<table data-md-rendered=""><tbody data-right-range="5-10" data-right-max="10" data-left-max="0"><tr class="md-row" data-right-key="RIGHT:5" data-right-range="5-10"><td>wrong</td></tr></tbody></table>';
+      const targetSection = document.createElement("section");
+      targetSection.setAttribute("data-section-path", "docs/target.md");
+      const leftOnlyPlaceholders = Array.from(
+        { length: 5000 },
+        (_, idx) =>
+          `<tbody class="row-chunk-placeholder" data-left-range="${idx * 2 + 1}-${idx * 2 + 2}" data-left-max="${idx * 2 + 2}" data-right-max="4"><tr data-place-placeholder=""><td></td></tr></tbody>`,
+      ).join("");
+      targetSection.innerHTML = `<table data-md-rendered=""><tbody class="row-chunk-placeholder" data-right-range="1-4" data-right-max="4" data-left-max="0"><tr data-place-placeholder=""><td></td></tr></tbody>${leftOnlyPlaceholders}<tbody data-right-range="5-10" data-right-max="10" data-left-max="10000"><tr class="md-row" data-right-key="RIGHT:5" data-right-range="5-10"><td>correct-right</td></tr></tbody></table>`;
+      rootDiv.append(otherSection, targetSection);
+
+      domOps = 0;
+      const foundRight = queryLineElement(rootDiv, "RIGHT:9", "docs/target.md");
+      expect(foundRight?.textContent).toBe("correct-right");
+      expect(domOps).toBeLessThan(40);
+
+      // 2. 5,000 RIGHT-only placeholders before a LEFT target (Round 4 Finding #1):
+      const leftTargetSection = document.createElement("section");
+      leftTargetSection.setAttribute("data-section-path", "docs/left-target.md");
+      const rightOnlyPlaceholders = Array.from(
+        { length: 5000 },
+        (_, idx) =>
+          `<tbody class="row-chunk-placeholder" data-right-range="${idx * 2 + 1}-${idx * 2 + 2}" data-right-max="${idx * 2 + 2}" data-left-max="4"><tr data-place-placeholder=""><td></td></tr></tbody>`,
+      ).join("");
+      leftTargetSection.innerHTML = `<table data-md-rendered=""><tbody class="row-chunk-placeholder" data-left-range="1-4" data-left-max="4" data-right-max="0"><tr data-place-placeholder=""><td></td></tr></tbody>${rightOnlyPlaceholders}<tbody data-left-range="5-10" data-left-max="10" data-right-max="10000"><tr class="md-row" data-left-key="LEFT:5" data-left-range="5-10"><td>correct-left</td></tr></tbody></table>`;
+      rootDiv.append(leftTargetSection);
+
+      domOps = 0;
+      const foundLeft = queryLineElement(rootDiv, "LEFT:9", "docs/left-target.md");
+      expect(foundLeft?.textContent).toBe("correct-left");
+      expect(domOps).toBeLessThan(40);
+    } finally {
+      attrSpy.mockRestore();
+      hasAttrSpy.mockRestore();
+      classContainsSpy.mockRestore();
+    }
+  });
+
+  it("subscribes to useTheme changes for <picture> media sources and uses active host + segment encoding for relative links (Notes #1 & #2)", () => {
+    const mdText = [
+      "<picture>",
+      '  <source media="(prefers-color-scheme: dark)" srcset="./dark-diagram.png">',
+      '  <source media="(prefers-color-scheme: light)" srcset="./light-diagram.png">',
+      '  <img src="./fallback.png" alt="diagram">',
+      "</picture>",
+      "",
+      'See <a href="./my guide/a%2523.md#install">Setup Guide</a>.',
+      "",
+    ].join("\n");
+    const file = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -1,1 +1,1 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [{ type: "context", oldNumber: 1, newNumber: 1, text: "<picture>" }],
+        },
+      ],
+    });
+    seedMdBlobs(mdText, mdText);
+
+    const gheSession = makeSession({
+      pr: {
+        ...makeSession().pr,
+        url: "https://ghe.corp.example/octo/smoke/pull/42",
+      },
+      headFiles: [makeFile(MD_PATH, { additions: 1, deletions: 1 })],
+    });
+
+    act(() => {
+      useTheme.setState({ effective: "dark" });
+    });
+
+    const { container } = renderMdPane({ file, session: gheSession });
+
+    const imgDark = container.querySelector("picture img");
+    expect(imgDark?.getAttribute("src")).toContain("dark-diagram.png");
+
+    // Toggle theme to light -> MarkdownDiffView re-renders and selects light-diagram.png
+    act(() => {
+      useTheme.setState({ effective: "light" });
+    });
+    const imgLight = container.querySelector("picture img");
+    expect(imgLight?.getAttribute("src")).toContain("light-diagram.png");
+
+    // Relative link uses active GHE host from session.pr.url and encodes decoded path segments once
+    const guideLink = container.querySelector('a[href*="/blob/"]');
+    expect(guideLink?.getAttribute("href")).toBe(
+      "https://ghe.corp.example/octo/smoke/blob/head-sha/docs/my%20guide/a%2523.md#install",
+    );
+  });
+
+  it("uses .comment-body typography, inline list marker+text with nested bullets, @@-free block headers, and shared table colgroups with a single last-row scroller", () => {
+    seedMdBlobs(
+      BASE_MD,
+      HEAD_MD.replace(
+        "- Verify CI passes on main",
+        "- Verify CI passes on main\n  - Smoke-test staging",
+      ),
+    );
+    const { container } = renderMdPane();
+
+    // 1. Rendered prose rows reuse .comment-body typography class
+    const contentDivs = container.querySelectorAll(".md-line-content.comment-body");
+    expect(contentDivs.length).toBeGreaterThan(0);
+
+    // 2. List items have marker + .md-list-item in the same .md-line-content, and nested depth=1 uses '◦'
+    const listRows = [...container.querySelectorAll<HTMLElement>("tr.md-kind-list")];
+    expect(listRows.length).toBeGreaterThanOrEqual(3);
+    for (const row of listRows) {
+      const content = row.querySelector<HTMLElement>(".md-line-content.comment-body");
+      expect(content?.querySelector(".md-list-marker")).not.toBeNull();
+      expect(content?.querySelector(".md-list-item")).not.toBeNull();
+    }
+    const nestedRow = listRows.find((r) => r.textContent?.includes("Smoke-test staging"));
+    expect(nestedRow?.querySelector(".md-list-marker")?.textContent).toBe("◦");
+    expect(nestedRow?.querySelector<HTMLElement>(".md-line-content")?.style.paddingLeft).toBe(
+      "20px",
+    );
+
+    // 3. Rendered block headers show only the checkbox + "N left" button — no raw @@ or block-N text
+    const hunkHeads = [...container.querySelectorAll("tr.hunk-head")];
+    expect(hunkHeads.length).toBeGreaterThan(0);
+    for (const hh of hunkHeads) {
+      expect(hh.querySelector("input.hunk-check")).not.toBeNull();
+      expect(hh.textContent).not.toContain("@@");
+      expect(hh.textContent).not.toContain("block-");
+    }
+
+    // 4. Table rows share identical colgroup widths and only the last row has data-table-last="true"
+    const tableRows = [...container.querySelectorAll<HTMLElement>("tr.md-kind-table")];
+    expect(tableRows).toHaveLength(4);
+    expect(tableRows[0]?.getAttribute("data-table-first")).toBe("true");
+    expect(tableRows[tableRows.length - 1]?.getAttribute("data-table-last")).toBe("true");
+    const colSigs = tableRows.map((tr) =>
+      [...tr.querySelectorAll("colgroup col")].map((c) => c.getAttribute("style")).join("|"),
+    );
+    expect(colSigs[0]).toBeTruthy();
+    expect(new Set(colSigs).size).toBe(1);
+    const lastScrollers = container.querySelectorAll('.md-table-scroll[data-table-last="true"]');
+    expect(lastScrollers).toHaveLength(1);
+
+    // 5. Every .md-table-scroll wrapper (including non-last rows) has computed overflow-x: auto and tabIndex=0 (Round 6 Finding #2)
+    const allScrollers = [...container.querySelectorAll<HTMLElement>(".md-table-scroll")];
+    expect(allScrollers).toHaveLength(4);
+    for (const scroller of allScrollers) {
+      expect(window.getComputedStyle(scroller).overflowX).toBe("auto");
+      expect(scroller.tabIndex).toBe(0);
+    }
+
+    // 6. Raw diff hunk headers ending in "block-3" still display their full header text (Round 6 Minor)
+    const rawFile = makeMdDiffFile({
+      hunks: [
+        {
+          header: "@@ -7,1 +7,2 @@ section block-3",
+          oldStart: 7,
+          newStart: 7,
+          lines: [
+            { type: "del", oldNumber: 7, newNumber: null, text: "old" },
+            { type: "add", oldNumber: null, newNumber: 7, text: "new" },
+          ],
+        },
+      ],
+    });
+    act(() => {
+      useUi.setState({ svgDiffMode: { [MD_PATH]: "raw" } });
+    });
+    cleanup();
+    const { container: rawContainer } = renderMdPane({ file: rawFile });
+    const rawHunkHead = rawContainer.querySelector("tr.hunk-head");
+    expect(rawHunkHead?.textContent).toContain("@@ -7 +7 @@");
+    expect(rawHunkHead?.textContent).toContain("block-3");
+  });
+
+  it("synchronizes table horizontal scroll in linear O(N) work under async peer scroll events and initializes newly mounted chunks to the group offset (Round 6 Findings #1 & #3)", () => {
+    // 1. 100 wrappers firing async peer scroll events perform 99 peer writes (not 9,900)
+    const store = createTableScrollStore();
+    const group = "UNIFIED:md-table-0";
+    const wrappers = Array.from({ length: 100 }, () => {
+      const el = document.createElement("div");
+      el.dataset.tableGroup = group;
+      store.register(group, el);
+      return el;
+    });
+
+    wrappers[0]!.scrollLeft = 140;
+    store.onScroll(wrappers[0]!);
+    expect(store.peerWrites).toBe(99);
+
+    // Simulate asynchronous browser scroll events arriving from all 99 updated peers
+    for (let i = 1; i < wrappers.length; i++) {
+      store.onScroll(wrappers[i]!);
+    }
+    expect(store.handlerCalls).toBe(100);
+    // Early return on offsets.get(group) === left prevents quadratic re-broadcasting
+    expect(store.peerWrites).toBe(99);
+
+    // 2. Newly mounted row in a distant RowChunk receives the group's stored scrollLeft on mount (Round 6 Finding #3)
+    const tableBodyRows = Array.from(
+      { length: 75 },
+      (_, idx) => `| service-${idx + 1} | https://s${idx + 1}.purr.dev | canary-${idx + 1} |`,
+    );
+    const largeTableMd = [
+      "| Service | URL | Stage |",
+      "| --- | --- | --- |",
+      ...tableBodyRows,
+      "",
+    ].join("\n");
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -3,1 +3,1 @@",
+          oldStart: 3,
+          newStart: 3,
+          lines: [
+            { type: "del", oldNumber: 3, newNumber: null, text: "| old | url | stage |" },
+            { type: "add", oldNumber: null, newNumber: 3, text: tableBodyRows[0]! },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(largeTableMd, largeTableMd);
+
+    const origIO = globalThis.IntersectionObserver;
+    class NoopIntersectionObserver implements IntersectionObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly scrollMargin = "";
+      readonly thresholds: readonly number[] = [];
+    }
+    globalThis.IntersectionObserver = NoopIntersectionObserver;
+
+    try {
+      const { container } = renderMdPane({ file });
+
+      // Initially only the first 50-row chunk is mounted; row 70 (source line 72) is unmounted
+      expect(container.querySelector('tr.md-row[data-right-key="RIGHT:72"]')).toBeNull();
+
+      const firstScroller = container.querySelector<HTMLElement>(".md-table-scroll")!;
+      firstScroller.scrollLeft = 135;
+      fireEvent.scroll(firstScroller);
+
+      // Mount the second chunk by focusing line RIGHT:72
+      act(() => {
+        useUi.setState({ focusLine: "RIGHT:72" });
+      });
+
+      const newlyMountedRow = container.querySelector<HTMLElement>(
+        'tr.md-row[data-right-key="RIGHT:72"]',
+      );
+      expect(newlyMountedRow).not.toBeNull();
+      const newlyMountedScroller =
+        newlyMountedRow?.querySelector<HTMLElement>(".md-table-scroll") ?? null;
+      expect(newlyMountedScroller?.scrollLeft).toBe(135);
+    } finally {
+      globalThis.IntersectionObserver = origIO;
+    }
+  });
+
+  it("accounts for the full sticky stack (file header + .svg-raw-toolbar + sticky hunk header) and CSS custom properties in single-file and Folder views (Round 8 Finding #3)", () => {
+    seedMdBlobs();
+    let paneEl: HTMLElement | null = null;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        if (this.classList.contains("diff")) {
+          return new DOMRect(0, 0, 800, 600);
+        }
+        if (this.hasAttribute("data-svg-raw-toolbar")) {
+          // Sticky toolbar pinned at y=0..36
+          return new DOMRect(0, 0, 800, 36);
+        }
+        if (this.classList.contains("hunk-head")) {
+          // Sticky hunk header pinned directly under toolbar at y=36..66 (height 30)
+          return new DOMRect(0, 36, 800, 30);
+        }
+        if (this.tagName === "TR") {
+          const key = this.getAttribute("data-right-key");
+          if (key === "RIGHT:1") {
+            // Covered by the sticky hunk header (y=40..60 is inside 36..66!)
+            return new DOMRect(0, 40, 800, 20);
+          }
+          if (key === "RIGHT:3") {
+            // First row visible below the full sticky stack (y=68..88 > 66)
+            return new DOMRect(0, 68, 800, 20);
+          }
+          return new DOMRect(0, 120, 800, 20);
+        }
+        return new DOMRect(0, 0, 0, 0);
+      });
+
+    try {
+      const { container } = renderMdPane();
+      paneEl = container.querySelector<HTMLElement>(".diff")!;
+
+      expect(stickyTopEdge(paneEl, paneEl.getBoundingClientRect())).toBe(66);
+      const captured = captureContextAnchors(paneEl, "RIGHT:1", null);
+      // RIGHT:1 (y=40..60) is covered by the sticky hunk header (y=36..66), so focusedInView is false
+      // and anchors[0] is RIGHT:3 (y=68..88)
+      expect(captured.focusedInView).toBe(false);
+      expect(captured.anchors[0]?.key).toBe("RIGHT:3");
+    } finally {
+      rectSpy.mockRestore();
+    }
+
+    // Folder view (.file-section with data-section-path) + non-default CSS custom property metrics
+    try {
+      document.documentElement.style.setProperty("--file-section-head-h", "40px");
+      document.documentElement.style.setProperty("--svg-raw-toolbar-h", "38px");
+      document.documentElement.style.setProperty("--hunk-head-h", "32px");
+
+      const folderContainer = document.createElement("div");
+      folderContainer.className = "diff";
+      vi.spyOn(folderContainer, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 800, 600),
+      );
+      const section = document.createElement("section");
+      section.className = "file-section";
+      section.setAttribute("data-section-path", MD_PATH);
+      const toolbar = document.createElement("div");
+      toolbar.className = "svg-raw-toolbar";
+      toolbar.setAttribute("data-svg-raw-toolbar", "");
+      vi.spyOn(toolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 800, 38));
+      const table = document.createElement("table");
+      const tbody = document.createElement("tbody");
+      const hunkTr = document.createElement("tr");
+      hunkTr.className = "hunk-head";
+      vi.spyOn(hunkTr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 78, 800, 32));
+      const coveredTr = document.createElement("tr");
+      coveredTr.setAttribute("data-right-key", "RIGHT:9");
+      coveredTr.setAttribute("data-line-key", "RIGHT:9");
+      // y=85..105 is below the toolbar (78) but covered by the sticky hunk header (78..110)!
+      vi.spyOn(coveredTr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 85, 800, 20));
+      const visibleTr = document.createElement("tr");
+      visibleTr.setAttribute("data-right-key", "RIGHT:12");
+      visibleTr.setAttribute("data-line-key", "RIGHT:12");
+      vi.spyOn(visibleTr, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 112, 800, 20));
+      tbody.append(hunkTr, coveredTr, visibleTr);
+      table.appendChild(tbody);
+      section.append(toolbar, table);
+      vi.spyOn(section, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 500));
+      folderContainer.appendChild(section);
+
+      expect(stickyTopEdge(section, new DOMRect(0, 0, 800, 600))).toBe(110);
+      const folderCaptured = captureContextAnchors(folderContainer, "RIGHT:9", MD_PATH);
+      expect(folderCaptured.focusedInView).toBe(false);
+      expect(folderCaptured.anchors[0]?.key).toBe("RIGHT:12");
+    } finally {
+      document.documentElement.style.removeProperty("--file-section-head-h");
+      document.documentElement.style.removeProperty("--svg-raw-toolbar-h");
+      document.documentElement.style.removeProperty("--hunk-head-h");
+    }
+
+    // 3. Class-driven CSS custom property shrink (no inline style change on documentElement)
+    //    and O(1) getBoundingClientRect reads across 50 hunk headers (Round 9 Findings #1 & #2)
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `
+      :root { --svg-raw-toolbar-h: 36px; --hunk-head-h: 28px; }
+      :root.compact-sticky { --svg-raw-toolbar-h: 20px; --hunk-head-h: 16px; }
+    `;
+    document.head.appendChild(styleEl);
+
+    let rectReads = 0;
+    let isCompact = false;
+    const multiHunkSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement): DOMRect {
+        rectReads += 1;
+        if (this.hasAttribute("data-svg-raw-toolbar")) {
+          return isCompact ? new DOMRect(0, 0, 800, 20) : new DOMRect(0, 0, 800, 36);
+        }
+        if (this.classList.contains("hunk-head")) {
+          return isCompact ? new DOMRect(0, 20, 800, 16) : new DOMRect(0, 36, 800, 28);
+        }
+        return new DOMRect(0, 100, 800, 20);
+      });
+
+    try {
+      const multiPane = document.createElement("div");
+      const toolbar = document.createElement("div");
+      toolbar.setAttribute("data-svg-raw-toolbar", "");
+      const table = document.createElement("table");
+      const tbody = document.createElement("tbody");
+      let targetRowEl: HTMLElement | null = null;
+      for (let h = 0; h < 50; h++) {
+        const hTr = document.createElement("tr");
+        hTr.className = "hunk-head";
+        hTr.setAttribute("data-hunk-head", String(h));
+        const rTr = document.createElement("tr");
+        rTr.className = "md-row";
+        rTr.setAttribute("data-hunk-id", String(h));
+        if (h === 25) targetRowEl = rTr;
+        tbody.append(hTr, rTr);
+      }
+      table.appendChild(tbody);
+      multiPane.append(toolbar, table);
+
+      rectReads = 0;
+      expect(stickyTopEdge(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(64);
+      // Constant O(1) rect reads (1 toolbar + 1 hunk-head = 2), even with 50 hunk headers
+      expect(rectReads).toBe(2);
+
+      // Add root class without touching documentElement.style: must return 36 (20 + 16), not stale 64
+      document.documentElement.classList.add("compact-sticky");
+      isCompact = true;
+      rectReads = 0;
+      expect(stickyTopEdge(multiPane, new DOMRect(0, 0, 800, 600), targetRowEl)).toBe(36);
+      expect(rectReads).toBe(2);
+    } finally {
+      document.documentElement.classList.remove("compact-sticky");
+      styleEl.remove();
+      multiHunkSpy.mockRestore();
+    }
+  });
+
+  it("renders syntax highlighting and list indentation on fenced code blocks nested inside list items", () => {
+    const baseMd = [
+      "- Update interface:",
+      "  ```ts",
+      '  export type Mode = "comment";',
+      "  ```",
+      "",
+    ].join("\n");
+    const headMd = [
+      "- Update interface:",
+      "  ```ts",
+      '  export type Mode = "comment" | "file";',
+      "  ```",
+      "",
+    ].join("\n");
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -2,3 +2,3 @@",
+          oldStart: 2,
+          newStart: 2,
+          lines: [
+            { type: "context", oldNumber: 2, newNumber: 2, text: "  ```ts" },
+            {
+              type: "del",
+              oldNumber: 3,
+              newNumber: null,
+              text: '  export type Mode = "comment";',
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 3,
+              text: '  export type Mode = "comment" | "file";',
+            },
+            { type: "context", oldNumber: 4, newNumber: 4, text: "  ```" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseMd, headMd);
+
+    const snippetTarget = { kind: "pr" as const, pr: fixtureRef };
+    const baseSnippet: CachedHighlightSnippet = {
+      status: "ok",
+      lines: [
+        '<span class="hl-keyword">export</span> <span class="hl-keyword">type</span> Mode = <span class="hl-string">"comment"</span>;',
+      ],
+    };
+    const headSnippet: CachedHighlightSnippet = {
+      status: "ok",
+      lines: [
+        '<span class="hl-keyword">export</span> <span class="hl-keyword">type</span> Mode = <span class="hl-string">"comment"</span> | <span class="hl-string">"file"</span>;',
+      ],
+    };
+    queryClient.setQueryData(
+      highlightSnippetQuery(snippetTarget, "typescript", 'export type Mode = "comment";\n', true)
+        .queryKey,
+      baseSnippet,
+    );
+    queryClient.setQueryData(
+      highlightSnippetQuery(
+        snippetTarget,
+        "typescript",
+        'export type Mode = "comment" | "file";\n',
+        true,
+      ).queryKey,
+      headSnippet,
+    );
+
+    const { container } = renderMdPane({ file });
+    const fenceRow = container.querySelector<HTMLElement>(
+      "tr.md-row.md-kind-list.md-kind-fence[data-fence-first='true']",
+    );
+    expect(fenceRow).not.toBeNull();
+    expect(fenceRow?.querySelector(".hl-keyword")?.textContent).toBe("export");
+    const addedText = [...(fenceRow?.querySelectorAll(".md-intraline-add") ?? [])]
+      .map((el) => el.textContent)
+      .join("");
+    expect(addedText).toContain('"file"');
+    const lineContent = fenceRow?.querySelector<HTMLElement>(".md-line-content");
+    expect(lineContent?.style.paddingLeft).toBe("20px");
+
+    cleanup();
+
+    // In a fully added file, list/blockquote-nested fence and table rows carry the exact same
+    // add classes, gutter/prose-cell backgrounds, and reviewed ✓ cue as top-level fence rows
+    const here = dirname(fileURLToPath(import.meta.url));
+    const diffCss = readFileSync(resolve(here, "../styles/diff.css"), "utf8");
+    const baseRowTints = diffCss.slice(
+      diffCss.indexOf("tr.add td.code"),
+      diffCss.indexOf("tr.add:where"),
+    );
+    const mdDiffCss = diffCss.slice(
+      diffCss.indexOf(
+        "/* ------------------------------------------------ rendered markdown diff */",
+      ),
+    );
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${baseRowTints}\n${mdDiffCss}`
+      .replaceAll("var(--add-bg)", "rgb(230, 255, 236)")
+      .replaceAll("var(--add-gutter)", "rgb(204, 255, 216)");
+    document.head.appendChild(styleEl);
+
+    try {
+      const addedHead = [
+        "```ts",
+        "const topFence = 1;",
+        "```",
+        "",
+        "- Bullet item:",
+        "  ```ts",
+        "  const listFence = 2;",
+        "  ```",
+        "  | Col | Val |",
+        "  | --- | --- |",
+        "  | a | 1 |",
+        "",
+        "> Quoted item:",
+        "> ```ts",
+        "> const quoteFence = 3;",
+        "> ```",
+        "",
+      ].join("\n");
+      const addedLines = addedHead.replace(/\n$/, "").split("\n");
+      const addedFile = makeMdDiffFile({
+        status: "added",
+        oldPath: null,
+        oldBlob: null,
+        additions: addedLines.length,
+        deletions: 0,
+        hunks: [
+          {
+            header: `@@ -0,0 +1,${addedLines.length} @@`,
+            oldStart: 0,
+            newStart: 1,
+            lines: addedLines.map((text, idx) => ({
+              type: "add" as const,
+              oldNumber: null,
+              newNumber: idx + 1,
+              text,
+            })),
+          },
+        ],
+      });
+      seedMdBlobs("", addedHead);
+
+      const { container: addedContainer } = renderMdPane({ file: addedFile });
+      const topFenceRow = addedContainer.querySelector<HTMLElement>(
+        "tr.md-row.md-kind-fence:not(.md-kind-list):not(.md-kind-blockquote)",
+      )!;
+      const listFenceRow = addedContainer.querySelector<HTMLElement>(
+        "tr.md-row.md-kind-list.md-kind-fence",
+      )!;
+      const listTableRow = addedContainer.querySelector<HTMLElement>(
+        "tr.md-row.md-kind-list.md-kind-table",
+      )!;
+      const quoteFenceRow = addedContainer.querySelector<HTMLElement>(
+        "tr.md-row.md-kind-blockquote.md-kind-fence",
+      )!;
+
+      for (const row of [topFenceRow, listFenceRow, listTableRow, quoteFenceRow]) {
+        expect(row).not.toBeNull();
+        expect(row.classList.contains("add")).toBe(true);
+        const numCell = row.querySelector<HTMLElement>("td.num")!;
+        const proseCell = row.querySelector<HTMLElement>("td.md-prose-cell")!;
+        expect(numCell.classList.contains("add")).toBe(true);
+        expect(window.getComputedStyle(numCell).backgroundColor).toBe("rgb(204, 255, 216)");
+        expect(window.getComputedStyle(proseCell).backgroundColor).toBe("rgb(230, 255, 236)");
+      }
+
+      cleanup();
+
+      // Marking the added file reviewed sets data-reviewed="true" on tr and td.num (✓ cue)
+      const reviewedMarks = makeMarks(
+        {
+          [MD_PATH]: {
+            newLines: Array.from({ length: addedLines.length }, (_, i) => i + 1),
+            oldLines: [],
+            newOwners: [],
+            oldOwners: [],
+          },
+        },
+        { base: "base-sha", head: "head-sha" },
+      );
+      const { container: reviewedContainer } = renderMdPane({
+        file: addedFile,
+        marks: reviewedMarks,
+      });
+      const reviewedListFenceRow = reviewedContainer.querySelector<HTMLElement>(
+        "tr.md-row.md-kind-list.md-kind-fence",
+      )!;
+      expect(reviewedListFenceRow.getAttribute("data-reviewed")).toBe("true");
+      expect(reviewedListFenceRow.querySelector("td.num")?.getAttribute("data-reviewed")).toBe(
+        "true",
+      );
+    } finally {
+      styleEl.remove();
+    }
+  });
+
+  it("renders block-only list items (fence or table starting on the bullet/number line) without phantom lead rows and supports unique navigation, thread placement, focus, comments, and marks on the first row", async () => {
+    const baseMd = [
+      "- ```ts",
+      "  let x = 1;",
+      "  let y = 2;",
+      "  ```",
+      "1. | Key | Val |",
+      "   | --- | --- |",
+      "   | a | old |",
+      "",
+    ].join("\n");
+    const headMd = [
+      "- ```ts",
+      "  let x = 10;",
+      "  let y = 20;",
+      "  ```",
+      "1. | Key | Val |",
+      "   | --- | --- |",
+      "   | a | new |",
+      "",
+    ].join("\n");
+    const file = makeMdDiffFile({
+      additions: 3,
+      deletions: 3,
+      hunks: [
+        {
+          header: "@@ -1,7 +1,7 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "- ```ts" },
+            { type: "del", oldNumber: 2, newNumber: null, text: "  let x = 1;" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "  let x = 10;" },
+            { type: "del", oldNumber: 3, newNumber: null, text: "  let y = 2;" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "  let y = 20;" },
+            { type: "context", oldNumber: 4, newNumber: 4, text: "  ```" },
+            { type: "context", oldNumber: 5, newNumber: 5, text: "1. | Key | Val |" },
+            { type: "context", oldNumber: 6, newNumber: 6, text: "   | --- | --- |" },
+            { type: "del", oldNumber: 7, newNumber: null, text: "   | a | old |" },
+            { type: "add", oldNumber: null, newNumber: 7, text: "   | a | new |" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseMd, headMd);
+
+    const review = makeReview({
+      threads: [
+        makeThread({
+          id: "thread-line-1",
+          path: MD_PATH,
+          line: 1,
+          side: "RIGHT",
+          comments: [makeComment({ id: "c-1", body: "Comment on opening fence line 1" })],
+        }),
+      ],
+    });
+
+    const { container } = renderMdPane({ file, review });
+
+    // Exactly 4 rendered rows: 2 fence lines + 2 table rows (no phantom empty bullet row)
+    const rows = [...container.querySelectorAll<HTMLElement>("tr.md-row")];
+    expect(rows).toHaveLength(4);
+    expect(rows.map((r) => r.getAttribute("data-right-key"))).toEqual([
+      "RIGHT:1",
+      "RIGHT:3",
+      "RIGHT:5",
+      "RIGHT:7",
+    ]);
+
+    // First fence row has the bullet marker • and code text "let x = 10;"
+    expect(rows[0]?.querySelector(".md-list-marker")?.textContent).toBe("•");
+    expect(rows[0]?.textContent).toContain("let x =");
+    // Second fence row has no bullet marker
+    expect(rows[1]?.querySelector(".md-list-marker")).toBeNull();
+    // First table row has numbered marker "1."
+    expect(rows[2]?.querySelector(".md-list-marker")?.textContent).toBe("1.");
+    expect(rows[3]?.querySelector(".md-list-marker")).toBeNull();
+
+    // Exact line lookup for both RIGHT:1 and RIGHT:2 resolves to the first fence code row
+    expect(queryLineElement(container, "RIGHT:1", null)).toBe(rows[0]);
+    expect(queryLineElement(container, "RIGHT:2", null)).toBe(rows[0]);
+
+    // Thread on RIGHT:1 is placed directly beneath the first fence row
+    expect(rows[0]?.nextElementSibling?.textContent).toContain("Comment on opening fence line 1");
+
+    // Clicking first fence row focuses RIGHT:1; opening composer targets cross-side L2->R2
+    fireEvent.click(rows[0]!);
+    expect(useUi.getState().focusLine).toBe("RIGHT:1");
+    act(() => {
+      openComposer("RIGHT", 1, MD_PATH);
+    });
+    expect(useUi.getState().composer).toMatchObject({
+      path: MD_PATH,
+      side: "RIGHT",
+      line: 2,
+      startSide: "LEFT",
+      startLine: 2,
+      rightStartLine: 2,
+    });
+
+    // Unreviewed navigation steps uniquely through RIGHT:1 -> RIGHT:3 -> RIGHT:7
+    useUi.setState({ focusLine: null, flashLine: null, composer: null });
+    await act(async () => {
+      await navigateUnreviewed(1);
+    });
+    expect(useUi.getState().flashLine).toBe("RIGHT:1");
+    await act(async () => {
+      await navigateUnreviewed(1);
+    });
+    expect(useUi.getState().flashLine).toBe("RIGHT:3");
+    await act(async () => {
+      await navigateUnreviewed(1);
+    });
+    expect(useUi.getState().flashLine).toBe("RIGHT:7");
+
+    // Marking the first fence row marks its changed lines (LEFT:2 and RIGHT:2)
+    const postedMarks: unknown[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/marks/batch") && init?.method === "POST") {
+        if (typeof init.body === "string") postedMarks.push(JSON.parse(init.body));
+        return new Response(JSON.stringify(defaultMdMarks), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    try {
+      await act(async () => {
+        await toggleLineMark(MD_PATH, "RIGHT", 1);
+      });
+      expect(postedMarks).toHaveLength(1);
+      expect(postedMarks[0]).toMatchObject({
+        changes: expect.arrayContaining([
+          { path: MD_PATH, side: "LEFT", start: 2, end: 2, on: true },
+          { path: MD_PATH, side: "RIGHT", start: 2, end: 2, on: true },
+        ]),
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("projects indexed table-row find spans onto cells without re-running the query per cell", async () => {
+    const baseTableMd = [
+      "| Environment | URL | Rollout |",
+      "| --- | --- | --- |",
+      "| staging | https://staging.purr.dev | auto |",
+      "| production | https://app.purr.dev | manual |",
+      "",
+    ].join("\n");
+    const headTableMd = [
+      "| Environment | URL | Rollout |",
+      "| --- | --- | --- |",
+      "| staging | https://staging.purr.dev | auto |",
+      "| canary | https://canary.purr.dev | 10% |",
+      "| production | https://app.purr.dev | manual |",
+      "",
+    ].join("\n");
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -1,4 +1,5 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            {
+              type: "context",
+              oldNumber: 1,
+              newNumber: 1,
+              text: "| Environment | URL | Rollout |",
+            },
+            { type: "context", oldNumber: 2, newNumber: 2, text: "| --- | --- | --- |" },
+            {
+              type: "context",
+              oldNumber: 3,
+              newNumber: 3,
+              text: "| staging | https://staging.purr.dev | auto |",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 4,
+              text: "| canary | https://canary.purr.dev | 10% |",
+            },
+            {
+              type: "context",
+              oldNumber: 4,
+              newNumber: 5,
+              text: "| production | https://app.purr.dev | manual |",
+            },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseTableMd, headTableMd);
+    const { container } = renderMdPane({ file });
+    const ctrl = findController("main");
+
+    // 1. /^Environment|^URL/: row text is "Environment\nURL\nRollout", so ^ matches only "Environment" (1 indexed match)
+    act(() => {
+      ctrl.open("/^Environment|^URL/");
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().find["main"]?.current).not.toBeNull();
+    });
+
+    const snap1 = ctrl.getSnapshot();
+    expect(snap1.index.matches).toEqual([
+      {
+        section: MD_PATH,
+        side: "RIGHT",
+        line: 1,
+        start: 0,
+        end: 11,
+        row: expect.any(Number),
+      },
+    ]);
+    expect(
+      matchExists(
+        readFindSources("main"),
+        { section: MD_PATH, side: "RIGHT", line: 1, start: 0 },
+        "/^Environment|^URL/",
+      ),
+    ).toBe(true);
+    expect(
+      matchExists(
+        readFindSources("main"),
+        { section: MD_PATH, side: "RIGHT", line: 1, start: 12 },
+        "/^Environment|^URL/",
+      ),
+    ).toBe(false);
+
+    const headerRow = container.querySelector<HTMLElement>('tr.md-row[data-right-key="RIGHT:1"]')!;
+    expect(headerRow).not.toBeNull();
+    const headerCells = [...headerRow.querySelectorAll<HTMLElement>("th")];
+    expect(headerCells).toHaveLength(3);
+
+    const findMatches1 = [...container.querySelectorAll("mark.find-match")];
+    expect(findMatches1).toHaveLength(snap1.index.matches.length);
+    expect(headerCells[0]?.querySelector("mark.find-current")?.textContent).toBe("Environment");
+    expect(headerCells[1]?.querySelector("mark.find-match")).toBeNull();
+    expect(headerCells[2]?.querySelector("mark.find-match")).toBeNull();
+
+    // 2. /URL$|Rollout$/: $ matches only at the end of the row ("Rollout" in cell 2), never "URL" in cell 1
+    act(() => {
+      ctrl.open("/URL$|Rollout$/");
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().find["main"]?.current?.start).toBe(16);
+    });
+
+    const snap2 = ctrl.getSnapshot();
+    expect(snap2.index.matches).toHaveLength(1);
+    expect(snap2.index.matches[0]).toMatchObject({
+      section: MD_PATH,
+      side: "RIGHT",
+      line: 1,
+      start: 16,
+      end: 23,
+    });
+    const findMatches2 = [...container.querySelectorAll("mark.find-match")];
+    expect(findMatches2).toHaveLength(snap2.index.matches.length);
+    expect(headerCells[0]?.querySelector("mark.find-match")).toBeNull();
+    expect(headerCells[1]?.querySelector("mark.find-match")).toBeNull();
+    expect(headerCells[2]?.querySelector("mark.find-current")?.textContent).toBe("Rollout");
+
+    // 3. /URL(?=\s+Rollout)/: lookahead across cell boundary matches "URL" at row offset 12 in cell 1
+    act(() => {
+      ctrl.open(String.raw`/URL(?=\s+Rollout)/`);
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().find["main"]?.current?.start).toBe(12);
+    });
+
+    const snap3 = ctrl.getSnapshot();
+    expect(snap3.index.matches).toHaveLength(1);
+    const findMatches3 = [...container.querySelectorAll("mark.find-match")];
+    expect(findMatches3).toHaveLength(snap3.index.matches.length);
+    expect(headerCells[0]?.querySelector("mark.find-match")).toBeNull();
+    expect(headerCells[1]?.querySelector("mark.find-current")?.textContent).toBe("URL");
+    expect(headerCells[2]?.querySelector("mark.find-match")).toBeNull();
+
+    // 4. Plain query "purr.dev": 3 matches across the 3 body rows, highlight count == indexed count
+    act(() => {
+      ctrl.open("purr.dev");
+    });
+
+    await waitFor(() => {
+      expect(ctrl.getSnapshot().index.matches).toHaveLength(3);
+    });
+
+    const snap4 = ctrl.getSnapshot();
+    const findMatches4 = [...container.querySelectorAll("mark.find-match")];
+    expect(findMatches4).toHaveLength(snap4.index.matches.length);
+  });
+
+  it("applies the shared queryProblem validity contract across index, paint, matchExists, and FindBar on rendered multiline paragraphs", async () => {
+    const baseText = "**foo**\nbar\n";
+    const headText = "**foo**\nbar\n";
+    const file = makeMdDiffFile({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: "**old**" },
+            { type: "add", oldNumber: null, newNumber: 1, text: "**foo**" },
+            { type: "context", oldNumber: 2, newNumber: 2, text: "bar" },
+          ],
+        },
+      ],
+    });
+    seedMdBlobs(baseText, headText);
+
+    const { container } = renderMdPane({ file });
+    renderWithData(<FindBar panelId="main" />, { client: queryClient });
+    const ctrl = findController("main");
+
+    const lineBreakQuery = String.raw`/foo\nbar/`;
+    expect(queryProblem(lineBreakQuery)).toEqual({ kind: "line-break" });
+
+    act(() => {
+      ctrl.open(lineBreakQuery);
+    });
+
+    const snapProblem = ctrl.getSnapshot();
+    expect(snapProblem.index.matches).toEqual([]);
+    expect(snapProblem.current).toBeNull();
+    expect(
+      matchExists(
+        readFindSources("main"),
+        { section: MD_PATH, side: "RIGHT", line: 1, start: 0 },
+        lineBreakQuery,
+      ),
+    ).toBe(false);
+    expect(container.querySelector("mark.find-match")).toBeNull();
+    expect(container.querySelector("mark.find-current")).toBeNull();
+    const findBar = screen.getByRole("search");
+    expect(findBar.querySelector('[role="status"]')?.textContent).toBe("Can't match \\n");
+
+    act(() => {
+      ctrl.next();
+    });
+    expect(ctrl.getSnapshot().current).toBeNull();
+
+    // A query with no queryProblem (/foo\s+bar/) indexes, validates, navigates, and paints
+    const validQuery = String.raw`/foo\s+bar/`;
+    expect(queryProblem(validQuery)).toBeNull();
+
+    act(() => {
+      ctrl.open(validQuery);
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().find["main"]?.current).not.toBeNull();
+    });
+
+    const snapValid = ctrl.getSnapshot();
+    expect(snapValid.index.matches).toHaveLength(1);
+    expect(snapValid.current).toMatchObject({
+      section: MD_PATH,
+      side: "RIGHT",
+      line: 1,
+      start: 0,
+      end: 7,
+    });
+    expect(
+      matchExists(
+        readFindSources("main"),
+        { section: MD_PATH, side: "RIGHT", line: 1, start: 0 },
+        validQuery,
+      ),
+    ).toBe(true);
+    expect(findBar.querySelector('[role="status"]')?.textContent).toBe("1 of 1");
+    expect(
+      [...container.querySelectorAll("mark.find-current")].map((el) => el.textContent).join(""),
+    ).toBe("foo\nbar");
+  });
+
+  it("renders fenced code blocks as one continuous card on td.md-prose-cell with no per-line vertical scrollbars, no separator borders between consecutive rows, and stable hover metrics", () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const conversationCss = readFileSync(resolve(here, "../styles/conversation.css"), "utf8");
+    const commentBodyPreCss = conversationCss.slice(
+      conversationCss.indexOf(".comment-body pre {"),
+      conversationCss.indexOf(".comment-body :not(pre)"),
+    );
+    const diffCss = readFileSync(resolve(here, "../styles/diff.css"), "utf8");
+    const focusCss = diffCss.slice(
+      diffCss.indexOf("tr.focus td.code"),
+      diffCss.indexOf("mark.intraline"),
+    );
+    const mdDiffCss = diffCss.slice(
+      diffCss.indexOf(
+        "/* ------------------------------------------------ rendered markdown diff */",
+      ),
+    );
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${commentBodyPreCss}\n${focusCss}\n${mdDiffCss}`
+      .replaceAll("var(--bg-sunken)", "rgb(246, 248, 250)")
+      .replaceAll("var(--add-bg)", "rgb(230, 255, 236)")
+      .replaceAll("var(--border-muted)", "#d0d7de")
+      .replaceAll("var(--accent)", "#0969da")
+      .replaceAll("var(--r-md)", "6px")
+      .replaceAll("var(--space-2)", "8px")
+      .replaceAll("var(--space-5)", "16px");
+    document.head.appendChild(styleEl);
+
+    try {
+      const fenceMd = [
+        "```ts",
+        "import { createSessionFixture } from '../../fixtures/session/createSessionFixture';",
+        "",
+        "const session = await Session.open({ loadDefaults: false });",
+        "```",
+        "",
+      ].join("\n");
+      const file = makeMdDiffFile({
+        additions: 1,
+        deletions: 1,
+        hunks: [
+          {
+            header: "@@ -1,5 +1,5 @@",
+            oldStart: 1,
+            newStart: 1,
+            lines: [
+              { type: "context", oldNumber: 1, newNumber: 1, text: "```ts" },
+              {
+                type: "context",
+                oldNumber: 2,
+                newNumber: 2,
+                text: "import { createSessionFixture } from '../../fixtures/session/createSessionFixture';",
+              },
+              { type: "context", oldNumber: 3, newNumber: 3, text: "" },
+              {
+                type: "del",
+                oldNumber: 4,
+                newNumber: null,
+                text: "const session = await Session.open({ loadDefaults: true });",
+              },
+              {
+                type: "add",
+                oldNumber: null,
+                newNumber: 4,
+                text: "const session = await Session.open({ loadDefaults: false });",
+              },
+              { type: "context", oldNumber: 5, newNumber: 5, text: "```" },
+            ],
+          },
+        ],
+      });
+      seedMdBlobs(fenceMd, fenceMd);
+      useUi.setState({ focusLine: "RIGHT:3" });
+
+      const { container } = renderMdPane({ file });
+      const fenceRows = [...container.querySelectorAll<HTMLElement>("tr.md-row.md-kind-fence")];
+      expect(fenceRows).toHaveLength(3);
+
+      const [firstRow, middleBlankRow, lastRow] = fenceRows;
+      expect(firstRow?.getAttribute("data-fence-first")).toBe("true");
+      expect(middleBlankRow?.getAttribute("data-fence-first")).toBeNull();
+      expect(middleBlankRow?.getAttribute("data-fence-last")).toBeNull();
+      expect(lastRow?.getAttribute("data-fence-last")).toBe("true");
+
+      // 1. Card edges live on td.md-prose-cell: top border + top radius only on first row,
+      //    bottom border + bottom radius only on last row, no separator borders between rows,
+      //    and card background on td.md-prose-cell (including blank line 3).
+      const firstCell = firstRow!.querySelector<HTMLElement>("td.md-prose-cell")!;
+      const middleCell = middleBlankRow!.querySelector<HTMLElement>("td.md-prose-cell")!;
+      const lastCell = lastRow!.querySelector<HTMLElement>("td.md-prose-cell")!;
+
+      const firstCellStyle = window.getComputedStyle(firstCell);
+      expect(firstCellStyle.borderTopStyle).toBe("solid");
+      expect(firstCellStyle.borderBottomStyle).toBe("none");
+      expect(firstCellStyle.borderLeftStyle).toBe("solid");
+      expect(firstCellStyle.borderRightStyle).toBe("solid");
+      expect(firstCellStyle.borderTopLeftRadius).toBe("6px");
+      expect(firstCellStyle.borderTopRightRadius).toBe("6px");
+      expect(firstCellStyle.backgroundColor).toBe("rgb(246, 248, 250)");
+
+      const middleCellStyle = window.getComputedStyle(middleCell);
+      expect(middleCellStyle.borderTopStyle).toBe("none");
+      expect(middleCellStyle.borderBottomStyle).toBe("none");
+      expect(middleCellStyle.borderLeftStyle).toBe("solid");
+      expect(middleCellStyle.borderRightStyle).toBe("solid");
+      expect(middleCellStyle.backgroundColor).toBe("rgb(246, 248, 250)");
+      // Focused row outline sits directly on td.md-prose-cell (the card slice itself)
+      expect(middleBlankRow!.classList.contains("focus")).toBe(true);
+      expect(middleCellStyle.getPropertyValue("outline")).toBe("2px solid #0969da");
+
+      const lastCellStyle = window.getComputedStyle(lastCell);
+      expect(lastCellStyle.borderTopStyle).toBe("none");
+      expect(lastCellStyle.borderBottomStyle).toBe("solid");
+      expect(lastCellStyle.borderLeftStyle).toBe("solid");
+      expect(lastCellStyle.borderRightStyle).toBe("solid");
+      expect(lastCellStyle.borderBottomLeftRadius).toBe("6px");
+      expect(lastCellStyle.borderBottomRightRadius).toBe("6px");
+      expect(lastCellStyle.backgroundColor).toBe("rgb(246, 248, 250)");
+
+      // 2. Inner <pre> / <code> has no vertical overflow/scroll styles, no card border/background behind the row,
+      //    and hovering does not alter computed overflow-y, white-space, or height.
+      for (const row of fenceRows) {
+        const pre = row.querySelector<HTMLElement>("pre")!;
+        const code = row.querySelector<HTMLElement>("code")!;
+        const beforePre = window.getComputedStyle(pre);
+        expect(beforePre.overflowY).toBe("visible");
+        expect(beforePre.overflowX).toBe("visible");
+        expect(beforePre.whiteSpace).toBe("pre-wrap");
+        expect(beforePre.lineHeight).toBe("20px");
+        expect(beforePre.minHeight).toBe("20px");
+        expect(beforePre.borderTopStyle).toBe("none");
+        expect(beforePre.borderBottomStyle).toBe("none");
+        expect(beforePre.borderLeftStyle).toBe("none");
+        expect(beforePre.borderRightStyle).toBe("none");
+        expect(window.getComputedStyle(code).minHeight).toBe("20px");
+
+        const heightBefore = beforePre.height;
+        fireEvent.mouseEnter(row);
+        fireEvent.mouseOver(pre);
+        const afterPre = window.getComputedStyle(pre);
+        expect(afterPre.overflowY).toBe("visible");
+        expect(afterPre.whiteSpace).toBe("pre-wrap");
+        expect(afterPre.height).toBe(heightBefore);
+      }
+    } finally {
+      styleEl.remove();
+    }
+  });
+});

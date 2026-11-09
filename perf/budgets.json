@@ -6,6 +6,14 @@
     "maxMountedRows": 250,
     "allocMBPer1000px": 1
   },
+  "markdown-scroll": {
+    "firstRenderMs": 250,
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1.5
+  },
   "find-scroll": {
     "maxFrameMs": 50,
     "p95FrameMs": 33,

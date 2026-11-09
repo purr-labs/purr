@@ -30,12 +30,15 @@ const file = (path: string, lines: DiffLine[]) => ({
 });
 
 describe("findSegments", () => {
-  it("reads /regex/ queries", () => {
+  it("reads /regex/ queries and rejects queries with a queryProblem even on multiline text", () => {
     expect(findSegments("foo foobar Foo", String.raw`/\bfoo\b/i`)).toEqual([
       { start: 0, end: 3 },
       { start: 11, end: 14 },
     ]);
     expect(findSegments("a (b", "/(/")).toEqual([]);
+    expect(findSegments("foo\nbar", String.raw`/foo\nbar/`)).toEqual([]);
+    expect(findSegments("foo\nbar", "foo\nbar")).toEqual([]);
+    expect(findSegments("foo\nbar", String.raw`/foo\s+bar/`)).toEqual([{ start: 0, end: 7 }]);
   });
 
   it("finds every case-insensitive occurrence with original offsets", () => {

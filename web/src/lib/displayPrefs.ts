@@ -27,6 +27,8 @@ export interface DisplayPrefs {
   readonly showCiAnnotations: boolean;
   /** Dependency insight rows shown. */
   readonly showDependencyInsights: boolean;
+  /** Rendered vs Raw mode map for SVG and Markdown files. */
+  readonly svgDiffMode: string;
 }
 
 /**
@@ -50,6 +52,7 @@ const SETTLING: {
   // this view's; hidden ones just go.
   showCiAnnotations: (_prev, next) => (next.showCiAnnotations ? "arrives" : "relayout"),
   showDependencyInsights: (_prev, next) => (next.showDependencyInsights ? "arrives" : "relayout"),
+  svgDiffMode: () => "relayout",
 };
 
 const NAMES = [
@@ -60,6 +63,7 @@ const NAMES = [
   "commentsMode",
   "showCiAnnotations",
   "showDependencyInsights",
+  "svgDiffMode",
 ] as const satisfies readonly (keyof DisplayPrefs)[];
 type Unlisted = Exclude<keyof DisplayPrefs, (typeof NAMES)[number]>;
 
@@ -67,6 +71,12 @@ type Unlisted = Exclude<keyof DisplayPrefs, (typeof NAMES)[number]>;
 export const DISPLAY_PREF_NAMES: [Unlisted] extends [never]
   ? readonly (keyof DisplayPrefs)[]
   : never = NAMES;
+
+const serializeSvgDiffMode = (modeMap: UiState["svgDiffMode"]): string => {
+  const entries = Object.entries(modeMap);
+  if (entries.length === 0) return "rendered";
+  return entries.map(([k, v]) => `${k}:${v}`).join(",");
+};
 
 export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   context: effectiveContext(state),
@@ -76,6 +86,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   commentsMode: state.commentsMode,
   showCiAnnotations: state.showCiAnnotations,
   showDependencyInsights: state.showDependencyInsights,
+  svgDiffMode: serializeSvgDiffMode(state.svgDiffMode),
 });
 
 /** The current preferences: a new object only when one of them changes. */

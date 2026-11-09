@@ -1137,9 +1137,11 @@ export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
   if (commit !== undefined) parsed.commit = commit;
   if (body.startLine !== undefined) {
     parsed.startLine = requirePositiveInteger(body.startLine, "startLine");
-    // GitHub requires a strictly increasing range; equal start/end is a
-    // single-line comment and must be sent without startLine at all.
-    if (parsed.startLine >= parsed.line) {
+    // GitHub requires a strictly increasing range when start and end sit on the
+    // same side; cross-side LEFT -> RIGHT ranges may have startLine >= line.
+    const endSide = parsed.side ?? "RIGHT";
+    const startSide = parsed.startSide ?? endSide;
+    if (startSide === endSide && parsed.startLine >= parsed.line) {
       throw new BadRequest("startLine must be less than line");
     }
   }

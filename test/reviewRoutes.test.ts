@@ -222,6 +222,50 @@ void test("asReviewCommentBody accepts a multi-line range with startLine < line"
   assert.equal(parsed.subjectType === "LINE" && parsed.line, 9);
 });
 
+void test("asReviewCommentBody accepts a cross-side LEFT to RIGHT range with startLine >= line and rejects same-side non-increasing ranges (Review Focus #4)", () => {
+  assert.deepEqual(
+    asReviewCommentBody({
+      path: "docs/deploying.md",
+      line: 10,
+      side: "RIGHT",
+      startLine: 10,
+      startSide: "LEFT",
+      body: "1-line edited block",
+    }),
+    {
+      path: "docs/deploying.md",
+      subjectType: "LINE",
+      line: 10,
+      side: "RIGHT",
+      startLine: 10,
+      startSide: "LEFT",
+      body: "1-line edited block",
+      mode: undefined,
+    },
+  );
+  const decreasing = asReviewCommentBody({
+    path: "docs/deploying.md",
+    line: 10,
+    side: "RIGHT",
+    startLine: 12,
+    startSide: "LEFT",
+    body: "decreasing line numbers across LEFT->RIGHT",
+  });
+  assert.equal(decreasing.subjectType === "LINE" && decreasing.startSide, "LEFT");
+  assert.throws(
+    () =>
+      asReviewCommentBody({
+        path: "docs/deploying.md",
+        line: 10,
+        side: "RIGHT",
+        startLine: 10,
+        startSide: "RIGHT",
+        body: "same-side equal",
+      }),
+    /startLine must be less than line/,
+  );
+});
+
 void test("asReviewCommentBody defaults mode to undefined and accepts single or review", () => {
   assert.equal(
     asReviewCommentBody({ path: "a", line: 3, body: "x" }).mode,

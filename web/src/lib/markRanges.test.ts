@@ -249,4 +249,25 @@ describe("sliceHtml", () => {
     expect(suffix).toBe('<span class="hl-string">d&#x27;</span>');
     expect(decodeHtml(prefix) + decodeHtml(moved) + decodeHtml(suffix)).toBe("a < b && 'd'");
   });
+
+  it("preserves void elements at internal, trailing, and image-only boundaries and quoted > attributes (Review Focus #1)", () => {
+    // Trailing void element (at textPos === totalTextLength = 4) belongs to the last slice:
+    expect(sliceHtml('<p>See <img src="x.png" alt="a > b"></p>', 0, 2)).toBe("<p>Se</p>");
+    expect(sliceHtml('<p>See <img src="x.png" alt="a > b"></p>', 2, 4)).toBe(
+      '<p>e <img src="x.png" alt="a > b"></p>',
+    );
+    // Internal boundary (at textPos = 1 < totalTextLength = 2) belongs to the following slice [1, 2):
+    expect(sliceHtml('<p>A<img src="x.png">B</p>', 0, 1)).toBe("<p>A</p>");
+    expect(sliceHtml('<p>A<img src="x.png">B</p>', 1, 2)).toBe('<p><img src="x.png">B</p>');
+    // Leading void element (at textPos = 0 < totalTextLength = 9) belongs to [0, 4):
+    expect(
+      sliceHtml('<input class="task-list-item-checkbox" type="checkbox" disabled> Buy milk', 0, 4),
+    ).toBe('<input class="task-list-item-checkbox" type="checkbox" disabled> Buy');
+    // Image-only (zero-text, totalTextLength = 0) document emits on [0, 0):
+    expect(sliceHtml('<p><img src="x.png"></p>', 0, 0)).toBe('<p><img src="x.png"></p>');
+    // Quoted > inside attribute in markRanges:
+    expect(
+      markRanges('<a href="https://x.test" title="a > b">word</a>', [{ start: 0, end: 4 }]),
+    ).toBe('<a href="https://x.test" title="a > b"><mark class="intraline">word</mark></a>');
+  });
 });

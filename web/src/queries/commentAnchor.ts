@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useQuery, type DefaultError, type UseQueryOptions } from "@tanstack/react-query";
 import type {
   DiffFile,
+  DiffHunk,
   PrRefPayload,
   RangeViewPayload,
   SessionPayload,
@@ -24,6 +25,7 @@ export interface CommentAnchor {
   side: Side;
   line: number;
   startLine?: number;
+  startSide?: Side;
   commit?: string;
 }
 
@@ -31,6 +33,8 @@ export interface CommentAnchorTarget {
   side: Side;
   line: number;
   startLine?: number;
+  startSide?: Side;
+  rightStartLine?: number;
   revs?: { left: string; right: string; leftCommit: string | null };
 }
 
@@ -81,21 +85,69 @@ export const awaitsSinceBaseline = (
 const anchorRevOf = (session: SessionPayload, rev: string): string | null =>
   rev === session.head || prCommitOf(session.commits, rev) === null ? null : rev;
 
+export type CommentAnchorFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> & {
+  hunks?: readonly DiffHunk[];
+};
+
+const rightAddedStartOf = (file: CommentAnchorFile, rightEndLine: number): number => {
+  if (file.hunks && file.hunks.length > 0) {
+    for (const hunk of file.hunks) {
+      const idx = hunk.lines.findIndex(
+        (l) => l.newNumber === rightEndLine && (l.type === "add" || l.type === "context"),
+      );
+      if (idx >= 0) {
+        let start = rightEndLine;
+        for (let i = idx; i >= 0; i--) {
+          const line = hunk.lines[i]!;
+          if (line.type === "add" && line.newNumber !== null) {
+            start = line.newNumber;
+          } else if (line.type === "context") {
+            break;
+          }
+        }
+        return start;
+      }
+    }
+  }
+  return rightEndLine;
+};
+
+const buildRightOnlyRange = (
+  rightStart: number,
+  rightEnd: number,
+): { startLine?: number; startSide?: Side } =>
+  rightStart < rightEnd ? { startLine: rightStart, startSide: "RIGHT" } : {};
+
 export const resolveCommentAnchor = (
   pr: PrRefPayload,
   session: SessionWithRanges | undefined,
   scope: string,
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  file: CommentAnchorFile,
   target: {
     side: Side;
     line: number;
     startLine?: number;
+    startSide?: Side;
+    rightStartLine?: number;
     revs?: { left: string; right: string; leftCommit: string | null };
   },
   options?: { snapshotId?: string },
 ): CommentAnchor | null | Promise<CommentAnchor | null> => {
   const scopePath = file.displayPath ?? "";
-  const range = target.startLine === undefined ? {} : { startLine: target.startLine };
+  const isCrossSide =
+    target.startLine !== undefined &&
+    target.startSide !== undefined &&
+    target.startSide !== target.side;
+  const rightFallbackStart = isCrossSide
+    ? (target.rightStartLine ?? rightAddedStartOf(file, target.line))
+    : undefined;
+  const range =
+    target.startLine === undefined
+      ? {}
+      : {
+          startLine: target.startLine,
+          ...(target.startSide === undefined ? {} : { startSide: target.startSide }),
+        };
 
   if (rowsAtHead(session, scope, target)) {
     return { path: scopePath, side: target.side, line: target.line, ...range };
@@ -105,28 +157,107 @@ export const resolveCommentAnchor = (
   const from = composerBlob(session, scope, file, target.side, target.revs);
   if (!from) return null;
 
-  const atCommit = (): CommentAnchor | null => {
+  const sameSideRange =
+    target.startLine === undefined
+      ? {}
+      : isCrossSide
+        ? buildRightOnlyRange(rightFallbackStart ?? target.line, target.line)
+        : { startLine: target.startLine };
+
+  const resolveCommitRev = (): string | null => {
     const leftCommit =
       target.side !== "LEFT"
         ? null
         : target.revs
           ? target.revs.leftCommit
           : leftCommitOf(session, scope, from.path);
-    const commit =
+    return (
       anchorRevOf(session, from.rev) ??
-      (leftCommit !== null && anchorRevOf(session, leftCommit) !== null ? leftCommit : null);
-    return commit === null
-      ? null
-      : { path: from.path, side: "RIGHT", line: target.line, ...range, commit };
+      (leftCommit !== null && anchorRevOf(session, leftCommit) !== null ? leftCommit : null)
+    );
   };
+
+  const atCommit = (crossSideMappedStart?: number | null): CommentAnchor | null => {
+    const commit = resolveCommitRev();
+    if (commit === null) return null;
+    if (isCrossSide && crossSideMappedStart !== undefined && crossSideMappedStart !== null) {
+      return {
+        path: from.path,
+        side: "RIGHT",
+        line: target.line,
+        startLine: crossSideMappedStart,
+        startSide: target.startSide,
+        commit,
+      };
+    }
+    return { path: from.path, side: "RIGHT", line: target.line, ...sameSideRange, commit };
+  };
+
+  const basePath = session.headFiles.find((entry) => entry.path === headPath)?.oldPath ?? headPath;
 
   const to: BlobRef =
     target.side === "RIGHT"
       ? { rev: session.head, path: headPath }
-      : {
-          rev: session.base,
-          path: session.headFiles.find((entry) => entry.path === headPath)?.oldPath ?? headPath,
-        };
+      : { rev: session.base, path: basePath };
+
+  if (isCrossSide) {
+    const startSide = target.startSide!;
+    const fromStart = composerBlob(session, scope, file, startSide, target.revs);
+    const toStart: BlobRef =
+      startSide === "RIGHT"
+        ? { rev: session.head, path: headPath }
+        : { rev: session.base, path: basePath };
+
+    const snapshotId = options?.snapshotId ?? session.snapshotId ?? "unbound";
+    const mapOne = (src: BlobRef | null, dst: BlobRef, lineNum: number): Promise<number | null> => {
+      if (!src) return Promise.resolve(null);
+      if (src.rev === dst.rev && src.path === dst.path) return Promise.resolve(lineNum);
+      return queryClient
+        .fetchQuery({ ...lineMapQuery(pr, snapshotId, src, dst), staleTime: 0 })
+        .then((m) =>
+          m.status === "absent" ? null : m.status === "same" ? lineNum : mapLine(m.hunks, lineNum),
+        );
+    };
+
+    if (
+      fromStart &&
+      fromStart.rev === toStart.rev &&
+      fromStart.path === toStart.path &&
+      from.rev === to.rev &&
+      from.path === to.path
+    ) {
+      return {
+        path: headPath,
+        side: target.side,
+        line: target.line,
+        startLine: target.startLine,
+        startSide,
+      };
+    }
+
+    const fallbackRightStartLine = rightFallbackStart ?? target.line;
+    return Promise.all([
+      mapOne(fromStart, toStart, target.startLine!),
+      mapOne(from, to, target.line),
+      fallbackRightStartLine < target.line
+        ? mapOne(from, to, fallbackRightStartLine)
+        : Promise.resolve(null),
+    ]).then(([mappedStart, mappedEnd, mappedRightStart]) => {
+      if (mappedEnd === null) return atCommit(mappedStart);
+      if (mappedStart === null) {
+        const rightRange =
+          mappedRightStart !== null ? buildRightOnlyRange(mappedRightStart, mappedEnd) : {};
+        return { path: headPath, side: target.side, line: mappedEnd, ...rightRange };
+      }
+      return {
+        path: headPath,
+        side: target.side,
+        line: mappedEnd,
+        startLine: mappedStart,
+        startSide,
+      };
+    });
+  }
 
   const finish = (map: (n: number) => number | null): CommentAnchor | null => {
     const line = map(target.line);
@@ -158,16 +289,26 @@ export const commentAnchorQuery = (
   pr: PrRefPayload,
   session: SessionWithRanges,
   scope: string,
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  file: CommentAnchorFile,
   target: CommentAnchorTarget,
 ): QueryDef<CommentAnchor | null, DefaultError, ReturnType<typeof commentAnchorKey>> => {
   const snapshotId = session?.snapshotId ?? "unbound";
   const safeTarget = target ?? { side: "RIGHT" as const, line: 0 };
+  const isCrossSide =
+    safeTarget.startLine !== undefined &&
+    safeTarget.startSide !== undefined &&
+    safeTarget.startSide !== safeTarget.side;
+  const derivedRightStart = isCrossSide
+    ? (safeTarget.rightStartLine ??
+      (file.hunks && file.hunks.length > 0 ? rightAddedStartOf(file, safeTarget.line) : undefined))
+    : safeTarget.rightStartLine;
   const anchorFile = { path: file.path, oldPath: file.oldPath, displayPath: file.displayPath };
   const anchorTarget = {
     side: safeTarget.side,
     line: safeTarget.line,
     ...(safeTarget.startLine === undefined ? {} : { startLine: safeTarget.startLine }),
+    ...(safeTarget.startSide === undefined ? {} : { startSide: safeTarget.startSide }),
+    ...(derivedRightStart === undefined ? {} : { rightStartLine: derivedRightStart }),
     ...(safeTarget.revs === undefined ? {} : { revs: safeTarget.revs }),
   };
   const head = session?.head ?? null;
@@ -206,7 +347,7 @@ const rangeDisabledQueryOptions = {
 export const useCommentAnchor = (
   pr: PrRefPayload | null,
   scope: string,
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
+  file: CommentAnchorFile,
   target: CommentAnchorTarget,
 ): CommentAnchor | null | undefined => {
   const session = useCachedSession(pr);
@@ -263,11 +404,14 @@ export const useCommentAnchor = (
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const query = useQuery(options as UseQueryOptions<CommentAnchor | null>);
   if (isHead) {
+    const resolved = pr ? resolveCommentAnchor(pr, session, scope, file, target) : null;
+    if (resolved && !(resolved instanceof Promise)) return resolved;
     return {
       path: file.displayPath ?? "",
       side: target.side,
       line: target.line,
       ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+      ...(target.startSide === undefined ? {} : { startSide: target.startSide }),
     };
   }
   if (pr !== null && !session) return null;

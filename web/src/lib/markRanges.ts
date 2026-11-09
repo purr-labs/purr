@@ -16,6 +16,71 @@ const normalizeSegments = (segments: readonly Segment[]): Segment[] => {
 
 const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
 
+const VOID_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+/**
+ * Finds the closing `>` of a tag starting at `openIdx`, skipping `>` characters
+ * inside `"..."` or `'...'` attribute values.
+ */
+export const findTagEnd = (html: string, openIdx: number): number => {
+  let quote: string | null = null;
+  for (let i = openIdx + 1; i < html.length; i++) {
+    const ch = html[i]!;
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+};
+
+/**
+ * Returns the plain-text character length of `html` (tags add 0, entities add 1).
+ */
+export const htmlTextLength = (html: string): number => {
+  let idx = 0;
+  let textPos = 0;
+  const n = html.length;
+  while (idx < n) {
+    const ch = html[idx]!;
+    if (ch === "<") {
+      const close = findTagEnd(html, idx);
+      idx = close === -1 ? n : close + 1;
+      continue;
+    }
+    if (ch === "&") {
+      ENTITY_RE.lastIndex = idx;
+      const match = ENTITY_RE.exec(html);
+      if (match) {
+        idx += match[0].length;
+        textPos += 1;
+        continue;
+      }
+    }
+    idx += 1;
+    textPos += 1;
+  }
+  return textPos;
+};
+
 /**
  * Wraps `segments` (char offsets into the PLAIN TEXT the HTML renders) in
  * `<mark class="{className}">` without disturbing any existing markup — used
@@ -80,7 +145,7 @@ export const markRanges = (
         inMark = false;
         runStart = idx;
       }
-      const close = html.indexOf(">", idx);
+      const close = findTagEnd(html, idx);
       idx = close === -1 ? n : close + 1;
       continue;
     }
@@ -130,8 +195,10 @@ export const markRanges = (
  * reached or when the slice ends at `end`.
  */
 export const sliceHtml = (html: string, start: number, end: number): string => {
-  if (start >= end || html.length === 0) return "";
-  if (start <= 0 && end >= html.length) return html;
+  if (html.length === 0 || start > end || end < 0) return "";
+  const totalTextLength = htmlTextLength(html);
+  if (start > totalTextLength || (start === end && totalTextLength > 0)) return "";
+  if (start <= 0 && end >= totalTextLength && totalTextLength > 0) return html;
 
   let out = "";
   let idx = 0;
@@ -139,10 +206,19 @@ export const sliceHtml = (html: string, start: number, end: number): string => {
   const n = html.length;
   const openStack: { openTag: string; closeTag: string; emitted: boolean }[] = [];
 
-  while (idx < n && textPos < end) {
+  const emitAncestors = (): void => {
+    for (const entry of openStack) {
+      if (!entry.emitted) {
+        out += entry.openTag;
+        entry.emitted = true;
+      }
+    }
+  };
+
+  while (idx < n) {
     const ch = html[idx]!;
     if (ch === "<") {
-      const close = html.indexOf(">", idx);
+      const close = findTagEnd(html, idx);
       if (close === -1) break;
       const rawTag = html.slice(idx, close + 1);
       idx = close + 1;
@@ -152,15 +228,34 @@ export const sliceHtml = (html: string, start: number, end: number): string => {
         if (top?.emitted) {
           out += top.closeTag;
         }
-      } else if (!rawTag.endsWith("/>") && !rawTag.startsWith("<!")) {
+      } else if (rawTag.startsWith("<!")) {
+        if (textPos >= start && textPos < end) {
+          emitAncestors();
+          out += rawTag;
+        }
+      } else {
         const nameMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)/.exec(rawTag);
-        const tagName = nameMatch?.[1] ?? "span";
-        openStack.push({ openTag: rawTag, closeTag: `</${tagName}>`, emitted: false });
-      } else if (textPos > start && textPos < end) {
-        out += rawTag;
+        const rawName = nameMatch?.[1] ?? "span";
+        const tagName = rawName.toLowerCase();
+        const isVoid = rawTag.endsWith("/>") || VOID_TAGS.has(tagName);
+        if (!isVoid) {
+          openStack.push({ openTag: rawTag, closeTag: `</${rawName}>`, emitted: false });
+        } else {
+          const shouldEmit =
+            textPos < totalTextLength
+              ? start <= textPos && textPos < end
+              : end >= totalTextLength &&
+                (totalTextLength === 0 ? start === 0 : start < totalTextLength);
+          if (shouldEmit) {
+            emitAncestors();
+            out += rawTag;
+          }
+        }
       }
       continue;
     }
+
+    if (textPos >= end) break;
 
     let unitLen = 1;
     if (ch === "&") {
@@ -172,12 +267,7 @@ export const sliceHtml = (html: string, start: number, end: number): string => {
     }
 
     if (textPos >= start) {
-      for (const entry of openStack) {
-        if (!entry.emitted) {
-          out += entry.openTag;
-          entry.emitted = true;
-        }
-      }
+      emitAncestors();
       out += html.slice(idx, idx + unitLen);
     }
 

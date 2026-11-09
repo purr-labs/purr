@@ -16,6 +16,7 @@ const base: DisplayPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  svgDiffMode: "rendered",
 };
 
 /** `base` with one preference moved to a different value. */
@@ -35,6 +36,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, showCiAnnotations: false };
     case "showDependencyInsights":
       return { ...base, showDependencyInsights: false };
+    case "svgDiffMode":
+      return { ...base, svgDiffMode: "docs/deploying.md:raw" };
     default: {
       const unhandled: never = name;
       throw new Error(`no flip for ${String(unhandled)}`);

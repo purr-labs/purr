@@ -395,7 +395,7 @@ import {
  * equivalent and uses it.
  */
 const handleCommentLinkClick = (
-  event: React.MouseEvent<HTMLDivElement>,
+  event: React.MouseEvent<HTMLElement>,
   context: CommentLinkContext,
 ): void => {
   if (event.defaultPrevented || event.button !== 0) return;
@@ -428,7 +428,7 @@ const handleCommentLinkClick = (
   // through to github.com like any other link.
 };
 
-const handleMarkdownImageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+const handleMarkdownImageClick = (e: React.MouseEvent<HTMLElement>): void => {
   const target = e.target instanceof HTMLElement ? e.target : null;
   if (target instanceof HTMLImageElement && target.classList.contains("comment-image")) {
     if (target.closest("a")) return;
@@ -1751,7 +1751,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
   const draft = useComposerDraft(
-    lineDraftKey(target.path, target.side, target.line, target.startLine),
+    lineDraftKey(target.path, target.side, target.line, target.startLine, target.startSide),
     mention.textareaRef,
   );
   const save = async (chosen: CommentMode): Promise<void> => {
@@ -1776,7 +1776,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
       setMode(null);
     }
   };
-  const location = sideLineLabel(target.side, target.line, target.startLine ?? null);
+  const location = composerLocationLabel(target, commentAnchor);
   // The composer's own target range — for a multi-line selection that's every
   // line in it, which is exactly what a suggestion has to replace. A range the
   // loaded diff covers only PARTIALLY (a gutter selection may span two hunks;
@@ -1786,10 +1786,10 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   // absent button with no explanation is its own kind of bug.
   const file = useContext(DiffFileContext);
   const anchor = useMemo(
-    () => resolveRangeAnchor(file, target.side, target.line, target.startLine ?? null, rowRevs),
+    () => resolveComposerRangeAnchor(file, target, rowRevs),
     [file, target, rowRevs],
   );
-  const rangeGap = anchor === null && target.startLine !== undefined;
+  const rangeGap = !isCrossSideTarget(target) && anchor === null && target.startLine !== undefined;
   return (
     <div className="comment-card draft" data-pin="">
       <header>
@@ -2064,7 +2064,7 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
  * (`scope: "head"`), so the two can never disagree about a thread's row.
  */
 export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
-  Partial<Pick<DiffFile, "hunks" | "binary">>;
+  Partial<Pick<DiffFile, "hunks" | "binary">> & { present?: ReadonlySet<string> };
 
 const NO_REGIONS: BlobLinesRequest[] = [];
 
@@ -2087,7 +2087,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
   const session = sessionProp ?? consumerSession;
   const path = file.displayPath ?? "";
   const hunks = file.hunks;
-  const present = useMemo(() => presentRows(hunks ?? []), [hunks]);
+  const present = useMemo(() => file.present ?? presentRows(hunks ?? []), [file.present, hunks]);
   // Matched by the thread's path AS OF THIS SCOPE: GitHub names a thread by
   // its HEAD path, and a file renamed in a later commit is on screen under
   // its old name in an earlier scope (see `pathAtScope`) — matching the
@@ -2124,7 +2124,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
   // belong in the unplaced block, said plainly.
   const rightBlob = sides?.right ?? null;
   const binary = file.binary ?? false;
-  const expandable = expand && !binary && hunks !== undefined && rightBlob !== null;
+  const expandable = canExpandThreads(expand, binary, file, hunks, rightBlob);
   const lineRequests = useMemo((): BlobLinesRequest[] => {
     if (!expandable || !hunks || !rightBlob || first.hidden.length === 0) return NO_REGIONS;
     return contextRegions(hunks, first.hidden).map((region) => ({
@@ -2221,7 +2221,7 @@ export const useAnnotationPlacements = (
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const path = file.displayPath ?? "";
   const hunks = file.hunks;
-  const present = useMemo(() => presentRows(hunks ?? []), [hunks]);
+  const present = useMemo(() => file.present ?? presentRows(hunks ?? []), [file.present, hunks]);
 
   const fileItems = useCiAnnotationsFor(path);
 
@@ -2424,7 +2424,7 @@ export const wrapCharsFor = ({
 const chunkEstimate = <Row,>(
   rows: readonly Row[],
   hasHead: boolean,
-  linesOf: (row: Row) => number,
+  linesOf: (row: Row) => number = () => 1,
 ): number => {
   let lines = hasHead ? 1 : 0;
   for (const row of rows) lines += linesOf(row);
@@ -2714,7 +2714,7 @@ const firstLine = (entry: UnplacedAnnotation): number =>
   entry.line === null ? entry.annotation.startLine : (entry.startLine ?? entry.line);
 
 export const renderedLineSet = (f: PlacementFile | undefined): ReadonlySet<number> => {
-  const set = new Set<number>();
+  const set = initRenderedLineSet(f);
   if (!f || !("hunks" in f) || !Array.isArray(f.hunks)) return set;
   for (const hunk of f.hunks) {
     if (!Array.isArray(hunk.lines)) continue;
@@ -2870,8 +2870,8 @@ export const openComposer = (
 
     const target: ComposerTarget =
       lineSelection && path !== null && inSelection(lineSelection, path, side, line)
-        ? { path, ...selectionAnchor(lineSelection) }
-        : { path: path ?? "", side, line };
+        ? buildComposerTarget(path, side, line, lineSelection, panelId ?? panels.active)
+        : buildComposerTarget(path, side, line, null, panelId ?? panels.active);
 
     return {
       panels,
@@ -3760,7 +3760,7 @@ const GutterCell = ({
   /** The line is marked reviewed: the cell carries the ✓ (diff.css). */
   reviewed?: boolean;
   /** What the cell shows; defaults to the anchor line. */
-  display?: number | null;
+  display?: ReactNode;
   /** Diff coloring for this cell: "add", "del", or "" (split view colors per cell). */
   tone?: string;
   /** Optional extra class names. */
@@ -3826,10 +3826,14 @@ const HunkHead = ({
   hunk,
   columns,
   path,
+  hideHeaderText,
+  hunkId,
 }: {
   hunk: DiffFile["hunks"][number];
   columns: number;
   path: string;
+  hideHeaderText?: boolean;
+  hunkId?: string;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
@@ -3840,10 +3844,8 @@ const HunkHead = ({
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
   const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
 
-  // The "N left" slot (spec 2026-10-05 §2.8). When the hunk turns done while
-  // the slot's button has focus, focus moves to the checkbox: noted here, in
-  // the render before the commit that disables and hides the button (so it
-  // still holds focus), and carried out before paint, without scrolling.
+  // The "N left" slot (spec 2026-10-05 §2.8): when the hunk turns done while the
+  // slot's button has focus, focus moves to the checkbox before paint.
   const slotRef = useRef<HTMLButtonElement>(null);
   const checkRef = useRef<HTMLInputElement | null>(null);
   const wasDone = useRef(isAllCovered);
@@ -3859,7 +3861,7 @@ const HunkHead = ({
   }, [isAllCovered]);
 
   return (
-    <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
+    <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`} data-hunk-head={hunkId}>
       <td colSpan={columns}>
         {totalChanged > 0 && (
           <span className="hunk-lead">
@@ -3901,7 +3903,7 @@ const HunkHead = ({
             </button>
           </span>
         )}
-        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+        {hunkHeaderText(hunk, hideHeaderText)}
         {hunk.expanded && (
           // Rows git's diff did not include, shown because a comment sits on
           // one of them (see lib/threadPlacement.ts `spliceContext`) — including
@@ -4540,7 +4542,28 @@ export const RowChunk = ({
   }, [mounted]);
   const measured = recycler.heightOf(id, heightLayout);
   return (
-    <tbody ref={ref} className={mounted || mustMount ? undefined : "row-chunk-placeholder"}>
+    <tbody
+      ref={ref}
+      className={mounted || mustMount ? undefined : "row-chunk-placeholder"}
+      data-left-range={
+        Number.isFinite(ranges.leftMin) && ranges.leftMin <= ranges.leftMax
+          ? `${ranges.leftMin}-${ranges.leftMax}`
+          : undefined
+      }
+      data-right-range={
+        Number.isFinite(ranges.rightMin) && ranges.rightMin <= ranges.rightMax
+          ? `${ranges.rightMin}-${ranges.rightMax}`
+          : undefined
+      }
+      data-left-max={String(
+        ranges.cumulativeLeftMax ??
+          (Number.isFinite(ranges.leftMax) && ranges.leftMax >= 0 ? ranges.leftMax : 0),
+      )}
+      data-right-max={String(
+        ranges.cumulativeRightMax ??
+          (Number.isFinite(ranges.rightMax) && ranges.rightMax >= 0 ? ranges.rightMax : 0),
+      )}
+    >
       {mounted || mustMount ? (
         render()
       ) : (
@@ -6386,6 +6409,66 @@ export const FileDiffBody = memo(function FileDiffBody({
   }
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
+    if (diff.data && whitespaceOnly && isMarkdownFilename(path)) {
+      const sessionFile = session ? fileInScope(session, scope, path) : null;
+      const syntheticMdFile: DiffFile = {
+        oldPath: sessionFile?.oldPath ?? path,
+        path: sessionFile?.path ?? path,
+        oldBlob: null,
+        newBlob: sessionFile?.blob ?? null,
+        status: sessionFile?.status ?? "modified",
+        binary: false,
+        hunks: [],
+        displayPath: path,
+        additions: 0,
+        deletions: 0,
+        whitespace: "hidden",
+      };
+      if (svgMode === "rendered") {
+        return (
+          <BlameGutterContext.Provider value={blameGutter}>
+            <FilePathContext.Provider value={path}>
+              <RowRevsContext.Provider value={rowIdentity}>
+                <MarkdownDiffView
+                  file={syntheticMdFile}
+                  revs={diff.data.revs}
+                  source={null}
+                  scope={scope}
+                  path={path}
+                  targetAnchor={targetAnchor ?? null}
+                  loading={loading ?? DEFAULT_DIFF_LOADING}
+                  noteGroups={noteGroups}
+                  marksPayload={marksPayload}
+                  splitRatio={splitRatio}
+                  onSplitRatioChange={commitSplitRatio}
+                  onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+                  banner={banner}
+                  moveStatusBanner={moveStatusBanner}
+                  fileThreads={fileThreads}
+                />
+              </RowRevsContext.Provider>
+            </FilePathContext.Provider>
+          </BlameGutterContext.Provider>
+        );
+      }
+      return (
+        <PlacementsProvider file={bareFile} revs={rowRevs}>
+          {banner}
+          {moveStatusBanner}
+          {fileThreads}
+          <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
+            <Segmented<SvgDiffViewMode>
+              value="raw"
+              onValueChange={(mode) => setSvgMode(path, mode)}
+              options={SVG_VIEW_OPTIONS}
+              size="mini"
+              aria-label="Markdown diff view"
+            />
+          </div>
+          <div className="empty">Only whitespace changes (hidden)</div>
+        </PlacementsProvider>
+      );
+    }
     return (
       <PlacementsProvider file={bareFile} revs={rowRevs}>
         {banner}
@@ -6405,7 +6488,8 @@ export const FileDiffBody = memo(function FileDiffBody({
       : file;
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
   const isSvg = isSvgFilename(filePath);
-  const canToggleRaw = isSvg && (!activeFile.binary || activeFile.hunks.length > 0);
+  const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
+  const canToggleRaw = (isSvg || isMarkdown) && (!activeFile.binary || activeFile.hunks.length > 0);
   const hasModeChange = Boolean(
     activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
   );
@@ -6416,6 +6500,34 @@ export const FileDiffBody = memo(function FileDiffBody({
   ) : null;
 
   if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+    if (isMarkdown && svgMode === "rendered") {
+      return (
+        <BlameGutterContext.Provider value={blameGutter}>
+          <FilePathContext.Provider value={path}>
+            <RowRevsContext.Provider value={rowIdentity}>
+              <MarkdownDiffView
+                file={activeFile}
+                revs={diffRevs}
+                source={diffSource}
+                scope={scope}
+                path={path}
+                targetAnchor={targetAnchor ?? null}
+                loading={loading ?? DEFAULT_DIFF_LOADING}
+                noteGroups={noteGroups}
+                marksPayload={marksPayload}
+                splitRatio={splitRatio}
+                onSplitRatioChange={commitSplitRatio}
+                onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+                banner={banner}
+                modeChangedNote={modeChangedNote}
+                moveStatusBanner={moveStatusBanner}
+                fileThreads={fileThreads}
+              />
+            </RowRevsContext.Provider>
+          </FilePathContext.Provider>
+        </BlameGutterContext.Provider>
+      );
+    }
     if (isSvg && svgMode === "rendered") {
       return (
         <PlacementsProvider file={activeFile} revs={diffRevs}>
@@ -6439,19 +6551,47 @@ export const FileDiffBody = memo(function FileDiffBody({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
-        {isSvg && canToggleRaw && (
+        {(isSvg || isMarkdown) && canToggleRaw && (
           <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
             <Segmented<SvgDiffViewMode>
               value="raw"
               onValueChange={(mode) => setSvgMode(path, mode)}
               options={SVG_VIEW_OPTIONS}
               size="mini"
-              aria-label="SVG diff view"
+              aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
             />
           </div>
         )}
         <div className="empty renamed-without-changes">File renamed without changes</div>
       </PlacementsProvider>
+    );
+  }
+  if (isMarkdown && svgMode === "rendered") {
+    return (
+      <BlameGutterContext.Provider value={blameGutter}>
+        <FilePathContext.Provider value={path}>
+          <RowRevsContext.Provider value={rowIdentity}>
+            <MarkdownDiffView
+              file={activeFile}
+              revs={diffRevs}
+              source={diffSource}
+              scope={scope}
+              path={path}
+              targetAnchor={targetAnchor ?? null}
+              loading={loading ?? DEFAULT_DIFF_LOADING}
+              noteGroups={noteGroups}
+              marksPayload={marksPayload}
+              splitRatio={splitRatio}
+              onSplitRatioChange={commitSplitRatio}
+              onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+              banner={banner}
+              modeChangedNote={modeChangedNote}
+              moveStatusBanner={moveStatusBanner}
+              fileThreads={fileThreads}
+            />
+          </RowRevsContext.Provider>
+        </FilePathContext.Provider>
+      </BlameGutterContext.Provider>
     );
   }
   if (isSvg && svgMode === "rendered") {
@@ -6517,14 +6657,14 @@ export const FileDiffBody = memo(function FileDiffBody({
                   {modeChangedNote}
                   {moveStatusBanner}
                   {fileThreads}
-                  {isSvg && canToggleRaw && (
+                  {(isSvg || isMarkdown) && canToggleRaw && (
                     <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
                       <Segmented<SvgDiffViewMode>
                         value="raw"
                         onValueChange={(mode) => setSvgMode(path, mode)}
                         options={SVG_VIEW_OPTIONS}
                         size="mini"
-                        aria-label="SVG diff view"
+                        aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
                       />
                     </div>
                   )}
@@ -6848,13 +6988,14 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
  * store layout); without a `panelId` it follows the active panel — the
  * single-panel behavior, kept for tests.
  */
-const DiffTableWithMarks = ({
+export const DiffTableWithMarks = ({
   shown,
   scope,
   tablePath,
   revs: propRevs,
   source,
   marksPayload: propMarksPayload,
+  renderedModel,
   children,
 }: {
   shown: DiffFile;
@@ -6865,6 +7006,7 @@ const DiffTableWithMarks = ({
   /** The cached response and file the table started from (find's model provenance). */
   source: { response: DiffResponse; file: DiffFile } | null;
   marksPayload?: MarksPayload;
+  renderedModel?: Pick<ReviewModel, "lineSpan" | "commentTarget" | "renderedFind" | "renderedNav">;
   children: ReactNode;
 }): ReactNode => {
   const rowRevs = useContext(RowRevsContext);
@@ -6952,8 +7094,9 @@ const DiffTableWithMarks = ({
         titlesNew,
         titlesOld,
         ...(source ? { source } : {}),
+        ...renderedModel,
       }),
-    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld, source],
+    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld, source, renderedModel],
   );
 
   return (
@@ -7290,9 +7433,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       placeKeeper.scrollPaneTo(scrollMemory.get(scrollSlot) ?? 0);
       const currentFocus = active ? useUi.getState().focusLine : null;
       if (currentFocus) {
-        const target = container.current.querySelector<HTMLElement>(
-          `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-        );
+        const target = queryLineElement(container.current, currentFocus, focusSectionPath);
         if (target) {
           placeKeeper.revealInPane(target, { block: "center" });
         }
@@ -7349,9 +7490,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
     const currentFocus = active ? useUi.getState().focusLine : null;
     if (currentFocus) {
-      const target = container.current.querySelector<HTMLElement>(
-        `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-      );
+      const target = queryLineElement(container.current, currentFocus, focusSectionPath);
       if (target) {
         placeKeeper.revealInPane(target, { block: "center" });
       }
@@ -7403,9 +7542,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     // GitHub's unified normalization), so its row-level fallback attributes
     // are checked too.
     const find = (): Element | null =>
-      container.current?.querySelector(
-        `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
-      ) ?? null;
+      container.current ? queryLineElement(container.current, flashLine, focusSectionPath) : null;
     // A review-navigation landing owns this flash: its row may still be
     // mounting, so wait for it (to the landing's deadline), then acknowledge
     // the landing to the command that asked for it.
@@ -7492,11 +7629,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (docId !== findDoc) return undefined;
     const controller = findController(pane);
     const key = `${target.side}:${target.line}`;
-    const sectionScope = dir !== null ? `[data-section-path="${cssEscape(target.section)}"] ` : "";
     const find = (): Element | null =>
-      container.current?.querySelector(
-        `${sectionScope}[data-line-key="${key}"], ${sectionScope}[data-left-key="${key}"], ${sectionScope}[data-right-key="${key}"]`,
-      ) ?? null;
+      container.current
+        ? queryLineElement(container.current, key, dir !== null ? target.section : null)
+        : null;
     return whenPresent(find, LANDING_DEADLINE_MS, (row) => {
       // Validated against the current sources and document right before landing.
       if (!controller.isPending(id, docId)) return;
@@ -7640,4 +7776,118 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       </div>
     </PanelIdContext.Provider>
   );
+};
+
+import { isMarkdownFilename } from "../lib/diff.ts";
+import { queryLineElement } from "../lib/panels.ts";
+import type { ReviewModel } from "../lib/reviewModels.ts";
+import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
+
+const hunkHeaderText = (hunk: DiffHunk, hideHeaderText?: boolean): string | null =>
+  hideHeaderText ? null : `@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`;
+
+const isCrossSideTarget = (target: ComposerTarget): boolean =>
+  target.startSide !== undefined && target.startSide !== target.side;
+
+const composerLocationLabel = (
+  target: ComposerTarget,
+  resolved?: { side: Side; line: number; startLine?: number; startSide?: Side } | null,
+): string => {
+  const effective =
+    resolved &&
+    isCrossSideTarget(target) &&
+    (resolved.startSide !== target.startSide || resolved.startLine === undefined)
+      ? resolved
+      : target;
+  return sideLineLabel(
+    effective.side,
+    effective.line,
+    effective.startLine ?? null,
+    effective.startSide,
+  );
+};
+
+const canExpandThreads = (
+  expand: boolean,
+  binary: boolean,
+  file: PlacementFile,
+  hunks: DiffFile["hunks"] | undefined,
+  rightBlob: { rev: string; path: string } | null,
+): boolean => expand && !binary && !file.present && hunks !== undefined && rightBlob !== null;
+
+const resolveComposerRangeAnchor = (
+  file: DiffFile | null,
+  target: ComposerTarget,
+  rowRevs?: DiffResponse["revs"] | null,
+): SuggestionAnchor | null =>
+  isCrossSideTarget(target)
+    ? null
+    : resolveRangeAnchor(file, target.side, target.line, target.startLine ?? null, rowRevs);
+
+const initRenderedLineSet = (f: PlacementFile | undefined): Set<number> => {
+  const set = new Set<number>();
+  const present = f?.present;
+  if (!present) return set;
+  for (const key of present) {
+    if (key.startsWith("RIGHT:")) {
+      const n = Number(key.slice(6));
+      if (Number.isFinite(n)) set.add(n);
+    }
+  }
+  return set;
+};
+
+const buildComposerTarget = (
+  path: string | null,
+  side: Side,
+  line: number,
+  lineSelection: UiState["lineSelection"],
+  activePanelId: string | undefined,
+): ComposerTarget => {
+  const activeSelection =
+    lineSelection !== null && path !== null && inSelection(lineSelection, path, side, line)
+      ? lineSelection
+      : null;
+  const model =
+    path !== null ? (reviewModel(activePanelId, path) ?? reviewModel(undefined, path)) : undefined;
+  if (model?.commentTarget) {
+    const selStart = activeSelection
+      ? Math.min(activeSelection.anchor, activeSelection.head)
+      : line;
+    const selEnd = activeSelection ? Math.max(activeSelection.anchor, activeSelection.head) : line;
+    return { path: path ?? "", ...model.commentTarget(side, selStart, selEnd) };
+  }
+  return activeSelection
+    ? { path: path ?? "", ...selectionAnchor(activeSelection) }
+    : { path: path ?? "", side, line };
+};
+
+export {
+  AnnotationRows,
+  AnnotationsContext,
+  chunkEstimate,
+  chunkSeedPx,
+  CodeHtml,
+  ComposerRow,
+  cssEscape,
+  DependencyItemsContext,
+  diffCellMarksKey,
+  DiffFileContext,
+  FilePathContext,
+  GutterCell,
+  handleCommentLinkClick,
+  handleMarkdownImageClick,
+  hasFindCurrent,
+  hasOccurrenceMark,
+  HunkHead,
+  NO_SPLIT_RATIO,
+  NoteChips,
+  NoteFormRow,
+  notesAt,
+  PlacementsContext,
+  PlacementsProvider,
+  renderDiffCellHtml,
+  RestoreSelection,
+  ThreadsRow,
+  useRowPrefsKey,
 };

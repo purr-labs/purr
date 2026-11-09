@@ -894,13 +894,100 @@ const createFileImageResolver = (
   };
 };
 
-export const parseMarkdownFileTokens = (text: string, options?: MarkdownFileOptions): Token[] => {
-  if (!text) return [];
-  const withoutBom = text.startsWith("\uFEFF") ? text.slice(1) : text;
+export interface MarkdownFileTokenRenderer {
+  readonly md: MarkdownItInstance;
+  parse: (text: string) => Token[];
+  renderInline: (inlineToken: Token | undefined) => string;
+  renderTokens: (slice: Token[]) => string;
+  sanitizeRaw: (rawHtml: string) => string;
+}
+
+const PURE_INLINE_CHILD_TYPES = new Set([
+  "text",
+  "softbreak",
+  "hardbreak",
+  "code_inline",
+  "strong_open",
+  "strong_close",
+  "em_open",
+  "em_close",
+  "s_open",
+  "s_close",
+]);
+
+const isPureFormattedInline = (inlineToken: Token): boolean => {
+  const children = inlineToken.children;
+  if (!children || children.length === 0) return !inlineToken.content.includes("<");
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!;
+    if (!PURE_INLINE_CHILD_TYPES.has(child.type)) return false;
+    if (child.attrs && child.attrs.length > 0) return false;
+  }
+  return true;
+};
+
+export const createMarkdownFileRenderer = (
+  options?: MarkdownFileOptions,
+): MarkdownFileTokenRenderer => {
   const md = createMarkdownParser({ mode: "file" });
   const resolveImageUrl = createFileImageResolver(options);
-  return md.parse(withoutBom, { resolveImageUrl, fences: [] });
+  const sanitizeWithFileDecorations = (untrustedHtml: string, imgNonce: string): string => {
+    activeParserImgNonce = imgNonce;
+    try {
+      return sanitizeHtml(
+        untrustedHtml,
+        (element) => decorateRawElement(element, resolveImageUrl, undefined, options, true),
+        { mode: "file" },
+      ).trim();
+    } finally {
+      activeParserImgNonce = null;
+    }
+  };
+  return {
+    md,
+    parse: (text: string): Token[] => {
+      if (!text) return [];
+      const withoutBom = text.startsWith("\uFEFF") ? text.slice(1) : text;
+      return md.parse(withoutBom, { resolveImageUrl, fences: [] });
+    },
+    renderInline: (inlineToken: Token | undefined): string => {
+      if (!inlineToken) return "";
+      if (isPureFormattedInline(inlineToken)) {
+        return md.renderer
+          .render([inlineToken], md.options, {
+            resolveImageUrl,
+            fences: [],
+          })
+          .trim();
+      }
+      const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
+      const raw = md.renderer.render([inlineToken], md.options, {
+        resolveImageUrl,
+        fences: [],
+        imgNonce,
+      });
+      return sanitizeWithFileDecorations(raw, imgNonce);
+    },
+    renderTokens: (slice: Token[]): string => {
+      if (slice.length === 0) return "";
+      const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
+      const raw = md.renderer.render(slice, md.options, {
+        resolveImageUrl,
+        fences: [],
+        imgNonce,
+      });
+      return sanitizeWithFileDecorations(raw, imgNonce);
+    },
+    sanitizeRaw: (rawHtml: string): string => {
+      if (!rawHtml) return "";
+      const imgNonce = `${++parserImgNonceSeq}-${Math.random().toString(36).slice(2)}`;
+      return sanitizeWithFileDecorations(rawHtml, imgNonce);
+    },
+  };
 };
+
+export const parseMarkdownFileTokens = (text: string, options?: MarkdownFileOptions): Token[] =>
+  createMarkdownFileRenderer(options).parse(text);
 
 export const markdownFile = (text: string, options?: MarkdownFileOptions): MarkdownRendered => {
   if (!text) return { html: "", fences: [] };

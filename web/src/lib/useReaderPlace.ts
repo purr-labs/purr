@@ -12,7 +12,9 @@ import { cssEscape } from "./cssEscape.ts";
 import {
   captureContextAnchors,
   panelAnchors,
+  queryLineElement,
   scrollMemory,
+  stickyTopEdge,
   type CapturedContext,
 } from "./panels.ts";
 import {
@@ -53,9 +55,7 @@ const anchorElement = (root: HTMLElement, anchor: RestoreAnchor): HTMLElement | 
   if (anchor.kind === "thread") {
     return root.querySelector<HTMLElement>(`${section}[data-thread-id="${cssEscape(anchor.id)}"]`);
   }
-  return root.querySelector<HTMLElement>(
-    `${section}[data-line-key="${anchor.key}"], ${section}[data-left-key="${anchor.key}"], ${section}[data-right-key="${anchor.key}"]`,
-  );
+  return queryLineElement(root, anchor.key, anchor.sectionPath);
 };
 
 /** `performance.now()` where available (monotonic), else the wall clock. */
@@ -160,16 +160,13 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
       if (focusTarget && saved.focusedInView && saved.focusedOffsetTop !== null) {
-        const selector = saved.focusedSectionPath
-          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
-          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
         // No unscoped fallback. A `"SIDE:line"` key repeats across a folder
         // document, so widening the search to the whole container would find
         // the same line number in a different FILE and scroll there — the very
         // failure this anchor exists to prevent. If the row is not in its own
         // section yet (its chunk has not mounted), the reconciler simply tries
         // again on the next frame.
-        targetEl = container.current.querySelector<HTMLElement>(selector);
+        targetEl = queryLineElement(container.current, focusTarget, saved.focusedSectionPath);
         if (targetEl) {
           targetOffsetTop = saved.focusedOffsetTop;
           preserveExactOffset = true;
@@ -198,10 +195,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // 3. Priority: lines that were previously visible in view
       if (!targetEl && saved.anchors.length > 0) {
         for (const anchor of saved.anchors) {
-          const selector = anchor.sectionPath
-            ? `[data-section-path="${cssEscape(anchor.sectionPath)}"] [data-line-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-left-key="${anchor.key}"], [data-section-path="${cssEscape(anchor.sectionPath)}"] [data-right-key="${anchor.key}"]`
-            : `[data-line-key="${anchor.key}"], [data-left-key="${anchor.key}"], [data-right-key="${anchor.key}"]`;
-          const candidate = container.current.querySelector<HTMLElement>(selector);
+          const candidate = queryLineElement(container.current, anchor.key, anchor.sectionPath);
           if (candidate) {
             targetEl = candidate;
             targetOffsetTop = anchor.offsetTop;
@@ -230,17 +224,21 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       // here scrolled to a same-numbered line in a different file, which in a
       // folder document is a jump of thousands of pixels.
       if (!targetEl && focusTarget) {
-        const selector = saved.focusedSectionPath
-          ? `[data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-line-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-left-key="${focusTarget}"], [data-section-path="${cssEscape(saved.focusedSectionPath)}"] [data-right-key="${focusTarget}"]`
-          : `[data-line-key="${focusTarget}"], [data-left-key="${focusTarget}"], [data-right-key="${focusTarget}"]`;
-        targetEl = container.current.querySelector<HTMLElement>(selector);
+        targetEl = queryLineElement(container.current, focusTarget, saved.focusedSectionPath);
       }
 
       if (targetEl) {
         const containerRect = container.current.getBoundingClientRect();
         if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
+          const scopeEl = targetEl.closest("[data-section-path]") ?? container.current;
+          const visibleTop = stickyTopEdge(scopeEl, containerRect, targetEl);
+          const minOffsetTop = visibleTop - containerRect.top;
+          const effectiveOffsetTop =
+            minOffsetTop > 0 && targetOffsetTop >= 0 && targetOffsetTop < minOffsetTop
+              ? minOffsetTop
+              : targetOffsetTop;
           const newOffset = targetEl.getBoundingClientRect().top - containerRect.top;
-          const delta = newOffset - targetOffsetTop;
+          const delta = newOffset - effectiveOffsetTop;
           // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
           if (delta !== 0) container.current.scrollTop += delta;
           // How far this pass had to move things. The reconciler reads it to
@@ -249,7 +247,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           lastAlignDeltaRef.current = delta;
           const afterRect = targetEl.getBoundingClientRect();
           const cRect = container.current.getBoundingClientRect();
-          if (afterRect.bottom <= cRect.top || afterRect.top >= cRect.bottom) {
+          const afterVisibleTop = stickyTopEdge(scopeEl, cRect, targetEl);
+          if (afterRect.bottom <= afterVisibleTop || afterRect.top >= cRect.bottom) {
             targetEl.scrollIntoView({ block: "center" });
             lastAlignDeltaRef.current = Infinity;
           }
@@ -279,12 +278,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     const node = container.current;
     const focus = active ? useUi.getState().focusLine : null;
     if (!node || !focus) return;
-    node
-      .querySelector<HTMLElement>(
-        `[data-line-key="${focus}"], [data-left-key="${focus}"], [data-right-key="${focus}"]`,
-      )
-      ?.scrollIntoView({ block: "center" });
-  }, [container, active]);
+    queryLineElement(node, focus, focusSectionPath)?.scrollIntoView({ block: "center" });
+  }, [container, active, focusSectionPath]);
 
   // The reconcile loop, moved from DiffPane.tsx. `reconcile` now dispatches a
   // `tick` and aligns when told to, instead of reading `correctionRef` and the

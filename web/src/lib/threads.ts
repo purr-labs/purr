@@ -40,9 +40,17 @@ export const threadLocationLine = (thread: ReviewThreadPayload): number | null =
  * the thread cards and the inbox all show it. `start` is a range's first line,
  * or null for a single line.
  */
-export const sideLineLabel = (side: Side, line: number, start: number | null): string => {
-  const letter = side === "LEFT" ? "L" : "R";
-  return start === null ? `line ${letter}${line}` : `lines ${letter}${start}–${letter}${line}`;
+export const sideLineLabel = (
+  side: Side,
+  line: number,
+  start: number | null,
+  startSide: Side = side,
+): string => {
+  const endLetter = side === "LEFT" ? "L" : "R";
+  const startLetter = startSide === "LEFT" ? "L" : "R";
+  return start === null || (start === line && startSide === side)
+    ? `line ${endLetter}${line}`
+    : `lines ${startLetter}${start}–${endLetter}${line}`;
 };
 
 /** `threadLocationLine`'s range start, when the thread spans one on the same side. */

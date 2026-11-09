@@ -7,11 +7,15 @@ import { queryClient } from "./queryClient.ts";
 import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
 
 import { ApiError } from "./api.ts";
+import { isMarkdownFilename } from "./lib/diff.ts";
 import { isInflight, refreshKey, whenSettled } from "./lib/inflight.ts";
+import { buildMarkdownDiff, buildRenderedNavModel } from "./lib/markdownDiff.ts";
 import { composeMarks, pendingFor } from "./lib/pendingReview.ts";
+import { reviewModel } from "./lib/reviewModels.ts";
 import { effectiveCoverage, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
 import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
+import { prBlobQuery } from "./queries/blob.ts";
 import { diffQuery, marksQuery, rangeViewQuery, sessionQuery } from "./queries.ts";
 import { useUi } from "./store.ts";
 
@@ -153,7 +157,10 @@ export const fileData = (i: NavInputs, file: FileView): FileData => {
     byKey = new Map();
     byMarks.set(marks, byKey);
   }
-  const key = `${i.view}|${file.path}|${String(file.reviewed)}`;
+  const svgMode = isMarkdownFilename(file.path)
+    ? (useUi.getState().svgDiffMode[file.path] ?? "rendered")
+    : "raw";
+  const key = `${i.view}|${svgMode}|${file.path}|${String(file.reviewed)}`;
   const hit = byKey.get(key);
   if (hit) return hit;
   const result = deriveFileData(i, file, diff, marks);
@@ -181,6 +188,59 @@ const deriveFileData = (
     hunks: shown.hunks,
   });
   if (coverage.state !== "ready") return { state: "unloaded" };
+
+  if (
+    isMarkdownFilename(file.path) &&
+    !shown.binary &&
+    (useUi.getState().svgDiffMode[file.path] ?? "rendered") === "rendered"
+  ) {
+    const state = useUi.getState();
+    const published =
+      reviewModel(state.panels.active, file.path) ?? reviewModel(undefined, file.path);
+    if (
+      published?.renderedNav &&
+      published.revs?.left === diff.revs.left &&
+      published.revs?.right === diff.revs.right
+    ) {
+      return {
+        state: "ready",
+        rows: [...published.renderedNav.rows],
+        targets: [...published.renderedNav.targets(coverage.coverage)],
+        whitespaceOnly: diff.whitespaceOnly,
+      };
+    }
+
+    const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+    const snapshotId = session?.snapshotId ?? "unbound";
+    const hasBefore = shown.status !== "added" && Boolean(shown.oldPath);
+    const hasAfter = shown.status !== "removed" && Boolean(shown.path);
+    const beforeBlob = hasBefore
+      ? queryClient.getQueryData(
+          prBlobQuery(i.pr, snapshotId, shown.oldPath!, diff.revs.left).queryKey,
+        )
+      : undefined;
+    const afterBlob = hasAfter
+      ? queryClient.getQueryData(
+          prBlobQuery(i.pr, snapshotId, shown.path!, diff.revs.right).queryKey,
+        )
+      : undefined;
+    if ((hasBefore && !beforeBlob) || (hasAfter && !afterBlob)) {
+      return { state: "unloaded" };
+    }
+    const mdModel = buildMarkdownDiff({
+      file: shown,
+      baseText: beforeBlob ? `${beforeBlob.lines.join("\n")}\n` : null,
+      headText: afterBlob ? `${afterBlob.lines.join("\n")}\n` : null,
+    });
+    const navModel = buildRenderedNavModel(mdModel);
+    return {
+      state: "ready",
+      rows: [...navModel.rows],
+      targets: [...navModel.targets(coverage.coverage)],
+      whitespaceOnly: diff.whitespaceOnly,
+    };
+  }
+
   return {
     state: "ready",
     rows: rowOrder(shown, i.view),
@@ -195,6 +255,29 @@ export const readyFile = async (i: NavInputs, file: FileView): Promise<"ready" |
   try {
     if (freshDiff(diffDef) === undefined) {
       await queryClient.fetchQuery({ ...diffDef, staleTime: 0 });
+    }
+    if (
+      isMarkdownFilename(file.path) &&
+      (useUi.getState().svgDiffMode[file.path] ?? "rendered") === "rendered"
+    ) {
+      const diff = freshDiff(diffDef);
+      const shown = diff ? fileOf(diff, file) : undefined;
+      if (diff && shown && !shown.binary) {
+        const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+        const snapshotId = session?.snapshotId ?? "unbound";
+        if (shown.status !== "added" && shown.oldPath) {
+          const leftDef = prBlobQuery(i.pr, snapshotId, shown.oldPath, diff.revs.left);
+          if (queryClient.getQueryData(leftDef.queryKey) === undefined) {
+            await queryClient.fetchQuery(leftDef);
+          }
+        }
+        if (shown.status !== "removed" && shown.path) {
+          const rightDef = prBlobQuery(i.pr, snapshotId, shown.path, diff.revs.right);
+          if (queryClient.getQueryData(rightDef.queryKey) === undefined) {
+            await queryClient.fetchQuery(rightDef);
+          }
+        }
+      }
     }
     if (freshMarks(i.pr, i.scope) === undefined) {
       await queryClient.fetchQuery({ ...marksDefOf(i), staleTime: 0 });

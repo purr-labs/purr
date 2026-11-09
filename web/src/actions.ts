@@ -840,8 +840,15 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
   const composer = state.composer;
   const keepLine =
     composer !== null &&
-    state.drafts[lineDraftKey(composer.path, composer.side, composer.line, composer.startLine)] !==
-      undefined;
+    state.drafts[
+      lineDraftKey(
+        composer.path,
+        composer.side,
+        composer.line,
+        composer.startLine,
+        composer.startSide,
+      )
+    ] !== undefined;
   const keepFile =
     state.fileComposerPath !== null &&
     state.drafts[fileDraftKey(state.fileComposerPath)] !== undefined;
@@ -2105,6 +2112,7 @@ const addCommentTo = async (
     side,
     line,
     startLine,
+    startSide,
     body,
     mode = "review",
     commit,
@@ -2114,6 +2122,7 @@ const addCommentTo = async (
     side: Side;
     line: number;
     startLine?: number;
+    startSide?: Side;
     body: string;
     mode?: CommentMode;
     /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
@@ -2125,6 +2134,8 @@ const addCommentTo = async (
       side: Side;
       line: number;
       startLine?: number;
+      startSide?: Side;
+      rightStartLine?: number;
     };
   },
 ): Promise<CommentOutcome> => {
@@ -2133,6 +2144,7 @@ const addCommentTo = async (
     target ? target.side : side,
     target ? target.line : line,
     target ? target.startLine : startLine,
+    target ? target.startSide : startSide,
   );
   try {
     const review = await mutateReview(
@@ -2142,7 +2154,7 @@ const addCommentTo = async (
           path,
           side,
           line,
-          ...(startLine === undefined ? {} : { startLine, startSide: side }),
+          ...(startLine === undefined ? {} : { startLine, startSide: startSide ?? side }),
           body,
           mode,
           ...(commit === undefined ? {} : { commit }),
@@ -2164,7 +2176,7 @@ const addCommentTo = async (
     if (isActive(pr)) {
       useUi.setState((state) => {
         const c = state.composer;
-        if (c && lineDraftKey(c.path, c.side, c.line, c.startLine) === targetKey) {
+        if (c && lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide) === targetKey) {
           return { composer: null, lineSelection: null };
         }
         return {};
@@ -2181,6 +2193,8 @@ const addCommentTo = async (
     const failedSide = target ? target.side : side;
     const failedLine = target ? target.line : line;
     const failedStartLine = target ? target.startLine : startLine;
+    const failedStartSide = target ? target.startSide : startSide;
+    const failedRightStartLine = target?.rightStartLine;
     failureToast("Comment failed", error, {
       label: "Show",
       key: targetKey,
@@ -2192,6 +2206,8 @@ const addCommentTo = async (
           failedSide,
           failedLine,
           failedStartLine,
+          failedStartSide,
+          failedRightStartLine,
         ),
     });
     return { posted: false, reason: failureText("Comment failed", error) };
@@ -2254,6 +2270,7 @@ export interface CommentAnchor {
   side: Side;
   line: number;
   startLine?: number;
+  startSide?: Side;
   /**
    * Set when the target's content is not in the PR's current diff: the
    * earlier PR commit to anchor at instead, as an oid or `<oid>^` (the
@@ -2324,6 +2341,8 @@ export const addCommentAt = (
     side: Side;
     line: number;
     startLine?: number;
+    startSide?: Side;
+    rightStartLine?: number;
     path?: string | null;
     revs?: { left: string; right: string; leftCommit: string | null };
   },
@@ -2342,6 +2361,7 @@ export const addCommentAt = (
         side: anchor.side,
         line: anchor.line,
         ...(anchor.startLine === undefined ? {} : { startLine: anchor.startLine }),
+        ...(anchor.startSide === undefined ? {} : { startSide: anchor.startSide }),
         body,
         mode,
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
@@ -2351,6 +2371,8 @@ export const addCommentAt = (
           side: target.side,
           line: target.line,
           startLine: target.startLine,
+          startSide: target.startSide,
+          ...(target.rightStartLine === undefined ? {} : { rightStartLine: target.rightStartLine }),
         },
       });
     };
@@ -2397,7 +2419,13 @@ export const addCommentAt = (
       .then(postAt, (error: unknown) => {
         failureToast("Comment failed", error, {
           label: "Show",
-          key: lineDraftKey(targetPath, target.side, target.line, target.startLine),
+          key: lineDraftKey(
+            targetPath,
+            target.side,
+            target.line,
+            target.startLine,
+            target.startSide,
+          ),
           run: () =>
             void jumpToFailedLineComment(
               pr,
@@ -2406,6 +2434,8 @@ export const addCommentAt = (
               target.side,
               target.line,
               target.startLine,
+              target.startSide,
+              target.rightStartLine,
             ),
         });
         return { posted: false, reason: failureText("Comment failed", error) };
@@ -3607,12 +3637,10 @@ export const toggleLineMark = async (
 
   if (!model) return;
   const bounds = { start, end };
-  const { changes } = reviewWrite(
-    path,
-    rowsIn(model, side, bounds),
-    { coverage: shownCoverage(model) },
-    { [side]: bounds },
-  );
+  const span = model.lineSpan
+    ? model.lineSpan(side, bounds)
+    : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
+  const { changes } = reviewWrite(path, span.rows, { coverage: shownCoverage(model) }, span.bounds);
   await writeOn(model, changes);
 };
 
@@ -3634,10 +3662,10 @@ export const setRangeReviewed = async (
   const model = displayedModel(panelId, path);
   if (!model) return;
   if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
-  await writeOn(
-    model,
-    reviewWrite(path, rowsIn(model, side, bounds), { intent: on }, { [side]: bounds }).changes,
-  );
+  const span = model.lineSpan
+    ? model.lineSpan(side, bounds)
+    : { rows: rowsIn(model, side, bounds), bounds: { [side]: bounds } };
+  await writeOn(model, reviewWrite(path, span.rows, { intent: on }, span.bounds).changes);
 };
 
 /** Toggles a displayed hunk reviewed: the toggle rule over its lines to review. */
@@ -4161,7 +4189,14 @@ export const jumpToPendingComment = recordedJump((path: string, side: Side, line
 });
 
 const revealFailedLineComment = recordedJump(
-  (path: string, side: Side, line: number, startLine?: number): void => {
+  (
+    path: string,
+    side: Side,
+    line: number,
+    startLine?: number,
+    startSide?: Side,
+    rightStartLine?: number,
+  ): void => {
     if (path) {
       setActivePanelPath(path);
       expandAncestors(path);
@@ -4169,9 +4204,19 @@ const revealFailedLineComment = recordedJump(
     }
     focusAndFlash(side, line);
     useUi.setState({
-      composer: { path, side, line, ...(startLine !== undefined ? { startLine } : {}) },
+      composer: {
+        path,
+        side,
+        line,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(startSide !== undefined ? { startSide } : {}),
+        ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+      },
       focusLine: `${side}:${line}`,
-      lineSelection: startLine !== undefined ? { path, side, anchor: startLine, head: line } : null,
+      lineSelection:
+        startLine !== undefined && (startSide === undefined || startSide === side)
+          ? { path, side, anchor: startLine, head: line }
+          : null,
       noteForm: null,
     });
   },
@@ -4187,6 +4232,8 @@ export const jumpToFailedLineComment = async (
   side: Side,
   line: number,
   startLine?: number,
+  startSide?: Side,
+  rightStartLine?: number,
 ): Promise<void> => {
   if (!isActive(pr)) openTab(pr);
   useUi.setState({ drawerOpen: false });
@@ -4210,7 +4257,7 @@ export const jumpToFailedLineComment = async (
       // A fetch failure is reported by ensureRangeView's own query path.
     }
   }
-  revealFailedLineComment(path, side, line, startLine);
+  revealFailedLineComment(path, side, line, startLine, startSide, rightStartLine);
 };
 
 /**

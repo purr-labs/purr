@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const BIG_FILE = "src/engine/engine.ts";
+export const BIG_MD = "release-notes.md";
 export const APP_DIR = "src/app";
 export const LOCKFILE = "pnpm-lock.yaml";
 
@@ -84,6 +85,42 @@ const lockText = (lines, seed) => {
   );
 };
 
+const mdSection = (rand, secIdx, isHead) => {
+  const w = () => WORDS[Math.floor(rand() * WORDS.length)];
+  const ver = isHead && secIdx % 3 === 0 ? "v2" : "v1";
+  const lines = [
+    `## Release ${secIdx + 1}: ${w()} ${ver}`,
+    "",
+    `The ${w()} subsystem now processes ${w()} batches with ${ver} scheduling and ${w()} safety.`,
+    "",
+    `- Verify ${w()} pipeline ${secIdx} (${ver})`,
+    `- Update ${w()} cache and ${w()} anchor`,
+    `  - Nested ${w()} check for ${ver}`,
+    `- Confirm ${w()} metrics in dashboard`,
+    "",
+    "| Service | Stage | Target |",
+    "| --- | --- | --- |",
+    `| ${w()}-api | staging | ${ver} |`,
+    `| ${w()}-worker | production | ${isHead && secIdx % 2 === 0 ? "canary-10%" : "auto"} |`,
+    "",
+    "```ts",
+    `const release${secIdx} = "${ver}";`,
+    `export const ok${secIdx} = release${secIdx}.length > 0;`,
+    "```",
+    "",
+  ];
+  return lines.join("\n");
+};
+
+const markdownText = (sections, seed, isHead = false) => {
+  const rand = seeded(seed);
+  const parts = ["# Purr Release Notes\n"];
+  for (let s = 0; s < sections; s++) {
+    parts.push(mdSection(rand, s, isHead));
+  }
+  return parts.join("\n") + "\n";
+};
+
 /**
  * This process's environment without git's repository-location variables.
  * Git exports them to hooks, and the pre-push hook runs the gate: inherited,
@@ -132,6 +169,7 @@ const baseFiles = () => {
   for (let n = 0; n < 60; n++) {
     files.push([`${APP_DIR}/mod-${String(n).padStart(2, "0")}.ts`, fileText(40 + n * 25, 100 + n)]);
   }
+  files.push([BIG_MD, markdownText(75, 3, false)]);
   return files;
 };
 
@@ -148,7 +186,9 @@ export function buildFixture(dir, { extraPrs = 8 } = {}) {
   git(clone, "add", ".");
   git(clone, "commit", "-qm", "base");
   const base = git(clone, "rev-parse", "HEAD").trim();
-  files.forEach(([rel, text], index) => write(clone, rel, changed(text, index + 7)));
+  files.forEach(([rel, text], index) =>
+    write(clone, rel, rel === BIG_MD ? markdownText(75, 3, true) : changed(text, index + 7)),
+  );
   git(clone, "commit", "-aqm", "Rework the engine");
   const head = git(clone, "rev-parse", "HEAD").trim();
   git(clone, "push", "-q", "origin", `${base}:refs/heads/main`);

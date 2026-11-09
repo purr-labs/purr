@@ -4,9 +4,25 @@
 // drag). Published, not recomputed: the table stays the only owner of what
 // its rows are and what counts as covered (lib/reviewProgress.ts).
 
-import type { DiffFile, DiffHunk, DiffResponse } from "@purr/api-types";
+import type { DiffFile, DiffHunk, DiffLine, DiffResponse, Side } from "@purr/api-types";
 
-import type { effectiveCoverage } from "./reviewProgress.ts";
+import type { Coverage, effectiveCoverage, WriteBounds } from "./reviewProgress.ts";
+
+export interface RenderedFindModel {
+  readonly unified: {
+    readonly cells: readonly (readonly { side: Side; line: number; text: string }[])[];
+    readonly keys: ReadonlyMap<string, number>;
+  };
+  readonly split: {
+    readonly cells: readonly (readonly { side: Side; line: number; text: string }[])[];
+    readonly keys: ReadonlyMap<string, number>;
+  };
+}
+
+export interface RenderedNavModel {
+  readonly rows: readonly string[];
+  readonly targets: (coverage: Coverage) => readonly string[];
+}
 
 /** One displayed table's review state. */
 export interface ReviewModel {
@@ -27,6 +43,23 @@ export interface ReviewModel {
    * only while both are still what the query cache holds for this path.
    */
   source?: { response: DiffResponse; file: DiffFile };
+  lineSpan?: (
+    side: Side,
+    bounds: WriteBounds,
+  ) => { rows: readonly DiffLine[]; bounds: Partial<Record<Side, WriteBounds>> };
+  commentTarget?: (
+    side: Side,
+    start: number,
+    end: number,
+  ) => {
+    side: Side;
+    line: number;
+    startLine?: number;
+    startSide?: Side;
+    rightStartLine?: number;
+  };
+  renderedFind?: RenderedFindModel;
+  renderedNav?: RenderedNavModel;
 }
 
 const models = new Map<string, ReviewModel>();

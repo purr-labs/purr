@@ -175,11 +175,202 @@ export interface CapturedContext {
 /** A `[data-section-path="…"]` prefix, CSS-escaped. */
 const sectionScope = (path: string): string => `[data-section-path="${cssEscape(path)}"]`;
 
-/** Every attribute a `"SIDE:line"` key can live on, scoped to one section. A
- * unified context row has no gutter cell of its own, so the row-level
- * `data-left-key`/`data-right-key` fallbacks are part of the query. */
-const scopedQuery = (scope: string, key: string): string =>
-  `${scope} [data-line-key="${key}"], ${scope} [data-left-key="${key}"], ${scope} [data-right-key="${key}"]`;
+const parseRangeAttr = (el: Element, attr: string): [number, number] | null => {
+  const raw = el.getAttribute(attr);
+  if (!raw) return null;
+  const dash = raw.indexOf("-");
+  if (dash === -1) return null;
+  const start = Number(raw.slice(0, dash));
+  const end = Number(raw.slice(dash + 1));
+  return Number.isFinite(start) && Number.isFinite(end) ? [start, end] : null;
+};
+
+const isPlaceholderTbody = (tbody: HTMLTableSectionElement): boolean => {
+  if (tbody.classList.contains("row-chunk-placeholder")) return true;
+  const rows = tbody.rows;
+  return (
+    rows.length === 0 || (rows.length === 1 && rows[0]!.hasAttribute("data-place-placeholder"))
+  );
+};
+
+const isAuxiliaryRow = (row: HTMLTableRowElement): boolean =>
+  row.classList.contains("hunk-head") ||
+  row.classList.contains("comment-row") ||
+  row.hasAttribute("data-place-placeholder");
+
+const tbodyRangeBounds = (
+  tbody: HTMLTableSectionElement,
+  attr: string,
+): [number, number] | null => {
+  const direct = parseRangeAttr(tbody, attr);
+  if (direct) return direct;
+  if (isPlaceholderTbody(tbody)) return null;
+  const rows = tbody.rows;
+  const n = rows.length;
+  if (n === 0) return null;
+  let firstStart: number | null = null;
+  for (let i = 0; i < n; i++) {
+    const row = rows[i]!;
+    if (isAuxiliaryRow(row)) continue;
+    const r = parseRangeAttr(row, attr);
+    if (r) {
+      firstStart = r[0];
+      break;
+    }
+  }
+  if (firstStart === null) return null;
+  let lastEnd = firstStart;
+  for (let i = n - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (isAuxiliaryRow(row)) continue;
+    const r = parseRangeAttr(row, attr);
+    if (r) {
+      lastEnd = r[1];
+      break;
+    }
+  }
+  return [firstStart, lastEnd];
+};
+
+const binarySearchTbodyRows = (
+  tbody: HTMLTableSectionElement,
+  attr: string,
+  lineNum: number,
+): HTMLElement | null => {
+  const rows = tbody.rows;
+  let lo = 0;
+  let hi = rows.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    let probe = -1;
+    let parsed: [number, number] | null = null;
+    for (let d = 0; mid - d >= lo || mid + d <= hi; d++) {
+      if (mid - d >= lo) {
+        const candidate = rows[mid - d]!;
+        if (!isAuxiliaryRow(candidate)) {
+          parsed = parseRangeAttr(candidate, attr);
+          if (parsed) {
+            probe = mid - d;
+            break;
+          }
+        }
+      }
+      if (d > 0 && mid + d <= hi) {
+        const candidate = rows[mid + d]!;
+        if (!isAuxiliaryRow(candidate)) {
+          parsed = parseRangeAttr(candidate, attr);
+          if (parsed) {
+            probe = mid + d;
+            break;
+          }
+        }
+      }
+    }
+    if (probe === -1 || !parsed) return null;
+    if (lineNum < parsed[0]) {
+      hi = probe - 1;
+    } else if (lineNum > parsed[1]) {
+      lo = probe + 1;
+    } else {
+      return rows[probe]!;
+    }
+  }
+  return null;
+};
+
+const tbodyCumulativeMax = (
+  tbody: HTMLTableSectionElement,
+  maxAttr: string,
+  rangeAttr: string,
+): number => {
+  const rawMax = tbody.getAttribute(maxAttr);
+  if (rawMax !== null) {
+    const m = Number(rawMax);
+    if (Number.isFinite(m)) return m;
+  }
+  const direct = parseRangeAttr(tbody, rangeAttr);
+  if (direct) return direct[1];
+  if (isPlaceholderTbody(tbody)) return 0;
+  const rows = tbody.rows;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!;
+    if (isAuxiliaryRow(row)) continue;
+    const r = parseRangeAttr(row, rangeAttr);
+    if (r) return r[1];
+  }
+  return 0;
+};
+
+const binarySearchMdTable = (
+  mdTable: HTMLTableElement,
+  side: "LEFT" | "RIGHT",
+  lineNum: number,
+): HTMLElement | null => {
+  const maxAttr = side === "LEFT" ? "data-left-max" : "data-right-max";
+  const rangeAttr = side === "LEFT" ? "data-left-range" : "data-right-range";
+  const tBodies = mdTable.tBodies;
+  let lo = 0;
+  let hi = tBodies.length - 1;
+  let firstCandidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const maxVal = tbodyCumulativeMax(tBodies[mid]!, maxAttr, rangeAttr);
+    if (maxVal >= lineNum) {
+      firstCandidate = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  if (firstCandidate === -1) return null;
+  let targetTbody = tBodies[firstCandidate]!;
+  if (isPlaceholderTbody(targetTbody)) return null;
+  let bounds = tbodyRangeBounds(targetTbody, rangeAttr);
+  if (!bounds && firstCandidate + 1 < tBodies.length) {
+    targetTbody = tBodies[firstCandidate + 1]!;
+    if (isPlaceholderTbody(targetTbody)) return null;
+    bounds = tbodyRangeBounds(targetTbody, rangeAttr);
+  }
+  if (!bounds || lineNum < bounds[0] || lineNum > bounds[1]) return null;
+  return binarySearchTbodyRows(targetTbody, rangeAttr, lineNum);
+};
+
+/**
+ * Resolves a `"SIDE:line"` key to its DOM element within `root` (strictly scoped to
+ * `[data-section-path="..."]` when `sectionPath` is non-null). Checks exact
+ * `data-line-key`/`data-left-key`/`data-right-key` first, then binary-searches
+ * rendered markdown rows (`table[data-md-rendered]`) whose `data-left-range` or
+ * `data-right-range` covers `line` on `side`.
+ */
+export const queryLineElement = (
+  root: ParentNode,
+  key: string,
+  sectionPath?: string | null,
+): HTMLElement | null => {
+  let searchRoot: ParentNode = root;
+  if (sectionPath !== null && sectionPath !== undefined) {
+    const sec = root.querySelector<HTMLElement>(sectionScope(sectionPath));
+    if (!sec) return null;
+    searchRoot = sec;
+  }
+  const exact = searchRoot.querySelector<HTMLElement>(
+    `[data-line-key="${key}"], [data-left-key="${key}"], [data-right-key="${key}"]`,
+  );
+  if (exact) return exact;
+
+  const colon = key.indexOf(":");
+  if (colon === -1) return null;
+  const side = key.slice(0, colon);
+  const lineNum = Number(key.slice(colon + 1));
+  if ((side !== "LEFT" && side !== "RIGHT") || !Number.isFinite(lineNum)) return null;
+
+  const mdTable =
+    searchRoot instanceof HTMLTableElement && searchRoot.hasAttribute("data-md-rendered")
+      ? searchRoot
+      : searchRoot.querySelector<HTMLTableElement>("table[data-md-rendered]");
+  if (!mdTable) return null;
+  return binarySearchMdTable(mdTable, side, lineNum);
+};
 
 export const scrollMemory = new Map<string, number>();
 export const panelAnchors = new Map<string, CapturedContext>();
@@ -191,6 +382,75 @@ export const cleanPanelMemory = (prKeyStr: string): void => {
   for (const k of panelAnchors.keys()) {
     if (k.startsWith(`${prKeyStr}|`)) panelAnchors.delete(k);
   }
+};
+
+interface StickyStackTokens {
+  fileSectionHeadH: number;
+  svgRawToolbarH: number;
+  hunkHeadH: number;
+}
+
+const DEFAULT_STICKY_TOKENS: StickyStackTokens = {
+  fileSectionHeadH: 37,
+  svgRawToolbarH: 36,
+  hunkHeadH: 28,
+};
+
+const parsePxToken = (raw: string, fallback: number): number => {
+  const n = Number.parseFloat(raw.trim());
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+const getStickyStackTokens = (): StickyStackTokens => {
+  if (typeof document === "undefined") return DEFAULT_STICKY_TOKENS;
+  const style = window.getComputedStyle(document.documentElement);
+  return {
+    fileSectionHeadH: parsePxToken(style.getPropertyValue("--file-section-head-h"), 37),
+    svgRawToolbarH: parsePxToken(style.getPropertyValue("--svg-raw-toolbar-h"), 36),
+    hunkHeadH: parsePxToken(style.getPropertyValue("--hunk-head-h"), 28),
+  };
+};
+
+export const stickyTopEdge = (
+  scopeEl: ParentNode,
+  containerRect: DOMRect,
+  candidateRow?: Element | null,
+): number => {
+  if (containerRect.height <= 0) return containerRect.top;
+  const toolbar = scopeEl.querySelector<HTMLElement>("[data-svg-raw-toolbar]");
+  if (!toolbar) return containerRect.top;
+  const tokens = getStickyStackTokens();
+  const inSection =
+    scopeEl instanceof HTMLElement
+      ? scopeEl.hasAttribute("data-section-path") || scopeEl.classList.contains("file-section")
+      : false;
+  const sectionHeadOffset = inSection ? tokens.fileSectionHeadH : 0;
+  const expectedToolbarTop = containerRect.top + sectionHeadOffset;
+  const tRect = toolbar.getBoundingClientRect();
+  if (
+    tRect.height <= 0 ||
+    tRect.bottom <= containerRect.top ||
+    tRect.top > expectedToolbarTop + 48
+  ) {
+    return containerRect.top;
+  }
+  const toolbarH = Math.max(tRect.height, tokens.svgRawToolbarH);
+  let edge = Math.max(expectedToolbarTop + toolbarH, tRect.bottom);
+
+  const hunkId = candidateRow?.getAttribute("data-hunk-id") ?? null;
+  const headEl =
+    (hunkId !== null
+      ? scopeEl.querySelector<HTMLElement>(`tr[data-hunk-head="${hunkId}"]`)
+      : null) ??
+    (scopeEl instanceof Element ? (scopeEl.getElementsByClassName("hunk-head")[0] ?? null) : null);
+  if (headEl) {
+    const cRect = headEl.getBoundingClientRect();
+    if (cRect.height > 0 && cRect.top <= edge + 4) {
+      const hunkH = Math.max(cRect.height, tokens.hunkHeadH);
+      edge = Math.max(edge, cRect.bottom, edge + hunkH);
+    }
+  }
+  return edge;
 };
 
 export const captureContextAnchors = (
@@ -220,20 +480,17 @@ export const captureContextAnchors = (
   let focusedSectionPath: string | null = null;
 
   if (currentFocusLine) {
-    const keyQuery = `[data-line-key="${currentFocusLine}"], [data-left-key="${currentFocusLine}"], [data-right-key="${currentFocusLine}"]`;
     // Scoped to the focus line's own file when one is known. Only a document
     // with no sections at all (the single-file pane) uses the bare query.
-    const scope = focusSectionPath === null ? null : sectionScope(focusSectionPath);
-    const focusedEl = containerEl.querySelector<HTMLElement>(
-      scope === null ? keyQuery : scopedQuery(scope, currentFocusLine),
-    );
+    const focusedEl = queryLineElement(containerEl, currentFocusLine, focusSectionPath);
     if (focusedEl) {
-      focusedSectionPath =
-        focusedEl.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
+      const focusScope = focusedEl.closest("[data-section-path]") ?? containerEl;
+      focusedSectionPath = focusScope.getAttribute("data-section-path") ?? null;
       const rect = focusedEl.getBoundingClientRect();
       if (containerRect.height > 0) {
+        const focusVisibleTop = stickyTopEdge(focusScope, containerRect, focusedEl);
         focusedOffsetTop = rect.top - containerRect.top;
-        focusedInView = rect.bottom > containerRect.top && rect.top < containerRect.bottom;
+        focusedInView = rect.bottom > focusVisibleTop && rect.top < containerRect.bottom;
       } else {
         focusedInView = true;
         focusedOffsetTop = 0;
@@ -379,6 +636,7 @@ export const captureContextAnchors = (
     };
   }
 
+  const visibleTop = stickyTopEdge(rowScope, containerRect);
   let low = 0;
   let high = rowCount - 1;
   let firstVisible = rowCount;
@@ -393,7 +651,7 @@ export const captureContextAnchors = (
     const probe = row.classList.contains("hunk-head")
       ? (allRows[mid + 1] ?? allRows[mid - 1] ?? row)
       : row;
-    if (probe.getBoundingClientRect().bottom > containerRect.top) {
+    if (probe.getBoundingClientRect().bottom > visibleTop) {
       firstVisible = mid;
       high = mid - 1;
     } else {
@@ -426,7 +684,7 @@ export const captureContextAnchors = (
     if (rect.top >= containerRect.bottom) {
       break;
     }
-    if (rect.bottom > containerRect.top) {
+    if (rect.bottom > visibleTop) {
       const key = row.getAttribute("data-right-key") ?? row.getAttribute("data-left-key");
       if (!threadDecided) {
         if (row.classList.contains("comment-row")) {
@@ -439,10 +697,10 @@ export const captureContextAnchors = (
               offsetTop: card.getBoundingClientRect().top - containerRect.top,
             };
             threadDecided = true;
-          } else if (rect.top >= containerRect.top) {
+          } else if (rect.top >= visibleTop) {
             threadDecided = true;
           }
-        } else if (key && rect.top >= containerRect.top) {
+        } else if (key && rect.top >= visibleTop) {
           threadDecided = true;
         }
       }
@@ -450,7 +708,7 @@ export const captureContextAnchors = (
       const sectionPath =
         row.closest("[data-section-path]")?.getAttribute("data-section-path") ?? null;
       const anchor = { key, sectionPath, offsetTop: rect.top - containerRect.top };
-      if (rect.top >= containerRect.top) anchors.push(anchor);
+      if (rect.top >= visibleTop) anchors.push(anchor);
       else partial.push(anchor);
     }
   }

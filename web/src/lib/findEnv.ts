@@ -41,6 +41,7 @@ const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
     state.fileSortDirection,
     state.groupByDirectory,
     state.loadedLargeDiffs,
+    state.svgDiffMode,
     path,
     dir,
   ];

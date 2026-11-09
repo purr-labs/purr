@@ -69,6 +69,10 @@
   --find-current-bg: color-mix(in srgb, var(--accent) 52%, var(--bg));
   --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
   --toolbar-h: 44px;
+  --file-section-head-h: 37px;
+  --svg-raw-toolbar-h: 36px;
+  --file-section-toolbar-top: calc(var(--file-section-head-h) + var(--svg-raw-toolbar-h));
+  --hunk-head-h: 28px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
   --hunk-progress-width: 76px;
   --space-1: 2px;
@@ -235,6 +239,10 @@
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
   --chrome: color-mix(in srgb, var(--bg-raised) 70%, var(--bg));
   --toolbar-h: 44px;
+  --file-section-head-h: 37px;
+  --svg-raw-toolbar-h: 36px;
+  --file-section-toolbar-top: calc(var(--file-section-head-h) + var(--svg-raw-toolbar-h));
+  --hunk-head-h: 28px;
   /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
   --hunk-progress-width: 76px;
   --space-1: 2px;

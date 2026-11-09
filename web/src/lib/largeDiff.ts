@@ -66,6 +66,10 @@ export interface ChunkRanges {
   leftMax: number;
   rightMin: number;
   rightMax: number;
+  /** Highest LEFT line covered by this chunk or any earlier chunk (carried forward when empty on LEFT). */
+  cumulativeLeftMax?: number;
+  /** Highest RIGHT line covered by this chunk or any earlier chunk (carried forward when empty on RIGHT). */
+  cumulativeRightMax?: number;
 }
 
 export const chunkRanges = (anchors: readonly RowAnchors[]): ChunkRanges => {

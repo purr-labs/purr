@@ -10,7 +10,7 @@ import { collapsedSections } from "./collapsedSections.ts";
 import { cellText, findSegments, type FindFile } from "./find.ts";
 import { fileInScope } from "./files.ts";
 import { isGated } from "./largeDiff.ts";
-import { reviewModel } from "./reviewModels.ts";
+import { reviewModel, type RenderedFindModel } from "./reviewModels.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 
 export type Eligibility = "loaded" | "gated" | "collapsed" | "missing";
@@ -23,6 +23,7 @@ export interface FindSource {
   /** The hunks searched: an accepted model's displayed hunks, or the cached file's. */
   readonly hunks: readonly DiffHunk[] | null;
   readonly whitespace: DiffFile["whitespace"] | undefined;
+  readonly renderedFind?: RenderedFindModel;
 }
 
 export interface FindSources {
@@ -95,6 +96,10 @@ export const readFindSources = (panelId: string): FindSources => {
       file: cached.file,
       hunks: accepted ? model.hunks : cached.file.hunks,
       whitespace: cached.file.whitespace,
+      renderedFind:
+        accepted && (state.svgDiffMode[p] ?? "rendered") === "rendered"
+          ? model.renderedFind
+          : undefined,
     };
   });
   return { view, files };
@@ -112,7 +117,8 @@ export const sameSources = (a: FindSources, b: FindSources): boolean =>
       f.response === g.response &&
       f.file === g.file &&
       f.hunks === g.hunks &&
-      f.whitespace === g.whitespace
+      f.whitespace === g.whitespace &&
+      f.renderedFind === g.renderedFind
     );
   });
 
@@ -131,7 +137,12 @@ export const matchExists = (
   const file = sources.files.find((f) => f.path === target.section);
   if (!file || file.eligibility !== "loaded" || file.hunks === null) return false;
   const text = cellText(
-    { path: file.path, hunks: file.hunks, whitespace: file.whitespace },
+    {
+      path: file.path,
+      hunks: file.hunks,
+      whitespace: file.whitespace,
+      renderedFind: file.renderedFind,
+    },
     sources.view,
     target.side,
     target.line,
@@ -148,7 +159,12 @@ export const findFilesOf = (sources: FindSources): { files: FindFile[]; notLoade
       notLoaded++;
       continue;
     }
-    files.push({ path: s.path, hunks: s.hunks, whitespace: s.whitespace });
+    files.push({
+      path: s.path,
+      hunks: s.hunks,
+      whitespace: s.whitespace,
+      renderedFind: s.renderedFind,
+    });
   }
   return { files, notLoaded };
 };

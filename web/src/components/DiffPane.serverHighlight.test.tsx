@@ -92,6 +92,27 @@ describe("server-side diff row highlighting", () => {
           new Response(JSON.stringify(makeMarks({}, { mode: "hidden" })), { status: 200 }),
         );
       }
+      if (url.includes("/blob?")) {
+        const rev = new URL(url, "http://localhost").searchParams.get("rev") ?? "";
+        const lines = rev === "base-sha" ? ["# title", "old readme"] : ["# title", "new readme"];
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              owner: fixtureRef.owner,
+              repo: fixtureRef.repo,
+              rev,
+              oid: `blob-${rev}`,
+              path: "README.md",
+              content: `${lines.join("\n")}\n`,
+              lines,
+              totalLines: lines.length,
+              binary: false,
+              size: 20,
+            }),
+            { status: 200 },
+          ),
+        );
+      }
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     });
     client = new QueryClient({

@@ -4,25 +4,20 @@
 // never disagree.
 
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
-import { matchSpans, parseSearchQuery, type SearchQuery } from "@purr/search-query";
+import { matchSpans, parseSearchQuery, queryProblem, type SearchQuery } from "@purr/search-query";
 import { effectiveView, hunkLayout, whitespaceMarks } from "./diff.ts";
 import { createSegmentCache, EMPTY_SEGMENTS } from "./findMarks.ts";
 import type { Segment } from "./intraline.ts";
+import type { RenderedFindModel } from "./reviewModels.ts";
 
 export const FIND_CAP = 10_000;
 
 // Per query, the segments of each text. A few queries stay live at once (one
 // per panel's bar), so the oldest is evicted past 4 slots rather than
-// clearing on every new query, which made two bars evict each other. An
-// invalid `/regex/` matches nothing; the bar says why (`queryProblem`).
+// clearing on every new query, which made two bars evict each other. A query
+// `queryProblem` rejects matches nothing; the bar says why (`queryProblem`).
 const cachedFindSegments = createSegmentCache(
-  (query): SearchQuery | null => {
-    try {
-      return parseSearchQuery(query);
-    } catch {
-      return null;
-    }
-  },
+  (query): SearchQuery | null => (queryProblem(query) === null ? parseSearchQuery(query) : null),
   (text, parsed) => (parsed === null ? [] : matchSpans(parsed, text)),
 );
 
@@ -34,6 +29,7 @@ export interface FindFile {
   path: string;
   hunks: readonly DiffHunk[];
   whitespace: DiffFile["whitespace"];
+  renderedFind?: RenderedFindModel;
 }
 
 export interface FindMatch {
@@ -97,15 +93,21 @@ const keysOf = (hunkLine: DiffLine): string[] => [
     : []),
 ];
 
-type BuiltRows = { cells: Cell[][]; keys: Map<string, number> };
+type BuiltRows = {
+  readonly cells: readonly (readonly Cell[])[];
+  readonly keys: ReadonlyMap<string, number>;
+};
 
 const perFile = new WeakMap<
   readonly DiffHunk[],
   Map<string, Map<DiffFile["whitespace"], BuiltRows>>
 >();
 
-export const fileRows = (file: FindFile, view: "unified" | "split") => {
+export const fileRows = (file: FindFile, view: "unified" | "split"): BuiltRows => {
   const effective = effectiveView(view, file);
+  if (file.renderedFind) {
+    return file.renderedFind[effective];
+  }
   let byView = perFile.get(file.hunks);
   if (!byView) {
     byView = new Map();
@@ -230,7 +232,7 @@ export const buildFindIndex = (
   cap: number = FIND_CAP,
 ): FindIndex => {
   const matches: FindMatch[] = [];
-  const offsets = new Map<string, { base: number; keys: Map<string, number> }>();
+  const offsets = new Map<string, { base: number; keys: ReadonlyMap<string, number> }>();
   let base = 0;
   let capped = false;
   for (const file of files) {

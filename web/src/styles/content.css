@@ -312,7 +312,7 @@
   gap: 8px;
   /* Fixed single-line height: hunk headers stick below it at top: 37px
      (diff.css), so lock the height instead of measuring it. */
-  height: 37px;
+  height: var(--file-section-head-h);
   box-sizing: border-box;
   overflow: hidden;
   white-space: nowrap;

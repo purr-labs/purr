@@ -146,6 +146,18 @@ export const isSvgFilename = (path: string | null | undefined): boolean => {
   return clean.slice(dot).toLowerCase() === ".svg";
 };
 
+/**
+ * Returns true if the file path has a Markdown extension (.md or .markdown, case-insensitive).
+ */
+export const isMarkdownFilename = (path: string | null | undefined): boolean => {
+  if (!path) return false;
+  const clean = path.split("?")[0]?.split("#")[0] ?? "";
+  const dot = clean.lastIndexOf(".");
+  if (dot === -1) return false;
+  const ext = clean.slice(dot).toLowerCase();
+  return ext === ".md" || ext === ".markdown";
+};
+
 export type OneSided = "added" | "removed";
 
 export interface OneSidedTarget {

@@ -95,7 +95,7 @@ table.diff-table td {
    (content.css), so hunk headers stick directly below the file name line
    instead of sliding underneath it. */
 .file-section tr.hunk-head {
-  top: 37px;
+  top: var(--file-section-head-h);
 }
 
 .hunk-head td {
@@ -1498,12 +1498,37 @@ td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before {
 }
 
 .svg-raw-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  height: var(--svg-raw-toolbar-h);
+  box-sizing: border-box;
   padding: var(--space-2) var(--space-4);
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border-muted);
+}
+
+.file-section .svg-raw-toolbar {
+  top: var(--file-section-head-h);
+}
+
+[data-svg-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
+  top: var(--svg-raw-toolbar-h);
+}
+
+.file-section [data-svg-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
+  top: var(--file-section-toolbar-top);
+}
+
+[data-svg-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
+  scroll-margin-top: calc(var(--svg-raw-toolbar-h) + var(--hunk-head-h));
+}
+
+.file-section [data-svg-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
+  scroll-margin-top: calc(var(--file-section-toolbar-top) + var(--hunk-head-h));
 }
 
 /* Level-colored bands on annotated diff rows (RIGHT side) */
@@ -1706,4 +1731,269 @@ table.diff-table[data-one-sided="added"].nowrap:not(.split) td.num[data-side="RI
 mark.occurrence {
   background: var(--occurrence-bg);
   color: inherit;
+}
+
+/* ------------------------------------------------ rendered markdown diff */
+
+table.diff-table.md-diff-table {
+  font-family: var(--font);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+table.diff-table.md-diff-table td.num {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  line-height: 20px;
+  padding-top: var(--space-1);
+}
+
+table.diff-table.md-diff-table td.md-prose-cell {
+  padding: var(--space-1) var(--space-5);
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: break-word;
+  vertical-align: top;
+  line-height: 1.5;
+}
+
+table.diff-table.md-diff-table tr.md-kind-heading td.md-prose-cell {
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-1);
+}
+
+table.diff-table.md-diff-table tr.md-kind-heading td.num {
+  padding-top: var(--space-3);
+}
+
+table.diff-table.md-diff-table tr.md-kind-table td.md-prose-cell {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+table.diff-table.md-diff-table tr.md-kind-table:not(.add):not(.del) td.md-prose-cell {
+  background: transparent;
+}
+
+table.diff-table.md-diff-table tr.md-kind-table[data-table-first="true"] td.md-prose-cell {
+  padding-top: var(--space-2);
+}
+
+table.diff-table.md-diff-table tr.md-kind-table[data-table-last="true"] td.md-prose-cell {
+  padding-bottom: var(--space-2);
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence td.num {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence[data-fence-first="true"] td.num {
+  padding-top: var(--space-2);
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence[data-fence-last="true"] td.num {
+  padding-bottom: var(--space-2);
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence td.md-prose-cell {
+  padding: 2px var(--space-5);
+  border-left: 1px solid var(--border-muted);
+  border-right: 1px solid var(--border-muted);
+  border-top: none;
+  border-bottom: none;
+  border-radius: 0;
+  line-height: 20px;
+}
+
+table.diff-table.md-diff-table
+  tr.md-kind-fence:not(.add):not(.del):not(.range-selected)
+  td.md-prose-cell:not(.add):not(.del):not(.range-selected),
+table.diff-table.md-diff-table
+  tr.md-kind-fence[data-reviewed="true"]:not(.range-selected)
+  td.md-prose-cell:not(.range-selected),
+table.diff-table.md-diff-table
+  tr.md-kind-fence:not(.range-selected)
+  td.md-prose-cell[data-reviewed="true"]:not(.range-selected) {
+  background: var(--bg-sunken);
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence[data-fence-first="true"] td.md-prose-cell,
+table.diff-table.md-diff-table tr.md-kind-fence td.md-prose-cell[data-fence-first="true"] {
+  border-top: 1px solid var(--border-muted);
+  border-top-left-radius: var(--r-md);
+  border-top-right-radius: var(--r-md);
+  padding-top: var(--space-2);
+}
+
+table.diff-table.md-diff-table tr.md-kind-fence[data-fence-last="true"] td.md-prose-cell,
+table.diff-table.md-diff-table tr.md-kind-fence td.md-prose-cell[data-fence-last="true"] {
+  border-bottom: 1px solid var(--border-muted);
+  border-bottom-left-radius: var(--r-md);
+  border-bottom-right-radius: var(--r-md);
+  padding-bottom: var(--space-2);
+}
+
+.md-line-content {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.md-line-content > span:not(.md-list-marker) {
+  flex: 1;
+  min-width: 0;
+}
+
+.md-line-content .md-list-item {
+  display: inline;
+}
+
+.md-line-content.comment-body h1,
+.md-line-content.comment-body h2,
+.md-line-content.comment-body h3,
+.md-line-content.comment-body h4,
+.md-line-content.comment-body h5,
+.md-line-content.comment-body h6,
+.md-line-content.comment-body p {
+  margin: 0;
+}
+
+.md-kind-fence .md-line-content.comment-body {
+  line-height: 20px;
+  min-height: 20px;
+}
+
+.md-kind-fence .md-line-content.comment-body pre {
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  overflow-x: visible;
+  overflow-y: visible;
+  white-space: pre-wrap;
+  line-height: 20px;
+  min-height: 20px;
+}
+
+.md-kind-fence .md-line-content.comment-body code {
+  display: block;
+  line-height: 20px;
+  min-height: 20px;
+}
+
+.md-list-marker {
+  color: var(--text-muted);
+  user-select: none;
+  flex: none;
+  min-width: 14px;
+}
+
+.md-intraline-del {
+  background: var(--del-emph);
+  color: var(--text);
+  text-decoration: line-through;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.md-intraline-add {
+  background: var(--add-emph);
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.md-form-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-2);
+  border-radius: var(--r-sm);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  background: var(--control-bg);
+  color: var(--text-muted);
+  border: 1px solid var(--border-muted);
+  flex: none;
+}
+
+.md-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.md-table-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.md-table-scroll[data-table-last="true"] {
+  scrollbar-width: auto;
+}
+
+.md-table-scroll[data-table-last="true"]::-webkit-scrollbar {
+  display: block;
+}
+
+.md-line-content.comment-body table.md-table {
+  display: table;
+  table-layout: fixed;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+}
+
+tr.md-kind-table:not([data-table-first="true"]) .md-line-content.comment-body table.md-table th,
+tr.md-kind-table:not([data-table-first="true"]) .md-line-content.comment-body table.md-table td {
+  border-top: none;
+}
+
+.md-line-content.comment-body table.md-table th.md-cell-add,
+.md-line-content.comment-body table.md-table td.md-cell-add {
+  background: var(--add-bg);
+}
+
+.md-line-content.comment-body table.md-table th.md-cell-del,
+.md-line-content.comment-body table.md-table td.md-cell-del {
+  background: var(--del-bg);
+  text-decoration: line-through;
+}
+
+.md-source-meta {
+  font-family: var(--mono);
+  font-size: var(--fs-code);
+  color: var(--text-muted);
+}
+
+.md-blockquote-line {
+  border-left: 3px solid var(--border);
+  padding-left: var(--space-4);
+  color: var(--text-muted);
+}
+
+.markdown-alert {
+  border-left: 3px solid var(--accent);
+  padding-left: var(--space-4);
+}
+
+.markdown-alert-title {
+  font-weight: var(--w-semibold);
+}
+
+.markdown-alert-warning {
+  border-left-color: var(--yellow);
+}
+
+.markdown-alert-caution {
+  border-left-color: var(--red);
+}
+
+.markdown-alert-tip {
+  border-left-color: var(--green);
+}
+
+.markdown-alert-important {
+  border-left-color: var(--purple);
 }
