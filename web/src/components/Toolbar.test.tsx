@@ -928,7 +928,7 @@ describe("Toolbar title ellipsis + the settings slot", () => {
     const { container } = renderWithData(<Toolbar />);
     const slot = container.querySelector(".header-settings-slot");
     expect(slot).toBeTruthy();
-    expect(container.querySelector(".theme-toggle")).toBeNull();
+    expect(container.querySelector(".segmented-group")).toBeNull();
     const gear = slot?.querySelector('button[aria-label="Settings"]');
     expect(gear).toBeTruthy();
     fireEvent.click(gear!);

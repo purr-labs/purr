@@ -21,6 +21,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { persistGlobal } from "../lib/uiState.ts";
+import { setLandingScope } from "../lib/landingScope.ts";
 import { bootKey, browsePrefix, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
@@ -182,7 +183,7 @@ describe("PrBrowser", () => {
 
     // Ctrl+1 must NOT switch the filter (and spend a fetch) — a bare "1"
     // does; this pins that the modifier alone changes the outcome.
-    fireEvent.keyDown(browser!, { key: "1", ctrlKey: true });
+    fireEvent.keyDown(browser!, { key: "2", ctrlKey: true });
     expect(calls).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Created" })).toHaveProperty("ariaPressed", "false");
 
@@ -192,8 +193,8 @@ describe("PrBrowser", () => {
     fireEvent.keyDown(browser!, { key: "o", metaKey: true });
     expect(openSpy).not.toHaveBeenCalled();
 
-    // A bare "1" (no modifier) still works — the guard is modifier-specific.
-    fireEvent.keyDown(browser!, { key: "1" });
+    // A bare "2" (no modifier) still works — the guard is modifier-specific.
+    fireEvent.keyDown(browser!, { key: "2" });
     expect(calls).toHaveLength(2);
   });
 
@@ -747,7 +748,7 @@ describe("PrBrowser", () => {
     );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Page one")).toBeDefined());
-    expect(screen.getByText(/Showing 1 of 2/)).toBeDefined();
+    expect(screen.getByText(/Showing the 1 most recently updated of 2 open PRs/)).toBeDefined();
 
     fireEvent.click(screen.getByRole("button", { name: "load more" }));
     await waitFor(() => expect(screen.getByText("Page two")).toBeDefined());
@@ -1198,5 +1199,246 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(state.tabs[0]?.number).toBe(1);
       expect(state.tabGroups[0]?.keys).toContain("octo/purr#1");
     });
+  });
+});
+
+describe("PrBrowser All filter, grouped controls and menus", () => {
+  beforeEach(() => resetUi({ pr: null, tabs: [] }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("All button is disabled at global scope with tooltip and enabled under repo scope", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    setLandingScope({ kind: "global" });
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    const allBtn = screen.getByRole("button", { name: "All" });
+    expect(allBtn).toHaveProperty("disabled", true);
+
+    // Switch to repo scope
+    act(() => setLandingScope({ kind: "repo", owner: "octo", repo: "purr" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "All" })).toHaveProperty("disabled", false);
+    });
+  });
+
+  it("shows needs-scope message and toggles scope menu when All is selected at global scope", async () => {
+    stubBrowseFetch(() => ({
+      rows: [],
+      total: 0,
+      viewer: "octo",
+      remote: { status: "skipped", code: "needs-scope" },
+    }));
+    persistGlobal({ browseFilter: "all" });
+    setLandingScope({ kind: "global" });
+    renderBrowser();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Pick an org or repo to see all PRs." }),
+      ).toBeDefined(),
+    );
+
+    const link = screen.getByRole("button", { name: "Pick an org or repo to see all PRs." });
+    expect(link.getAttribute("data-scope-menu-part")).toBe("trigger");
+
+    // Clicking it opens the scope menu; closing it returns focus to the link.
+    fireEvent.click(link);
+    const menu = await screen.findByRole("list", { name: "Choose a scope" });
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Choose a scope" })).toBeNull());
+    expect(document.activeElement).toBe(link);
+
+    // Opened from the link, closed from the toolbar's stand-in, reopened from
+    // the stand-in: closing now returns focus to the stand-in, not the link.
+    const standIn = screen.getByRole("button", { name: "Search in a repo or owner" });
+    fireEvent.click(link);
+    await screen.findByRole("list", { name: "Choose a scope" });
+    fireEvent.click(standIn);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Choose a scope" })).toBeNull());
+    fireEvent.click(standIn);
+    const reopened = await screen.findByRole("list", { name: "Choose a scope" });
+    fireEvent.keyDown(reopened, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Choose a scope" })).toBeNull());
+    expect(document.activeElement).toBe(standIn);
+  });
+
+  it("filters rows using the single-select Review segmented group", async () => {
+    const approvedRow = row({
+      number: 1,
+      title: "Approved PR",
+      latestReviews: [{ author: "alice", state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" }],
+    });
+    const changesRow = row({
+      number: 2,
+      title: "Needs changes PR",
+      latestReviews: [
+        { author: "alice", state: "CHANGES_REQUESTED", submittedAt: "2026-08-01T00:00:00Z" },
+      ],
+    });
+    stubBrowseFetch(() => okPayload([approvedRow, changesRow]));
+    renderBrowser();
+
+    await waitFor(() => {
+      expect(screen.getByText("Approved PR")).toBeDefined();
+      expect(screen.getByText("Needs changes PR")).toBeDefined();
+    });
+
+    const anyBtn = screen.getByRole("button", { name: "Any" });
+    const approvedBtn = screen.getByRole("button", { name: "Approved" });
+    const changesBtn = screen.getByRole("button", { name: "Changes requested" });
+
+    expect(anyBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(approvedBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Click Approved -> only Approved PR visible
+    fireEvent.click(approvedBtn);
+    expect(approvedBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(anyBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByText("Approved PR")).toBeDefined();
+    expect(screen.queryByText("Needs changes PR")).toBeNull();
+
+    // Click Changes requested -> only Needs changes PR visible
+    fireEvent.click(changesBtn);
+    expect(changesBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(approvedBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByText("Approved PR")).toBeNull();
+    expect(screen.getByText("Needs changes PR")).toBeDefined();
+  });
+
+  it("renders capped-results notice under refine row with correct wording for sort, state, and scope", async () => {
+    stubBrowseFetch(() => okPayload([row()], 5));
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /Showing the 1 most recently updated of 5 open PRs in octo\/purr — add a filter to narrow the list\./,
+        ),
+      ).toBeDefined();
+    });
+
+    // Flip to created sort via Sort menu
+    const sortBtn = screen.getByRole("button", { name: /Sort: Updated/ });
+    fireEvent.click(sortBtn);
+    const createdItem = await screen.findByRole("menuitemradio", { name: "Created" });
+    fireEvent.click(createdItem);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /Showing the 1 newest of 5 open PRs in octo\/purr — add a filter to narrow the list\./,
+        ),
+      ).toBeDefined();
+    });
+
+    // Flip to Recently closed
+    const closedBtn = screen.getByRole("button", { name: "Recently closed" });
+    fireEvent.click(closedBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          /Showing the 1 newest of 5 recently closed PRs in octo\/purr — add a filter to narrow the list\./,
+        ),
+      ).toBeDefined();
+    });
+  });
+
+  it("drives sort and stale threshold via purr menus", async () => {
+    stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+
+    // Sort trigger lives in toolbar-right alongside the refresh button
+    const toolbarRight = container.querySelector(".pr-browser-toolbar-right");
+    expect(toolbarRight?.querySelector(".pr-browser-sort-trigger")).not.toBeNull();
+
+    // Sort trigger
+    const sortTrigger = screen.getByRole("button", { name: "Sort: Updated ↓" });
+    fireEvent.click(sortTrigger);
+
+    const fieldGroup = await screen.findByRole("group", { name: "Sort field" });
+    expect(fieldGroup).toBeDefined();
+    const dirGroup = screen.getByRole("group", { name: "Sort direction" });
+    expect(dirGroup).toBeDefined();
+
+    // Change to Ascending
+    const ascItem = screen.getByRole("menuitemradio", { name: "Ascending" });
+    fireEvent.click(ascItem);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sort: Updated ↑" })).toBeDefined();
+    });
+
+    // Stale toggle and attached threshold menu
+    expect(screen.queryByRole("button", { name: "Stale threshold" })).toBeNull();
+    const staleToggle = screen.getByRole("button", { name: "Stale" });
+    fireEvent.click(staleToggle);
+
+    const staleTrigger = await screen.findByRole("button", { name: "Stale threshold" });
+    expect(staleTrigger.textContent).toContain("7d");
+
+    fireEvent.click(staleTrigger);
+    const staleOption = await screen.findByRole("menuitemradio", { name: "3d" });
+    fireEvent.click(staleOption);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Stale threshold" }).textContent).toContain("3d");
+    });
+  });
+
+  it("keys pressed inside the Sort menu stay in the menu (no row cursor move, no row open)", async () => {
+    stubBrowseFetch(() =>
+      okPayload([row({ number: 1, title: "First" }), row({ number: 2, title: "Second" })]),
+    );
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Second")).toBeDefined());
+    const activeTitle = (): string | null | undefined =>
+      container.querySelector("tr.active")?.textContent;
+    const before = activeTitle();
+
+    fireEvent.click(screen.getByRole("button", { name: /Sort: Updated/ }));
+    const created = await screen.findByRole("menuitemradio", { name: "Created" });
+    fireEvent.keyDown(created, { key: "ArrowDown" });
+    expect(activeTitle()).toBe(before);
+    fireEvent.keyDown(created, { key: "Enter" });
+    expect(useUi.getState().pr).toBeNull();
+  });
+
+  it("7 picks Reviewed by me, and 1 picks All only when a scope is chosen", async () => {
+    const { calls } = stubBrowseFetch(() => okPayload([row()]));
+    setLandingScope({ kind: "global" });
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const dashboard = container.querySelector(".pr-browser")!;
+
+    fireEvent.keyDown(dashboard, { key: "7" });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Reviewed by me" }).getAttribute("aria-pressed"),
+      ).toBe("true"),
+    );
+
+    const fetchesBefore = calls.length;
+    fireEvent.keyDown(dashboard, { key: "1" });
+    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
+    expect(calls.length).toBe(fetchesBefore);
+
+    act(() => setLandingScope({ kind: "repo", owner: "octo", repo: "purr" }));
+    fireEvent.keyDown(dashboard, { key: "1" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true"),
+    );
+  });
+
+  it("an empty All list says which pull requests are missing", async () => {
+    stubBrowseFetch(() => okPayload([]));
+    persistGlobal({ browseFilter: "all" });
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+    await waitFor(() =>
+      expect(screen.getByText("No open pull requests in octo/purr.")).toBeDefined(),
+    );
   });
 });

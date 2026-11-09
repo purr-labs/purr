@@ -137,7 +137,18 @@ void test("prSearchQueryString composes the scope, involvement, state and sort q
     "is:pr is:open sort:updated-desc",
   );
 
-  // The dashboard's six involvement buttons, and the state/sort toggles.
+  // The dashboard's involvement buttons, and the state/sort toggles.
+  assert.equal(
+    prSearchQueryString({ scope: { kind: "global" }, involvement: "all" }),
+    "is:pr is:open sort:updated-desc",
+  );
+  assert.equal(
+    prSearchQueryString({
+      scope: { kind: "repo", owner: "faux-org", repo: "demo" },
+      involvement: "all",
+    }),
+    "is:pr is:open repo:faux-org/demo sort:updated-desc",
+  );
   assert.equal(
     prSearchQueryString({ scope: { kind: "global" }, involvement: "involves" }),
     "is:pr is:open involves:@me sort:updated-desc",

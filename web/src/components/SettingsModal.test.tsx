@@ -235,7 +235,7 @@ describe("SettingsModal", () => {
     const dialog = screen.getByRole("dialog");
     const rows = dialog.querySelectorAll(".settings-toggle-row");
     expect(rows).toHaveLength(3);
-    expect(rows[0]?.querySelector(".theme-toggle")).toBeTruthy();
+    expect(rows[0]?.querySelector(".segmented-group")).toBeTruthy();
     expect(rows[1]?.querySelector(".tree-toggle")).toBeTruthy();
     expect(rows[2]?.querySelector(".tree-toggle")).toBeTruthy();
     // The family picker's swatch grids are deliberately outside both rows.

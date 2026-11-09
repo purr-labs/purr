@@ -1071,12 +1071,12 @@ describe("PR dashboard bindings", () => {
     expect(screen.getByText("Row A").closest("tr")?.className).toContain("active");
   });
 
-  it("1-6 switch the involvement filter", async () => {
-    covers("1-6");
+  it("1-7 switch the involvement filter", async () => {
+    covers("1-7");
     const { calls } = stubBrowseFetch([browserRow()]);
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    fireEvent.keyDown(dashboardOf(container), { key: "2" });
+    fireEvent.keyDown(dashboardOf(container), { key: "3" });
     await waitFor(() => expect(calls.length).toBeGreaterThan(1));
     expect(screen.getByRole("button", { name: "Assigned" })).toHaveProperty("ariaPressed", "true");
   });

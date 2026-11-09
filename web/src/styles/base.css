@@ -150,31 +150,59 @@ body {
   display: none !important;
 }
 
-.theme-toggle {
-  display: flex;
+/* A joined pick-one group: Settings' theme switch, the PR dashboard's
+   involvement / state / review groups. Each segment is a `.segmented-btn
+   .btn-toggle`, so the pressed look is the shared `aria-pressed` rule in
+   controls.css. `.segmented-sm` is the `.btn-sm` size, for rows of small
+   buttons. */
+.segmented-group {
+  display: inline-flex;
+  align-items: stretch;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-control);
   overflow: hidden;
   flex: none;
 }
 
-.theme-toggle-btn {
+.segmented-btn {
   font: inherit;
   padding: 4px 9px;
   border: none;
-  border-right: 1px solid var(--border);
   background: var(--bg-sunken);
   color: var(--text-muted);
   cursor: pointer;
   line-height: 1.4;
+  white-space: nowrap;
 }
 
-.theme-toggle-btn:last-child {
-  border-right: none;
+/* A segment wrapped in a `Tooltip` is a `span`, not the button itself. */
+.segmented-group > :not(:last-child) {
+  border-right: 1px solid var(--border);
+}
+.segmented-group > span {
+  display: inline-flex;
+  align-items: stretch;
+}
+.segmented-group > span > .segmented-btn {
+  height: 100%;
 }
 
-.theme-toggle-btn:hover {
+.segmented-btn:hover {
   color: var(--text);
+}
+
+.segmented-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.segmented-sm {
+  height: 24px;
+}
+.segmented-sm .segmented-btn {
+  padding: 0 9px;
+  font-size: var(--fs-caption);
+  line-height: 22px;
 }
 
 /* ---------- layout ---------- */
@@ -597,7 +625,7 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
-/* Wraps a settings section's segmented button group (`.theme-toggle`,
+/* Wraps a settings section's segmented button group (`.segmented-group`,
    `.tree-toggle`). `.settings-section` is a column flex container, so
    without this the group — a direct child — stretches to the section's
    full width under the default `align-items: stretch`, and its OWN
@@ -1112,25 +1140,13 @@ body {
   outline: none;
 }
 
-.pr-browser-filters,
 .pr-browser-refine {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-.pr-browser-refine {
   color: var(--text-muted);
-  font-size: 12px;
-}
-/* The Open / Recently closed pair — a two-way toggle, not two independent
-   booleans, so it sits visually apart from the multi-select refinements. */
-.pr-browser-state {
-  display: flex;
-  gap: 6px;
-  padding-right: 8px;
-  border-right: 1px solid var(--border-muted);
-  margin-right: 2px;
+  font-size: var(--fs-caption);
 }
 .pr-browser-load-more {
   border: none;
@@ -1143,14 +1159,6 @@ body {
 .pr-browser-load-more:disabled {
   color: var(--text-muted);
   cursor: default;
-}
-.pr-browser-sort {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  color: var(--text-muted);
-  font-size: 12px;
 }
 
 .pr-browser-status {
@@ -1688,4 +1696,38 @@ body {
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
+}
+
+/* ---------- PR dashboard refine row ---------- */
+
+.pr-browser-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-muted);
+  margin-inline: 2px;
+  flex: none;
+}
+
+.pr-browser-refine-label {
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  margin-right: 2px;
+  user-select: none;
+}
+
+.pr-browser-stale-group {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.pr-browser-stale-btn.pr-browser-stale-attached {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pr-browser-stale-trigger {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: none;
+  padding-inline: 4px 6px;
 }

@@ -1873,15 +1873,22 @@ export type FinderScope =
 /**
  * Which GitHub involvement qualifier a fetch asks for. The finder uses
  * `involves` (the superset) for its query-independent `yours` tier; the
- * dashboard offers all six as a single-select group.
+ * dashboard offers all seven as a single-select group.
  */
-export type PrInvolvement =
-  | "author"
-  | "assignee"
-  | "review-requested"
-  | "mentions"
-  | "involves"
-  | "reviewed-by";
+export const PR_INVOLVEMENTS = [
+  "all",
+  "author",
+  "assignee",
+  "review-requested",
+  "mentions",
+  "involves",
+  "reviewed-by",
+] as const;
+
+export type PrInvolvement = (typeof PR_INVOLVEMENTS)[number];
+
+export const isPrInvolvement = (value: string): value is PrInvolvement =>
+  (PR_INVOLVEMENTS as readonly string[]).includes(value);
 
 /**
  * Why the remote tier looks the way it does — the finder's degraded-mode
@@ -1936,7 +1943,7 @@ export interface RemoteSearchState {
    * rather than approximating it through `status` alone.
    */
   remaining?: number | null;
-  /** Structured classification code (e.g. sso-required, org-restricted, forbidden). */
+  /** Structured classification code (e.g. sso-required, org-restricted, forbidden, needs-scope). */
   code?: string;
   /** Validated SSO authorization URL when status is error and code is sso-required. */
   url?: string;

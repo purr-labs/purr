@@ -83,6 +83,7 @@ const REQUEST_BASE = {
 
 void test("parseFilterParam accepts every involvement, degrading to the default", () => {
   for (const value of [
+    "all",
     "author",
     "assignee",
     "review-requested",
@@ -135,6 +136,30 @@ void test("filter maps to involvement 1:1", async () => {
   });
   await browse({ ...REQUEST_BASE, scope: GLOBAL, filter: "review-requested" });
   assert.equal(asked[0]?.involvement, "review-requested");
+});
+
+void test("filter 'all' at global scope spends no remote call and returns skipped/needs-scope", async () => {
+  let called = false;
+  const browse = makeBrowse({
+    budget: openBudget(),
+    remote: async () => {
+      called = true;
+      return { rows: [row()], total: 1 };
+    },
+  });
+
+  const outcome = await browse({
+    ...REQUEST_BASE,
+    scope: GLOBAL,
+    filter: "all",
+  });
+
+  assert.equal(called, false);
+  assert.deepEqual(outcome, {
+    rows: [],
+    total: 0,
+    remote: { status: "skipped", code: "needs-scope" },
+  });
 });
 
 void test("recentlyClosed adds an updated:>= qualifier only with state closed", async () => {

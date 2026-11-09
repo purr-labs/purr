@@ -948,4 +948,62 @@ describe("the one-time localStorage import", () => {
       expect(session.collapsedStackKeys).toEqual(["octo/purr/stack:10", "octo/widgets/stack:20"]);
     });
   });
+
+  describe("browseReview migration from browseRefinements", () => {
+    it("migrates a single review id from stored browseRefinements", async () => {
+      served = {
+        global: { browseRefinements: ["approved", "draft"] },
+        prs: {},
+      };
+      await loadUiState();
+      const global = readGlobal();
+      expect(global.browseReview).toBe("approved");
+      expect(global.browseRefinements).toEqual(["draft"]);
+      await vi.advanceTimersByTimeAsync(400);
+      const put = puts().find((p) => p.path === "/api/ui-state/global");
+      expect(put?.body).toMatchObject({
+        browseReview: "approved",
+        browseRefinements: ["draft"],
+      });
+    });
+
+    it("migrates the first review id in REFINEMENTS order when several are present, keeping other refinements", async () => {
+      served = {
+        global: { browseRefinements: ["noReview", "changesRequested", "approved", "stale"] },
+        prs: {},
+      };
+      await loadUiState();
+      const global = readGlobal();
+      // In REFINEMENTS order: approved, changesRequested, reviewRequired, noReview
+      expect(global.browseReview).toBe("approved");
+      expect(global.browseRefinements).toEqual(["stale"]);
+    });
+
+    it("migrates changesRequested when approved is not present", async () => {
+      served = {
+        global: { browseRefinements: ["noReview", "changesRequested"] },
+        prs: {},
+      };
+      await loadUiState();
+      const global = readGlobal();
+      expect(global.browseReview).toBe("changesRequested");
+      expect(global.browseRefinements).toEqual([]);
+    });
+
+    it("stored browseReview wins over legacy browseRefinements", async () => {
+      served = {
+        global: { browseReview: "noReview", browseRefinements: ["approved", "draft"] },
+        prs: {},
+      };
+      await loadUiState();
+      const global = readGlobal();
+      expect(global.browseReview).toBe("noReview");
+      expect(global.browseRefinements).toEqual(["draft"]);
+      await vi.advanceTimersByTimeAsync(400);
+      const put = puts().find((p) => p.path === "/api/ui-state/global");
+      expect(put?.body).toMatchObject({
+        browseRefinements: ["draft"],
+      });
+    });
+  });
 });

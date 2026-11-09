@@ -49,6 +49,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -68,6 +69,7 @@ import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
+import { cx } from "../lib/cx.ts";
 import {
   BROWSE_COMPACT_QUERY,
   BROWSE_LABEL_QUERY_MEDIUM,
@@ -97,10 +99,14 @@ import { patHintMessage } from "../lib/patHints.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import {
   applyRefinements,
+  BROWSE_REVIEWS,
+  DEFAULT_REVIEW,
   groupByRepo,
   isStaleDays,
+  matchesReview,
   REFINEMENTS,
   STALE_DAY_OPTIONS,
+  type BrowseReview,
   type RefinementContext,
   type RefinementId,
   type StaleDays,
@@ -986,6 +992,13 @@ const Row = ({
 
 const DEFAULT_STALE_DAYS: StaleDays = 7;
 
+const SORT_FIELD_LABELS: Record<SortField, string> = {
+  updated: "Updated",
+  created: "Created",
+  court: "Court",
+  checks: "Checks",
+};
+
 /** Persisted browse prefs, read once at mount — later changes go through
  * `persistGlobal` from the setters below, same convention as every other
  * `uiState` consumer. */
@@ -1001,6 +1014,7 @@ const initialPrefs = () => {
     sortDirection: saved.browseSortDirection ?? "desc",
     groupByRepoOn: saved.browseGroupByRepo ?? false,
     refinements: new Set<RefinementId>(saved.browseRefinements ?? []),
+    review: saved.browseReview ?? DEFAULT_REVIEW,
     staleDays: saved.browseStaleDays ?? DEFAULT_STALE_DAYS,
   };
 };
@@ -1053,6 +1067,15 @@ export const PrBrowser = (): ReactNode => {
   // stand-in — never both at once, so one ref covers either: `ScopeMenu`'s
   // `onClose` refocuses it, matching `PrSelector.tsx`'s own chip.
   const scopeTriggerRef = useRef<HTMLButtonElement>(null);
+  // The button that last opened the scope menu — the chip, its global-scope
+  // stand-in, or the empty table's "Pick an org or repo" link — so closing
+  // the menu returns focus there. Falls back to `scopeTriggerRef` when that
+  // button is gone (picking a scope unmounts the link).
+  const scopeMenuOpener = useRef<HTMLButtonElement | null>(null);
+  const toggleScopeMenu = (event: MouseEvent<HTMLButtonElement>): void => {
+    scopeMenuOpener.current = event.currentTarget;
+    setMenuOpen(!menuOpen);
+  };
   const pendingG = useRef(false);
 
   // F6: the keyboard layer (`onKeyDown` below) lives on this DIV, but a
@@ -1064,7 +1087,7 @@ export const PrBrowser = (): ReactNode => {
   // `tabIndex={-1}` makes the container programmatically focusable
   // (without adding it to the Tab order — there's nothing to visibly focus
   // ON, it's a capture zone) and this effect claims focus once on mount,
-  // so `/`, `j`/`k`, `1`-`6` etc. all work the instant the dashboard opens.
+  // so `/`, `j`/`k`, `1`-`7` etc. all work the instant the dashboard opens.
   useEffect(() => {
     containerRef.current?.focus();
   }, []);
@@ -1137,6 +1160,10 @@ export const PrBrowser = (): ReactNode => {
   const setStaleDays = (next: StaleDays): void => {
     setPrefs((prev) => ({ ...prev, staleDays: next }));
     persistGlobal({ browseStaleDays: next });
+  };
+  const setReview = (next: BrowseReview): void => {
+    setPrefs((prev) => ({ ...prev, review: next }));
+    persistGlobal({ browseReview: next });
   };
   const toggleRefinement = (id: RefinementId): void => {
     setPrefs((prev) => {
@@ -1275,9 +1302,12 @@ export const PrBrowser = (): ReactNode => {
     return next;
   }, [prefs.refinements, unresolvedAvailable]);
   const refined = useMemo(
-    () => applyRefinements(textFiltered, activeRefinements, refinementCtx),
+    () => {
+      const base = applyRefinements(textFiltered, activeRefinements, refinementCtx);
+      return prefs.review === "any" ? base : base.filter((row) => matchesReview(row, prefs.review));
+    },
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- refinementCtx is a fresh object every render; its own fields are the real deps
-    [textFiltered, activeRefinements, viewer, prefs.staleDays],
+    [textFiltered, activeRefinements, viewer, prefs.staleDays, prefs.review],
   );
   const sorted = useMemo(
     () => sortRows(refined, prefs.sortField, prefs.sortDirection, viewer),
@@ -1368,6 +1398,10 @@ export const PrBrowser = (): ReactNode => {
     ) {
       return;
     }
+    // The Sort and Stale menus are portaled, but React still bubbles their
+    // keys up to this handler: Enter on a menu item would also open the
+    // active row, and the arrows would also move the row cursor.
+    if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
     const typingInSearch = event.target === inputRef.current;
     if (event.key === "g" && !typingInSearch) {
       pendingG.current = true;
@@ -1399,9 +1433,10 @@ export const PrBrowser = (): ReactNode => {
       else openPr(refOf(activeRow), identity);
       return;
     }
-    if (!typingInSearch && /^[1-6]$/.test(event.key)) {
+    if (!typingInSearch && /^[1-7]$/.test(event.key)) {
       const button = INVOLVEMENT_BUTTONS[Number(event.key) - 1];
       if (button) {
+        if (button.id === "all" && scope.kind === "global") return;
         event.preventDefault();
         setFilter(button.id);
       }
@@ -1593,7 +1628,13 @@ export const PrBrowser = (): ReactNode => {
 
   const emptyMessage = (): string => {
     const where = scope.kind === "global" ? "anywhere" : `in ${scopeLabelText}`;
-    return `No ${filterLabel.toLowerCase()} pull requests ${where}.`;
+    const kind =
+      prefs.filter === "all"
+        ? prefs.state === "closed"
+          ? "recently closed"
+          : "open"
+        : filterLabel.toLowerCase();
+    return `No ${kind} pull requests ${where}.`;
   };
 
   // F17: a zero-row result under a NARROW scope offered no way out other
@@ -1631,7 +1672,7 @@ export const PrBrowser = (): ReactNode => {
                 className="pr-scope-chip-name"
                 aria-label={`Scope: ${scopeLabelText}. Change scope`}
                 aria-expanded={menuOpen}
-                onClick={() => setMenuOpen(!menuOpen)}
+                onClick={toggleScopeMenu}
               >
                 {scopeLabelText}
               </button>
@@ -1660,27 +1701,79 @@ export const PrBrowser = (): ReactNode => {
               data-scope-menu-part="trigger"
               aria-label="Search in a repo or owner"
               aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
+              onClick={toggleScopeMenu}
             >
               Search in owner/repo…
             </button>
           )}
-          <div className="pr-browser-filters" role="group" aria-label="Involvement">
-            {INVOLVEMENT_BUTTONS.map((button) => (
-              <button
-                key={button.id}
-                type="button"
-                className="btn btn-toggle"
-                aria-pressed={prefs.filter === button.id}
-                onClick={() => setFilter(button.id)}
-              >
-                {button.label}
-              </button>
-            ))}
+          <div className="segmented-group segmented-sm" role="group" aria-label="Involvement">
+            {INVOLVEMENT_BUTTONS.map((button) => {
+              const disabled = button.id === "all" && scope.kind === "global";
+              const btn = (
+                <button
+                  key={button.id}
+                  type="button"
+                  className="segmented-btn btn-toggle"
+                  aria-pressed={prefs.filter === button.id}
+                  disabled={disabled}
+                  onClick={() => setFilter(button.id)}
+                >
+                  {button.label}
+                </button>
+              );
+              if (disabled) {
+                return (
+                  <Tooltip key={button.id} content="Pick an org or repo to see all PRs">
+                    {btn}
+                  </Tooltip>
+                );
+              }
+              return btn;
+            })}
           </div>
           <OfflineIndicator variant="landing" />
         </div>
         <div className="pr-browser-toolbar-right">
+          <Menu.Root>
+            <Menu.Trigger
+              type="button"
+              className="btn btn-sm btn-toggle pr-browser-sort-trigger"
+              aria-label={`Sort: ${SORT_FIELD_LABELS[prefs.sortField]} ${prefs.sortDirection === "desc" ? "↓" : "↑"}`}
+            >
+              Sort: {SORT_FIELD_LABELS[prefs.sortField]}{" "}
+              {prefs.sortDirection === "desc" ? "↓" : "↑"}
+            </Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                <Menu.Popup tone="pop">
+                  <Menu.RadioGroup
+                    aria-label="Sort field"
+                    value={prefs.sortField}
+                    onValueChange={(val) => {
+                      if (isSortField(val)) setSortField(val);
+                    }}
+                  >
+                    {Object.entries(SORT_FIELD_LABELS).map(([field, label]) => (
+                      <Menu.RadioItem key={field} value={field}>
+                        {label}
+                      </Menu.RadioItem>
+                    ))}
+                  </Menu.RadioGroup>
+                  <Menu.Separator />
+                  <Menu.RadioGroup
+                    aria-label="Sort direction"
+                    value={prefs.sortDirection}
+                    onValueChange={(val) => {
+                      if (isSortDirection(val)) setSortDirection(val);
+                    }}
+                  >
+                    <Menu.RadioItem value="desc">Descending</Menu.RadioItem>
+                    <Menu.RadioItem value="asc">Ascending</Menu.RadioItem>
+                  </Menu.RadioGroup>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
           <Tooltip
             content={
               degraded
@@ -1690,7 +1783,7 @@ export const PrBrowser = (): ReactNode => {
           >
             <button
               type="button"
-              className={`btn btn-icon-btn${refreshing ? " btn-icon-spinning" : ""}`}
+              className={`btn btn-sm btn-icon-btn${refreshing ? " btn-icon-spinning" : ""}`}
               disabled={degraded || browse.isFetching}
               aria-busy={refreshing || undefined}
               aria-label={refreshing ? "Refreshing…" : "Refresh"}
@@ -1712,7 +1805,8 @@ export const PrBrowser = (): ReactNode => {
             // name button, or its global-scope stand-in — rather than
             // leaving it on a button that no longer exists.
             setMenuOpen(false);
-            scopeTriggerRef.current?.focus();
+            const opener = scopeMenuOpener.current;
+            (opener?.isConnected ? opener : scopeTriggerRef.current)?.focus();
           }}
         />
       )}
@@ -1736,10 +1830,10 @@ export const PrBrowser = (): ReactNode => {
       </div>
 
       <div className="pr-browser-refine" role="group" aria-label="Refine">
-        <div className="pr-browser-state" role="group" aria-label="State">
+        <div className="segmented-group segmented-sm" role="group" aria-label="State">
           <button
             type="button"
-            className="btn btn-toggle"
+            className="segmented-btn btn-toggle"
             aria-pressed={prefs.state === "open"}
             onClick={() => setBrowseState("open")}
           >
@@ -1747,13 +1841,33 @@ export const PrBrowser = (): ReactNode => {
           </button>
           <button
             type="button"
-            className="btn btn-toggle"
+            className="segmented-btn btn-toggle"
             aria-pressed={prefs.state === "closed"}
             onClick={() => setBrowseState("closed")}
           >
             Recently closed
           </button>
         </div>
+
+        <span className="pr-browser-divider" aria-hidden="true" />
+
+        <span className="pr-browser-refine-label">Review</span>
+        <div className="segmented-group segmented-sm" role="group" aria-label="Review">
+          {BROWSE_REVIEWS.map((review) => (
+            <button
+              key={review.id}
+              type="button"
+              className="segmented-btn btn-toggle"
+              aria-pressed={prefs.review === review.id}
+              onClick={() => setReview(review.id)}
+            >
+              {review.label}
+            </button>
+          ))}
+        </div>
+
+        <span className="pr-browser-divider" aria-hidden="true" />
+
         {REFINEMENTS.map((refinement) => {
           const disabled =
             (refinement.id === "waitingOnYou" && viewer === null) ||
@@ -1764,10 +1878,64 @@ export const PrBrowser = (): ReactNode => {
               : disabled
                 ? "No signed-in viewer"
                 : undefined;
+
+          if (refinement.id === "stale") {
+            const isStaleActive = prefs.refinements.has("stale");
+            const staleBtn = (
+              <button
+                type="button"
+                className={cx(
+                  "btn btn-sm btn-toggle pr-browser-stale-btn",
+                  isStaleActive && "pr-browser-stale-attached",
+                )}
+                aria-pressed={isStaleActive}
+                onClick={() => toggleRefinement("stale")}
+              >
+                Stale
+              </button>
+            );
+            return (
+              <div key="stale" className="pr-browser-stale-group">
+                {staleBtn}
+                {isStaleActive && (
+                  <Menu.Root>
+                    <Menu.Trigger
+                      type="button"
+                      className="btn btn-sm btn-toggle pr-browser-stale-trigger"
+                      aria-label="Stale threshold"
+                    >
+                      {prefs.staleDays}d ▾
+                    </Menu.Trigger>
+                    <Menu.Portal>
+                      <Menu.Positioner align="start" side="bottom" sideOffset={4}>
+                        <Menu.Popup tone="pop">
+                          <Menu.RadioGroup
+                            aria-label="Stale threshold"
+                            value={String(prefs.staleDays)}
+                            onValueChange={(val) => {
+                              const days = Number(val);
+                              if (isStaleDays(days)) setStaleDays(days);
+                            }}
+                          >
+                            {STALE_DAY_OPTIONS.map((days) => (
+                              <Menu.RadioItem key={days} value={String(days)}>
+                                {days}d
+                              </Menu.RadioItem>
+                            ))}
+                          </Menu.RadioGroup>
+                        </Menu.Popup>
+                      </Menu.Positioner>
+                    </Menu.Portal>
+                  </Menu.Root>
+                )}
+              </div>
+            );
+          }
+
           const button = (
             <button
               type="button"
-              className="btn btn-toggle"
+              className="btn btn-sm btn-toggle"
               aria-pressed={prefs.refinements.has(refinement.id)}
               disabled={disabled}
               onClick={() => toggleRefinement(refinement.id)}
@@ -1784,58 +1952,42 @@ export const PrBrowser = (): ReactNode => {
             </span>
           );
         })}
-        {prefs.refinements.has("stale") && (
-          <select
-            aria-label="Stale threshold"
-            value={prefs.staleDays}
-            onChange={(event) => {
-              const days = Number(event.target.value);
-              if (isStaleDays(days)) setStaleDays(days);
-            }}
-          >
-            {STALE_DAY_OPTIONS.map((days) => (
-              <option key={days} value={days}>
-                {days}d
-              </option>
-            ))}
-          </select>
-        )}
         {scope.kind !== "repo" && (
           <button
             type="button"
-            className="btn btn-toggle"
+            className="btn btn-sm btn-toggle"
             aria-pressed={prefs.groupByRepoOn}
             onClick={() => setGroupByRepoOn(!prefs.groupByRepoOn)}
           >
             Group by repo
           </button>
         )}
-        <label className="pr-browser-sort">
-          Sort:
-          <select
-            aria-label="Sort field"
-            value={prefs.sortField}
-            onChange={(event) => {
-              if (isSortField(event.target.value)) setSortField(event.target.value);
-            }}
-          >
-            <option value="updated">Updated</option>
-            <option value="created">Created</option>
-            <option value="court">Court</option>
-            <option value="checks">Checks</option>
-          </select>
-          <select
-            aria-label="Sort direction"
-            value={prefs.sortDirection}
-            onChange={(event) => {
-              if (isSortDirection(event.target.value)) setSortDirection(event.target.value);
-            }}
-          >
-            <option value="desc">↓</option>
-            <option value="asc">↑</option>
-          </select>
-        </label>
       </div>
+
+      {browse.data && browse.data.total > rows.length && !degraded && (
+        <p className="pr-browser-footer">
+          Showing the {rows.length}{" "}
+          {fetchSort === "created-desc" ? "newest" : "most recently updated"} of {browse.data.total}{" "}
+          {prefs.state === "closed" ? "recently closed" : "open"} PRs
+          {scope.kind === "global" ? "" : ` in ${scopeLabelText}`} —{" "}
+          {cursor ? (
+            <>
+              <button
+                type="button"
+                className="pr-browser-load-more"
+                disabled={loadingMore}
+                aria-busy={loadingMore || undefined}
+                onClick={loadMore}
+              >
+                <ButtonProgress busy={loadingMore} idleLabel="load more" busyLabel="loading…" />
+              </button>
+              , or add a filter to narrow the list.
+            </>
+          ) : (
+            "add a filter to narrow the list."
+          )}
+        </p>
+      )}
 
       {browse.data && degraded ? (
         <DegradedBanner remote={browse.data.remote} />
@@ -1879,6 +2031,22 @@ export const PrBrowser = (): ReactNode => {
             // refinements branch never pluralized its own count correctly
             // either ("1 pull requests"). Distinguish which stage actually
             // emptied the table and offer the matching clear action.
+            if (
+              browse.data?.remote.status === "skipped" &&
+              browse.data.remote.code === "needs-scope"
+            ) {
+              return (
+                <button
+                  type="button"
+                  className="pr-browser-widen-link"
+                  data-scope-menu-part="trigger"
+                  aria-expanded={menuOpen}
+                  onClick={toggleScopeMenu}
+                >
+                  Pick an org or repo to see all PRs.
+                </button>
+              );
+            }
             if (rows.length === 0) {
               return (
                 <>
@@ -1908,8 +2076,8 @@ export const PrBrowser = (): ReactNode => {
                   type="button"
                   className="pr-browser-clear-refinements"
                   onClick={() => {
-                    setPrefs((prev) => ({ ...prev, refinements: new Set() }));
-                    persistGlobal({ browseRefinements: [] });
+                    setPrefs((prev) => ({ ...prev, refinements: new Set(), review: "any" }));
+                    persistGlobal({ browseRefinements: [], browseReview: "any" });
                   }}
                 >
                   clear
@@ -1946,26 +2114,6 @@ export const PrBrowser = (): ReactNode => {
             <tbody>{tableBody}</tbody>
           </table>
         </div>
-      )}
-      {browse.data && browse.data.total > rows.length && !degraded && (
-        <p className="pr-browser-footer">
-          Showing {rows.length} of {browse.data.total} — narrow the scope
-          {cursor && (
-            <>
-              , or{" "}
-              <button
-                type="button"
-                className="pr-browser-load-more"
-                disabled={loadingMore}
-                aria-busy={loadingMore || undefined}
-                onClick={loadMore}
-              >
-                <ButtonProgress busy={loadingMore} idleLabel="load more" busyLabel="loading…" />
-              </button>
-            </>
-          )}
-          .
-        </p>
       )}
     </div>
   );

@@ -61,3 +61,22 @@
   background: var(--hairline);
   margin: 4px 0;
 }
+
+.menu-radio-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.menu-radio-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex: none;
+  font-size: var(--fs-small);
+}
+
+.menu-radio-indicator:not([data-checked]) {
+  visibility: hidden;
+}

@@ -12,29 +12,52 @@ import type { BrowsePrRow } from "@purr/api-types";
 
 import { deriveCourtForRow, effectiveReviewDecision } from "./browseCourt.ts";
 
-export type RefinementId =
-  | "waitingOnYou"
-  | "approved"
-  | "changesRequested"
-  | "reviewRequired"
-  | "noReview"
-  | "draft"
-  | "stale"
-  | "readyToMerge"
-  | "unresolved";
+export type RefinementId = "waitingOnYou" | "draft" | "stale" | "readyToMerge" | "unresolved";
 
 /** Button order mirrors the design's layout line (§3.1). */
 export const REFINEMENTS: readonly { id: RefinementId; label: string }[] = [
   { id: "waitingOnYou", label: "Waiting on you" },
-  { id: "approved", label: "Approved" },
-  { id: "changesRequested", label: "Changes requested" },
-  { id: "reviewRequired", label: "Review required" },
-  { id: "noReview", label: "No review" },
   { id: "draft", label: "Draft" },
   { id: "stale", label: "Stale" },
   { id: "readyToMerge", label: "Ready to merge" },
   { id: "unresolved", label: "Unresolved" },
 ];
+
+export type BrowseReview = "any" | "approved" | "changesRequested" | "reviewRequired" | "noReview";
+
+export const BROWSE_REVIEWS: readonly { id: BrowseReview; label: string }[] = [
+  { id: "any", label: "Any" },
+  { id: "approved", label: "Approved" },
+  { id: "changesRequested", label: "Changes requested" },
+  { id: "reviewRequired", label: "Required" },
+  { id: "noReview", label: "None" },
+];
+
+export const DEFAULT_REVIEW: BrowseReview = "any";
+
+export const isBrowseReview = (value: unknown): value is BrowseReview =>
+  value === "any" ||
+  value === "approved" ||
+  value === "changesRequested" ||
+  value === "reviewRequired" ||
+  value === "noReview";
+
+export const matchesReview = (pr: BrowsePrRow, review: BrowseReview): boolean => {
+  switch (review) {
+    case "any":
+      return true;
+    case "approved":
+      return effectiveReviewDecision(pr) === "APPROVED";
+    case "changesRequested":
+      return effectiveReviewDecision(pr) === "CHANGES_REQUESTED";
+    case "reviewRequired":
+      return pr.reviewDecision === "REVIEW_REQUIRED";
+    case "noReview":
+      return pr.reviewDecision === null && pr.latestReviews.length === 0;
+    default:
+      return false;
+  }
+};
 
 /** 3/7/14 — the design's own choices for "stale"; 7 is the default. */
 export const STALE_DAY_OPTIONS = [3, 7, 14] as const;
@@ -66,10 +89,6 @@ const isReadyToMerge = (pr: BrowsePrRow): boolean =>
 
 const PREDICATES: Record<RefinementId, (pr: BrowsePrRow, ctx: RefinementContext) => boolean> = {
   waitingOnYou: (pr, ctx) => deriveCourtForRow(pr, ctx.viewer).yours,
-  approved: (pr) => effectiveReviewDecision(pr) === "APPROVED",
-  changesRequested: (pr) => effectiveReviewDecision(pr) === "CHANGES_REQUESTED",
-  reviewRequired: (pr) => pr.reviewDecision === "REVIEW_REQUIRED",
-  noReview: (pr) => pr.reviewDecision === null && pr.latestReviews.length === 0,
   draft: (pr) => pr.isDraft,
   stale: (pr, ctx) => ctx.now - Date.parse(pr.updatedAt) > ctx.staleDays * 86_400_000,
   readyToMerge: isReadyToMerge,

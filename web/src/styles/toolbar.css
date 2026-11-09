@@ -230,7 +230,7 @@ a.pr-title:focus-visible .pr-title-text {
    renders — the old inline theme switcher, today's settings cogwheel, or
    whatever replaces that next — must never shrink. Previously that
    guarantee was borrowed from whatever child happened to be flex:none
-   (`.theme-toggle`, then `.btn-icon-btn`); pinning it on the slot's own
+   (the old theme switch's group, then `.btn-icon-btn`); pinning it on the slot's own
    wrapper instead means a future swap can't silently drop it by using a
    child class that isn't. */
 .header-settings-slot {

@@ -520,7 +520,7 @@ export interface PrSearchResult {
   rateLimit?: RateLimitReport;
 }
 
-const INVOLVEMENT_QUALIFIER: Record<PrInvolvement, string> = {
+const INVOLVEMENT_QUALIFIER: Record<Exclude<PrInvolvement, "all">, string> = {
   author: "author:@me",
   assignee: "assignee:@me",
   "review-requested": "review-requested:@me",
@@ -588,7 +588,7 @@ export const prSearchQueryString = ({
   const qualifiers = ["is:pr", `is:${state}`];
   const scoped = scopeQualifier(scope);
   if (scoped) qualifiers.push(scoped);
-  if (involvement) qualifiers.push(INVOLVEMENT_QUALIFIER[involvement]);
+  if (involvement && involvement !== "all") qualifiers.push(INVOLVEMENT_QUALIFIER[involvement]);
   qualifiers.push(`sort:${sort}`);
   if (extra?.length) qualifiers.push(...extra);
   const terms = (text ?? "").trim().split(/\s+/).filter(Boolean).map(asLiteralText);

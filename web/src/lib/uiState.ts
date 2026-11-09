@@ -56,8 +56,15 @@ import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection 
 import { isViewMode, type ViewMode } from "./hash.ts";
 import { INBOX_FILTERS, type InboxFilter } from "./inbox.ts";
 import { parseSavedLayout, type SavedLayout } from "./layoutStorage.ts";
-import { isStaleDays, REFINEMENTS, type RefinementId, type StaleDays } from "./prFilters.ts";
-import { isPrInvolvement } from "./prInvolvement.ts";
+import {
+  isBrowseReview,
+  isStaleDays,
+  REFINEMENTS,
+  type BrowseReview,
+  type RefinementId,
+  type StaleDays,
+} from "./prFilters.ts";
+import { isPrInvolvement } from "@purr/api-types";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
@@ -144,6 +151,7 @@ export interface GlobalUiState {
   browseSortDirection: SortDirection;
   browseGroupByRepo: boolean;
   browseRefinements: readonly RefinementId[];
+  browseReview: BrowseReview;
   browseStaleDays: StaleDays;
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
@@ -484,6 +492,8 @@ const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | und
   if (value !== undefined) target[key] = value;
 };
 
+const LEGACY_REVIEW_IDS = ["approved", "changesRequested", "reviewRequired", "noReview"] as const;
+
 /** The validated global state. Absent/invalid keys are simply missing. */
 export const readGlobal = (): Partial<GlobalUiState> => {
   const raw = cache.global;
@@ -527,6 +537,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "browseSortDirection", asGuarded(raw.browseSortDirection, isSortDirection));
   set(out, "browseGroupByRepo", asBoolean(raw.browseGroupByRepo));
   set(out, "browseRefinements", asRefinements(raw.browseRefinements));
+  set(out, "browseReview", asGuarded(raw.browseReview, isBrowseReview));
   set(out, "browseStaleDays", asStaleDays(raw.browseStaleDays));
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
@@ -1144,6 +1155,30 @@ export const loadUiState = async (): Promise<void> => {
             bucket.inspector = inspector;
             const ref = parsePrRefKey(key);
             if (ref) persistPr(ref, { inspector });
+          }
+        }
+        // 3. browseRefinements review ids -> browseReview
+        if (Array.isArray(cache.global.browseRefinements)) {
+          const rawList: readonly unknown[] = cache.global.browseRefinements;
+          const storedReview = asGuarded(cache.global.browseReview, isBrowseReview);
+          const legacyReview = LEGACY_REVIEW_IDS.find((id) => rawList.includes(id));
+          const needsClean = rawList.some((id) =>
+            (LEGACY_REVIEW_IDS as readonly unknown[]).includes(id),
+          );
+          if (needsClean) {
+            const nextRefinements =
+              asRefinements(
+                rawList.filter((id) => !(LEGACY_REVIEW_IDS as readonly unknown[]).includes(id)),
+              ) ?? [];
+            const nextReview = storedReview ?? legacyReview;
+            if (nextReview !== undefined && storedReview === undefined) {
+              persistGlobal({
+                browseReview: nextReview,
+                browseRefinements: nextRefinements,
+              });
+            } else {
+              persistGlobal({ browseRefinements: nextRefinements });
+            }
           }
         }
       }

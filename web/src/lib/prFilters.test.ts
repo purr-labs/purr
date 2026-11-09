@@ -3,9 +3,12 @@ import type { BrowsePrRow } from "@purr/api-types";
 
 import {
   applyRefinements,
+  BROWSE_REVIEWS,
   groupByRepo,
   isStaleDays,
   matchesRefinements,
+  matchesReview,
+  type BrowseReview,
   type RefinementContext,
   type RefinementId,
 } from "./prFilters.ts";
@@ -62,24 +65,6 @@ describe("matchesRefinements", () => {
   });
 
   const cases: [RefinementId, Partial<BrowsePrRow>, boolean][] = [
-    ["approved", { reviewDecision: null, latestReviews: approvedBy("alice") }, true],
-    ["approved", { reviewDecision: "REVIEW_REQUIRED" }, false],
-    [
-      "changesRequested",
-      { reviewDecision: null, latestReviews: changesRequestedBy("alice") },
-      true,
-    ],
-    ["changesRequested", { reviewDecision: null, latestReviews: approvedBy("alice") }, false],
-    ["reviewRequired", { reviewDecision: "REVIEW_REQUIRED" }, true],
-    ["noReview", { reviewDecision: null, latestReviews: [] }, true],
-    [
-      "noReview",
-      {
-        reviewDecision: null,
-        latestReviews: [{ author: "x", state: "COMMENTED", submittedAt: "2026-08-01T00:00:00Z" }],
-      },
-      false,
-    ],
     ["draft", { isDraft: true }, true],
     ["draft", { isDraft: false }, false],
     [
@@ -142,9 +127,54 @@ describe("matchesRefinements", () => {
   });
 
   it("ANDs several active refinements", () => {
-    const pr = row({ reviewDecision: null, latestReviews: approvedBy("alice"), isDraft: true });
-    expect(matchesRefinements(pr, new Set(["approved", "draft"]), ctx())).toBe(true);
-    expect(matchesRefinements(pr, new Set(["approved", "changesRequested"]), ctx())).toBe(false);
+    const pr = row({ isDraft: true, unresolvedThreads: 2 });
+    expect(matchesRefinements(pr, new Set(["draft", "unresolved"]), ctx())).toBe(true);
+    expect(matchesRefinements(pr, new Set(["draft", "readyToMerge"]), ctx())).toBe(false);
+  });
+});
+
+describe("matchesReview", () => {
+  it("matches everything with 'any'", () => {
+    expect(matchesReview(row(), "any")).toBe(true);
+    expect(matchesReview(row({ reviewDecision: "REVIEW_REQUIRED" }), "any")).toBe(true);
+  });
+
+  const reviewCases: [BrowseReview, Partial<BrowsePrRow>, boolean][] = [
+    ["approved", { reviewDecision: null, latestReviews: approvedBy("alice") }, true],
+    ["approved", { reviewDecision: "REVIEW_REQUIRED" }, false],
+    [
+      "changesRequested",
+      { reviewDecision: null, latestReviews: changesRequestedBy("alice") },
+      true,
+    ],
+    ["changesRequested", { reviewDecision: null, latestReviews: approvedBy("alice") }, false],
+    ["reviewRequired", { reviewDecision: "REVIEW_REQUIRED" }, true],
+    ["reviewRequired", { reviewDecision: null }, false],
+    ["noReview", { reviewDecision: null, latestReviews: [] }, true],
+    [
+      "noReview",
+      {
+        reviewDecision: null,
+        latestReviews: [{ author: "x", state: "COMMENTED", submittedAt: "2026-08-01T00:00:00Z" }],
+      },
+      false,
+    ],
+  ];
+
+  for (const [review, overrides, expected] of reviewCases) {
+    it(`${review} against ${JSON.stringify(overrides)} -> ${expected}`, () => {
+      expect(matchesReview(row(overrides), review)).toBe(expected);
+    });
+  }
+
+  it("exports BROWSE_REVIEWS with correct single-select order and labels", () => {
+    expect(BROWSE_REVIEWS).toEqual([
+      { id: "any", label: "Any" },
+      { id: "approved", label: "Approved" },
+      { id: "changesRequested", label: "Changes requested" },
+      { id: "reviewRequired", label: "Required" },
+      { id: "noReview", label: "None" },
+    ]);
   });
 });
 

@@ -20,7 +20,13 @@
 // fetched rows locally (see web/src/lib/prFilters.ts); this module gathers
 // and rations exactly one remote page.
 
-import type { BrowsePrRow, FinderScope, PrInvolvement, RemoteSearchState } from "@purr/api-types";
+import {
+  isPrInvolvement,
+  type BrowsePrRow,
+  type FinderScope,
+  type PrInvolvement,
+  type RemoteSearchState,
+} from "@purr/api-types";
 
 import type { Account } from "./account/account.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
@@ -34,15 +40,6 @@ import {
   type Classified,
   type DisposerScope,
 } from "./cache.ts";
-
-/** The dashboard's six involvement buttons — the single-select filter group. */
-export const isPrInvolvement = (value: string): value is PrInvolvement =>
-  value === "author" ||
-  value === "assignee" ||
-  value === "review-requested" ||
-  value === "mentions" ||
-  value === "involves" ||
-  value === "reviewed-by";
 
 /** `filter=`, degrading to the design's default (the superset) rather than 400ing. */
 export const parseFilterParam = (raw: string | null): PrInvolvement =>
@@ -321,6 +318,9 @@ export const createPrBrowser = ({
   };
 
   const browser: PrBrowser = async (request) => {
+    if (request.filter === "all" && request.scope.kind === "global") {
+      return { rows: [], total: 0, remote: { status: "skipped", code: "needs-scope" } };
+    }
     const outcome =
       request.after !== undefined
         ? await run(request)

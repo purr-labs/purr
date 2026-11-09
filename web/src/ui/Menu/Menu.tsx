@@ -90,6 +90,38 @@ export const MenuItem = forwardRef<HTMLElement, MenuItemProps>(function MenuItem
   );
 });
 
+export const MenuRadioGroup = BaseMenu.RadioGroup;
+
+export interface MenuRadioItemProps extends Omit<BaseMenu.RadioItem.Props, "label"> {
+  icon?: ReactNode;
+  label?: ReactNode;
+  shortcut?: ReactNode;
+  indicator?: ReactNode;
+}
+
+export const MenuRadioItem = forwardRef<HTMLElement, MenuRadioItemProps>(function MenuRadioItem(
+  { icon, label, shortcut, indicator, className, children, closeOnClick = true, ...props },
+  ref,
+) {
+  const itemClassName = typeof className === "string" ? className : undefined;
+  return (
+    <BaseMenu.RadioItem
+      ref={ref}
+      className={cx(styles["menu-item"], styles["menu-radio-item"], itemClassName)}
+      closeOnClick={closeOnClick}
+      {...props}
+    >
+      <BaseMenu.RadioItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
+        {indicator ?? "✓"}
+      </BaseMenu.RadioItemIndicator>
+      {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
+      {label && <span className={styles["menu-item-label"]}>{label}</span>}
+      {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+      {children}
+    </BaseMenu.RadioItem>
+  );
+});
+
 export const Menu = Object.assign(BaseMenu.Root, {
   Root: MenuRoot,
   Trigger: MenuTrigger,
@@ -100,4 +132,6 @@ export const Menu = Object.assign(BaseMenu.Root, {
   Separator: MenuSeparator,
   Group: MenuGroup,
   GroupLabel: MenuGroupLabel,
+  RadioGroup: MenuRadioGroup,
+  RadioItem: MenuRadioItem,
 });

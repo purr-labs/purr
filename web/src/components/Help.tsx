@@ -119,7 +119,7 @@ export const SECTIONS: KeySection[] = [
     keys: [
       ["/ in the dashboard", "focus the dashboard's filter box"],
       ["j / k in the dashboard", "next / previous row"],
-      ["1-6", "switch involvement filter (Created, Assigned, …)"],
+      ["1-7", "switch involvement filter (All, Created, Assigned, …)"],
       ["g r", "toggle group by repo"],
       ["y", "copy a link to the active row"],
       ["o", "open the active row on GitHub"],

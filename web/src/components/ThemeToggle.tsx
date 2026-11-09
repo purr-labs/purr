@@ -14,12 +14,12 @@ const OPTIONS: Array<{ pref: ThemePref; label: string; title: string; ariaLabel:
 export const ThemeToggle = (): ReactNode => {
   const pref = useTheme((state) => state.pref);
   return (
-    <div className="theme-toggle" role="group" aria-label="Theme">
+    <div className="segmented-group" role="group" aria-label="Theme">
       {OPTIONS.map((option) => (
         <Tooltip key={option.pref} content={option.title}>
           <button
             type="button"
-            className="theme-toggle-btn btn-toggle"
+            className="segmented-btn btn-toggle"
             aria-label={option.ariaLabel}
             aria-pressed={pref === option.pref}
             onClick={() => setThemePref(option.pref)}
