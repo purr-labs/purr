@@ -9,13 +9,14 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { escapeHtml } from "@purr/highlight";
 import type { DiffFile, DiffResponse, MarksPayload, NotePayload, Side } from "@purr/api-types";
 import { chunkId } from "../lib/blockHeights.ts";
-import { whitespaceMarks } from "../lib/diff.ts";
+import { effectiveView, whitespaceMarks } from "../lib/diff.ts";
 import { findSegments } from "../lib/find.ts";
 import { EMPTY_SEGMENTS, findMarkedHtml, occurrenceMarkedHtml } from "../lib/findMarks.ts";
 import type { Segment } from "../lib/intraline.ts";
@@ -24,6 +25,7 @@ import {
   buildMarkdownDiff,
   buildRenderedFindModel,
   buildRenderedNavModel,
+  buildSplitMarkdownRows,
   composeIntralineHtml,
   decodeHtmlText,
   isRenderedLineCovered,
@@ -32,7 +34,9 @@ import {
   tableRowFindText,
   type MarkdownDiffModel,
   type RenderedMarkdownLine,
+  type SplitMarkdownRow,
 } from "../lib/markdownDiff.ts";
+import { markRanges } from "../lib/markRanges.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { resolveCommentLink } from "../lib/commentLinkTarget.ts";
@@ -45,6 +49,7 @@ import {
   type ThreadPlacements,
 } from "../lib/threadPlacement.ts";
 import { isHighlightableSnippet, useHighlightSnippetsTarget } from "../lib/useSnippetHighlight.ts";
+import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { useBlob } from "../queries/blob.ts";
 import {
   highlightSnippetQuery,
@@ -59,6 +64,7 @@ import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import {
   AnnotationRows,
   AnnotationsContext,
+  BlameGutterContext,
   chunkEstimate,
   chunkSeedPx,
   CodeHtml,
@@ -67,6 +73,7 @@ import {
   diffCellMarksKey,
   DiffFileContext,
   DiffTableWithMarks,
+  GUTTER_WIDTH,
   GutterCell,
   handleCommentLinkClick,
   handleMarkdownImageClick,
@@ -84,9 +91,13 @@ import {
   renderDiffCellHtml,
   RestoreSelection,
   RowChunk,
+  SplitColgroup,
+  SplitCommentRow,
+  SplitResizeHandle,
   ThreadsRow,
   useBlockScope,
   useRowPrefsKey,
+  useSplitTableWidth,
   type PlacementFile,
 } from "./DiffPane.tsx";
 import { SVG_VIEW_OPTIONS } from "./ImageDiffView.tsx";
@@ -186,6 +197,55 @@ export const createTableScrollStore = (): TableScrollStore => {
 
 const TableScrollStoreContext = createContext<TableScrollStore | null>(null);
 
+const EMPTY_LIST: never[] = [];
+const EMPTY_UNIFIED_ANNOTATIONS = {
+  items: EMPTY_LIST as ReturnType<typeof annotationsAt>["items"],
+  strongest: null as "FAILURE" | "WARNING" | "NOTICE" | null,
+};
+const EMPTY_SPLIT_ANNOTATIONS = {
+  items: EMPTY_LIST as ReturnType<typeof annotationsAt>["items"],
+  left: null as "FAILURE" | "WARNING" | "NOTICE" | null,
+  right: null as "FAILURE" | "WARNING" | "NOTICE" | null,
+};
+const rankAnnotationLevel = (lvl: "FAILURE" | "WARNING" | "NOTICE" | null | undefined): number =>
+  lvl === "FAILURE" ? 3 : lvl === "WARNING" ? 2 : lvl === "NOTICE" ? 1 : 0;
+
+const MarkdownTableScroller = ({
+  tableGroup,
+  isLastRow,
+  children,
+}: {
+  tableGroup: string;
+  isLastRow: boolean;
+  children: ReactNode;
+}): ReactNode => {
+  const tableScrollStore = useContext(TableScrollStoreContext);
+  const tableScrollerRef = useRef<HTMLDivElement | null>(null);
+  const setRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (tableScrollStore) {
+        tableScrollStore.register(tableGroup, node, tableScrollerRef.current);
+      }
+      tableScrollerRef.current = node;
+    },
+    [tableGroup, tableScrollStore],
+  );
+  return (
+    <div
+      ref={setRef}
+      className="md-table-scroll"
+      data-table-group={tableGroup}
+      data-table-last={isLastRow ? "true" : undefined}
+      tabIndex={0}
+      role="region"
+      aria-label="Markdown table"
+      style={{ overflowX: "auto" }}
+    >
+      {children}
+    </div>
+  );
+};
+
 const encodeRepoPath = (repoRelativePath: string): string =>
   repoRelativePath
     .split("/")
@@ -263,23 +323,132 @@ export const renderTableCellsHtml = (
   });
 };
 
-const expandChunkRanges = (rows: readonly RenderedMarkdownLine[]): ChunkRanges => {
-  let leftMin = Infinity;
-  let leftMax = -Infinity;
-  let rightMin = Infinity;
-  let rightMax = -Infinity;
-  for (const row of rows) {
-    if (row.leftRange) {
-      leftMin = Math.min(leftMin, row.leftRange[0]);
-      leftMax = Math.max(leftMax, row.leftRange[1]);
+interface MarkdownChunkSlice<T> {
+  index: number;
+  items: T[];
+  startRow: number;
+  ranges: ChunkRanges;
+  key: string;
+}
+
+const buildMarkdownRowChunks = <T extends { head: DiffFile["hunks"][number] | null }>(
+  allItems: readonly T[],
+  getRowRanges: (item: T) => {
+    leftRange: readonly [number, number] | null | undefined;
+    rightRange: readonly [number, number] | null | undefined;
+  },
+): MarkdownChunkSlice<T>[] => {
+  const slices = chunkList(allItems, CHUNK_ROWS);
+  let startRow = 0;
+  let runningLeftMax = 0;
+  let runningRightMax = 0;
+  return slices.map((items, index) => {
+    let leftMin = Infinity;
+    let leftMax = -Infinity;
+    let rightMin = Infinity;
+    let rightMax = -Infinity;
+    for (const item of items) {
+      const { leftRange, rightRange } = getRowRanges(item);
+      if (leftRange) {
+        leftMin = Math.min(leftMin, leftRange[0]);
+        leftMax = Math.max(leftMax, leftRange[1]);
+      }
+      if (rightRange) {
+        rightMin = Math.min(rightMin, rightRange[0]);
+        rightMax = Math.max(rightMax, rightRange[1]);
+      }
     }
-    if (row.rightRange) {
-      rightMin = Math.min(rightMin, row.rightRange[0]);
-      rightMax = Math.max(rightMax, row.rightRange[1]);
+    if (Number.isFinite(leftMax) && leftMax > runningLeftMax) {
+      runningLeftMax = leftMax;
     }
-  }
-  return { leftMin, leftMax, rightMin, rightMax };
+    if (Number.isFinite(rightMax) && rightMax > runningRightMax) {
+      runningRightMax = rightMax;
+    }
+    const ranges: ChunkRanges = {
+      leftMin,
+      leftMax,
+      rightMin,
+      rightMax,
+      cumulativeLeftMax: runningLeftMax,
+      cumulativeRightMax: runningRightMax,
+    };
+    const headCount = items.filter((item) => item.head !== null).length;
+    const chunk: MarkdownChunkSlice<T> = {
+      index,
+      items,
+      startRow,
+      ranges,
+      key: `${index}:${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
+    };
+    startRow += items.length + headCount;
+    return chunk;
+  });
 };
+
+const renderSplitFenceLineHtml = (
+  line: RenderedMarkdownLine,
+  side: Side,
+  fenceHighlights: ReadonlyMap<string, readonly string[]>,
+): string => {
+  const fallback =
+    side === "LEFT" ? (line.leftHtml ?? line.unifiedHtml) : (line.rightHtml ?? line.unifiedHtml);
+  const fm = line.fenceMeta;
+  if (!fm) return fallback;
+  const hlLines = fenceHighlights.get(fm.fenceId);
+  const hl = hlLines?.[fm.fenceLineIndex];
+  if (hl === undefined) return fallback;
+  const segments = side === "LEFT" ? (fm.oldSegments ?? []) : (fm.newSegments ?? []);
+  const tag = side === "LEFT" ? "del" : "ins";
+  const className = side === "LEFT" ? "md-intraline-del" : "md-intraline-add";
+  const marked =
+    line.status === "edited" && segments.length > 0
+      ? markRanges(hl, segments, className)
+          .replaceAll(`<mark class="${className}">`, `<${tag} class="${className}">`)
+          .replaceAll("</mark>", `</${tag}>`)
+      : hl;
+  return sanitizeHtml(`<pre><code class="hl-fence">${marked}</code></pre>`, undefined, {
+    mode: "file",
+  });
+};
+
+const findHeadingEl = (
+  tableEl: HTMLTableElement,
+  escapedId: string,
+  side: Side | null,
+  strictSide = false,
+): HTMLElement | null => {
+  if (side) {
+    const inColumn = tableEl.querySelector<HTMLElement>(
+      `td[data-side="${side}"] [id="${escapedId}"]`,
+    );
+    if (inColumn || strictSide) return inColumn;
+  }
+  return tableEl.querySelector<HTMLElement>(`[id="${escapedId}"]`);
+};
+
+const matchesSplitRowLineKey = (
+  lineKey: string | null,
+  left: RenderedMarkdownLine | null,
+  right: RenderedMarkdownLine | null,
+  ownerBySourceKey: ReadonlyMap<string, string>,
+): boolean => {
+  if (!lineKey) return false;
+  if (lineKey.startsWith("LEFT:")) {
+    return (
+      left !== null &&
+      (lineKey === `LEFT:${left.primaryLine}` || ownerBySourceKey.get(lineKey) === left.id)
+    );
+  }
+  if (lineKey.startsWith("RIGHT:")) {
+    return (
+      right !== null &&
+      (lineKey === `RIGHT:${right.primaryLine}` || ownerBySourceKey.get(lineKey) === right.id)
+    );
+  }
+  return false;
+};
+
+const SUPPRESSED_BLAME = { blameMap: null, active: false } as const;
 
 const renderFenceLineHtml = (
   line: RenderedMarkdownLine,
@@ -434,6 +603,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   });
 
   const threads = useMemo(() => {
+    if (placements.groups.size === 0) return EMPTY_LIST;
     const seen = new Set<string>();
     const list = [];
     if (leftStart !== null && leftEnd !== null) {
@@ -462,11 +632,12 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   }, [placements.groups, leftStart, leftEnd, rightStart, rightEnd, ownerBySourceKey, line.id]);
 
   const rowAnnotations = useMemo(() => {
+    if (annotationPlacements.groups.size === 0 && annotationPlacements.ranges.size === 0) {
+      return EMPTY_UNIFIED_ANNOTATIONS;
+    }
     const items = [];
     const seen = new Set<string>();
     let strongest: "FAILURE" | "WARNING" | "NOTICE" | null = null;
-    const rank = (lvl: "FAILURE" | "WARNING" | "NOTICE" | null | undefined): number =>
-      lvl === "FAILURE" ? 3 : lvl === "WARNING" ? 2 : lvl === "NOTICE" ? 1 : 0;
 
     const maxSteps = Math.max(
       leftStart !== null && leftEnd !== null ? leftEnd - leftStart + 1 : 0,
@@ -488,7 +659,9 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
           ? rightStart + d
           : null;
       const res = annotationsAt(annotationPlacements, l, r);
-      if (res.strongest && rank(res.strongest) > rank(strongest)) strongest = res.strongest;
+      if (res.strongest && rankAnnotationLevel(res.strongest) > rankAnnotationLevel(strongest)) {
+        strongest = res.strongest;
+      }
       for (const item of res.items) {
         if (!seen.has(item.annotation.id)) {
           seen.add(item.annotation.id);
@@ -500,6 +673,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   }, [annotationPlacements, leftStart, leftEnd, rightStart, rightEnd, ownerBySourceKey, line.id]);
 
   const lineNotes = useMemo(() => {
+    if (noteGroups.size === 0) return EMPTY_LIST;
     const list: NotePayload[] = [];
     const seen = new Set<string>();
     if (leftStart !== null && leftEnd !== null) {
@@ -530,7 +704,9 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const dependencyItemsMap = useContext(DependencyItemsContext);
   const dependencyItems = useMemo(() => {
-    if (rightStart === null || rightEnd === null) return [];
+    if (dependencyItemsMap.size === 0 || rightStart === null || rightEnd === null) {
+      return EMPTY_LIST;
+    }
     const out = [];
     for (let rn = rightStart; rn <= rightEnd; rn++) {
       if (ownerBySourceKey.get(`RIGHT:${rn}`) !== line.id) continue;
@@ -548,19 +724,6 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
       : line.changedLeftLines.length > 0
         ? titlesOld.get(line.changedLeftLines[0]!)
         : undefined;
-
-  const tableScrollStore = useContext(TableScrollStoreContext);
-  const tableScrollerRef = useRef<HTMLDivElement | null>(null);
-  const tableGroup = line.tableMeta ? `UNIFIED:${line.tableMeta.tableId}` : null;
-  const setTableScrollerRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (tableGroup && tableScrollStore) {
-        tableScrollStore.register(tableGroup, node, tableScrollerRef.current);
-      }
-      tableScrollerRef.current = node;
-    },
-    [tableGroup, tableScrollStore],
-  );
 
   const baseHtml = useMemo(
     () =>
@@ -680,15 +843,9 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
               </span>
             )}
             {line.tableMeta ? (
-              <div
-                ref={setTableScrollerRef}
-                className="md-table-scroll"
-                data-table-group={`UNIFIED:${line.tableMeta.tableId}`}
-                data-table-last={line.tableMeta.isLastRow ? "true" : undefined}
-                tabIndex={0}
-                role="region"
-                aria-label="Markdown table"
-                style={{ overflowX: "auto" }}
+              <MarkdownTableScroller
+                tableGroup={`UNIFIED:${line.tableMeta.tableId}`}
+                isLastRow={line.tableMeta.isLastRow}
               >
                 <table
                   className="md-table"
@@ -734,7 +891,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
                     </tr>
                   </tbody>
                 </table>
-              </div>
+              </MarkdownTableScroller>
             ) : (
               <CodeHtml html={html} />
             )}
@@ -763,14 +920,6 @@ interface ChunkedMarkdownItem {
   line: RenderedMarkdownLine;
 }
 
-interface MarkdownRowChunk {
-  index: number;
-  items: ChunkedMarkdownItem[];
-  startRow: number;
-  ranges: ChunkRanges;
-  key: string;
-}
-
 const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   path,
   file,
@@ -795,7 +944,7 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   const heightScope = useBlockScope();
   const totalCols = 2;
 
-  const chunks = useMemo((): MarkdownRowChunk[] => {
+  const chunks = useMemo((): MarkdownChunkSlice<ChunkedMarkdownItem>[] => {
     const hunkByStartLine = new Map<number, DiffFile["hunks"][number]>();
     const hunkIdByLine = new Map<number, string>();
     model.renderedHunks.forEach((rh, hunkIdx) => {
@@ -810,35 +959,10 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
       hunkId: hunkIdByLine.get(lineIdx),
       line,
     }));
-    const slices = chunkList(allItems, CHUNK_ROWS);
-    let startRow = 0;
-    let runningLeftMax = 0;
-    let runningRightMax = 0;
-    return slices.map((items, index) => {
-      const lines = items.map((item) => item.line);
-      const rawRanges = expandChunkRanges(lines);
-      if (Number.isFinite(rawRanges.leftMax) && rawRanges.leftMax > runningLeftMax) {
-        runningLeftMax = rawRanges.leftMax;
-      }
-      if (Number.isFinite(rawRanges.rightMax) && rawRanges.rightMax > runningRightMax) {
-        runningRightMax = rawRanges.rightMax;
-      }
-      const ranges: ChunkRanges = {
-        ...rawRanges,
-        cumulativeLeftMax: runningLeftMax,
-        cumulativeRightMax: runningRightMax,
-      };
-      const headCount = items.filter((item) => item.head !== null).length;
-      const chunk: MarkdownRowChunk = {
-        index,
-        items,
-        startRow,
-        ranges,
-        key: `${index}:${ranges.leftMin}-${ranges.leftMax}:${ranges.rightMin}-${ranges.rightMax}`,
-      };
-      startRow += items.length + headCount;
-      return chunk;
-    });
+    return buildMarkdownRowChunks(allItems, (item) => ({
+      leftRange: item.line.leftRange,
+      rightRange: item.line.rightRange,
+    }));
   }, [model.lines, model.renderedHunks]);
 
   return (
@@ -888,6 +1012,699 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   );
 });
 
+const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
+  path,
+  side,
+  line,
+  isTableGap,
+  marksKey,
+  fenceHighlights,
+  lineNotes,
+  dependencyItems,
+  annotationLevel,
+}: {
+  path: string;
+  side: Side;
+  line: RenderedMarkdownLine | null;
+  isTableGap: boolean;
+  marksKey: string;
+  fenceHighlights: ReadonlyMap<string, readonly string[]>;
+  lineNotes: NotePayload[];
+  dependencyItems: ComponentProps<typeof NoteChips>["dependencyItems"];
+  annotationLevel: "FAILURE" | "WARNING" | "NOTICE" | null;
+}): ReactNode {
+  const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
+
+  const findText = useMemo(() => {
+    if (!line) return "";
+    if (line.tableMeta) {
+      const cells =
+        (side === "LEFT" ? line.tableMeta.leftCells : line.tableMeta.rightCells) ??
+        line.tableMeta.unifiedCells;
+      return tableRowFindText(cells);
+    }
+    if (line.status === "edited") {
+      const sideHtml = side === "LEFT" ? line.leftHtml : line.rightHtml;
+      if (sideHtml) return decodeHtmlText(sideHtml);
+    }
+    return line.plainText;
+  }, [line, side]);
+
+  const baseHtml = useMemo(() => {
+    if (!line) return "";
+    if (line.fenceMeta !== undefined) {
+      return renderSplitFenceLineHtml(line, side, fenceHighlights);
+    }
+    return side === "LEFT"
+      ? (line.leftHtml ?? line.unifiedHtml)
+      : (line.rightHtml ?? line.unifiedHtml);
+  }, [line, side, fenceHighlights]);
+
+  const tableCells = line?.tableMeta
+    ? ((side === "LEFT" ? line.tableMeta.leftCells : line.tableMeta.rightCells) ??
+      line.tableMeta.unifiedCells)
+    : null;
+  const tableCellsHtml = useMemo(
+    () => (tableCells ? renderTableCellsHtml(tableCells, findText, marksKey) : null),
+    [tableCells, findText, marksKey],
+  );
+  const html = useMemo(
+    () =>
+      tableCellsHtml !== null
+        ? tableCellsHtml.join("\n")
+        : line
+          ? renderDiffCellHtml(baseHtml, findText, marksKey)
+          : "",
+    [tableCellsHtml, line, baseHtml, findText, marksKey],
+  );
+
+  if (!line) {
+    return (
+      <>
+        <td
+          className={`num empty ${side === "LEFT" ? "left" : "right"}${isTableGap ? " md-table-gap" : ""}`}
+          data-side={side}
+        />
+        <td
+          className={`code empty md-prose-cell ${side === "LEFT" ? "left" : "right"}${isTableGap ? " md-table-gap" : ""}`}
+          data-side={side}
+        />
+      </>
+    );
+  }
+
+  const number = line.primaryLine;
+  const isCovered = isRenderedLineCovered(line, { coveredNew, coveredOld });
+  const provenance = !isCovered
+    ? undefined
+    : side === "RIGHT" && line.changedRightLines.length > 0
+      ? titlesNew.get(line.changedRightLines[0]!)
+      : side === "LEFT" && line.changedLeftLines.length > 0
+        ? titlesOld.get(line.changedLeftLines[0]!)
+        : undefined;
+
+  const hasSideChanges =
+    side === "LEFT" ? line.changedLeftLines.length > 0 : line.changedRightLines.length > 0;
+  const cellTone =
+    line.status === "added"
+      ? "add"
+      : line.status === "removed"
+        ? "del"
+        : line.status === "edited" && hasSideChanges
+          ? "md-edited"
+          : "";
+  const gutterTone = line.status === "added" ? "add" : line.status === "removed" ? "del" : "";
+  const splitTableMinWidthPx =
+    line.tableMeta && tableCells
+      ? line.tableMeta.minWidthPx > 0
+        ? line.tableMeta.minWidthPx
+        : tableCells.length >= 4
+          ? tableCells.length * 104
+          : 0
+      : 0;
+
+  const listIndentDepth = line.listMeta
+    ? line.listMeta.isContinuation
+      ? line.listMeta.depth + 1
+      : line.listMeta.depth
+    : 0;
+
+  return (
+    <>
+      <GutterCell
+        path={path}
+        side={side}
+        line={number}
+        display={line.gutterLabel}
+        tone={gutterTone}
+        className={side === "LEFT" ? " left" : " right"}
+        reviewed={isCovered}
+        action={{
+          side,
+          line: number,
+          changed: hasSideChanges || line.status === "added" || line.status === "removed",
+        }}
+      />
+      <td
+        data-code-cell
+        data-side={side}
+        data-reviewed={isCovered ? "true" : undefined}
+        data-table-first={line.tableMeta?.isFirstRow ? "true" : undefined}
+        data-table-last={line.tableMeta?.isLastRow ? "true" : undefined}
+        data-table-after-gap={line.tableMeta?.isAfterGap ? "true" : undefined}
+        data-fence-first={line.fenceMeta?.isFirstLine ? "true" : undefined}
+        data-fence-last={line.fenceMeta?.isLastLine ? "true" : undefined}
+        className={`code md-prose-cell ${cellTone} ${side === "LEFT" ? "left" : "right"}${
+          annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
+        }`}
+        title={provenance}
+      >
+        <div
+          className={`md-line-content comment-body${
+            line.quoteMeta?.alertKind
+              ? ` markdown-alert markdown-alert-${line.quoteMeta.alertKind}`
+              : line.quoteMeta
+                ? " md-blockquote-line"
+                : ""
+          }`}
+          style={listIndentDepth > 0 ? { paddingLeft: `${listIndentDepth * 20}px` } : undefined}
+        >
+          {line.listMeta && !line.listMeta.isContinuation && (
+            <span className="md-list-marker" aria-hidden="true">
+              {line.listMeta.kind === "numbered"
+                ? `${line.listMeta.orderNumber ?? 1}.`
+                : line.listMeta.depth === 0
+                  ? "•"
+                  : line.listMeta.depth === 1
+                    ? "◦"
+                    : "▪"}
+            </span>
+          )}
+          {line.tableMeta && tableCells ? (
+            <MarkdownTableScroller
+              tableGroup={`${side}:${line.tableMeta.tableId}`}
+              isLastRow={line.tableMeta.isLastRow}
+            >
+              <table
+                className="md-table"
+                style={
+                  splitTableMinWidthPx > 0 ? { minWidth: `${splitTableMinWidthPx}px` } : undefined
+                }
+              >
+                {line.tableMeta.colWidthsPct.length > 0 && (
+                  <colgroup>
+                    {line.tableMeta.colWidthsPct.map((pct, cIdx) => (
+                      <col key={cIdx} style={{ width: `${pct}%` }} />
+                    ))}
+                  </colgroup>
+                )}
+                <tbody>
+                  <tr>
+                    {tableCells.map((cell, cIdx) => {
+                      const markedCellHtml = tableCellsHtml?.[cIdx] ?? cell.html;
+                      const CellTag = cell.isHeader ? "th" : "td";
+                      const cellClass =
+                        cell.status === "added"
+                          ? "md-cell-add"
+                          : cell.status === "removed"
+                            ? "md-cell-del"
+                            : undefined;
+                      return (
+                        <CellTag
+                          key={cIdx}
+                          align={
+                            cell.align === "left" ||
+                            cell.align === "center" ||
+                            cell.align === "right"
+                              ? cell.align
+                              : undefined
+                          }
+                          className={cellClass}
+                          dangerouslySetInnerHTML={{ __html: markedCellHtml }}
+                        />
+                      );
+                    })}
+                  </tr>
+                </tbody>
+              </table>
+            </MarkdownTableScroller>
+          ) : (
+            <CodeHtml html={html} />
+          )}
+          {line.formChange && <span className="md-form-badge">{line.formChange}</span>}
+          {hasOccurrenceMark(marksKey) && (
+            <RestoreSelection cell={{ kind: "diff", pane, path, side, line: number }} html={html} />
+          )}
+          <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
+        </div>
+      </td>
+    </>
+  );
+});
+
+const RenderedSplitRow = memo(function RenderedSplitRow({
+  path,
+  row,
+  hunkId,
+  fenceHighlights,
+  placements,
+  annotationPlacements,
+  noteGroups,
+  ownerBySourceKey,
+}: {
+  path: string;
+  row: SplitMarkdownRow;
+  hunkId?: string;
+  fenceHighlights: ReadonlyMap<string, readonly string[]>;
+  placements: ThreadPlacements;
+  annotationPlacements: AnnotationPlacements;
+  noteGroups: Map<string, NotePayload[]>;
+  ownerBySourceKey: ReadonlyMap<string, string>;
+}): ReactNode {
+  const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const left = row.left;
+  const right = row.right;
+
+  const leftFindText = useMemo(() => {
+    if (!left) return "";
+    if (left.tableMeta) {
+      return tableRowFindText(left.tableMeta.leftCells ?? left.tableMeta.unifiedCells);
+    }
+    if (left.status === "edited" && left.leftHtml) {
+      return decodeHtmlText(left.leftHtml);
+    }
+    return left.plainText;
+  }, [left]);
+
+  const rightFindText = useMemo(() => {
+    if (!right) return "";
+    if (right.tableMeta) {
+      return tableRowFindText(right.tableMeta.rightCells ?? right.tableMeta.unifiedCells);
+    }
+    if (right.status === "edited" && right.rightHtml) {
+      return decodeHtmlText(right.rightHtml);
+    }
+    return right.plainText;
+  }, [right]);
+
+  const leftMarksKey = useUi((s) =>
+    left ? diffCellMarksKey(s, pane, path, "LEFT", left.primaryLine, leftFindText) : "",
+  );
+  const rightMarksKey = useUi((s) =>
+    right ? diffCellMarksKey(s, pane, path, "RIGHT", right.primaryLine, rightFindText) : "",
+  );
+
+  const leftStart = left?.leftRange?.[0] ?? null;
+  const leftEnd = left?.leftRange?.[1] ?? null;
+  const leftOwnStart = left?.leftOwnRange?.[0] ?? leftStart;
+  const rightStart = right?.rightRange?.[0] ?? null;
+  const rightEnd = right?.rightRange?.[1] ?? null;
+  const rightOwnStart = right?.rightOwnRange?.[0] ?? rightStart;
+
+  const focused = useUi((state) => {
+    if (panelId ? state.panels.active !== panelId : false) return false;
+    if (
+      state.dir !== null &&
+      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path
+    ) {
+      return false;
+    }
+    return matchesSplitRowLineKey(state.focusLine, left, right, ownerBySourceKey);
+  });
+
+  const flashed = useUi((state) => {
+    if (panelId ? state.panels.active !== panelId : false) return false;
+    if (
+      state.dir !== null &&
+      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path
+    ) {
+      return false;
+    }
+    return matchesSplitRowLineKey(state.flashLine, left, right, ownerBySourceKey);
+  });
+
+  const composer = useUi((state) => {
+    if (
+      (panelId ? state.panels.active !== panelId : false) ||
+      (state.dir !== null &&
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
+      state.composer === null
+    ) {
+      return null;
+    }
+    const target = state.composer;
+    if (state.dir !== null && target.path !== undefined && target.path !== path) return null;
+    if (
+      target.side === "LEFT" &&
+      left !== null &&
+      ownerBySourceKey.get(`LEFT:${target.line}`) === left.id
+    ) {
+      return target;
+    }
+    if (
+      target.side === "RIGHT" &&
+      right !== null &&
+      ownerBySourceKey.get(`RIGHT:${target.line}`) === right.id
+    ) {
+      return target;
+    }
+    return null;
+  });
+
+  const noteFormTarget = useUi((state) => {
+    if (
+      (panelId ? state.panels.active !== panelId : false) ||
+      (state.dir !== null &&
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
+      state.noteForm === null
+    ) {
+      return null;
+    }
+    const nf = state.noteForm;
+    if (
+      nf.side === "LEFT" &&
+      left !== null &&
+      ownerBySourceKey.get(`LEFT:${nf.line}`) === left.id
+    ) {
+      return nf;
+    }
+    if (
+      nf.side === "RIGHT" &&
+      right !== null &&
+      ownerBySourceKey.get(`RIGHT:${nf.line}`) === right.id
+    ) {
+      return nf;
+    }
+    return null;
+  });
+
+  const leftThreads = useMemo(() => {
+    if (placements.groups.size === 0 || !left || leftStart === null || leftEnd === null) {
+      return EMPTY_LIST;
+    }
+    const seen = new Set<string>();
+    const list = [];
+    for (let ln = leftStart; ln <= leftEnd; ln++) {
+      if (ownerBySourceKey.get(`LEFT:${ln}`) !== left.id) continue;
+      for (const t of threadsAt(placements.groups, "LEFT", ln)) {
+        if (!seen.has(t.id)) {
+          seen.add(t.id);
+          list.push(t);
+        }
+      }
+    }
+    return list;
+  }, [placements.groups, left, leftStart, leftEnd, ownerBySourceKey]);
+
+  const rightThreads = useMemo(() => {
+    if (placements.groups.size === 0 || !right || rightStart === null || rightEnd === null) {
+      return EMPTY_LIST;
+    }
+    const seen = new Set<string>();
+    const list = [];
+    for (let rn = rightStart; rn <= rightEnd; rn++) {
+      if (ownerBySourceKey.get(`RIGHT:${rn}`) !== right.id) continue;
+      for (const t of threadsAt(placements.groups, "RIGHT", rn)) {
+        if (!seen.has(t.id)) {
+          seen.add(t.id);
+          list.push(t);
+        }
+      }
+    }
+    return list;
+  }, [placements.groups, right, rightStart, rightEnd, ownerBySourceKey]);
+
+  const rowAnnotations = useMemo(() => {
+    if (annotationPlacements.groups.size === 0 && annotationPlacements.ranges.size === 0) {
+      return EMPTY_SPLIT_ANNOTATIONS;
+    }
+    const items = [];
+    const seen = new Set<string>();
+    let leftStrongest: "FAILURE" | "WARNING" | "NOTICE" | null = null;
+    let rightStrongest: "FAILURE" | "WARNING" | "NOTICE" | null = null;
+
+    const maxSteps = Math.max(
+      leftStart !== null && leftEnd !== null ? leftEnd - leftStart + 1 : 0,
+      rightStart !== null && rightEnd !== null ? rightEnd - rightStart + 1 : 0,
+    );
+    for (let d = 0; d < maxSteps; d++) {
+      const l =
+        left !== null &&
+        leftStart !== null &&
+        leftEnd !== null &&
+        leftStart + d <= leftEnd &&
+        ownerBySourceKey.get(`LEFT:${leftStart + d}`) === left.id
+          ? leftStart + d
+          : null;
+      const r =
+        right !== null &&
+        rightStart !== null &&
+        rightEnd !== null &&
+        rightStart + d <= rightEnd &&
+        ownerBySourceKey.get(`RIGHT:${rightStart + d}`) === right.id
+          ? rightStart + d
+          : null;
+      const res = annotationsAt(annotationPlacements, l, r);
+      if (res.left && rankAnnotationLevel(res.left) > rankAnnotationLevel(leftStrongest)) {
+        leftStrongest = res.left;
+      }
+      if (res.right && rankAnnotationLevel(res.right) > rankAnnotationLevel(rightStrongest)) {
+        rightStrongest = res.right;
+      }
+      for (const item of res.items) {
+        if (!seen.has(item.annotation.id)) {
+          seen.add(item.annotation.id);
+          items.push(item);
+        }
+      }
+    }
+    return { items, left: leftStrongest, right: rightStrongest };
+  }, [
+    annotationPlacements,
+    left,
+    right,
+    leftStart,
+    leftEnd,
+    rightStart,
+    rightEnd,
+    ownerBySourceKey,
+  ]);
+
+  const leftNotes = useMemo(() => {
+    if (noteGroups.size === 0 || !left || leftStart === null || leftEnd === null) return EMPTY_LIST;
+    const list: NotePayload[] = [];
+    const seen = new Set<string>();
+    for (let ln = leftStart; ln <= leftEnd; ln++) {
+      if (ownerBySourceKey.get(`LEFT:${ln}`) !== left.id) continue;
+      for (const n of notesAt(noteGroups, "LEFT", ln)) {
+        if (!seen.has(n.id)) {
+          seen.add(n.id);
+          list.push(n);
+        }
+      }
+    }
+    return list;
+  }, [noteGroups, left, leftStart, leftEnd, ownerBySourceKey]);
+
+  const rightNotes = useMemo(() => {
+    if (noteGroups.size === 0 || !right || rightStart === null || rightEnd === null) {
+      return EMPTY_LIST;
+    }
+    const list: NotePayload[] = [];
+    const seen = new Set<string>();
+    for (let rn = rightStart; rn <= rightEnd; rn++) {
+      if (ownerBySourceKey.get(`RIGHT:${rn}`) !== right.id) continue;
+      for (const n of notesAt(noteGroups, "RIGHT", rn)) {
+        if (!seen.has(n.id)) {
+          seen.add(n.id);
+          list.push(n);
+        }
+      }
+    }
+    return list;
+  }, [noteGroups, right, rightStart, rightEnd, ownerBySourceKey]);
+
+  const dependencyItemsMap = useContext(DependencyItemsContext);
+  const rightDependencyItems = useMemo(() => {
+    if (dependencyItemsMap.size === 0 || !right || rightStart === null || rightEnd === null) {
+      return EMPTY_LIST;
+    }
+    const out = [];
+    for (let rn = rightStart; rn <= rightEnd; rn++) {
+      if (ownerBySourceKey.get(`RIGHT:${rn}`) !== right.id) continue;
+      const items = dependencyItemsMap.get(`RIGHT:${rn}`);
+      if (items) out.push(...items);
+    }
+    return out;
+  }, [dependencyItemsMap, right, rightStart, rightEnd, ownerBySourceKey]);
+
+  const hasFence = Boolean(left?.fenceMeta || right?.fenceMeta);
+  const hasTable = Boolean(left?.tableMeta || right?.tableMeta);
+  const bothFencesFirst =
+    hasFence && (left?.fenceMeta?.isFirstLine ?? true) && (right?.fenceMeta?.isFirstLine ?? true);
+  const bothFencesLast =
+    hasFence && (left?.fenceMeta?.isLastLine ?? true) && (right?.fenceMeta?.isLastLine ?? true);
+  const kindClasses = `md-kind-${row.blockKind}${
+    hasFence && row.blockKind !== "fence" ? " md-kind-fence" : ""
+  }${hasTable && row.blockKind !== "table" ? " md-kind-table" : ""}`;
+
+  return (
+    <>
+      <tr
+        className={`md-row ${kindClasses} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""}`}
+        data-left-key={leftOwnStart !== null ? `LEFT:${leftOwnStart}` : undefined}
+        data-right-key={rightOwnStart !== null ? `RIGHT:${rightOwnStart}` : undefined}
+        data-left-range={
+          leftStart !== null && leftEnd !== null ? `${leftStart}-${leftEnd}` : undefined
+        }
+        data-right-range={
+          rightStart !== null && rightEnd !== null ? `${rightStart}-${rightEnd}` : undefined
+        }
+        data-fence-first={bothFencesFirst ? "true" : undefined}
+        data-fence-last={bothFencesLast ? "true" : undefined}
+        data-hunk-id={hunkId}
+        data-pin={
+          focused ||
+          flashed ||
+          hasFindCurrent(leftMarksKey) ||
+          hasFindCurrent(rightMarksKey) ||
+          undefined
+        }
+        onClick={(e) => {
+          const targetEl = e.target instanceof Element ? e.target : null;
+          const sideAttr = targetEl?.closest("td[data-side]")?.getAttribute("data-side");
+          if (sideAttr === "LEFT" && left) {
+            focusOn("LEFT", left.primaryLine, path, panelId);
+          } else if (sideAttr === "RIGHT" && right) {
+            focusOn("RIGHT", right.primaryLine, path, panelId);
+          } else if (right) {
+            focusOn("RIGHT", right.primaryLine, path, panelId);
+          } else if (left) {
+            focusOn("LEFT", left.primaryLine, path, panelId);
+          }
+        }}
+      >
+        <RenderedSplitSideCells
+          path={path}
+          side="LEFT"
+          line={left}
+          isTableGap={row.isTableGap}
+          marksKey={leftMarksKey}
+          fenceHighlights={fenceHighlights}
+          lineNotes={leftNotes}
+          dependencyItems={[]}
+          annotationLevel={rowAnnotations.left}
+        />
+        <RenderedSplitSideCells
+          path={path}
+          side="RIGHT"
+          line={right}
+          isTableGap={row.isTableGap}
+          marksKey={rightMarksKey}
+          fenceHighlights={fenceHighlights}
+          lineNotes={rightNotes}
+          dependencyItems={rightDependencyItems}
+          annotationLevel={rowAnnotations.right}
+        />
+      </tr>
+      <SplitCommentRow
+        left={left}
+        right={right}
+        composer={composer}
+        noteForm={noteFormTarget}
+        leftThreads={leftThreads}
+        rightThreads={rightThreads}
+        leftColumns={2}
+        rightColumns={2}
+      />
+      <AnnotationRows annotations={rowAnnotations.items} columns={4} />
+    </>
+  );
+});
+
+interface ChunkedSplitMarkdownItem {
+  head: DiffFile["hunks"][number] | null;
+  hunkId: string | undefined;
+  row: SplitMarkdownRow;
+}
+
+const RenderedSplitRows = memo(function RenderedSplitRows({
+  path,
+  model,
+  splitRows,
+  splitRatio,
+  fenceHighlights,
+  targetAnchor,
+  noteGroups,
+  ownerBySourceKey,
+}: {
+  path: string;
+  model: MarkdownDiffModel;
+  splitRows: readonly SplitMarkdownRow[];
+  splitRatio: number;
+  fenceHighlights: ReadonlyMap<string, readonly string[]>;
+  targetAnchor: string | null;
+  noteGroups: Map<string, NotePayload[]>;
+  ownerBySourceKey: ReadonlyMap<string, string>;
+}): ReactNode {
+  const placements = useContext(PlacementsContext);
+  const annotationPlacements = useContext(AnnotationsContext);
+  const seedPx = chunkSeedPx();
+  const blockLayout = useRowPrefsKey("split", splitRatio);
+  const heightScope = useBlockScope();
+  const totalCols = 4;
+
+  const chunks = useMemo((): MarkdownChunkSlice<ChunkedSplitMarkdownItem>[] => {
+    const hunkByStartRow = new Map<number, DiffFile["hunks"][number]>();
+    const hunkIdByRow = new Map<number, string>();
+    model.splitRenderedHunks.forEach((sh, hunkIdx) => {
+      const id = String(hunkIdx);
+      hunkByStartRow.set(sh.startRowIndex, sh.hunk);
+      for (let idx = sh.startRowIndex; idx <= sh.endRowIndex; idx++) {
+        hunkIdByRow.set(idx, id);
+      }
+    });
+    const allItems: ChunkedSplitMarkdownItem[] = splitRows.map((row, rowIdx) => ({
+      head: hunkByStartRow.get(rowIdx) ?? null,
+      hunkId: hunkIdByRow.get(rowIdx),
+      row,
+    }));
+
+    return buildMarkdownRowChunks(allItems, (item) => ({
+      leftRange: item.row.left?.leftRange,
+      rightRange: item.row.right?.rightRange,
+    }));
+  }, [model.splitRenderedHunks, splitRows]);
+
+  return (
+    <>
+      {chunks.map((chunk) => (
+        <RowChunk
+          key={chunk.key}
+          path={path}
+          columns={totalCols}
+          estimate={chunkEstimate(chunk.items, false, (item) => (item.head ? 2 : 1) * 2)}
+          ranges={chunk.ranges}
+          id={chunkId(heightScope, path, `md-split:${chunk.key}`)}
+          layout={blockLayout}
+          initiallyMounted={chunk.startRow * 40 < seedPx}
+          targetAnchor={targetAnchor}
+          render={() => (
+            <>
+              {chunk.items.map((item) => (
+                <Fragment key={item.row.id}>
+                  {item.head && (
+                    <HunkHead
+                      hunk={item.head}
+                      columns={totalCols}
+                      path={path}
+                      hideHeaderText
+                      hunkId={item.hunkId}
+                    />
+                  )}
+                  <RenderedSplitRow
+                    path={path}
+                    row={item.row}
+                    hunkId={item.hunkId}
+                    fenceHighlights={fenceHighlights}
+                    placements={placements}
+                    annotationPlacements={annotationPlacements}
+                    noteGroups={noteGroups}
+                    ownerBySourceKey={ownerBySourceKey}
+                  />
+                </Fragment>
+              ))}
+            </>
+          )}
+        />
+      ))}
+    </>
+  );
+});
+
 export const MarkdownDiffView = memo(function MarkdownDiffView({
   file,
   revs,
@@ -898,6 +1715,8 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   loading,
   noteGroups,
   marksPayload,
+  splitRatio,
+  onSplitRatioChange,
   onRenderedModeChange,
   banner,
   modeChangedNote,
@@ -906,6 +1725,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
 }: MarkdownDiffViewProps): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pr = useUi((state) => state.pr);
+  const view = useUi((state) => state.view);
   const theme = useTheme((state) => state.effective);
   const session = useConsumerSession();
   const boot = useBoot(false).data;
@@ -945,7 +1765,11 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   const linkContext = useCommentLinkContext();
   const placeKeeper = useContext(PlaceKeeperContext);
   const [revealAnchor, setRevealAnchor] = useState<string | null>(null);
-  const pendingHeadingLineRef = useRef<string | null>(null);
+  const pendingHeadingTargetRef = useRef<{
+    lineKey: string;
+    escapedId: string;
+    side: Side | null;
+  } | null>(null);
 
   const baseText = useMemo(
     () => (hasBefore && beforeBlob.data ? `${beforeBlob.data.lines.join("\n")}\n` : null),
@@ -1088,22 +1912,87 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
     };
   }, [file, model]);
 
+  const effective = effectiveView(view, model ? { ...file, hunks: [...model.hunks] } : file);
+  const isSplit = effective === "split" && hasBefore && hasAfter;
+
+  const shownForMarks = useMemo(
+    (): DiffFile =>
+      model ? { ...file, hunks: [...(isSplit ? model.splitHunks : model.hunks)] } : file,
+    [file, model, isSplit],
+  );
+
+  const splitRows = useMemo(
+    (): readonly SplitMarkdownRow[] => (model && isSplit ? buildSplitMarkdownRows(model) : []),
+    [model, isSplit],
+  );
+
   const renderedReviewModel = useMemo(() => {
     if (!model) return undefined;
     return {
       lineSpan: (side: Side, bounds: { start: number; end: number }) =>
-        resolveRenderedMarkSpan(model, side, bounds),
+        resolveRenderedMarkSpan(model, side, bounds, { splitView: isSplit }),
       commentTarget: (side: Side, start: number, end: number) =>
-        resolveRenderedCommentTarget(model, file, side, start, end),
-      renderedNav: buildRenderedNavModel(model),
+        resolveRenderedCommentTarget(model, file, side, start, end, { splitView: isSplit }),
+      renderedNav: buildRenderedNavModel(model, { splitView: isSplit }),
       renderedFind: buildRenderedFindModel(model),
     };
-  }, [model, file]);
+  }, [model, file, isSplit]);
 
-  const shownForMarks = useMemo(
-    (): DiffFile => (model ? { ...file, hunks: [...model.hunks] } : file),
-    [file, model],
+  const colgroupRef = useRef<HTMLTableColElement | null>(null);
+  const ratioRef = useRef(splitRatio);
+  const draggingRatioRef = useRef(false);
+  if (!draggingRatioRef.current) ratioRef.current = splitRatio;
+  const lastPaintedWidthRef = useRef<number | null>(null);
+  const isSplitRef = useRef(isSplit);
+  isSplitRef.current = isSplit;
+
+  const paintSplitWidth = useCallback((widthPx: number): void => {
+    if (!isSplitRef.current) return;
+    lastPaintedWidthRef.current = widthPx;
+    const ratio = ratioRef.current;
+    const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH);
+    const left = colTotal * (ratio / 100);
+    const right = colTotal - left;
+    const cols = colgroupRef.current?.children;
+    if (cols) {
+      const leftCol = cols[1];
+      const rightCol = cols[3];
+      if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
+      if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
+    }
+  }, []);
+
+  const { wrapRef: splitWrapRef, tableWidthPx } = useSplitTableWidth(paintSplitWidth);
+  const setCombinedWrapRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      wrapRef.current = node;
+      splitWrapRef(node);
+    },
+    [splitWrapRef],
   );
+
+  const paintSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = true;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+    },
+    [paintSplitWidth],
+  );
+
+  const commitSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = false;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+      onSplitRatioChange(ratio);
+    },
+    [paintSplitWidth, onSplitRatioChange],
+  );
+
+  useSplitSelectionIsolation(tableRef, isSplit);
 
   // Mark in-Purr links on rendered anchors
   useEffect(() => {
@@ -1118,18 +2007,29 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       const target = resolveCommentLink(href, linkContext);
       anchor.classList.toggle("in-purr-link", target !== null && target.kind !== "conversation");
     }
-  }, [model, linkContext, revealAnchor]);
+  }, [model, isSplit, linkContext, revealAnchor]);
 
   // Reveal a heading row after its RowChunk mounts in response to `setRevealAnchor`
   useLayoutEffect(() => {
-    const lineKey = pendingHeadingLineRef.current;
-    if (!lineKey || !tableRef.current) return;
-    const row = queryLineElement(tableRef.current, lineKey, null);
+    const pending = pendingHeadingTargetRef.current;
+    if (!pending || !tableRef.current) return;
+    const mountedHeading = findHeadingEl(
+      tableRef.current,
+      pending.escapedId,
+      pending.side,
+      pending.side !== null,
+    );
+    if (mountedHeading) {
+      pendingHeadingTargetRef.current = null;
+      placeKeeper.revealInPane(mountedHeading, { block: "center" });
+      return;
+    }
+    const row = queryLineElement(tableRef.current, pending.lineKey, null);
     if (row) {
-      pendingHeadingLineRef.current = null;
+      pendingHeadingTargetRef.current = null;
       placeKeeper.revealInPane(row, { block: "center" });
     }
-  }, [revealAnchor, model, placeKeeper]);
+  }, [revealAnchor, model, isSplit, placeKeeper]);
 
   const tableScrollStore = useMemo(() => createTableScrollStore(), [model]);
 
@@ -1166,30 +2066,87 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             // Keep raw slug if malformed URI component
           }
           const targetId = slug.startsWith("user-content-") ? slug : `user-content-${slug}`;
-          const headingLine =
-            model?.headingLines.get(targetId) ?? model?.headingLines.get(targetId.toLowerCase());
+          const escapedId =
+            typeof CSS !== "undefined" && typeof CSS.escape === "function"
+              ? CSS.escape(targetId)
+              : targetId.replace(/(["\\])/g, "\\$1");
+          const sideCell = anchor.closest<HTMLElement>("td[data-side]");
+          const clickedSideAttr = sideCell?.getAttribute("data-side");
+          const clickedSide: Side | null =
+            clickedSideAttr === "LEFT" || clickedSideAttr === "RIGHT" ? clickedSideAttr : null;
+          const lowerId = targetId.toLowerCase();
+
+          if (isSplit && clickedSide !== null) {
+            const primaryMap =
+              clickedSide === "LEFT" ? model?.leftHeadingLines : model?.rightHeadingLines;
+            const fallbackMap =
+              clickedSide === "LEFT" ? model?.rightHeadingLines : model?.leftHeadingLines;
+            const primaryHit = primaryMap?.get(targetId) ?? primaryMap?.get(lowerId);
+            const fallbackHit =
+              primaryHit === undefined
+                ? (fallbackMap?.get(targetId) ?? fallbackMap?.get(lowerId))
+                : undefined;
+            const headingLine = primaryHit ?? fallbackHit;
+            const resolvedSide: Side =
+              primaryHit !== undefined ? clickedSide : clickedSide === "LEFT" ? "RIGHT" : "LEFT";
+
+            if (headingLine) {
+              const sideRange =
+                resolvedSide === "LEFT"
+                  ? (headingLine.leftOwnRange ?? headingLine.leftRange)
+                  : (headingLine.rightOwnRange ?? headingLine.rightRange);
+              const focusNum = sideRange?.[0] ?? headingLine.primaryLine;
+              const lineKey = `${resolvedSide}:${focusNum}`;
+              focusOn(resolvedSide, focusNum, path, panelId);
+
+              const mountedHeading = tableRef.current
+                ? findHeadingEl(tableRef.current, escapedId, resolvedSide, true)
+                : null;
+              if (mountedHeading) {
+                placeKeeper.revealInPane(mountedHeading, { block: "center" });
+                return;
+              }
+              const existingRow = tableRef.current
+                ? queryLineElement(tableRef.current, lineKey, null)
+                : null;
+              if (existingRow) {
+                placeKeeper.revealInPane(existingRow, { block: "center" });
+              } else {
+                pendingHeadingTargetRef.current = { lineKey, escapedId, side: resolvedSide };
+                setRevealAnchor(lineKey);
+              }
+              return;
+            }
+          }
+
+          const headingLine = model?.headingLines.get(targetId) ?? model?.headingLines.get(lowerId);
           if (headingLine) {
             const lineKey = `${headingLine.primarySide}:${headingLine.primaryLine}`;
             focusOn(headingLine.primarySide, headingLine.primaryLine, path, panelId);
+
+            const mountedHeading = tableRef.current
+              ? findHeadingEl(tableRef.current, escapedId, clickedSide)
+              : null;
+            if (mountedHeading) {
+              placeKeeper.revealInPane(mountedHeading, { block: "center" });
+              return;
+            }
             const existingRow = tableRef.current
               ? queryLineElement(tableRef.current, lineKey, null)
               : null;
             if (existingRow) {
               placeKeeper.revealInPane(existingRow, { block: "center" });
             } else {
-              pendingHeadingLineRef.current = lineKey;
+              pendingHeadingTargetRef.current = { lineKey, escapedId, side: clickedSide };
               setRevealAnchor(lineKey);
             }
             return;
           }
-          const escapedId =
-            typeof CSS !== "undefined" && typeof CSS.escape === "function"
-              ? CSS.escape(targetId)
-              : targetId.replace(/(["\\])/g, "\\$1");
-          const heading = tableRef.current?.querySelector<HTMLElement>(`[id="${escapedId}"]`);
+          const heading = tableRef.current
+            ? findHeadingEl(tableRef.current, escapedId, clickedSide)
+            : null;
           if (heading) {
-            const row = heading.closest("tr") ?? heading;
-            placeKeeper.revealInPane(row, { block: "center" });
+            placeKeeper.revealInPane(heading, { block: "center" });
           }
           return;
         }
@@ -1197,7 +2154,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       handleCommentLinkClick(event, linkContext);
       handleMarkdownImageClick(event);
     },
-    [model, path, panelId, linkContext, placeKeeper],
+    [model, isSplit, path, panelId, linkContext, placeKeeper],
   );
 
   if ((hasBefore && beforeBlob.isError) || (hasAfter && afterBlob.isError)) {
@@ -1237,60 +2194,117 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   }
 
   return (
-    <PlacementsProvider file={fullPlacementFile} revs={revs}>
-      <DiffFileContext.Provider value={file}>
-        {banner}
-        {modeChangedNote}
-        {moveStatusBanner}
-        {fileThreads}
-        <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-          <Segmented<SvgDiffViewMode>
-            value="rendered"
-            onValueChange={onRenderedModeChange}
-            options={SVG_VIEW_OPTIONS}
-            size="mini"
-            aria-label="Markdown diff view"
-          />
-        </div>
-        <div className="diff-table-wrap md-diff-wrap" ref={wrapRef} onClick={handleTableClick}>
-          <DiffTableWithMarks
-            shown={shownForMarks}
-            scope={scope}
-            tablePath={path}
-            revs={revs}
-            source={source}
-            marksPayload={marksPayload}
-            renderedModel={renderedReviewModel}
-          >
-            <table
-              ref={tableRef}
-              className="diff-table md-diff-table"
-              data-md-rendered=""
-              data-path={path}
-              data-old-path={file.oldPath ?? path}
-              data-rev-left={revs.left}
-              data-rev-right={revs.right}
-              data-left-commit={file.leftCommit ?? undefined}
+    <BlameGutterContext.Provider value={SUPPRESSED_BLAME}>
+      <TableScrollStoreContext.Provider value={tableScrollStore}>
+        <PlacementsProvider file={fullPlacementFile} revs={revs}>
+          <DiffFileContext.Provider value={file}>
+            {banner}
+            {modeChangedNote}
+            {moveStatusBanner}
+            {fileThreads}
+            <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
+              <Segmented<SvgDiffViewMode>
+                value="rendered"
+                onValueChange={onRenderedModeChange}
+                options={SVG_VIEW_OPTIONS}
+                size="mini"
+                aria-label="Markdown diff view"
+              />
+            </div>
+            <div
+              className="diff-table-wrap md-diff-wrap"
+              ref={setCombinedWrapRef}
+              onClick={handleTableClick}
             >
-              <colgroup>
-                <col className="col-num" style={{ width: 64 }} />
-                <col style={{ width: "calc(100% - 64px)" }} />
-              </colgroup>
-              <TableScrollStoreContext.Provider value={tableScrollStore}>
-                <RenderedUnifiedRows
-                  path={path}
-                  file={file}
-                  model={model}
-                  fenceHighlights={fenceHighlights}
-                  targetAnchor={revealAnchor ?? targetAnchor}
-                  noteGroups={noteGroups}
-                  ownerBySourceKey={ownerBySourceKey}
+              <DiffTableWithMarks
+                shown={shownForMarks}
+                scope={scope}
+                tablePath={path}
+                revs={revs}
+                source={source}
+                marksPayload={marksPayload}
+                renderedModel={renderedReviewModel}
+              >
+                <table
+                  ref={tableRef}
+                  className={`diff-table md-diff-table${isSplit ? " split" : ""}`}
+                  data-md-rendered=""
+                  data-path={path}
+                  data-old-path={file.oldPath ?? path}
+                  data-rev-left={revs.left}
+                  data-rev-right={revs.right}
+                  data-left-commit={file.leftCommit ?? undefined}
+                >
+                  {isSplit ? (
+                    <>
+                      <SplitColgroup
+                        ratio={splitRatio}
+                        tableWidthPx={tableWidthPx}
+                        blameOpen={false}
+                        colgroupRef={colgroupRef}
+                      />
+                      <thead className="md-split-head">
+                        <tr className="md-split-header-row">
+                          <th
+                            colSpan={2}
+                            className="md-split-col-header left"
+                            scope="col"
+                            data-side="LEFT"
+                          >
+                            BEFORE
+                          </th>
+                          <th
+                            colSpan={2}
+                            className="md-split-col-header right"
+                            scope="col"
+                            data-side="RIGHT"
+                          >
+                            AFTER
+                          </th>
+                        </tr>
+                      </thead>
+                      <RenderedSplitRows
+                        path={path}
+                        model={model}
+                        splitRows={splitRows}
+                        splitRatio={splitRatio}
+                        fenceHighlights={fenceHighlights}
+                        targetAnchor={revealAnchor ?? targetAnchor}
+                        noteGroups={noteGroups}
+                        ownerBySourceKey={ownerBySourceKey}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <colgroup>
+                        <col className="col-num" style={{ width: 64 }} />
+                        <col style={{ width: "calc(100% - 64px)" }} />
+                      </colgroup>
+                      <RenderedUnifiedRows
+                        path={path}
+                        file={file}
+                        model={model}
+                        fenceHighlights={fenceHighlights}
+                        targetAnchor={revealAnchor ?? targetAnchor}
+                        noteGroups={noteGroups}
+                        ownerBySourceKey={ownerBySourceKey}
+                      />
+                    </>
+                  )}
+                </table>
+              </DiffTableWithMarks>
+              {isSplit && (
+                <SplitResizeHandle
+                  ratio={splitRatio}
+                  onLiveRatio={paintSplitRatio}
+                  onChange={commitSplitRatio}
+                  onReset={() => commitSplitRatio(50)}
                 />
-              </TableScrollStoreContext.Provider>
-            </table>
-          </DiffTableWithMarks>
-        </div>
-      </DiffFileContext.Provider>
-    </PlacementsProvider>
+              )}
+            </div>
+          </DiffFileContext.Provider>
+        </PlacementsProvider>
+      </TableScrollStoreContext.Provider>
+    </BlameGutterContext.Provider>
   );
 });

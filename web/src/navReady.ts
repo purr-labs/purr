@@ -7,7 +7,7 @@ import { queryClient } from "./queryClient.ts";
 import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
 
 import { ApiError } from "./api.ts";
-import { isMarkdownFilename } from "./lib/diff.ts";
+import { effectiveView, isMarkdownFilename } from "./lib/diff.ts";
 import { isInflight, refreshKey, whenSettled } from "./lib/inflight.ts";
 import { buildMarkdownDiff, buildRenderedNavModel } from "./lib/markdownDiff.ts";
 import { composeMarks, pendingFor } from "./lib/pendingReview.ts";
@@ -195,6 +195,8 @@ const deriveFileData = (
     (useUi.getState().svgDiffMode[file.path] ?? "rendered") === "rendered"
   ) {
     const state = useUi.getState();
+    const hasBefore = shown.status !== "added" && Boolean(shown.oldPath);
+    const hasAfter = shown.status !== "removed" && Boolean(shown.path);
     const published =
       reviewModel(state.panels.active, file.path) ?? reviewModel(undefined, file.path);
     if (
@@ -202,18 +204,26 @@ const deriveFileData = (
       published.revs?.left === diff.revs.left &&
       published.revs?.right === diff.revs.right
     ) {
+      const isSplit =
+        effectiveView(i.view, { ...shown, hunks: published.hunks }) === "split" &&
+        hasBefore &&
+        hasAfter;
+      const navBranch =
+        isSplit && published.renderedNav.split
+          ? published.renderedNav.split
+          : !isSplit && published.renderedNav.unified
+            ? published.renderedNav.unified
+            : published.renderedNav;
       return {
         state: "ready",
-        rows: [...published.renderedNav.rows],
-        targets: [...published.renderedNav.targets(coverage.coverage)],
+        rows: [...navBranch.rows],
+        targets: [...navBranch.targets(coverage.coverage)],
         whitespaceOnly: diff.whitespaceOnly,
       };
     }
 
     const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
     const snapshotId = session?.snapshotId ?? "unbound";
-    const hasBefore = shown.status !== "added" && Boolean(shown.oldPath);
-    const hasAfter = shown.status !== "removed" && Boolean(shown.path);
     const beforeBlob = hasBefore
       ? queryClient.getQueryData(
           prBlobQuery(i.pr, snapshotId, shown.oldPath!, diff.revs.left).queryKey,
@@ -232,7 +242,11 @@ const deriveFileData = (
       baseText: beforeBlob ? `${beforeBlob.lines.join("\n")}\n` : null,
       headText: afterBlob ? `${afterBlob.lines.join("\n")}\n` : null,
     });
-    const navModel = buildRenderedNavModel(mdModel);
+    const isSplit =
+      effectiveView(i.view, { ...shown, hunks: mdModel.hunks }) === "split" &&
+      hasBefore &&
+      hasAfter;
+    const navModel = buildRenderedNavModel(mdModel, { splitView: isSplit });
     return {
       state: "ready",
       rows: [...navModel.rows],

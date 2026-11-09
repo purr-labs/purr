@@ -1531,7 +1531,7 @@ const ThreadsRow = ({
  * line, as split move markers do. Every card is a direct child of its cell,
  * which the resize-handle elevation in diff.css depends on.
  */
-const SplitCommentRow = ({
+export const SplitCommentRow = ({
   left,
   right,
   composer,
@@ -1541,8 +1541,8 @@ const SplitCommentRow = ({
   leftColumns,
   rightColumns,
 }: {
-  left: DiffLine | null;
-  right: DiffLine | null;
+  left: unknown;
+  right: unknown;
   composer: ComposerTarget | null;
   noteForm: NoteFormTarget | null;
   leftThreads: ReviewThreadPayload[];
@@ -1553,7 +1553,7 @@ const SplitCommentRow = ({
   if (!composer && !noteForm && leftThreads.length === 0 && rightThreads.length === 0) return null;
   const half = (
     side: Side,
-    line: DiffLine | null,
+    line: unknown,
     threads: ReviewThreadPayload[],
     columns: number,
   ): ReactNode => {
@@ -5072,7 +5072,7 @@ const SplitRows = memo(function SplitRows({
  * `UnifiedColgroup`), so this also has to match (or exceed) `.diff-table
  * td.num`'s CSS width.
  */
-const GUTTER_WIDTH = 56;
+export const GUTTER_WIDTH = 56;
 
 /** The blame gutter's own column, when it is open (`blameGutterOpen`). */
 const BLAME_GUTTER_WIDTH = 200;
@@ -5136,7 +5136,7 @@ const splitCodeWidth = (percent: number): string =>
  */
 const WIDTH_SETTLE_MS = 100;
 
-const useSplitTableWidth = (
+export const useSplitTableWidth = (
   /**
    * Paints a new width straight to the DOM, synchronously, inside the
    * `ResizeObserver` callback.
@@ -5255,7 +5255,7 @@ const splitColumnLayout = (
  * Renders `splitColumnLayout`, so the columns and the counts rows span by
  * come from one definition.
  */
-const SplitColgroup = ({
+export const SplitColgroup = ({
   ratio,
   tableWidthPx,
   blameOpen,
@@ -5332,7 +5332,7 @@ const UnifiedColgroup = ({
 const splitHandleLeft = (ratio: number): string =>
   `calc(${GUTTER_WIDTH}px + (100% - ${2 * GUTTER_WIDTH}px) * ${ratio / 100})`;
 
-const SplitResizeHandle = ({
+export const SplitResizeHandle = ({
   ratio,
   onLiveRatio,
   onChange,

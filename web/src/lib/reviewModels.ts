@@ -22,6 +22,14 @@ export interface RenderedFindModel {
 export interface RenderedNavModel {
   readonly rows: readonly string[];
   readonly targets: (coverage: Coverage) => readonly string[];
+  readonly unified?: {
+    readonly rows: readonly string[];
+    readonly targets: (coverage: Coverage) => readonly string[];
+  };
+  readonly split?: {
+    readonly rows: readonly string[];
+    readonly targets: (coverage: Coverage) => readonly string[];
+  };
 }
 
 /** One displayed table's review state. */

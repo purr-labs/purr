@@ -166,6 +166,8 @@ const ALLOWED_EXACT_CLASSES = new Set<string>([
   "md-cell-add",
   "md-cell-del",
   "md-source-meta",
+  "md-list-item",
+  "md-list-continuation",
   ...ROLE_CLASSES,
 ]);
 

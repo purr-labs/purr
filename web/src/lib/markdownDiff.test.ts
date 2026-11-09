@@ -19,7 +19,9 @@ import { makeCommit, makeFile, makeSession } from "../test/fixtures.tsx";
 import { isMarkdownFilename } from "./diff.ts";
 import {
   buildMarkdownDiff,
+  buildRenderedFindModel,
   buildRenderedNavModel,
+  buildSplitMarkdownRows,
   resolveRenderedCommentTarget,
   resolveRenderedMarkSpan,
 } from "./markdownDiff.ts";
@@ -1538,5 +1540,528 @@ describe("buildMarkdownDiff", () => {
     // Linear O(n) structure checks (~4,000, never ~16,000,000) and bounded candidates
     expect(model.structureCheckCount).toBeLessThanOrEqual(childCount * 2 + 10);
     expect(model.candidateCount).toBeLessThanOrEqual(10);
+  });
+});
+
+describe("buildSplitMarkdownRows (Part 3)", () => {
+  it("aligns unchanged and edited blocks side by side and puts gaps opposite added or removed blocks", () => {
+    const base = [
+      "# Deploying",
+      "",
+      "```sh",
+      "./scripts/deploy.sh production",
+      "```",
+      "",
+      "The script builds the image and restarts every node at once.",
+      "",
+      "## Contacts",
+      "",
+    ].join("\n");
+    const head = [
+      "# Deploying",
+      "",
+      "```sh",
+      "./scripts/deploy.sh production --staged",
+      "# watch the canary dashboard before continuing",
+      "./scripts/deploy.sh production --promote",
+      "```",
+      "",
+      "The script builds the image and restarts nodes in waves of 10%.",
+      "",
+      "### Rollout waves",
+      "",
+      "1. Canary takes 5% of traffic for 15 minutes.",
+      "2. Production rolls out in waves of 10%.",
+      "3. Each wave waits for health checks before the next.",
+      "",
+      "## Contacts",
+      "",
+    ].join("\n");
+
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    // 1. Unchanged "# Deploying" heading -> left & right present on same row
+    expect(rows[0]?.left?.plainText).toBe("Deploying");
+    expect(rows[0]?.right?.plainText).toBe("Deploying");
+    expect(rows[0]?.left?.primarySide).toBe("LEFT");
+    expect(rows[0]?.right?.primarySide).toBe("RIGHT");
+
+    // 2. Fence lines: first line paired side-by-side, next 2 added lines have left === null and right !== null
+    const fenceRows = rows.filter((r) => r.blockKind === "fence");
+    expect(fenceRows).toHaveLength(3);
+    expect(fenceRows[0]?.left?.plainText).toBe("./scripts/deploy.sh production");
+    expect(fenceRows[0]?.right?.plainText).toBe("./scripts/deploy.sh production --staged");
+    expect(fenceRows[1]?.left).toBeNull();
+    expect(fenceRows[1]?.right?.plainText).toBe("# watch the canary dashboard before continuing");
+    expect(fenceRows[2]?.left).toBeNull();
+    expect(fenceRows[2]?.right?.plainText).toBe("./scripts/deploy.sh production --promote");
+
+    // 3. Edited paragraph -> both sides on same row
+    const paraRow = rows.find((r) => r.blockKind === "paragraph");
+    expect(paraRow?.left?.plainText).toContain("every node at once");
+    expect(paraRow?.right?.plainText).toContain("nodes in waves of 10%");
+
+    // 4. Added "Rollout waves" heading + 3 list items -> 4 split rows with left === null and right !== null
+    const waveHeadingRow = rows.find((r) => r.right?.plainText === "Rollout waves");
+    expect(waveHeadingRow?.left).toBeNull();
+    expect(waveHeadingRow?.right?.status).toBe("added");
+    const waveListRows = rows.filter((r) => r.blockKind === "list");
+    expect(waveListRows).toHaveLength(3);
+    expect(waveListRows.every((r) => r.left === null && r.right !== null)).toBe(true);
+
+    // 5. Unchanged "## Contacts" heading at the end -> aligned side-by-side
+    const contactsRow = rows.at(-1);
+    expect(contactsRow?.left?.plainText).toBe("Contacts");
+    expect(contactsRow?.right?.plainText).toBe("Contacts");
+  });
+
+  it("aligns list items item-by-item with a gap opposite an inserted nested item", () => {
+    const base = [
+      "- You need write access to the `deploy` repo.",
+      "- Make sure CI is green on `main`.",
+      "- Tell #releases you are starting.",
+      "",
+    ].join("\n");
+    const head = [
+      "- You need write access to the `deploy` repo.",
+      "- Make sure CI is green on `main`.",
+      "  - Flaky jobs count as red; rerun them first.",
+      "- Post the release notes in #releases before you start.",
+      "",
+    ].join("\n");
+
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.left?.plainText).toBe("You need write access to the deploy repo.");
+    expect(rows[0]?.right?.plainText).toBe("You need write access to the deploy repo.");
+
+    expect(rows[1]?.left?.plainText).toBe("Make sure CI is green on main.");
+    expect(rows[1]?.right?.plainText).toBe("Make sure CI is green on main.");
+
+    // Inserted nested item 2a has a gap on LEFT
+    expect(rows[2]?.left).toBeNull();
+    expect(rows[2]?.right?.plainText).toBe("Flaky jobs count as red; rerun them first.");
+    expect(rows[2]?.right?.listMeta?.depth).toBe(1);
+    expect(rows[2]?.isTableGap).toBe(false);
+
+    // Item 3 realigns on row 3
+    expect(rows[3]?.left?.plainText).toBe("Tell #releases you are starting.");
+    expect(rows[3]?.right?.plainText).toBe("Post the release notes in #releases before you start.");
+  });
+
+  it("aligns table rows row-by-row with a table gap row opposite an added or removed row", () => {
+    const base = [
+      "| Environment | URL | Who can deploy |",
+      "| --- | --- | --- |",
+      "| staging | staging.example.com | anyone |",
+      "| production | example.com | release managers |",
+      "",
+    ].join("\n");
+    const head = [
+      "| Environment | URL | Who can deploy | Rollout |",
+      "| --- | --- | --- | --- |",
+      "| staging | staging.example.com | anyone | all at once |",
+      "| canary | canary.example.com | release managers | 5% of traffic |",
+      "| production | example.com | release managers | staged |",
+      "",
+    ].join("\n");
+
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    expect(rows).toHaveLength(4);
+    expect(rows[0]?.left?.tableMeta?.isHeader).toBe(true);
+    expect(rows[0]?.right?.tableMeta?.isHeader).toBe(true);
+    expect(rows[0]?.isTableGap).toBe(false);
+
+    expect(rows[1]?.left?.plainText).toContain("staging");
+    expect(rows[1]?.right?.plainText).toContain("staging");
+    expect(rows[1]?.isTableGap).toBe(false);
+
+    // Added canary row has left === null and isTableGap === true
+    expect(rows[2]?.left).toBeNull();
+    expect(rows[2]?.right?.plainText).toContain("canary");
+    expect(rows[2]?.isTableGap).toBe(true);
+
+    // Production row realigns after the canary gap row
+    expect(rows[3]?.left?.plainText).toContain("production");
+    expect(rows[3]?.right?.plainText).toContain("production");
+    expect(rows[3]?.isTableGap).toBe(false);
+
+    // Also verify a removed table row produces left !== null, right === null, isTableGap === true
+    const revFile = makeDiffFile(head, base);
+    const revModel = buildMarkdownDiff({ file: revFile, baseText: head, headText: base });
+    const revRows = buildSplitMarkdownRows(revModel);
+    expect(revRows[2]?.left?.plainText).toContain("canary");
+    expect(revRows[2]?.right).toBeNull();
+    expect(revRows[2]?.isTableGap).toBe(true);
+  });
+
+  it("pairs completely rewritten fence lines positionally and populates per-side split find cells", () => {
+    const base = "```ts\nalphaOne();\n```\n";
+    const head = "```ts\ncompletelyDifferentZeta();\nsecondNewCall();\n```\n";
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.left?.plainText).toBe("alphaOne();");
+    expect(rows[0]?.right?.plainText).toBe("completelyDifferentZeta();");
+    expect(rows[1]?.left).toBeNull();
+    expect(rows[1]?.right?.plainText).toBe("secondNewCall();");
+
+    const findModel = buildRenderedFindModel(model);
+    expect(findModel.split.cells).toHaveLength(2);
+    expect(findModel.split.cells[0]).toEqual([
+      { side: "LEFT", line: 1, text: "alphaOne();" },
+      { side: "RIGHT", line: 1, text: "completelyDifferentZeta();" },
+    ]);
+    expect(findModel.split.cells[1]).toEqual([
+      { side: "RIGHT", line: 3, text: "secondNewCall();" },
+    ]);
+  });
+
+  it("produces sanitized per-side word-level marks (leftHtml with del, rightHtml with ins) on edited split rows", () => {
+    const base = "- Tell #releases before you start.\n";
+    const head = "- Post the release notes in #releases before you start.\n";
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    expect(rows).toHaveLength(1);
+    const leftHtml = rows[0]?.left?.leftHtml ?? "";
+    const rightHtml = rows[0]?.right?.rightHtml ?? "";
+
+    expect(leftHtml).toContain('<del class="md-intraline-del">Tell</del>');
+    expect(leftHtml).toContain("#releases before you start.");
+    expect(leftHtml).not.toContain("Post the release notes");
+    expect(leftHtml).not.toContain("<ins");
+    expect(leftHtml).toBe(sanitizeHtml(leftHtml, undefined, { mode: "file" }));
+
+    expect(rightHtml).toContain('<ins class="md-intraline-add">Post the release notes in</ins>');
+    expect(rightHtml).toContain("#releases before you start.");
+    expect(rightHtml).not.toContain("Tell");
+    expect(rightHtml).not.toContain("<del");
+    expect(rightHtml).toBe(sanitizeHtml(rightHtml, undefined, { mode: "file" }));
+  });
+
+  it("scopes resolveRenderedCommentTarget and resolveRenderedMarkSpan to the active column side when splitView is true", () => {
+    const base = "# Title\n\n- Tell #releases in Slack\n\n## Tail\n";
+    const head = "# Title\n\n- Added item\n- Post the release notes in #releases\n\n## Tail\n";
+    const file = makeDiffFile(base, head, {
+      hunks: [
+        {
+          header: "@@ -1,5 +1,6 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "# Title" },
+            { type: "context", oldNumber: 2, newNumber: 2, text: "" },
+            { type: "del", oldNumber: 3, newNumber: null, text: "- Tell #releases in Slack" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "- Added item" },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 4,
+              text: "- Post the release notes in #releases",
+            },
+            { type: "context", oldNumber: 4, newNumber: 5, text: "" },
+            { type: "context", oldNumber: 5, newNumber: 6, text: "## Tail" },
+          ],
+        },
+      ],
+    });
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+
+    // In Split view, commenting on the edited row's LEFT side (line 3, followed by blank context line 4) anchors strictly on LEFT:3
+    expect(resolveRenderedCommentTarget(model, file, "LEFT", 3, 3, { splitView: true })).toEqual({
+      side: "LEFT",
+      line: 3,
+    });
+    // Commenting on the edited row's RIGHT side (line 4, followed by blank context line 5) anchors strictly on RIGHT:4
+    expect(resolveRenderedCommentTarget(model, file, "RIGHT", 4, 4, { splitView: true })).toEqual({
+      side: "RIGHT",
+      line: 4,
+    });
+
+    // Marking on LEFT marks only LEFT deletions; marking on RIGHT marks only RIGHT additions
+    const leftSpan = resolveRenderedMarkSpan(
+      model,
+      "LEFT",
+      { start: 3, end: 3 },
+      { splitView: true },
+    );
+    expect(leftSpan.bounds).toEqual({ LEFT: { start: 3, end: 3 } });
+    expect(leftSpan.rows.map((r) => r.type)).toEqual(["del"]);
+
+    const rightSpan = resolveRenderedMarkSpan(
+      model,
+      "RIGHT",
+      { start: 4, end: 4 },
+      { splitView: true },
+    );
+    expect(rightSpan.bounds).toEqual({ RIGHT: { start: 4, end: 4 } });
+    expect(rightSpan.rows.map((r) => r.type)).toEqual(["add"]);
+  });
+
+  it("applies side-specific table column geometry to one-sided removed and added rows as well as paired rows (Major #4)", () => {
+    // 1. Column insertion (2 cols -> 3 wide cols) + row deletion on LEFT
+    const baseAddColDelRow = [
+      "| Service | Region |",
+      "| --- | --- |",
+      "| api | us-east-1-production |",
+      "| legacy | eu-west-1-production |",
+      "",
+    ].join("\n");
+    const headAddColDelRow = [
+      "| Service | Region | Primary Rollout Policy & Health Check Strategy |",
+      "| --- | --- | --- |",
+      "| api | us-east-1-production | staged canary 5% for 15 minutes then 10% waves |",
+      "",
+    ].join("\n");
+    const file1 = makeDiffFile(baseAddColDelRow, headAddColDelRow);
+    const model1 = buildMarkdownDiff({
+      file: file1,
+      baseText: baseAddColDelRow,
+      headText: headAddColDelRow,
+    });
+    const rows1 = buildSplitMarkdownRows(model1);
+
+    expect(rows1).toHaveLength(3);
+    // Every LEFT row (header, paired "api", AND unpaired removed "legacy") must have 2 columns and minWidthPx 0
+    for (const r of rows1) {
+      if (r.left?.tableMeta) {
+        expect(r.left.tableMeta.colWidthsPct).toHaveLength(2);
+        expect(r.left.tableMeta.minWidthPx).toBe(0);
+        expect(r.left.tableMeta.unifiedCells).toHaveLength(2);
+      }
+      if (r.right?.tableMeta) {
+        expect(r.right.tableMeta.colWidthsPct).toHaveLength(3);
+        expect(r.right.tableMeta.minWidthPx).toBeGreaterThan(400);
+        expect(r.right.tableMeta.unifiedCells).toHaveLength(3);
+      }
+    }
+    expect(rows1[2]?.left?.plainText).toContain("legacy");
+    expect(rows1[2]?.right).toBeNull();
+    expect(rows1[2]?.isTableGap).toBe(true);
+
+    // 2. Column deletion (3 wide cols -> 2 cols) + row insertion on RIGHT
+    const file2 = makeDiffFile(headAddColDelRow, baseAddColDelRow);
+    const model2 = buildMarkdownDiff({
+      file: file2,
+      baseText: headAddColDelRow,
+      headText: baseAddColDelRow,
+    });
+    const rows2 = buildSplitMarkdownRows(model2);
+
+    expect(rows2).toHaveLength(3);
+    // Every RIGHT row (header, paired "api", AND unpaired added "legacy") must have 2 columns and minWidthPx 0
+    for (const r of rows2) {
+      if (r.left?.tableMeta) {
+        expect(r.left.tableMeta.colWidthsPct).toHaveLength(3);
+        expect(r.left.tableMeta.minWidthPx).toBeGreaterThan(400);
+        expect(r.left.tableMeta.unifiedCells).toHaveLength(3);
+      }
+      if (r.right?.tableMeta) {
+        expect(r.right.tableMeta.colWidthsPct).toHaveLength(2);
+        expect(r.right.tableMeta.minWidthPx).toBe(0);
+        expect(r.right.tableMeta.unifiedCells).toHaveLength(2);
+      }
+    }
+    expect(rows2[2]?.left).toBeNull();
+    expect(rows2[2]?.right?.plainText).toContain("legacy");
+    expect(rows2[2]?.isTableGap).toBe(true);
+  });
+
+  it("projects split review navigation rows and targets per column side and populates side-specific heading maps (Majors #1 & #3)", () => {
+    const base = "## Alpha\n\nShared intro.\n\n## Beta\n";
+    const head = "## Beta\n\nShared intro.\n\n## Gamma\n";
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+
+    // Side-specific heading maps: "user-content-beta" is row 2 (line 5) on LEFT, but row 0 (line 1) on RIGHT
+    expect(model.leftHeadingLines.get("user-content-beta")?.leftOwnRange).toEqual([5, 5]);
+    expect(model.rightHeadingLines.get("user-content-beta")?.rightOwnRange).toEqual([1, 1]);
+
+    const navSplit = buildRenderedNavModel(model, { splitView: true });
+    expect(navSplit.rows).toEqual(["LEFT:1", "RIGHT:1", "LEFT:3", "RIGHT:3", "LEFT:5", "RIGHT:5"]);
+
+    // When all RIGHT lines (1, 2, 5) are reviewed and LEFT:1 remains unreviewed, only LEFT:1 is a target
+    const targetsLeftOnly = navSplit.targets({
+      coveredOld: new Set([5]),
+      coveredNew: new Set([1, 2, 5]),
+    });
+    expect(targetsLeftOnly).toEqual(["LEFT:1"]);
+
+    // When all LEFT lines (1, 2, 5) are reviewed and RIGHT:5 remains unreviewed, only RIGHT:5 is a target
+    const targetsRightOnly = navSplit.targets({
+      coveredOld: new Set([1, 2, 5]),
+      coveredNew: new Set([1, 2]),
+    });
+    expect(targetsRightOnly).toEqual(["RIGHT:5"]);
+  });
+
+  it("merges two separate real hunks into one splitRenderedHunk when their fences align on the same SplitMarkdownRow (Round 9 Finding #2)", () => {
+    const base = [
+      "```ts",
+      "oldCall();",
+      "```",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "Shared footer.",
+      "",
+    ].join("\n");
+    const head = [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "```ts",
+      "newCall();",
+      "```",
+      "Shared footer.",
+      "",
+    ].join("\n");
+    const file = makeDiffFile(base, head, {
+      additions: 3,
+      deletions: 3,
+      hunks: [
+        {
+          header: "@@ -1,6 +1,3 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: "```ts" },
+            { type: "del", oldNumber: 2, newNumber: null, text: "oldCall();" },
+            { type: "del", oldNumber: 3, newNumber: null, text: "```" },
+            { type: "context", oldNumber: 4, newNumber: 1, text: "" },
+            { type: "context", oldNumber: 5, newNumber: 2, text: "" },
+            { type: "context", oldNumber: 6, newNumber: 3, text: "" },
+          ],
+        },
+        {
+          header: "@@ -8,4 +5,7 @@",
+          oldStart: 8,
+          newStart: 5,
+          lines: [
+            { type: "context", oldNumber: 8, newNumber: 5, text: "" },
+            { type: "context", oldNumber: 9, newNumber: 6, text: "" },
+            { type: "context", oldNumber: 10, newNumber: 7, text: "" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "```ts" },
+            { type: "add", oldNumber: null, newNumber: 9, text: "newCall();" },
+            { type: "add", oldNumber: null, newNumber: 10, text: "```" },
+            { type: "context", oldNumber: 11, newNumber: 11, text: "Shared footer." },
+          ],
+        },
+      ],
+    });
+
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    // Unified keeps two separate rendered hunks ([3, 3])
+    expect(model.renderedHunks).toHaveLength(2);
+    expect(
+      model.hunks.map((h) => h.lines.filter((l) => l.type === "del" || l.type === "add").length),
+    ).toEqual([3, 3]);
+
+    // Split pairs both fences onto row 0, so splitRenderedHunks / splitHunks merge into a single 6-line hunk
+    expect(model.splitRenderedHunks).toHaveLength(1);
+    expect(model.splitRenderedHunks[0]?.startRowIndex).toBe(0);
+    expect(model.splitHunks).toHaveLength(1);
+    expect(
+      model.splitHunks[0]?.lines.filter((l) => l.type === "del" || l.type === "add"),
+    ).toHaveLength(6);
+  });
+
+  it("aligns a list-nested ts fence line by line across LEFT and RIGHT split columns with highlighting registered", () => {
+    const base = [
+      "- Modify `GithubPipelineOptions` in `web/src/lib/githubPipeline.ts`:",
+      "  ```ts",
+      "  export interface GithubPipelineOptions {",
+      "    repo?: { owner: string; repo: string };",
+      '    mode?: "comment";',
+      "  }",
+      "  ```",
+      "",
+    ].join("\n");
+    const head = [
+      "- Modify `GithubPipelineOptions` in `web/src/lib/githubPipeline.ts`:",
+      "  ```ts",
+      "  export interface GithubPipelineOptions {",
+      "    repo?: { owner: string; repo: string };",
+      '    mode?: "comment" | "file";',
+      "    fileContext?: MarkdownFileContext;",
+      "  }",
+      "  ```",
+      "",
+    ].join("\n");
+
+    const file = makeDiffFile(base, head);
+    const model = buildMarkdownDiff({ file, baseText: base, headText: head });
+    const rows = buildSplitMarkdownRows(model);
+
+    // Highlighting is registered for both LEFT and RIGHT ts fences
+    const leftFence = model.fences.find((f) => f.fenceId.startsWith("L-fence-"));
+    const rightFence = model.fences.find((f) => f.fenceId.startsWith("R-fence-"));
+    expect(leftFence?.language).toBe("typescript");
+    expect(rightFence?.language).toBe("typescript");
+
+    // 1 lead bullet row + 5 fence rows = 6 split rows
+    expect(rows).toHaveLength(6);
+    expect(rows[0]?.left?.plainText).toContain("Modify GithubPipelineOptions");
+    expect(rows[0]?.right?.plainText).toContain("Modify GithubPipelineOptions");
+
+    const fenceRows = rows.slice(1);
+    expect(fenceRows).toHaveLength(5);
+
+    // Line 1 of fence: unchanged on both columns
+    expect(fenceRows[0]?.left?.fenceMeta?.codeText).toBe(
+      "export interface GithubPipelineOptions {",
+    );
+    expect(fenceRows[0]?.right?.fenceMeta?.codeText).toBe(
+      "export interface GithubPipelineOptions {",
+    );
+    expect(fenceRows[0]?.left?.fenceMeta?.fenceId).toBe(leftFence?.fenceId);
+    expect(fenceRows[0]?.right?.fenceMeta?.fenceId).toBe(rightFence?.fenceId);
+    expect(fenceRows[0]?.left?.fenceMeta?.isFirstLine).toBe(true);
+    expect(fenceRows[0]?.right?.fenceMeta?.isFirstLine).toBe(true);
+
+    // Line 2 of fence: unchanged on both columns
+    expect(fenceRows[1]?.left?.fenceMeta?.codeText).toBe(
+      "  repo?: { owner: string; repo: string };",
+    );
+    expect(fenceRows[1]?.right?.fenceMeta?.codeText).toBe(
+      "  repo?: { owner: string; repo: string };",
+    );
+
+    // Line 3 of fence: edited across LEFT and RIGHT on the same Split row
+    expect(fenceRows[2]?.left?.fenceMeta?.codeText).toBe('  mode?: "comment";');
+    expect(fenceRows[2]?.right?.fenceMeta?.codeText).toBe('  mode?: "comment" | "file";');
+    expect(fenceRows[2]?.left?.changedLeftLines).toEqual([5]);
+    expect(fenceRows[2]?.right?.changedRightLines).toEqual([5]);
+
+    // Line 4 of fence: added on RIGHT with a null gap on LEFT
+    expect(fenceRows[3]?.left).toBeNull();
+    expect(fenceRows[3]?.right?.fenceMeta?.codeText).toBe("  fileContext?: MarkdownFileContext;");
+    expect(fenceRows[3]?.right?.status).toBe("added");
+
+    // Line 5 of fence: closing `}` realigns across LEFT and RIGHT with isLastLine = true on both sides
+    expect(fenceRows[4]?.left?.fenceMeta?.codeText).toBe("}");
+    expect(fenceRows[4]?.right?.fenceMeta?.codeText).toBe("}");
+    expect(fenceRows[4]?.left?.fenceMeta?.isLastLine).toBe(true);
+    expect(fenceRows[4]?.right?.fenceMeta?.isLastLine).toBe(true);
   });
 });

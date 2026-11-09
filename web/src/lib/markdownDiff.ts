@@ -61,6 +61,7 @@ export interface RenderedMarkdownLine {
   gutterLabel: string;
   /** Heading `id` attribute (`"user-content-..."`) when this line is a heading. */
   headingId?: string | null;
+  leftHeadingId?: string | null;
   /** Sanitized HTML for this rendered line in Unified view. */
   unifiedHtml: string;
   /** Sanitized HTML for each side (used by Split view in Part 3). */
@@ -78,13 +79,24 @@ export interface RenderedMarkdownLine {
     orderNumber?: number;
     isContinuation?: boolean;
   };
+  leftListMeta?: {
+    kind: "bulleted" | "numbered";
+    depth: number;
+    orderNumber?: number;
+    isContinuation?: boolean;
+  };
   tableMeta?: {
     tableId: string;
     isHeader: boolean;
     isFirstRow: boolean;
     isLastRow: boolean;
+    isAfterGap?: boolean;
     colWidthsPct: readonly number[];
     minWidthPx: number;
+    leftColWidthsPct?: readonly number[];
+    leftMinWidthPx?: number;
+    rightColWidthsPct?: readonly number[];
+    rightMinWidthPx?: number;
     unifiedCells: readonly RenderedTableCell[];
     leftCells?: readonly RenderedTableCell[];
     rightCells?: readonly RenderedTableCell[];
@@ -96,8 +108,12 @@ export interface RenderedMarkdownLine {
     fenceLineIndex: number;
     codeText: string;
     leftFenceId?: string;
+    leftLanguage?: string | null;
+    leftFullFenceText?: string;
     leftFenceLineIndex?: number;
     leftCodeText?: string;
+    leftIsFirstLine?: boolean;
+    leftIsLastLine?: boolean;
     oldSegments?: readonly Segment[];
     newSegments?: readonly Segment[];
     isFirstLine: boolean;
@@ -110,6 +126,23 @@ export interface RenderedMarkdownLine {
     isFirstLine: boolean;
     isLastLine: boolean;
   };
+  leftQuoteMeta?: {
+    depth: number;
+    alertKind?: AlertKind;
+    isAlertTitle?: boolean;
+    isFirstLine: boolean;
+    isLastLine: boolean;
+  };
+}
+
+export interface SplitMarkdownRow {
+  id: string;
+  blockId: string;
+  blockKind: MarkdownBlockKind;
+  left: RenderedMarkdownLine | null;
+  right: RenderedMarkdownLine | null;
+  /** True when this row is inside a markdown table and one side is a gap opposite an added/removed row. */
+  isTableGap: boolean;
 }
 
 export interface RenderedMarkdownBlock {
@@ -125,6 +158,12 @@ export interface RenderedMarkdownHunk {
   endLineIndex: number;
 }
 
+export interface RenderedSplitMarkdownHunk {
+  hunk: DiffHunk;
+  startRowIndex: number;
+  endRowIndex: number;
+}
+
 export interface RenderableFence {
   fenceId: string;
   language: string | null;
@@ -134,10 +173,15 @@ export interface RenderableFence {
 export interface MarkdownDiffModel {
   blocks: readonly RenderedMarkdownBlock[];
   lines: readonly RenderedMarkdownLine[];
+  splitRows: readonly SplitMarkdownRow[];
   hunks: readonly DiffHunk[];
   renderedHunks: readonly RenderedMarkdownHunk[];
+  splitHunks: readonly DiffHunk[];
+  splitRenderedHunks: readonly RenderedSplitMarkdownHunk[];
   fences: readonly RenderableFence[];
   headingLines: ReadonlyMap<string, RenderedMarkdownLine>;
+  leftHeadingLines: ReadonlyMap<string, RenderedMarkdownLine>;
+  rightHeadingLines: ReadonlyMap<string, RenderedMarkdownLine>;
   candidateCount: number;
   structureCheckCount: number;
   hunkLookupCount: number;
@@ -710,14 +754,14 @@ const parseSideBlocks = (
       if (!seenNestedBlock || outLines.length === itemStartOutIdx) {
         const inlineHtml = leadInlineParts.join(" ");
         const html = `${wrapOpen}${inlineHtml}${wrapClose}`;
-        const fullRange: [number, number] = [
-          itemRange[0],
-          Math.max(itemRange[0], leadEndLine, itemRange[1]),
-        ];
+        const ownEnd =
+          leadInlineParts.length > 0 ? Math.max(itemRange[0], leadEndLine) : itemRange[1];
+        const ownRange: [number, number] = [itemRange[0], ownEnd];
+        const fullRange: [number, number] = [itemRange[0], Math.max(ownEnd, itemRange[1])];
         outLines.push({
           range: [...fullRange],
-          ownRange: [...fullRange],
-          primaryLine: fullRange[0],
+          ownRange: [...ownRange],
+          primaryLine: ownRange[0],
           inlineHtml,
           wrapOpen,
           wrapClose,
@@ -1672,12 +1716,20 @@ const computeTableLayout = (
   const maxLengths = Array.from({ length: numCols }, () => 8);
   for (const row of rows) {
     row.unifiedCells.forEach((cell, cIdx) => {
-      maxLengths[cIdx] = Math.max(maxLengths[cIdx] ?? 8, Math.min(48, cell.text.length + 3));
+      const longestWord = Math.max(
+        0,
+        ...cell.text
+          .trim()
+          .split(/\s+/)
+          .map((w) => w.length),
+      );
+      const weight = Math.round(Math.max(longestWord * 1.4, cell.text.length * 0.85) + 4);
+      maxLengths[cIdx] = Math.max(maxLengths[cIdx] ?? 8, Math.min(48, weight));
     });
   }
   const totalWeight = maxLengths.reduce((acc, w) => acc + w, 0) || 1;
   const colWidthsPct = maxLengths.map((w) => Math.round((w / totalWeight) * 1000) / 10);
-  const minWidthPx = numCols <= 4 && totalWeight <= 72 ? 0 : Math.round(totalWeight * 6.5);
+  const minWidthPx = numCols <= 4 && totalWeight <= 88 ? 0 : Math.round(totalWeight * 6.5);
   return { colWidthsPct, minWidthPx };
 };
 
@@ -1841,16 +1893,84 @@ const computeFormChange = (
   return null;
 };
 
+const composeWidenedHunk = (
+  groupHunks: readonly DiffHunk[],
+  contextRanges: readonly {
+    leftRange: readonly [number, number] | null;
+    rightRange: readonly [number, number] | null;
+  }[],
+): DiffHunk => {
+  const combinedLines: DiffLine[] = [];
+  const seenLeft = new Set<number>();
+  const seenRight = new Set<number>();
+
+  for (const h of groupHunks) {
+    for (const dl of h.lines) {
+      if (dl.type === "del" || dl.type === "add") {
+        combinedLines.push(dl);
+        if (dl.oldNumber !== null) seenLeft.add(dl.oldNumber);
+        if (dl.newNumber !== null) seenRight.add(dl.newNumber);
+      } else if (dl.type === "context") {
+        const dupLeft = dl.oldNumber !== null && seenLeft.has(dl.oldNumber);
+        const dupRight = dl.newNumber !== null && seenRight.has(dl.newNumber);
+        if (!dupLeft || !dupRight) {
+          combinedLines.push(dl);
+          if (dl.oldNumber !== null) seenLeft.add(dl.oldNumber);
+          if (dl.newNumber !== null) seenRight.add(dl.newNumber);
+        }
+      }
+    }
+  }
+
+  // Include context entries for all source lines in the widened rendered rows so
+  // `toggleCurrentHunkReviewed` (`g`) resolves any focused interior line to this hunk.
+  for (const r of contextRanges) {
+    if (r.leftRange) {
+      for (let ln = r.leftRange[0]; ln <= r.leftRange[1]; ln++) {
+        if (!seenLeft.has(ln)) {
+          seenLeft.add(ln);
+          combinedLines.push({ type: "context", oldNumber: ln, newNumber: null, text: "" });
+        }
+      }
+    }
+    if (r.rightRange) {
+      for (let rn = r.rightRange[0]; rn <= r.rightRange[1]; rn++) {
+        if (!seenRight.has(rn)) {
+          seenRight.add(rn);
+          combinedLines.push({ type: "context", oldNumber: null, newNumber: rn, text: "" });
+        }
+      }
+    }
+  }
+
+  const firstHunk = groupHunks[0]!;
+  return {
+    header: firstHunk.header,
+    oldStart: firstHunk.oldStart,
+    newStart: firstHunk.newStart,
+    lines: combinedLines,
+  };
+};
+
 const mapRawHunksToRenderedLines = (
   rawHunks: readonly DiffHunk[],
   blocks: readonly RenderedMarkdownBlock[],
   lines: readonly RenderedMarkdownLine[],
-): { renderedHunks: RenderedMarkdownHunk[]; hunkLookupCount: number } => {
-  if (lines.length === 0) return { renderedHunks: [], hunkLookupCount: 0 };
+  splitRows: readonly SplitMarkdownRow[],
+): {
+  renderedHunks: RenderedMarkdownHunk[];
+  splitRenderedHunks: RenderedSplitMarkdownHunk[];
+  hunkLookupCount: number;
+} => {
+  if (lines.length === 0) {
+    return { renderedHunks: [], splitRenderedHunks: [], hunkLookupCount: 0 };
+  }
   const realHunks = rawHunks.filter(
     (h) => !h.synthetic && h.lines.some((l) => l.type === "del" || l.type === "add"),
   );
-  if (realHunks.length === 0) return { renderedHunks: [], hunkLookupCount: 0 };
+  if (realHunks.length === 0) {
+    return { renderedHunks: [], splitRenderedHunks: [], hunkLookupCount: 0 };
+  }
 
   const blockSpanById = new Map<string, [number, number]>();
   let cursor = 0;
@@ -2005,65 +2125,99 @@ const mapRawHunksToRenderedLines = (
     }
   }
 
-  const renderedHunks = merged.map(({ startLineIndex, endLineIndex, rawHunks: groupHunks }) => {
-    const combinedLines: DiffLine[] = [];
-    const seenLeft = new Set<number>();
-    const seenRight = new Set<number>();
+  const renderedHunks = merged.map(({ startLineIndex, endLineIndex, rawHunks: groupHunks }) => ({
+    startLineIndex,
+    endLineIndex,
+    hunk: composeWidenedHunk(
+      groupHunks,
+      lines.slice(startLineIndex, endLineIndex + 1).map((l) => ({
+        leftRange: l.leftRange,
+        rightRange: l.rightRange,
+      })),
+    ),
+  }));
 
-    for (const h of groupHunks) {
-      for (const dl of h.lines) {
-        if (dl.type === "del" || dl.type === "add") {
-          combinedLines.push(dl);
-          if (dl.oldNumber !== null) seenLeft.add(dl.oldNumber);
-          if (dl.newNumber !== null) seenRight.add(dl.newNumber);
-        } else if (dl.type === "context") {
-          const dupLeft = dl.oldNumber !== null && seenLeft.has(dl.oldNumber);
-          const dupRight = dl.newNumber !== null && seenRight.has(dl.newNumber);
-          if (!dupLeft || !dupRight) {
-            combinedLines.push(dl);
-            if (dl.oldNumber !== null) seenLeft.add(dl.oldNumber);
-            if (dl.newNumber !== null) seenRight.add(dl.newNumber);
-          }
-        }
+  if (splitRows.length === 0) {
+    return { renderedHunks, splitRenderedHunks: [], hunkLookupCount };
+  }
+
+  const splitSpanByBlockId = new Map<string, [number, number]>();
+  const splitRowIdxByLineId = new Map<string, number>();
+  for (let rowIdx = 0; rowIdx < splitRows.length; rowIdx++) {
+    const r = splitRows[rowIdx]!;
+    if (r.left && !splitRowIdxByLineId.has(r.left.id)) {
+      splitRowIdxByLineId.set(r.left.id, rowIdx);
+    }
+    if (r.right && !splitRowIdxByLineId.has(r.right.id)) {
+      splitRowIdxByLineId.set(r.right.id, rowIdx);
+    }
+    for (const bId of [r.blockId, r.left?.blockId, r.right?.blockId]) {
+      if (!bId) continue;
+      const span = splitSpanByBlockId.get(bId);
+      if (!span) {
+        splitSpanByBlockId.set(bId, [rowIdx, rowIdx]);
+      } else {
+        if (rowIdx < span[0]) span[0] = rowIdx;
+        if (rowIdx > span[1]) span[1] = rowIdx;
       }
     }
+  }
 
-    // Include context entries for all source lines in the widened rendered lines so
-    // `toggleCurrentHunkReviewed` (`g`) resolves any focused interior line to this hunk.
-    for (let idx = startLineIndex; idx <= endLineIndex; idx++) {
-      const l = lines[idx]!;
-      if (l.leftRange) {
-        for (let ln = l.leftRange[0]; ln <= l.leftRange[1]; ln++) {
-          if (!seenLeft.has(ln)) {
-            seenLeft.add(ln);
-            combinedLines.push({ type: "context", oldNumber: ln, newNumber: null, text: "" });
-          }
-        }
-      }
-      if (l.rightRange) {
-        for (let rn = l.rightRange[0]; rn <= l.rightRange[1]; rn++) {
-          if (!seenRight.has(rn)) {
-            seenRight.add(rn);
-            combinedLines.push({ type: "context", oldNumber: null, newNumber: rn, text: "" });
-          }
-        }
-      }
-    }
-
-    const firstHunk = groupHunks[0]!;
+  const rawSplitIntervals: {
+    startRowIndex: number;
+    endRowIndex: number;
+    rawHunks: DiffHunk[];
+  }[] = merged.map(({ startLineIndex, endLineIndex, rawHunks: groupHunks }) => {
+    const startLine = lines[startLineIndex]!;
+    const endLine = lines[endLineIndex]!;
+    const startSpan = splitSpanByBlockId.get(startLine.blockId);
+    const endSpan = splitSpanByBlockId.get(endLine.blockId);
+    const s0 = startSpan ? startSpan[0] : (splitRowIdxByLineId.get(startLine.id) ?? 0);
+    const s1 = startSpan ? startSpan[1] : s0;
+    const e0 = endSpan ? endSpan[0] : (splitRowIdxByLineId.get(endLine.id) ?? s1);
+    const e1 = endSpan ? endSpan[1] : e0;
     return {
-      startLineIndex,
-      endLineIndex,
-      hunk: {
-        header: firstHunk.header,
-        oldStart: firstHunk.oldStart,
-        newStart: firstHunk.newStart,
-        lines: combinedLines,
-      },
+      startRowIndex: Math.min(s0, e0),
+      endRowIndex: Math.max(s1, e1),
+      rawHunks: groupHunks,
     };
   });
 
-  return { renderedHunks, hunkLookupCount };
+  rawSplitIntervals.sort(
+    (a, b) => a.startRowIndex - b.startRowIndex || a.endRowIndex - b.endRowIndex,
+  );
+
+  // Merge hunks that overlap or share a SplitMarkdownRow (e.g. adjacent removed/added fences paired on one split row)
+  const mergedSplit: typeof rawSplitIntervals = [];
+  for (const interval of rawSplitIntervals) {
+    const prev = mergedSplit[mergedSplit.length - 1];
+    if (prev && interval.startRowIndex <= prev.endRowIndex) {
+      prev.endRowIndex = Math.max(prev.endRowIndex, interval.endRowIndex);
+      prev.rawHunks.push(...interval.rawHunks);
+    } else {
+      mergedSplit.push({
+        startRowIndex: interval.startRowIndex,
+        endRowIndex: interval.endRowIndex,
+        rawHunks: [...interval.rawHunks],
+      });
+    }
+  }
+
+  const splitRenderedHunks = mergedSplit.map(
+    ({ startRowIndex, endRowIndex, rawHunks: groupHunks }) => ({
+      startRowIndex,
+      endRowIndex,
+      hunk: composeWidenedHunk(
+        groupHunks,
+        splitRows.slice(startRowIndex, endRowIndex + 1).map((r) => ({
+          leftRange: r.left?.leftRange ?? null,
+          rightRange: r.right?.rightRange ?? null,
+        })),
+      ),
+    }),
+  );
+
+  return { renderedHunks, splitRenderedHunks, hunkLookupCount };
 };
 
 const sameLineStructure = (a: SideLineRaw, b: SideLineRaw): boolean => {
@@ -2153,6 +2307,8 @@ export const buildMarkdownDiff = (input: {
   const outBlocks: RenderedMarkdownBlock[] = [];
   const outLines: RenderedMarkdownLine[] = [];
   const headingLines = new Map<string, RenderedMarkdownLine>();
+  const leftHeadingLines = new Map<string, RenderedMarkdownLine>();
+  const rightHeadingLines = new Map<string, RenderedMarkdownLine>();
   let lineCounter = 0;
   let tableCounter = 0;
 
@@ -2239,8 +2395,14 @@ export const buildMarkdownDiff = (input: {
         : {}),
       ...(raw.quoteMeta ? { quoteMeta: raw.quoteMeta } : {}),
     };
-    if (raw.headingId && (!isLeft || !headingLines.has(raw.headingId))) {
-      headingLines.set(raw.headingId, lineObj);
+    if (raw.headingId) {
+      if (isLeft) {
+        if (!leftHeadingLines.has(raw.headingId)) leftHeadingLines.set(raw.headingId, lineObj);
+        if (!headingLines.has(raw.headingId)) headingLines.set(raw.headingId, lineObj);
+      } else {
+        if (!rightHeadingLines.has(raw.headingId)) rightHeadingLines.set(raw.headingId, lineObj);
+        headingLines.set(raw.headingId, lineObj);
+      }
     }
     return lineObj;
   };
@@ -2329,6 +2491,7 @@ export const buildMarkdownDiff = (input: {
         formChange: lineFormChange,
         ...(rRaw.listMeta ? { listMeta: rRaw.listMeta } : {}),
         ...(rRaw.quoteMeta ? { quoteMeta: rRaw.quoteMeta } : {}),
+        ...(lRaw.quoteMeta ? { leftQuoteMeta: lRaw.quoteMeta } : {}),
         tableMeta: {
           tableId,
           isHeader: rRaw.tableRowMeta.isHeader,
@@ -2375,6 +2538,7 @@ export const buildMarkdownDiff = (input: {
       primaryLine: rRaw.primaryLine,
       gutterLabel: formatGutterLabel(rRaw.ownRange),
       ...(headingId ? { headingId } : {}),
+      ...(lRaw.headingId ? { leftHeadingId: lRaw.headingId } : {}),
       unifiedHtml: composed.unifiedHtml,
       leftHtml: composed.leftHtml,
       rightHtml: composed.rightHtml,
@@ -2383,6 +2547,7 @@ export const buildMarkdownDiff = (input: {
       rightPlainText: rRaw.plainText,
       formChange: lineFormChange,
       ...(rRaw.listMeta ? { listMeta: rRaw.listMeta } : {}),
+      ...(lRaw.listMeta ? { leftListMeta: lRaw.listMeta } : {}),
       ...(rRaw.fenceLineMeta
         ? {
             fenceMeta: {
@@ -2394,8 +2559,12 @@ export const buildMarkdownDiff = (input: {
               ...(lRaw.fenceLineMeta
                 ? {
                     leftFenceId: lRaw.fenceLineMeta.fenceId,
+                    leftLanguage: lRaw.fenceLineMeta.language,
+                    leftFullFenceText: lRaw.fenceLineMeta.fullFenceText,
                     leftFenceLineIndex: lRaw.fenceLineMeta.fenceLineIndex,
                     leftCodeText: lRaw.fenceLineMeta.codeText,
+                    leftIsFirstLine: lRaw.fenceLineMeta.isFirstLine,
+                    leftIsLastLine: lRaw.fenceLineMeta.isLastLine,
                   }
                 : {}),
               oldSegments: composed.oldSegments,
@@ -2406,7 +2575,14 @@ export const buildMarkdownDiff = (input: {
           }
         : {}),
       ...(rRaw.quoteMeta ? { quoteMeta: rRaw.quoteMeta } : {}),
+      ...(lRaw.quoteMeta ? { leftQuoteMeta: lRaw.quoteMeta } : {}),
     };
+    if (lRaw.headingId && !leftHeadingLines.has(lRaw.headingId)) {
+      leftHeadingLines.set(lRaw.headingId, lineObj);
+    }
+    if (rRaw.headingId && !rightHeadingLines.has(rRaw.headingId)) {
+      rightHeadingLines.set(rRaw.headingId, lineObj);
+    }
     if (rRaw.headingId) headingLines.set(rRaw.headingId, lineObj);
     if (lRaw.headingId && !headingLines.has(lRaw.headingId)) {
       headingLines.set(lRaw.headingId, lineObj);
@@ -2452,6 +2628,20 @@ export const buildMarkdownDiff = (input: {
       const layout = computeTableLayout(
         run.map((l) => ({ unifiedCells: l.tableMeta?.unifiedCells ?? [] })),
       );
+      const leftRows = run.filter((l) => l.tableMeta?.leftCells !== undefined);
+      const leftLayout =
+        leftRows.length > 0
+          ? computeTableLayout(
+              leftRows.map((l) => ({ unifiedCells: l.tableMeta?.leftCells ?? [] })),
+            )
+          : layout;
+      const rightRows = run.filter((l) => l.tableMeta?.rightCells !== undefined);
+      const rightLayout =
+        rightRows.length > 0
+          ? computeTableLayout(
+              rightRows.map((l) => ({ unifiedCells: l.tableMeta?.rightCells ?? [] })),
+            )
+          : layout;
       run.forEach((l, idx) => {
         if (l.tableMeta) {
           l.tableMeta = {
@@ -2461,6 +2651,10 @@ export const buildMarkdownDiff = (input: {
             isLastRow: idx === run.length - 1,
             colWidthsPct: layout.colWidthsPct,
             minWidthPx: layout.minWidthPx,
+            leftColWidthsPct: leftLayout.colWidthsPct,
+            leftMinWidthPx: leftLayout.minWidthPx,
+            rightColWidthsPct: rightLayout.colWidthsPct,
+            rightMinWidthPx: rightLayout.minWidthPx,
           };
         }
       });
@@ -2486,12 +2680,19 @@ export const buildMarkdownDiff = (input: {
         g += 1;
       }
       const run = blockLines.slice(f, g);
+      const leftIndices = run
+        .map((l, idx) => (l.leftRange !== null ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const firstLeftIdx = leftIndices[0] ?? 0;
+      const lastLeftIdx = leftIndices[leftIndices.length - 1] ?? run.length - 1;
       run.forEach((l, idx) => {
         if (l.fenceMeta) {
           l.fenceMeta = {
             ...l.fenceMeta,
             isFirstLine: idx === 0,
             isLastLine: idx === run.length - 1,
+            leftIsFirstLine: idx === firstLeftIdx,
+            leftIsLastLine: idx === lastLeftIdx,
           };
         }
       });
@@ -2627,28 +2828,36 @@ export const buildMarkdownDiff = (input: {
   for (const line of outLines) {
     if (line.fenceMeta) {
       usedFenceIds.add(line.fenceMeta.fenceId);
-      if (line.status === "edited" && line.fenceMeta.leftFenceId) {
+      if (line.fenceMeta.leftFenceId) {
         usedFenceIds.add(line.fenceMeta.leftFenceId);
       }
     }
   }
 
-  const { renderedHunks, hunkLookupCount } = mapRawHunksToRenderedLines(
+  const splitRows = buildSplitRowsFromBlocks(outBlocks);
+
+  const { renderedHunks, splitRenderedHunks, hunkLookupCount } = mapRawHunksToRenderedLines(
     file.hunks,
     outBlocks,
     outLines,
+    splitRows,
   );
 
   return {
     blocks: outBlocks,
     lines: outLines,
+    splitRows,
     hunks: renderedHunks.map((rh) => rh.hunk),
     renderedHunks,
+    splitHunks: splitRenderedHunks.map((sh) => sh.hunk),
+    splitRenderedHunks,
     fences: [
       ...leftParsed.fences.filter((f) => usedFenceIds.has(f.fenceId)),
       ...rightParsed.fences.filter((f) => usedFenceIds.has(f.fenceId)),
     ],
     headingLines,
+    leftHeadingLines,
+    rightHeadingLines,
     candidateCount: totalCandidateCount,
     structureCheckCount: totalStructureChecks,
     hunkLookupCount,
@@ -2818,7 +3027,8 @@ export const resolveRenderedMarkSpan = (
   }
 
   const rows: DiffLine[] = [];
-  for (const hunk of model.hunks) {
+  const activeHunks = options?.splitView ? model.splitHunks : model.hunks;
+  for (const hunk of activeHunks) {
     for (const diffLine of hunk.lines) {
       if (
         diffLine.type === "del" &&
@@ -2858,39 +3068,390 @@ export const isRenderedLineCovered = (line: RenderedMarkdownLine, coverage: Cove
   return true;
 };
 
+const toLeftSideLine = (line: RenderedMarkdownLine): RenderedMarkdownLine => {
+  const projectedTableMeta = line.tableMeta
+    ? {
+        ...line.tableMeta,
+        colWidthsPct: line.tableMeta.leftColWidthsPct ?? line.tableMeta.colWidthsPct,
+        minWidthPx: line.tableMeta.leftMinWidthPx ?? line.tableMeta.minWidthPx,
+        unifiedCells: line.tableMeta.leftCells ?? line.tableMeta.unifiedCells,
+      }
+    : undefined;
+  if (line.rightRange === null) {
+    return projectedTableMeta ? { ...line, tableMeta: projectedTableMeta } : line;
+  }
+  const leftOwn = line.leftOwnRange ?? line.leftRange!;
+  return {
+    ...line,
+    rightRange: null,
+    rightOwnRange: null,
+    changedRightLines: [],
+    primarySide: "LEFT",
+    primaryLine: leftOwn[0],
+    gutterLabel: formatGutterLabel(leftOwn),
+    ...(line.leftHeadingId !== undefined ? { headingId: line.leftHeadingId } : {}),
+    unifiedHtml: line.leftHtml ?? line.unifiedHtml,
+    rightHtml: null,
+    plainText: line.leftPlainText ?? line.plainText,
+    rightPlainText: null,
+    formChange: null,
+    ...(line.leftListMeta ? { listMeta: line.leftListMeta } : {}),
+    ...(line.leftQuoteMeta ? { quoteMeta: line.leftQuoteMeta } : {}),
+    ...(projectedTableMeta ? { tableMeta: projectedTableMeta } : {}),
+    ...(line.fenceMeta
+      ? {
+          fenceMeta: {
+            ...line.fenceMeta,
+            fenceId: line.fenceMeta.leftFenceId ?? line.fenceMeta.fenceId,
+            language: line.fenceMeta.leftLanguage ?? line.fenceMeta.language,
+            fullFenceText: line.fenceMeta.leftFullFenceText ?? line.fenceMeta.fullFenceText,
+            fenceLineIndex: line.fenceMeta.leftFenceLineIndex ?? line.fenceMeta.fenceLineIndex,
+            codeText: line.fenceMeta.leftCodeText ?? line.fenceMeta.codeText,
+            isFirstLine: line.fenceMeta.leftIsFirstLine ?? line.fenceMeta.isFirstLine,
+            isLastLine: line.fenceMeta.leftIsLastLine ?? line.fenceMeta.isLastLine,
+          },
+        }
+      : {}),
+  };
+};
+
+const toRightSideLine = (line: RenderedMarkdownLine): RenderedMarkdownLine => {
+  const projectedTableMeta = line.tableMeta
+    ? {
+        ...line.tableMeta,
+        colWidthsPct: line.tableMeta.rightColWidthsPct ?? line.tableMeta.colWidthsPct,
+        minWidthPx: line.tableMeta.rightMinWidthPx ?? line.tableMeta.minWidthPx,
+        unifiedCells: line.tableMeta.rightCells ?? line.tableMeta.unifiedCells,
+      }
+    : undefined;
+  if (line.leftRange === null) {
+    return projectedTableMeta ? { ...line, tableMeta: projectedTableMeta } : line;
+  }
+  const rightOwn = line.rightOwnRange ?? line.rightRange!;
+  return {
+    ...line,
+    leftRange: null,
+    leftOwnRange: null,
+    changedLeftLines: [],
+    primarySide: "RIGHT",
+    primaryLine: rightOwn[0],
+    gutterLabel: formatGutterLabel(rightOwn),
+    unifiedHtml: line.rightHtml ?? line.unifiedHtml,
+    leftHtml: null,
+    plainText: line.rightPlainText ?? line.plainText,
+    leftPlainText: null,
+    ...(projectedTableMeta ? { tableMeta: projectedTableMeta } : {}),
+  };
+};
+
+const isPureRemovedFence = (b: RenderedMarkdownBlock | undefined): boolean =>
+  Boolean(
+    b &&
+    b.kind === "fence" &&
+    b.lines.length > 0 &&
+    b.lines.every((l) => l.leftRange !== null && l.rightRange === null),
+  );
+
+const isPureAddedFence = (b: RenderedMarkdownBlock | undefined): boolean =>
+  Boolean(
+    b &&
+    b.kind === "fence" &&
+    b.lines.length > 0 &&
+    b.lines.every((l) => l.rightRange !== null && l.leftRange === null),
+  );
+
+/**
+ * Aligns rendered lines row-by-row across `LEFT` and `RIGHT` for Split rendered view (C):
+ * - Paired (`unchanged` / `edited`) lines occupy the same `SplitMarkdownRow` with per-side
+ *   word marks (`leftHtml` with `<del>`, `rightHtml` with `<ins>`).
+ * - Unpaired list items and table rows emit a row with `null` on the opposite side (`isTableGap: true`
+ *   inside tables) so surrounding matched items/rows remain aligned row-for-row.
+ * - Unpaired removed and added lines inside a code fence (or across adjacent removed/added fence blocks)
+ *   pair positionally row-by-row with `null` gaps for any length difference.
+ */
+const buildSplitRowsFromBlocks = (blocks: readonly RenderedMarkdownBlock[]): SplitMarkdownRow[] => {
+  const rows: SplitMarkdownRow[] = [];
+  let rowCounter = 0;
+
+  let bIdx = 0;
+  while (bIdx < blocks.length) {
+    const block = blocks[bIdx]!;
+    const nextBlock = blocks[bIdx + 1];
+
+    if (isPureRemovedFence(block) && isPureAddedFence(nextBlock)) {
+      const removedLines = block.lines;
+      const addedLines = nextBlock!.lines;
+      const len = Math.max(removedLines.length, addedLines.length);
+      for (let k = 0; k < len; k++) {
+        const lLine = removedLines[k];
+        const rLine = addedLines[k];
+        rows.push({
+          id: `split-row-${rowCounter++}`,
+          blockId: nextBlock!.id,
+          blockKind: "fence",
+          left: lLine ? toLeftSideLine(lLine) : null,
+          right: rLine ? toRightSideLine(rLine) : null,
+          isTableGap: false,
+        });
+      }
+      bIdx += 2;
+      continue;
+    }
+
+    let lIdx = 0;
+    while (lIdx < block.lines.length) {
+      const line = block.lines[lIdx]!;
+      if (line.fenceMeta !== undefined && (line.leftRange === null || line.rightRange === null)) {
+        const fenceListDepth = line.listMeta?.depth ?? null;
+        const removedRun: RenderedMarkdownLine[] = [];
+        const addedRun: RenderedMarkdownLine[] = [];
+        while (
+          lIdx < block.lines.length &&
+          block.lines[lIdx]!.fenceMeta !== undefined &&
+          (block.lines[lIdx]!.leftRange === null || block.lines[lIdx]!.rightRange === null) &&
+          (block.lines[lIdx]!.listMeta?.depth ?? null) === fenceListDepth
+        ) {
+          const cur = block.lines[lIdx]!;
+          if (cur.leftRange !== null) removedRun.push(cur);
+          else if (cur.rightRange !== null) addedRun.push(cur);
+          lIdx++;
+        }
+        const len = Math.max(removedRun.length, addedRun.length);
+        for (let k = 0; k < len; k++) {
+          const lLine = removedRun[k];
+          const rLine = addedRun[k];
+          rows.push({
+            id: `split-row-${rowCounter++}`,
+            blockId: block.id,
+            blockKind: block.kind,
+            left: lLine ? toLeftSideLine(lLine) : null,
+            right: rLine ? toRightSideLine(rLine) : null,
+            isTableGap: false,
+          });
+        }
+        continue;
+      }
+
+      if (line.leftRange !== null && line.rightRange !== null) {
+        rows.push({
+          id: `split-row-${rowCounter++}`,
+          blockId: block.id,
+          blockKind: block.kind,
+          left: toLeftSideLine(line),
+          right: toRightSideLine(line),
+          isTableGap: false,
+        });
+      } else if (line.leftRange !== null) {
+        rows.push({
+          id: `split-row-${rowCounter++}`,
+          blockId: block.id,
+          blockKind: block.kind,
+          left: toLeftSideLine(line),
+          right: null,
+          isTableGap: block.kind === "table" || line.tableMeta !== undefined,
+        });
+      } else if (line.rightRange !== null) {
+        rows.push({
+          id: `split-row-${rowCounter++}`,
+          blockId: block.id,
+          blockKind: block.kind,
+          left: null,
+          right: toRightSideLine(line),
+          isTableGap: block.kind === "table" || line.tableMeta !== undefined,
+        });
+      }
+      lIdx++;
+    }
+    bIdx++;
+  }
+
+  // Recompute per-side table isFirstRow / isLastRow / isAfterGap across each tableId so each side's
+  // first, post-gap, and last non-gap table row gets its own top/bottom border and scroller chrome.
+  const leftTableRowsById = new Map<string, { line: RenderedMarkdownLine; afterGap: boolean }[]>();
+  const rightTableRowsById = new Map<string, { line: RenderedMarkdownLine; afterGap: boolean }[]>();
+  const leftSawGapByTable = new Map<string, boolean>();
+  const rightSawGapByTable = new Map<string, boolean>();
+  for (const r of rows) {
+    const tid = r.left?.tableMeta?.tableId ?? r.right?.tableMeta?.tableId;
+    if (!tid) continue;
+    if (r.left?.tableMeta) {
+      let list = leftTableRowsById.get(tid);
+      if (!list) {
+        list = [];
+        leftTableRowsById.set(tid, list);
+      }
+      list.push({ line: r.left, afterGap: leftSawGapByTable.get(tid) ?? false });
+      leftSawGapByTable.set(tid, false);
+    } else if (r.isTableGap) {
+      leftSawGapByTable.set(tid, true);
+    }
+    if (r.right?.tableMeta) {
+      let list = rightTableRowsById.get(tid);
+      if (!list) {
+        list = [];
+        rightTableRowsById.set(tid, list);
+      }
+      list.push({ line: r.right, afterGap: rightSawGapByTable.get(tid) ?? false });
+      rightSawGapByTable.set(tid, false);
+    } else if (r.isTableGap) {
+      rightSawGapByTable.set(tid, true);
+    }
+  }
+  for (const list of leftTableRowsById.values()) {
+    list.forEach(({ line: l, afterGap }, idx) => {
+      if (l.tableMeta) {
+        l.tableMeta = {
+          ...l.tableMeta,
+          isFirstRow: idx === 0,
+          isLastRow: idx === list.length - 1,
+          isAfterGap: afterGap,
+        };
+      }
+    });
+  }
+  for (const list of rightTableRowsById.values()) {
+    list.forEach(({ line: l, afterGap }, idx) => {
+      if (l.tableMeta) {
+        l.tableMeta = {
+          ...l.tableMeta,
+          isFirstRow: idx === 0,
+          isLastRow: idx === list.length - 1,
+          isAfterGap: afterGap,
+        };
+      }
+    });
+  }
+
+  // Recompute per-side fence isFirstLine / isLastLine across each fenceId so unequal-height
+  // fences in Split view get their own top and bottom card borders per column.
+  const leftFenceRowsById = new Map<string, RenderedMarkdownLine[]>();
+  const rightFenceRowsById = new Map<string, RenderedMarkdownLine[]>();
+  for (const r of rows) {
+    if (r.left?.fenceMeta) {
+      const fid = r.left.fenceMeta.fenceId;
+      let list = leftFenceRowsById.get(fid);
+      if (!list) {
+        list = [];
+        leftFenceRowsById.set(fid, list);
+      }
+      list.push(r.left);
+    }
+    if (r.right?.fenceMeta) {
+      const fid = r.right.fenceMeta.fenceId;
+      let list = rightFenceRowsById.get(fid);
+      if (!list) {
+        list = [];
+        rightFenceRowsById.set(fid, list);
+      }
+      list.push(r.right);
+    }
+  }
+  for (const list of leftFenceRowsById.values()) {
+    list.forEach((l, idx) => {
+      if (l.fenceMeta) {
+        l.fenceMeta = {
+          ...l.fenceMeta,
+          isFirstLine: idx === 0,
+          isLastLine: idx === list.length - 1,
+        };
+      }
+    });
+  }
+  for (const list of rightFenceRowsById.values()) {
+    list.forEach((l, idx) => {
+      if (l.fenceMeta) {
+        l.fenceMeta = {
+          ...l.fenceMeta,
+          isFirstLine: idx === 0,
+          isLastLine: idx === list.length - 1,
+        };
+      }
+    });
+  }
+
+  return rows;
+};
+
+export const buildSplitMarkdownRows = (model: MarkdownDiffModel): SplitMarkdownRow[] => [
+  ...model.splitRows,
+];
+
 export const buildRenderedNavModel = (
   model: MarkdownDiffModel,
+  options?: { splitView?: boolean },
 ): {
   readonly rows: readonly string[];
   readonly targets: (coverage: Coverage) => readonly string[];
+  readonly unified: {
+    readonly rows: readonly string[];
+    readonly targets: (coverage: Coverage) => readonly string[];
+  };
+  readonly split: {
+    readonly rows: readonly string[];
+    readonly targets: (coverage: Coverage) => readonly string[];
+  };
 } => {
-  const rows = model.lines.map((l) => `${l.primarySide}:${l.primaryLine}`);
-  return {
-    rows,
-    targets: (coverage: Coverage): readonly string[] => {
-      const out: string[] = [];
-      for (const line of model.lines) {
-        if (line.changedLeftLines.length === 0 && line.changedRightLines.length === 0) continue;
-        const fakeLines: DiffLine[] = [
-          ...line.changedLeftLines.map((n): DiffLine => ({
-            type: "del",
-            oldNumber: n,
-            newNumber: null,
-            text: "",
-          })),
-          ...line.changedRightLines.map((n): DiffLine => ({
-            type: "add",
-            oldNumber: null,
-            newNumber: n,
-            text: "",
-          })),
-        ];
-        if (fakeLines.some((dl) => !isLineCovered(dl, coverage))) {
-          out.push(`${line.primarySide}:${line.primaryLine}`);
-        }
+  const unifiedRows = model.lines.map((l) => `${l.primarySide}:${l.primaryLine}`);
+  const unifiedTargets = (coverage: Coverage): readonly string[] => {
+    const out: string[] = [];
+    for (const line of model.lines) {
+      if (line.changedLeftLines.length === 0 && line.changedRightLines.length === 0) continue;
+      const fakeLines: DiffLine[] = [
+        ...line.changedLeftLines.map((n): DiffLine => ({
+          type: "del",
+          oldNumber: n,
+          newNumber: null,
+          text: "",
+        })),
+        ...line.changedRightLines.map((n): DiffLine => ({
+          type: "add",
+          oldNumber: null,
+          newNumber: n,
+          text: "",
+        })),
+      ];
+      if (fakeLines.some((dl) => !isLineCovered(dl, coverage))) {
+        out.push(`${line.primarySide}:${line.primaryLine}`);
       }
-      return out;
-    },
+    }
+    return out;
+  };
+
+  const splitRowsModel = buildSplitMarkdownRows(model);
+  const splitRows: string[] = [];
+  for (const row of splitRowsModel) {
+    if (row.left) splitRows.push(`LEFT:${row.left.primaryLine}`);
+    if (row.right) splitRows.push(`RIGHT:${row.right.primaryLine}`);
+  }
+  const splitTargets = (coverage: Coverage): readonly string[] => {
+    const out: string[] = [];
+    for (const row of splitRowsModel) {
+      if (
+        row.left &&
+        row.left.changedLeftLines.length > 0 &&
+        row.left.changedLeftLines.some((n) => !coverage.coveredOld.has(n))
+      ) {
+        out.push(`LEFT:${row.left.primaryLine}`);
+      }
+      if (
+        row.right &&
+        row.right.changedRightLines.length > 0 &&
+        row.right.changedRightLines.some((n) => !coverage.coveredNew.has(n))
+      ) {
+        out.push(`RIGHT:${row.right.primaryLine}`);
+      }
+    }
+    return out;
+  };
+
+  const unified = { rows: unifiedRows, targets: unifiedTargets };
+  const split = { rows: splitRows, targets: splitTargets };
+  const active = options?.splitView ? split : unified;
+  return {
+    rows: active.rows,
+    targets: active.targets,
+    unified,
+    split,
   };
 };
 
@@ -2934,8 +3495,49 @@ export const buildRenderedFindModel = (
     }
   });
 
+  const splitRows = buildSplitMarkdownRows(model);
+  const splitCells: (readonly { side: Side; line: number; text: string }[])[] = [];
+  const splitKeys = new Map<string, number>();
+
+  splitRows.forEach((row, rowIdx) => {
+    const rowCells: { side: Side; line: number; text: string }[] = [];
+    if (row.left) {
+      const leftText = row.left.tableMeta
+        ? tableRowFindText(row.left.tableMeta.leftCells ?? row.left.tableMeta.unifiedCells)
+        : row.left.status === "edited" && row.left.leftHtml
+          ? decodeHtmlText(row.left.leftHtml)
+          : row.left.plainText;
+      rowCells.push({ side: "LEFT", line: row.left.primaryLine, text: leftText });
+      const primaryKey = `LEFT:${row.left.primaryLine}`;
+      if (!splitKeys.has(primaryKey)) splitKeys.set(primaryKey, rowIdx);
+      if (row.left.leftRange) {
+        for (let ln = row.left.leftRange[0]; ln <= row.left.leftRange[1]; ln++) {
+          const k = `LEFT:${ln}`;
+          if (!splitKeys.has(k)) splitKeys.set(k, rowIdx);
+        }
+      }
+    }
+    if (row.right) {
+      const rightText = row.right.tableMeta
+        ? tableRowFindText(row.right.tableMeta.rightCells ?? row.right.tableMeta.unifiedCells)
+        : row.right.status === "edited" && row.right.rightHtml
+          ? decodeHtmlText(row.right.rightHtml)
+          : row.right.plainText;
+      rowCells.push({ side: "RIGHT", line: row.right.primaryLine, text: rightText });
+      const primaryKey = `RIGHT:${row.right.primaryLine}`;
+      if (!splitKeys.has(primaryKey)) splitKeys.set(primaryKey, rowIdx);
+      if (row.right.rightRange) {
+        for (let rn = row.right.rightRange[0]; rn <= row.right.rightRange[1]; rn++) {
+          const k = `RIGHT:${rn}`;
+          if (!splitKeys.has(k)) splitKeys.set(k, rowIdx);
+        }
+      }
+    }
+    splitCells.push(rowCells);
+  });
+
   return {
     unified: { cells: unifiedCells, keys: unifiedKeys },
-    split: { cells: unifiedCells, keys: unifiedKeys },
+    split: { cells: splitCells, keys: splitKeys },
   };
 };
