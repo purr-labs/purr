@@ -117,3 +117,10 @@
   background: var(--border-muted);
   opacity: 1;
 }
+
+/* Centers the close icon (a Lucide `X`) in the tab's close button. */
+.dock-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

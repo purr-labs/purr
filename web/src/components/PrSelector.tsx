@@ -31,6 +31,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { Ellipsis, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   DEGRADED_REMOTE_STATUSES,
@@ -72,6 +73,9 @@ import { LoadingLine, Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { prRefKey } from "../lib/prRef.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+// Built once: every result row renders one.
+const ROW_MENU_ICON = <Ellipsis size={14} aria-hidden="true" />;
 
 const MAX_RESULTS = 20;
 
@@ -625,7 +629,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
               aria-label={`Widen scope from ${chipLabel}`}
               onClick={() => chooseScope(widen(scope))}
             >
-              ×
+              <X size={12} aria-hidden="true" />
             </button>
           </span>
         )}
@@ -715,7 +719,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={(event) => event.stopPropagation()}
                 >
-                  ⋯
+                  {ROW_MENU_ICON}
                 </Menu.Trigger>
                 <Menu.Portal>
                   <Menu.Positioner align="end" side="bottom" sideOffset={4}>

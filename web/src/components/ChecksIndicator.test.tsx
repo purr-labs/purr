@@ -13,6 +13,7 @@ import { useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { sessionQuery } from "../queries/session.ts";
 import { makeSession } from "../test/fixtures.tsx";
+import { iconText } from "../test/iconText.ts";
 
 const render = (ui: ReactElement) =>
   rtlRender(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
@@ -54,7 +55,7 @@ describe("ChecksIndicator", () => {
     };
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
-    expect(chip.textContent).toBe("✓ 2");
+    expect(iconText(chip)).toBe("[circle-check]2");
     expect(chip.className).toContain("checks-chip-success");
   });
 
@@ -65,7 +66,7 @@ describe("ChecksIndicator", () => {
     };
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
-    expect(chip.textContent).toBe("✗ 1");
+    expect(iconText(chip)).toBe("[circle-x]1");
     expect(chip.className).toContain("checks-chip-failure");
   });
 
@@ -79,7 +80,7 @@ describe("ChecksIndicator", () => {
     };
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
-    expect(chip.textContent).toBe("● 1");
+    expect(iconText(chip)).toBe("[loader-circle]1");
     expect(chip.className).toContain("checks-chip-running");
   });
 

@@ -150,7 +150,7 @@ export const SessionTelemetry = (): ReactNode => {
     const fresh = payload.events.filter(
       (event) => event.at > cursor && !UNTOASTED_EVENTS.has(event.type),
     );
-    for (const event of fresh.toReversed()) toast(eventLine(event));
+    for (const event of fresh.toReversed()) toast(eventLine(event).text);
     toastCursor.current.set(activeKey, newest);
   }, [activeKey, activity, tabs]);
 

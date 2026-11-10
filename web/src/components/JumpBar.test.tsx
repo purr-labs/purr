@@ -18,6 +18,7 @@ import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import { useUi } from "../store.ts";
 import { JumpBar } from "./JumpBar.tsx";
+import { iconText } from "../test/iconText.ts";
 
 /** Focus opens the shared tooltip primitive instantly (no hover-intent
  * delay), so this reads a trigger's tooltip content without needing fake
@@ -458,7 +459,7 @@ describe("JumpBar Base UI menus", () => {
     const marker = screen.getByRole("button", {
       name: "2 reviewed lines changed since your review",
     });
-    expect(marker.textContent).toBe("↺ 2");
+    expect(iconText(marker)).toBe("[rotate-ccw]2");
   });
 
   it("leaves the marker to the section headers in folder view", () => {
@@ -511,13 +512,13 @@ describe("JumpBar compact action labels", () => {
     for (const [name, text] of [
       ["Folder view", "Folder view"],
       ["Split panel", "Split panel"],
-      ["Add file comment", "💬 File comment"],
+      ["Add file comment", "[message-square]File comment"],
       ["Collapse comments", "Collapse comments"],
       ["3 lines", "3 lines"],
     ] as const) {
       const button = screen.getByRole("button", { name });
       expect(button.getAttribute("aria-label"), name).toBe(name);
-      expect(button.textContent, name).toBe(text);
+      expect(iconText(button), name).toBe(text);
     }
   });
 
@@ -572,9 +573,11 @@ describe("JumpBar ⋯ menu", () => {
       expect(screen.getByRole("menuitemcheckbox", { name })).toBeTruthy();
     }
     expect(screen.getByRole("menuitem", { name: "Collapse comments" })).toBeTruthy();
-    expect(
-      screen.getAllByRole("menuitemradio").map((item) => item.textContent?.replace("✓", "")),
-    ).toEqual(["3 lines", "12 lines", "Full file"]);
+    expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual([
+      "3 lines",
+      "12 lines",
+      "Full file",
+    ]);
   });
 
   it("toggles whitespace and sets the context like the inline controls", async () => {
@@ -633,7 +636,7 @@ describe("JumpBar nothingToReview file", () => {
     const neutral = screen.getByTitle("Only whitespace changed. Show whitespace to review it.");
     expect(neutral).toBeTruthy();
     expect(neutral.classList.contains("sb-nothing-to-review")).toBe(true);
-    expect(neutral.textContent).toBe("≈");
+    expect(iconText(neutral)).toBe("[equal-approximately]");
 
     // 2. In the ⋯ menu: CheckboxItem is omitted
     await openMore();

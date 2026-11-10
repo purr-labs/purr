@@ -305,3 +305,18 @@ input[type="checkbox"]:disabled {
   opacity: 1;
   cursor: default;
 }
+
+/* A Lucide icon sitting inline in a line of text (a status mark, a caret
+   beside a label): kept on the text baseline instead of the SVG default of
+   resting ON it, and never shrunk by a flex parent. */
+.inline-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.125em;
+}
+
+/* A status mark leading its text ("[icon] alice"): the gap a space used to
+   give the old text glyph. */
+.mark-icon {
+  margin-inline-end: 0.3em;
+}

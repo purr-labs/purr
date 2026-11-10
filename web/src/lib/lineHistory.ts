@@ -92,12 +92,13 @@ export const displayItems = (pages: readonly PageState[]): DisplayItem[] => {
   return items;
 };
 
-/** `⋯ 12 whitespace-only changes`, `⋯ 1 change ignored by blame`. */
+/** `12 whitespace-only changes`, `1 change ignored by blame` — the folded
+ * run's button text (the button leads it with an ellipsis icon). */
 export const runLabel = (reason: "whitespace" | "ignored", count: number): string => {
   const changes = count === 1 ? "change" : "changes";
   return reason === "whitespace"
-    ? `⋯ ${count} whitespace-only ${changes}`
-    : `⋯ ${count} ${changes} ignored by blame`;
+    ? `${count} whitespace-only ${changes}`
+    : `${count} ${changes} ignored by blame`;
 };
 
 /** What the server established about an entry, in the popover's words (spec §2.1). */

@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { Check, X } from "lucide-react";
 import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
 import {
@@ -478,8 +479,8 @@ const InboxItem = ({
       >
         <span className="inbox-item-loc">
           {thread.isResolved && (
-            <span className="inbox-check" aria-label="resolved">
-              ✓
+            <span className="inbox-check" role="img" aria-label="resolved">
+              <Check size={12} className="inline-icon" aria-hidden="true" />
             </span>
           )}
           {locationLabel(thread)}
@@ -535,8 +536,8 @@ export const InboxPanel = ({
       >
         <header>
           <h3>Review inbox</h3>
-          <button className="btn btn-ghost" onClick={handleClose}>
-            ×
+          <button className="btn btn-ghost" aria-label="Close review inbox" onClick={handleClose}>
+            <X size={16} aria-hidden="true" />
           </button>
         </header>
         {query.isError ? (
@@ -631,8 +632,8 @@ export const InboxPanel = ({
             </Tooltip>
           )}
         </h3>
-        <button className="btn btn-ghost" onClick={handleClose}>
-          ×
+        <button className="btn btn-ghost" aria-label="Close review inbox" onClick={handleClose}>
+          <X size={16} aria-hidden="true" />
         </button>
       </header>
       <div className="inbox-progress">

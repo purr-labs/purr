@@ -7,6 +7,7 @@ import { queryClient } from "../queryClient.ts";
 import { setSidebarOpen, useUi } from "../store.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { App } from "../App.tsx";
+import { iconText } from "../test/iconText.ts";
 
 describe("Sidebar structure with two independent scrollers", () => {
   beforeEach(() => resetUi());
@@ -112,20 +113,20 @@ describe("Sidebar file tools row", () => {
   });
 
   describe("sort + direction (Path | Diff size)", () => {
-    it("defaults to Path ascending with ↑ arrow, Diff size has no arrow", () => {
+    it("defaults to Path ascending with an up arrow, Diff size has no arrow", () => {
       renderWithData(<Sidebar />);
 
       const pathBtn = screen.getByRole("button", { name: "Path, ascending" });
       const sizeBtn = screen.getByRole("button", { name: "Diff size" });
 
       expect(pathBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(pathBtn.textContent).toContain("↑");
+      expect(iconText(pathBtn)).toContain("[arrow-up]");
       expect(sizeBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(sizeBtn.textContent).not.toContain("↑");
-      expect(sizeBtn.textContent).not.toContain("↓");
+      expect(iconText(sizeBtn)).not.toContain("[arrow-up]");
+      expect(iconText(sizeBtn)).not.toContain("[arrow-down]");
     });
 
-    it("clicking inactive Diff size switches to size in default descending direction with ↓ arrow", () => {
+    it("clicking inactive Diff size switches to size in default descending direction with a down arrow", () => {
       renderWithData(<Sidebar />);
 
       const sizeBtn = screen.getByRole("button", { name: "Diff size" });
@@ -136,7 +137,7 @@ describe("Sidebar file tools row", () => {
 
       const activeSizeBtn = screen.getByRole("button", { name: "Diff size, descending" });
       expect(activeSizeBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(activeSizeBtn.textContent).toContain("↓");
+      expect(iconText(activeSizeBtn)).toContain("[arrow-down]");
     });
 
     it("clicking the active sort option flips its direction", () => {
@@ -151,12 +152,14 @@ describe("Sidebar file tools row", () => {
 
       const pathDescBtn = screen.getByRole("button", { name: "Path, descending" });
       expect(pathDescBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(pathDescBtn.textContent).toContain("↓");
+      expect(iconText(pathDescBtn)).toContain("[arrow-down]");
 
       // Clicking it again flips back to ascending
       fireEvent.click(pathDescBtn);
       expect(useUi.getState().fileSortDirection).toBe("asc");
-      expect(screen.getByRole("button", { name: "Path, ascending" }).textContent).toContain("↑");
+      expect(iconText(screen.getByRole("button", { name: "Path, ascending" }))).toContain(
+        "[arrow-up]",
+      );
     });
   });
 

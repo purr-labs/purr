@@ -319,3 +319,12 @@
     display: none;
   }
 }
+
+/* The menus' check mark and the crumb separator are Lucide icons; center
+   them on the row's text. */
+.jb-menu-check,
+.jb-sepc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

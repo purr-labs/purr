@@ -33,6 +33,7 @@ import {
 } from "../store.ts";
 import { initialLayout } from "../lib/panels.ts";
 import { readPr } from "../lib/uiState.ts";
+import { iconText } from "../test/iconText.ts";
 
 /** Mirrors just the slice of `DockviewApi` PrDock's `onReady` closure touches. */
 interface FakePanel {
@@ -604,14 +605,14 @@ const renderTab = (mockApi: PrDockTabApi) => {
 };
 
 describe("PrDockTab component", () => {
-  it("renders the title and a working × close button with accessible label", () => {
+  it("renders the title and a working X close button with accessible label", () => {
     const api = createMockPanelApi({ title: "widget.ts", isActive: true });
     renderTab(api);
 
     expect(screen.getByText("widget.ts")).toBeDefined();
     const closeButton = screen.getByRole("button", { name: "Close widget.ts" });
     expect(closeButton).toBeDefined();
-    expect(closeButton.textContent).toBe("×");
+    expect(iconText(closeButton)).toBe("[x]");
   });
 
   it("closes the panel when the × button is clicked with the mouse", () => {

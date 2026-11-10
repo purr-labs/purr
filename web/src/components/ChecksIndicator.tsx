@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   CheckAnnotationLevel,
@@ -23,7 +24,11 @@ import { useImageUrlResolver } from "../queries.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { positionStyle } from "../ui/surface.ts";
 import { LoadingLine } from "./Spinner.tsx";
+import { STATUS_MARK_ICON } from "./statusIcons.tsx";
 import styles from "./ChecksIndicator.module.css";
+
+const EXPAND_ICON = <ChevronDown size={12} aria-hidden="true" />;
+const COLLAPSE_ICON = <ChevronUp size={12} aria-hidden="true" />;
 
 const LEVEL_LABEL: Record<CheckAnnotationLevel, string> = {
   FAILURE: "Error",
@@ -140,11 +145,22 @@ export const ChecksIndicator = ({
 
   const { failing, running, total } = checksCounts(rollup);
   const label =
-    rollup.overall === "failure"
-      ? `✗ ${failing}`
-      : rollup.overall === "running"
-        ? `● ${running}`
-        : `✓ ${total}`;
+    rollup.overall === "failure" ? (
+      <>
+        {STATUS_MARK_ICON.checks_failure}
+        {failing}
+      </>
+    ) : rollup.overall === "running" ? (
+      <>
+        {STATUS_MARK_ICON.checks_running}
+        {running}
+      </>
+    ) : (
+      <>
+        {STATUS_MARK_ICON.checks_success}
+        {total}
+      </>
+    );
 
   const toggleCheck = (checkKey: string): void => {
     setExpandedChecks((prev) => {
@@ -291,7 +307,7 @@ export const ChecksIndicator = ({
                                   toggleCheck(checkKey);
                                 }}
                               >
-                                {isExpanded ? "▴" : "▾"}
+                                {isExpanded ? COLLAPSE_ICON : EXPAND_ICON}
                               </button>
                             </span>
                           )}

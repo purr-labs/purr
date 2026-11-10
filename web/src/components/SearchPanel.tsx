@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { X } from "lucide-react";
 import type { SearchMode, SearchResponse, SearchResult, SessionPayload } from "@purr/api-types";
 import { escapeHtml, languageFor } from "@purr/highlight";
 import { queryProblem, type QueryProblem } from "@purr/search-query";
@@ -491,7 +492,7 @@ export const SearchPanel = (): ReactNode => {
           aria-label="Close search"
           onClick={() => useUi.setState({ searchPanelOpen: false })}
         >
-          ×
+          <X size={16} aria-hidden="true" />
         </Button>
       </header>
       <div className={styles["search-input-row"]}>
@@ -572,9 +573,11 @@ export const SearchPanel = (): ReactNode => {
           <button
             type="button"
             className={cx("btn btn-quiet", jb["jb-seg-btn"], styles["search-clear-path"])}
+            aria-label="Clear the folder: search all files"
             onClick={() => setSearchPath(null)}
           >
-            × all files
+            <X size={12} className="inline-icon mark-icon" aria-hidden="true" />
+            all files
           </button>
         )}
       </div>

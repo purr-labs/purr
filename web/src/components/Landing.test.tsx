@@ -78,7 +78,7 @@ describe("Landing", () => {
   it("renders the Open sessions band when open tabs exist", () => {
     resetUi({ pr: null, tabs: [fixtureRef], booted: false });
     renderLanding({ prs: [] });
-    expect(screen.getByRole("heading", { name: "Open sessions (1)" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Open sessions 1" })).toBeDefined();
     expect(screen.getByText("octo/purr#7")).toBeDefined();
   });
 

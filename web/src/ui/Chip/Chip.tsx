@@ -1,4 +1,5 @@
 import type { HTMLAttributes, ReactNode } from "react";
+import { X } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
 import styles from "./Chip.module.css";
 
@@ -39,7 +40,7 @@ export function Chip({
           }}
           className={styles["remove-btn"]}
         >
-          ×
+          <X size={12} aria-hidden="true" />
         </button>
       )}
     </span>

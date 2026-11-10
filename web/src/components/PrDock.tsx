@@ -23,6 +23,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { X } from "lucide-react";
 import {
   DockviewReact,
   Orientation,
@@ -46,6 +47,9 @@ import { FindBar } from "./FindBar.tsx";
 import styles from "./PrDock.module.css";
 
 /** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
+// Built once: every dock tab renders one.
+const CLOSE_ICON = <X size={12} aria-hidden="true" />;
+
 const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr", gap: 0 };
 
 const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
@@ -163,7 +167,7 @@ export const PrDockTab = ({ api }: PrDockTabProps): ReactNode => {
         onClick={onClose}
         onKeyDown={onCloseKeyDown}
       >
-        ×
+        {CLOSE_ICON}
       </button>
     </div>
   );

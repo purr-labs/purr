@@ -1,4 +1,21 @@
 import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
+import {
+  ArrowUp,
+  Check,
+  CornerRightUp,
+  FileDiff,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  MessageSquare,
+  Minus,
+  Pencil,
+  RotateCcw,
+  UserMinus,
+  UserPlus,
+  X,
+} from "lucide-react";
 // The PR's Conversation surface: the description, the issue comments and the
 // GitHub timeline interleaved chronologically, and the reply composer.
 //
@@ -171,8 +188,44 @@ const TimelineActor = ({
     <span className="comment-author">Someone</span>
   );
 
+// Each timeline event's icon, built once — the timeline renders one per
+// event. Decorative (`aria-hidden` on the glyph slot): the summary line beside
+// it says what happened in words. Same shapes as the review pill's marks
+// (`components/statusIcons.tsx`) for the same review states.
+const TIMELINE_ICON_SIZE = 14;
+const TIMELINE_ICON = {
+  approved: <Check size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  changesRequested: (
+    <FileDiff size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  commented: <MessageSquare size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  dismissed: <Minus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  reviewRequested: (
+    <UserPlus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  reviewRequestRemoved: (
+    <UserMinus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  pushed: <ArrowUp size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  forcePushed: (
+    <CornerRightUp size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  merged: <GitMerge size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  ready: <GitPullRequest size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  draft: (
+    <GitPullRequestDraft size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  closed: (
+    <GitPullRequestClosed size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  ),
+  reopened: <RotateCcw size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  renamed: <Pencil size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+};
+
+const CLOSE_ICON = <X size={16} aria-hidden="true" />;
+
 /**
- * One timeline row's shell: a glyph, then the actor/verb/time summary line,
+ * One timeline row's shell: an icon, then the actor/verb/time summary line,
  * with any extra content (a review body, an expandable commit list) below.
  */
 const TimelineRow = ({
@@ -180,7 +233,7 @@ const TimelineRow = ({
   summary,
   children,
 }: {
-  glyph: string;
+  glyph: ReactNode;
   summary: ReactNode;
   children?: ReactNode;
 }): ReactNode => (
@@ -203,7 +256,13 @@ const TimelineReview = ({
   const prAuthor = useSession().data?.pr.author;
   return (
     <TimelineRow
-      glyph={event.state === "APPROVED" ? "✓" : event.state === "CHANGES_REQUESTED" ? "✗" : "💬"}
+      glyph={
+        event.state === "APPROVED"
+          ? TIMELINE_ICON.approved
+          : event.state === "CHANGES_REQUESTED"
+            ? TIMELINE_ICON.changesRequested
+            : TIMELINE_ICON.commented
+      }
       summary={
         <>
           <TimelineActor
@@ -248,7 +307,7 @@ const TimelineReviewDismissed = ({
   event: TimelineEventPayload & { type: "review_dismissed" };
 }): ReactNode => (
   <TimelineRow
-    glyph="⊘"
+    glyph={TIMELINE_ICON.dismissed}
     summary={
       <>
         <TimelineActor
@@ -271,7 +330,7 @@ const TimelineReviewRequested = ({
   event: TimelineEventPayload & { type: "review_requested" };
 }): ReactNode => (
   <TimelineRow
-    glyph="👤"
+    glyph={TIMELINE_ICON.reviewRequested}
     summary={
       <>
         <TimelineActor
@@ -293,7 +352,7 @@ const TimelineReviewRequestRemoved = ({
   event: TimelineEventPayload & { type: "review_request_removed" };
 }): ReactNode => (
   <TimelineRow
-    glyph="👤"
+    glyph={TIMELINE_ICON.reviewRequestRemoved}
     summary={
       <>
         <TimelineActor
@@ -382,7 +441,7 @@ const TimelineCommitsPushed = ({
   const count = event.commits.length;
   return (
     <TimelineRow
-      glyph="↑"
+      glyph={TIMELINE_ICON.pushed}
       summary={
         <>
           pushed {count} commit{count === 1 ? "" : "s"}
@@ -416,7 +475,7 @@ const TimelineForcePushed = ({
       : undefined;
   return (
     <TimelineRow
-      glyph="⤴"
+      glyph={TIMELINE_ICON.forcePushed}
       summary={
         <>
           <TimelineActor actor={event.actor} /> force-pushed
@@ -463,7 +522,7 @@ const TimelineMerged = ({
   const repoUrl = prUrl ? prUrl.replace(/\/pull\/\d+.*$/, "") : null;
   return (
     <TimelineRow
-      glyph="⑂"
+      glyph={TIMELINE_ICON.merged}
       summary={
         <>
           <TimelineActor
@@ -499,7 +558,7 @@ const TimelineSimple = ({
   verb,
   event,
 }: {
-  glyph: string;
+  glyph: ReactNode;
   verb: ReactNode;
   // `actorIsBot`/`actorUrl` are absent for `renamed_title` (its query still
   // asks for `actor{login}` alone — out of scope, see `TIMELINE_QUERY`'s own
@@ -538,19 +597,39 @@ const TimelineEvent = ({ event }: { event: TimelineEventPayload }): ReactNode =>
     case "force_pushed":
       return <TimelineForcePushed event={event} />;
     case "ready_for_review":
-      return <TimelineSimple glyph="●" verb="marked this ready for review" event={event} />;
+      return (
+        <TimelineSimple
+          glyph={TIMELINE_ICON.ready}
+          verb="marked this ready for review"
+          event={event}
+        />
+      );
     case "convert_to_draft":
-      return <TimelineSimple glyph="◐" verb="marked this as a draft" event={event} />;
+      return (
+        <TimelineSimple glyph={TIMELINE_ICON.draft} verb="marked this as a draft" event={event} />
+      );
     case "merged":
       return <TimelineMerged event={event} />;
     case "closed":
-      return <TimelineSimple glyph="⊗" verb="closed this pull request" event={event} />;
+      return (
+        <TimelineSimple
+          glyph={TIMELINE_ICON.closed}
+          verb="closed this pull request"
+          event={event}
+        />
+      );
     case "reopened":
-      return <TimelineSimple glyph="↺" verb="reopened this pull request" event={event} />;
+      return (
+        <TimelineSimple
+          glyph={TIMELINE_ICON.reopened}
+          verb="reopened this pull request"
+          event={event}
+        />
+      );
     case "renamed_title":
       return (
         <TimelineSimple
-          glyph="✎"
+          glyph={TIMELINE_ICON.renamed}
           verb={
             <>
               changed the title from <strong>{event.previousTitle}</strong> to{" "}
@@ -908,7 +987,7 @@ export const ConversationPane = ({
             aria-label="Hide the conversation"
             onClick={toggleConversation}
           >
-            ×
+            {CLOSE_ICON}
           </button>
         </Tooltip>
       </div>

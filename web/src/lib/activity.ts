@@ -7,6 +7,7 @@
 
 import type { PrActivityEvent, PrActivityPayload, PrQueueSummary } from "@purr/api-types";
 
+import type { StatusLine } from "./statusMark.ts";
 import { relativeTime } from "./time.ts";
 
 /**
@@ -152,47 +153,71 @@ const stateLine = (from: string, to: string): string => {
 };
 
 /** What changed in the merge queue or auto-merge, in the order a reader cares (§3.10). */
-const queueLine = (from: PrQueueSummary, to: PrQueueSummary): string => {
-  if (!from.queued && to.queued) return "⇢ added to the merge queue";
-  if (from.queued && !to.queued) return "⇠ left the merge queue";
+const queueLine = (from: PrQueueSummary, to: PrQueueSummary): StatusLine => {
+  if (!from.queued && to.queued) return { mark: "queue_in", text: "added to the merge queue" };
+  if (from.queued && !to.queued) return { mark: "queue_out", text: "left the merge queue" };
   if (from.autoMerge !== to.autoMerge)
-    return to.autoMerge ? "auto-merge enabled" : "auto-merge disabled";
-  if (from.entryId !== to.entryId) return "⇢ re-added to the merge queue";
+    return { mark: null, text: to.autoMerge ? "auto-merge enabled" : "auto-merge disabled" };
+  if (from.entryId !== to.entryId) return { mark: "queue_in", text: "re-added to the merge queue" };
   if (from.state !== to.state && to.state !== null) {
-    return `⇢ merge queue: ${to.state.toLowerCase().replaceAll("_", " ")}`;
+    return {
+      mark: "queue_in",
+      text: `merge queue: ${to.state.toLowerCase().replaceAll("_", " ")}`,
+    };
   }
-  return to.position === null ? "merge queue updated" : `⇢ merge queue position ${to.position}`;
+  return to.position === null
+    ? { mark: null, text: "merge queue updated" }
+    : { mark: "queue_in", text: `merge queue position ${to.position}` };
 };
 
-/** One tooltip line for a single event, GitHub-glyph-prefixed per the design's mock. */
-export const eventLine = (event: PrActivityEvent, now: number = Date.now()): string => {
+const withTime = (line: StatusLine, time: string): StatusLine => ({
+  mark: line.mark,
+  text: `${line.text} · ${time}`,
+});
+
+/** One tooltip line for a single event: its status mark (an icon, per the
+ * design's GitHub-style mock) and its words, which name the event in full. */
+export const eventLine = (event: PrActivityEvent, now: number = Date.now()): StatusLine => {
   const time = relativeTime(event.at, now);
   switch (event.type) {
     case "commits":
-      return `↑ new commits ${shortOid(event.from)} → ${shortOid(event.to)} · ${time}`;
+      return {
+        mark: "commits",
+        text: `new commits ${shortOid(event.from)} → ${shortOid(event.to)} · ${time}`,
+      };
     case "review": {
       const actor = event.login ?? "someone";
-      if (event.state === "CHANGES_REQUESTED") return `✗ ${actor} requested changes · ${time}`;
-      if (event.state === "APPROVED") return `✓ ${actor} approved · ${time}`;
-      if (event.state === "COMMENTED") return `💬 ${actor} commented · ${time}`;
-      return `– ${event.login ? `${event.login}'s` : "someone's"} review dismissed · ${time}`;
+      if (event.state === "CHANGES_REQUESTED") {
+        return { mark: "changes_requested", text: `${actor} requested changes · ${time}` };
+      }
+      if (event.state === "APPROVED")
+        return { mark: "approved", text: `${actor} approved · ${time}` };
+      if (event.state === "COMMENTED") {
+        return { mark: "commented", text: `${actor} commented · ${time}` };
+      }
+      return {
+        mark: "dismissed",
+        text: `${event.login ? `${event.login}'s` : "someone's"} review dismissed · ${time}`,
+      };
     }
     case "review_requested":
-      return `review requested from ${event.login} · ${time}`;
+      return { mark: "requested", text: `review requested from ${event.login} · ${time}` };
     case "checks":
-      if (event.to === "failure") return `● checks failing · ${time}`;
-      if (event.to === "success") return `● checks passing · ${time}`;
-      return `● checks ${event.to} · ${time}`;
+      if (event.to === "failure")
+        return { mark: "checks_failure", text: `checks failing · ${time}` };
+      if (event.to === "success")
+        return { mark: "checks_success", text: `checks passing · ${time}` };
+      return { mark: "checks_running", text: `checks ${event.to} · ${time}` };
     case "state":
-      return `${stateLine(event.from, event.to)} · ${time}`;
+      return { mark: null, text: `${stateLine(event.from, event.to)} · ${time}` };
     case "retarget":
-      return `retargeted ${event.from} → ${event.to} · ${time}`;
+      return { mark: null, text: `retargeted ${event.from} → ${event.to} · ${time}` };
     case "queue":
-      return `${queueLine(event.from, event.to)} · ${time}`;
+      return withTime(queueLine(event.from, event.to), time);
     case "activity":
-      return `· updated (comments or edits) · ${time}`;
+      return { mark: "updated", text: `updated (comments or edits) · ${time}` };
     default:
-      return `· updated (comments or edits) · ${time}`;
+      return { mark: "updated", text: `updated (comments or edits) · ${time}` };
   }
 };
 
@@ -200,7 +225,7 @@ export const eventLine = (event: PrActivityEvent, now: number = Date.now()): str
 export const MAX_TOOLTIP_EVENTS = 5;
 
 export interface TabTooltip {
-  lines: string[];
+  lines: StatusLine[];
   more: number;
 }
 
@@ -226,7 +251,7 @@ export interface TabActivity {
   showDot: boolean;
   /** Null iff `showDot` is false — never a lit dot with no color. */
   kind: DotKind | null;
-  tooltipLines: string[];
+  tooltipLines: StatusLine[];
   tooltipMore: number;
   /** How many LOGGED events are unseen — what the "· N new" aria-label
    * suffix counts; 0 in the fallback case (below), where there's nothing to
@@ -285,7 +310,7 @@ export const tabActivity = (
   return {
     showDot: true,
     kind: "activity",
-    tooltipLines: ["updated since you last looked"],
+    tooltipLines: [{ mark: "updated", text: "updated since you last looked" }],
     tooltipMore: 0,
     unseenCount: 0,
   };

@@ -1,6 +1,6 @@
 import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
 import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
-import { ArrowRightLeft, Check } from "lucide-react";
+import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
 import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
@@ -224,6 +224,10 @@ interface MarkerCellFrameProps {
   actions: ReactNode;
 }
 
+// Built once: a move marker renders in every moved block's diff rows.
+const MOVE_MARKER_ICON = <Redo2 size={14} className="inline-icon" aria-hidden="true" />;
+const MENU_CARET = <ChevronDown size={12} aria-hidden="true" />;
+
 const MarkerCellFrame = ({
   colSpan,
   dataAttributes,
@@ -234,7 +238,7 @@ const MarkerCellFrame = ({
   <td colSpan={colSpan} className="move-marker-cell" {...dataAttributes}>
     <div className="move-marker-content">
       <span className="move-marker-icon" aria-hidden="true">
-        ↷
+        {MOVE_MARKER_ICON}
       </span>
       <span className="move-marker-text">{infoText}</span>
       {chips}
@@ -455,7 +459,7 @@ const MoveMarkerCell = ({
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
             >
-              Compare ▾
+              Compare {MENU_CARET}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner side="bottom" align="start">
@@ -481,7 +485,7 @@ const MoveMarkerCell = ({
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
             >
-              Go to destination ▾
+              Go to destination {MENU_CARET}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner side="bottom" align="start">
@@ -546,7 +550,7 @@ const MoveMarkerCell = ({
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
             >
-              Compare ▾
+              Compare {MENU_CARET}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner side="bottom" align="start">
@@ -572,7 +576,7 @@ const MoveMarkerCell = ({
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
             >
-              Go to source ▾
+              Go to source {MENU_CARET}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner side="bottom" align="start">

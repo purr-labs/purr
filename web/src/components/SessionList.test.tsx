@@ -39,11 +39,15 @@ describe("SessionList", () => {
 
     const { container } = render(<SessionList />);
     expect(container.querySelector(".session-list")).toBeDefined();
-    expect(screen.getByRole("heading", { name: "Open sessions (2)" })).toBeDefined();
-    expect(screen.getByText("octo/purr#7")).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Open sessions 2" })).toBeDefined();
+    // The row shows "repo #N"; the full owner/repo#N is its accessible name.
+    expect(screen.getByText("purr #7")).toBeDefined();
     expect(screen.getByText("Add widgets")).toBeDefined();
-    expect(screen.getByText("octo/widgets#42")).toBeDefined();
-    expect(screen.getByText("Teach widget to purr")).toBeDefined();
+    expect(screen.getByRole("button", { name: "octo/purr#7 — Add widgets" })).toBeDefined();
+    expect(screen.getByText("widgets #42")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "octo/widgets#42 — Teach widget to purr" }),
+    ).toBeDefined();
   });
 
   it("clicking a row activates that session and restores review", () => {
@@ -92,6 +96,23 @@ describe("SessionList", () => {
     const collapseBtn = screen.getByRole("button", { name: /Collapse Feature Team/ });
     fireEvent.click(collapseBtn);
     expect(useUi.getState().tabGroups[0]?.collapsed).toBe(true);
+  });
+
+  it("shows repository names for grouped sessions with the same number and title", () => {
+    const otherPr: PrRefPayload = { owner: "octo", repo: "widgets", number: 7 };
+    resetUi({
+      pr: null,
+      tabs: [prA, otherPr],
+      tabGroups: [{ id: "g1", name: "Release", keys: ["octo/purr#7", "octo/widgets#7"] }],
+      identities: {
+        "octo/purr#7": { title: "Release", asOf: "2026-09-01T00:00:00Z" },
+        "octo/widgets#7": { title: "Release", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    render(<SessionList />);
+    expect(screen.getByText("purr #7")).toBeDefined();
+    expect(screen.getByText("widgets #7")).toBeDefined();
   });
 
   it("multi-select allows selecting rows and grouping them", () => {
@@ -464,6 +485,7 @@ describe("SessionList", () => {
 
     // Initially expanded
     expect(screen.getByText("PR 7")).toBeDefined();
+    expect(screen.getByText("purr #7")).toBeDefined();
 
     // Click collapse button
     const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #100" });
@@ -472,7 +494,8 @@ describe("SessionList", () => {
     expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:100");
 
     // Shows repo name in collapsed view!
-    expect(screen.getByText("octo/purr · Stack #100 · 2 of 2 open · lands on main")).toBeDefined();
+    expect(screen.getByText("Stack #100")).toBeDefined();
+    expect(screen.getByText("octo/purr · 2 of 2 open · lands on main")).toBeDefined();
 
     // Member rows hidden
     expect(screen.queryByText("PR 7")).toBeNull();

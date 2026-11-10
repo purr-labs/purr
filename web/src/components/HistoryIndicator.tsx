@@ -20,6 +20,7 @@
 // invalidated and repaints exact data the moment the download completes.
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { CircleDashed, TriangleAlert, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
@@ -207,7 +208,7 @@ export const HistoryIndicator = (): ReactNode => {
             onClick={cancel}
             aria-label="Stop downloading the full history"
           >
-            <span aria-hidden="true">×</span>
+            <X size={12} aria-hidden="true" />
           </button>
         </Tooltip>
       </span>
@@ -225,7 +226,7 @@ export const HistoryIndicator = (): ReactNode => {
           onClick={download}
           aria-label={`Download the full history${size}`}
         >
-          <span aria-hidden="true">◌</span>
+          <CircleDashed size={12} className="inline-icon" aria-hidden="true" />
           <span>history{size}</span>
         </button>
       </Tooltip>
@@ -241,7 +242,7 @@ export const HistoryIndicator = (): ReactNode => {
           onClick={download}
           aria-label="Retry downloading the full history"
         >
-          <span aria-hidden="true">⚠</span>
+          <TriangleAlert size={12} className="inline-icon" aria-hidden="true" />
           <span>history</span>
         </button>
       </Tooltip>
@@ -251,7 +252,7 @@ export const HistoryIndicator = (): ReactNode => {
   // `shallow`, from either the session snapshot or the clone route.
   const glyph = (
     <>
-      <span aria-hidden="true">◌</span>
+      <CircleDashed size={12} className="inline-icon" aria-hidden="true" />
       <span>shallow</span>
     </>
   );

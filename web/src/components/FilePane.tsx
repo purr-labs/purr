@@ -1,4 +1,12 @@
 import { useMemo, useState, type ReactNode } from "react";
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  MessageSquare,
+} from "lucide-react";
 
 import {
   bulkSetReviewed,
@@ -43,7 +51,16 @@ import { Tooltip } from "./Tooltip.tsx";
  * active option (e.g. "Diff size, descending") — an inactive option has no direction yet,
  * so its name stays plain. */
 const directionWord: Record<SortDirection, string> = { asc: "ascending", desc: "descending" };
-const directionArrow: Record<SortDirection, string> = { asc: "↑", desc: "↓" };
+const directionArrow: Record<SortDirection, ReactNode> = {
+  asc: <ArrowUp size={12} className="inline-icon" aria-hidden="true" />,
+  desc: <ArrowDown size={12} className="inline-icon" aria-hidden="true" />,
+};
+
+// Built once: every file row and directory row in the sidebar renders these.
+const RENAME_ARROW = <ArrowRight size={11} className="inline-icon" aria-hidden="true" />;
+const COMMENT_COUNT_ICON = <MessageSquare size={10} aria-hidden="true" />;
+const DIR_EXPAND_ICON = <ChevronRight size={12} className="inline-icon" aria-hidden="true" />;
+const DIR_COLLAPSE_ICON = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
 
 /**
  * The directory row's bulk-reviewed checkbox. Tri-state: checked when every
@@ -405,13 +422,13 @@ export const FileList = (): ReactNode => {
                 !treeView && !groupByDirectory ? (
                   <>
                     <span className="file-old-path muted">{file.oldPath}</span>
-                    <span className="rename-arrow muted"> → </span>
+                    <span className="rename-arrow muted">{RENAME_ARROW}</span>
                     <span>{file.path}</span>
                   </>
                 ) : (
                   <>
                     <span className="file-old-path muted">{file.oldPath.split("/").pop()}</span>
-                    <span className="rename-arrow muted"> → </span>
+                    <span className="rename-arrow muted">{RENAME_ARROW}</span>
                     <span>{file.path.split("/").pop()}</span>
                   </>
                 )
@@ -435,7 +452,10 @@ export const FileList = (): ReactNode => {
             <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
             {commentCount(file.path) > 0 && (
               <Tooltip content={`${commentCount(file.path)} comment(s)`}>
-                <span className="cc churn">💬{commentCount(file.path)}</span>
+                <span className="cc churn">
+                  {COMMENT_COUNT_ICON}
+                  {commentCount(file.path)}
+                </span>
               </Tooltip>
             )}
           </span>
@@ -490,7 +510,9 @@ export const FileList = (): ReactNode => {
           aria-label={`${collapsed ? "Expand" : "Collapse"} ${dir.key}`}
           onClick={() => toggleDir(dir.key)}
         >
-          <span className="dir-chevron sb-dir-chevron">{collapsed ? "▸" : "▾"}</span>
+          <span className="dir-chevron sb-dir-chevron">
+            {collapsed ? DIR_EXPAND_ICON : DIR_COLLAPSE_ICON}
+          </span>
         </button>
         <Tooltip content={dir.key}>
           <button

@@ -12,12 +12,17 @@ import {
   type RefObject,
 } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronsUpDown,
+  CircleX,
+  Ellipsis,
   GitBranch,
   GitCommit,
+  GitMerge,
   MoreHorizontal,
+  X,
 } from "lucide-react";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
@@ -82,6 +87,15 @@ import styles from "./SessionsMenu.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const DEFAULT_HOVER_DELAY_MS = 400;
+
+// Static icon elements, built once: the rows below render per session.
+const ROW_MENU_ICON = <Ellipsis size={16} aria-hidden="true" />;
+const CLOSE_ICON = <X size={16} aria-hidden="true" />;
+const COMMIT_CLOSE_ICON = <X size={14} aria-hidden="true" />;
+const MENU_CARET = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
+const APPROVED_ICON = <Check size={11} aria-hidden="true" />;
+const FAILING_ICON = <CircleX size={11} aria-hidden="true" />;
+const MERGED_ICON = <GitMerge size={11} aria-hidden="true" />;
 const WARM_WINDOW_MS = 300;
 
 export interface SessionsMenuActions {
@@ -264,7 +278,7 @@ const SessionRowItem = memo(
               aria-label={`Actions for ${sessionTitle(tab)}`}
               onClick={(event) => event.stopPropagation()}
             >
-              ⋯
+              {ROW_MENU_ICON}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner align="end" side="bottom" sideOffset={4}>
@@ -311,7 +325,7 @@ const SessionRowItem = memo(
               onClose(tab, event.detail === 0, index);
             }}
           >
-            ×
+            {CLOSE_ICON}
           </button>
         </Tooltip>
       </li>
@@ -927,7 +941,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
             data-focus-fallback="sessions-trigger"
             aria-label={triggerAriaLabel}
           >
-            <span>Sessions ▾</span>
+            <span>Sessions {MENU_CARET}</span>
             {unseenCount > 0 && (
               <span className={cx("pill", styles["pill"])} aria-hidden="true">
                 {unseenCount}
@@ -1063,7 +1077,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-approved"],
                                       )}
                                     >
-                                      ✓ {counts.approved}
+                                      {APPROVED_ICON}
+                                      {counts.approved}
+                                      <span className="visually-hidden"> approved</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1103,7 +1119,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-changes"],
                                       )}
                                     >
-                                      ✗ {counts.failingItems.length}
+                                      {FAILING_ICON}
+                                      {counts.failingItems.length}
+                                      <span className="visually-hidden"> failing</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1131,7 +1149,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-merged"],
                                       )}
                                     >
-                                      ⚑ {counts.merged}
+                                      {MERGED_ICON}
+                                      {counts.merged}
+                                      <span className="visually-hidden"> merged</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1317,7 +1337,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-approved"],
                                       )}
                                     >
-                                      ✓ {counts.approved}
+                                      {APPROVED_ICON}
+                                      {counts.approved}
+                                      <span className="visually-hidden"> approved</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1357,7 +1379,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-changes"],
                                       )}
                                     >
-                                      ✗ {counts.failingItems.length}
+                                      {FAILING_ICON}
+                                      {counts.failingItems.length}
+                                      <span className="visually-hidden"> failing</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1385,7 +1409,9 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                                         styles["group-pill-merged"],
                                       )}
                                     >
-                                      ⚑ {counts.merged}
+                                      {MERGED_ICON}
+                                      {counts.merged}
+                                      <span className="visually-hidden"> merged</span>
                                     </span>
                                   </Tooltip>
                                 )}
@@ -1502,7 +1528,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                           closeCommitSession(c);
                         }}
                       >
-                        ×
+                        {COMMIT_CLOSE_ICON}
                       </button>
                     </li>
                   );
@@ -1533,7 +1559,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                     data-sessions-part="foot-menu"
                     aria-label="More session actions"
                   >
-                    <span>Actions ▾</span>
+                    <span>Actions {MENU_CARET}</span>
                   </Menu.Trigger>
                   <Menu.Portal>
                     <Menu.Positioner align="end" side="top" sideOffset={6}>

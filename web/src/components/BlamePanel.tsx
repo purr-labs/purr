@@ -7,7 +7,7 @@
 // stashed with the tab.
 
 import { useContext, useState, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { Ellipsis, X } from "lucide-react";
 import type {
   HistoryEntry,
   LineHistoryEntry,
@@ -391,6 +391,7 @@ const CollapsedRun = ({
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
+        <Ellipsis size={12} aria-hidden="true" />
         {runLabel(item.reason, item.entries.length)}
       </button>
       {open && (

@@ -10,6 +10,7 @@ import { useChecksProjection } from "../queries/checksMutations.ts";
 import { useReviewProjection } from "../queries/reviewMutations.ts";
 import { reviewQuery, sessionQuery } from "../queries.ts";
 import { prTabKey, useUi } from "../store.ts";
+import { ReviewPillPartsView, StatusLineView } from "./statusIcons.tsx";
 
 export interface TabCardProps {
   tab: PrRefPayload;
@@ -68,9 +69,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   });
 
   const verdictCourt = model.verdict || model.court;
-  const checksThreads = [model.checks, model.threads].filter((line): line is string =>
-    Boolean(line),
-  );
+  const hasChecksThreads = model.checks !== undefined || model.threads !== undefined;
   // The card is non-interactive but its own contents are still a live
   // TOOLTIP — a native `title` on a span inside it stacked the browser's
   // OWN tooltip on top of ours the moment the pointer rested there. A
@@ -153,15 +152,19 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
                 model.verdict.stale ? "reviewer-pill-stale pr-tab-card-verdict" : undefined
               }
             >
-              {model.verdict.text}
+              <ReviewPillPartsView parts={model.verdict.parts} />
             </span>
           )}
           {model.verdict && model.court && " · "}
           {model.court}
         </span>
       )}
-      {checksThreads.length > 0 && (
-        <span className="pr-tab-card-line">{checksThreads.join(" · ")}</span>
+      {hasChecksThreads && (
+        <span className="pr-tab-card-line">
+          {model.checks && <StatusLineView line={model.checks} />}
+          {model.checks && model.threads && " · "}
+          {model.threads}
+        </span>
       )}
       {model.activity && <span className="pr-tab-card-line">{model.activity}</span>}
       {model.loadError && (
@@ -176,7 +179,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
             // deleted `TabTooltipContent` used.
             // oxlint-disable-next-line no-array-index-key -- see above
             <span key={index} className="pr-tab-card-line">
-              {line}
+              <StatusLineView line={line} />
             </span>
           ))}
           {model.more > 0 && (

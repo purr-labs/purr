@@ -17,6 +17,7 @@ import { readGlobal } from "../lib/uiState.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { prTabKey, useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
+import { iconText } from "../test/iconText.ts";
 
 type FakeFetch = (
   url: string,
@@ -151,7 +152,7 @@ describe("FilePane", () => {
     renderWithData(<FilePane />, { session });
     const row = screen.getByText("renamed.ts").closest("li")!;
     expect(row.querySelector(".file-old-path")?.textContent).toBe("original.ts");
-    expect(row.querySelector(".rename-arrow")?.textContent?.trim()).toBe("→");
+    expect(iconText(row.querySelector(".rename-arrow")!)).toBe("[arrow-right]");
     expect(row.querySelector(".file-name")?.textContent).toContain("renamed.ts");
   });
 
@@ -168,7 +169,7 @@ describe("FilePane", () => {
     renderWithData(<FilePane />, { session });
     const row = screen.getByText("dest/renamed.ts").closest("li")!;
     expect(row.querySelector(".file-old-path")?.textContent).toBe("src/original.ts");
-    expect(row.querySelector(".rename-arrow")?.textContent?.trim()).toBe("→");
+    expect(iconText(row.querySelector(".rename-arrow")!)).toBe("[arrow-right]");
   });
 
   it("ctrl-clicking a file row opens it in a new split panel instead of selecting it in place", () => {
@@ -712,10 +713,10 @@ describe("FilePane sort direction", () => {
   it("shows no arrow on the inactive option and an ascending arrow on the default-active Path option", () => {
     renderWithData(<FilePane />);
     const pathBtn = screen.getByRole("button", { name: "Path, ascending" });
-    expect(pathBtn.textContent).toContain("↑");
+    expect(iconText(pathBtn)).toContain("[arrow-up]");
     const sizeBtn = screen.getByRole("button", { name: "Diff size" });
-    expect(sizeBtn.textContent).not.toContain("↑");
-    expect(sizeBtn.textContent).not.toContain("↓");
+    expect(iconText(sizeBtn)).not.toContain("[arrow-up]");
+    expect(iconText(sizeBtn)).not.toContain("[arrow-down]");
     expect(pathBtn.getAttribute("aria-pressed")).toBe("true");
     expect(sizeBtn.getAttribute("aria-pressed")).toBe("false");
   });
@@ -726,7 +727,7 @@ describe("FilePane sort direction", () => {
     expect(useUi.getState().fileSort).toBe("size");
     expect(useUi.getState().fileSortDirection).toBe("desc");
     const sizeBtn = screen.getByRole("button", { name: "Diff size, descending" });
-    expect(sizeBtn.textContent).toContain("↓");
+    expect(iconText(sizeBtn)).toContain("[arrow-down]");
     expect(sizeBtn.getAttribute("aria-pressed")).toBe("true");
   });
 
@@ -737,7 +738,7 @@ describe("FilePane sort direction", () => {
     expect(useUi.getState().fileSort).toBe("path");
     expect(useUi.getState().fileSortDirection).toBe("desc");
     const pathBtn = screen.getByRole("button", { name: "Path, descending" });
-    expect(pathBtn.textContent).toContain("↓");
+    expect(iconText(pathBtn)).toContain("[arrow-down]");
   });
 
   it("persists the sort mode and direction through the ui-state store", () => {
@@ -1035,7 +1036,7 @@ describe("FilePane changed-since-review marker", () => {
     const marker = screen.getByRole("button", {
       name: "2 reviewed lines changed since your review",
     });
-    expect(marker.textContent).toBe("↺ 2");
+    expect(iconText(marker)).toBe("[rotate-ccw]2");
     const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input.file-check");
     expect(check?.checked).toBe(false);
     expect(check?.indeterminate).toBe(true);

@@ -19,6 +19,7 @@ import { queryClient } from "../queryClient.ts";
 import { projectChecks } from "../queries/checksMutations.ts";
 import { useUi } from "../store.ts";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
+import { iconText } from "../test/iconText.ts";
 
 /**
  * `ReviewStatusPill` renders `PersonPicker`'s "Add reviewer…" row inside its
@@ -510,7 +511,7 @@ describe("ReviewStatusPill", () => {
           viewerLogin="octouser"
         />,
       );
-      expect(container.querySelector(".reviewer-pill")!.textContent).toBe("✓ approved");
+      expect(iconText(container.querySelector(".reviewer-pill")!)).toBe("[check]approved");
       expect(openPopover(container).textContent).toContain("per GitHub; reviewer not listed");
     });
   });
@@ -539,7 +540,8 @@ describe("ReviewStatusPill", () => {
       expect(activeLabel(button)).toBe("requesting…");
       release();
       await waitFor(() => expect(button.disabled).toBe(false));
-      expect(activeLabel(button)).toBe("↻ re-request");
+      expect(activeLabel(button)).toBe("re-request");
+      expect(iconText(button)).toContain("[rotate-cw]re-request");
     });
 
     it("a second click while pending does not fire a second request (single-flight)", async () => {
@@ -730,7 +732,7 @@ describe("ReviewStatusPill", () => {
       await waitFor(() => expect(removeButton(container).disabled).toBe(false));
     });
 
-    it("shows a spinner (not the static ×) while removing, with the aria-label unchanged", async () => {
+    it("shows a spinner (not the static X icon) while removing, with the aria-label unchanged", async () => {
       let unblock!: (value: { ok: boolean; json: () => Promise<unknown> }) => void;
       const held = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
         unblock = resolve;
@@ -750,10 +752,10 @@ describe("ReviewStatusPill", () => {
       );
       openPopover(container);
       expect(removeButton(container).querySelector(".spinner")).toBeNull();
-      expect(removeButton(container).textContent).toBe("×");
+      expect(iconText(removeButton(container))).toBe("[x]");
       fireEvent.click(removeButton(container));
       await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeTruthy());
-      expect(removeButton(container).textContent).not.toContain("×");
+      expect(iconText(removeButton(container))).not.toContain("[x]");
       expect(removeButton(container).getAttribute("aria-label")).toBe(
         "Remove the review request for alice",
       );
@@ -762,7 +764,7 @@ describe("ReviewStatusPill", () => {
       // row survives, so the button returns to its static "×".
       unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
       await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeNull());
-      expect(removeButton(container).textContent).toBe("×");
+      expect(iconText(removeButton(container))).toBe("[x]");
       expect(removeButton(container).getAttribute("aria-label")).toBe(
         "Remove the review request for alice",
       );

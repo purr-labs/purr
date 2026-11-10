@@ -1,4 +1,5 @@
 import { useId, type ReactNode } from "react";
+import { X } from "lucide-react";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
@@ -83,7 +84,7 @@ export const SettingsModal = (): ReactNode => {
         className={styles["settings-dialog-header"]}
       >
         <Button variant="ghost" aria-label="Close settings" onClick={close}>
-          ×
+          <X size={16} aria-hidden="true" />
         </Button>
       </SheetHead>
       <SettingsAccount />

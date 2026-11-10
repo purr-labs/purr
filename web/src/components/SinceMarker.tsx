@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { RotateCcw } from "lucide-react";
 
 import { useSession } from "../queries.ts";
 import { openSinceNotice } from "../store.ts";
@@ -57,7 +58,8 @@ export const SinceMarker = ({
           if (event.key === "Enter") event.stopPropagation();
         }}
       >
-        ↺ {outstanding}
+        <RotateCcw size={11} className="inline-icon mark-icon" aria-hidden="true" />
+        {outstanding}
       </button>
     </Tooltip>
   );

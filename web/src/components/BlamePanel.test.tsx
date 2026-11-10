@@ -1136,7 +1136,7 @@ describe("how this line got here", () => {
     await waitFor(() => expect(screen.getByText("change 3")).toBeTruthy());
     expect(paramOf(requests[1]!, "from")).toBe("2");
     expect(paramOf(requests[1]!, "walk")).toBe("walk-9");
-    const run = screen.getByRole("button", { name: "⋯ 2 whitespace-only changes" });
+    const run = screen.getByRole("button", { name: "2 whitespace-only changes" });
     expect(screen.queryByText("change 1")).toBeNull();
     fireEvent.click(run);
     expect(screen.getByText("change 1")).toBeTruthy();

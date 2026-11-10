@@ -20,7 +20,7 @@ import type {
   MovedSinceReview,
   Side,
 } from "@purr/api-types";
-import { ArrowRightLeft, Check } from "lucide-react";
+import { ArrowRightLeft, Check, X } from "lucide-react";
 import { FoldIcon, UnfoldIcon } from "./icons.tsx";
 import { jumpToMoveLocation } from "../actions.ts";
 import * as actions from "../actions.ts";
@@ -967,7 +967,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 onMouseDown={(e) => e.stopPropagation()}
                 onMouseEnter={(e) => e.stopPropagation()}
               >
-                ×
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -980,7 +980,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 aria-label="Dismiss error"
                 onClick={() => setMutationError(null)}
               >
-                ×
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           )}

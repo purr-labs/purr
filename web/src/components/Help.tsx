@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { X } from "lucide-react";
 
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
@@ -158,7 +159,7 @@ export const Help = (): ReactNode => {
     >
       <SheetHead title="Keyboard" className={styles["help-head"]}>
         <Button variant="ghost" aria-label="Close help" onClick={closeActiveModal}>
-          ×
+          <X size={16} aria-hidden="true" />
         </Button>
       </SheetHead>
       <section className={styles["help-rules"]} aria-label="Review rules">

@@ -593,3 +593,10 @@
   font-size: var(--fs-body);
   color: var(--text-muted);
 }
+
+/* Centers the close icon (a Lucide `X`) in the tab's close button. */
+.doctab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

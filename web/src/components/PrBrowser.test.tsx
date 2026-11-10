@@ -182,6 +182,20 @@ describe("PrBrowser", () => {
     expect(useUi.getState().pr).toEqual({ owner: "octo", repo: "purr", number: 1 });
   });
 
+  it("claims focus on mount without scrolling the page to the table", async () => {
+    // The landing puts Open sessions ABOVE this table; a plain focus()
+    // scrolled the page down to the table on every load and hid that list.
+    const focusSpy = vi.spyOn(HTMLElement.prototype, "focus");
+    stubBrowseFetch(() => okPayload([row()]));
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const browser = container.querySelector(".pr-browser");
+    const mountFocus = focusSpy.mock.contexts.findIndex((element) => element === browser);
+    expect(mountFocus).toBeGreaterThanOrEqual(0);
+    expect(focusSpy.mock.calls[mountFocus]?.[0]).toEqual({ preventScroll: true });
+    focusSpy.mockRestore();
+  });
+
   it("a modifier held with a shortcut key is ignored, not treated as the shortcut (F7)", async () => {
     const { calls } = stubBrowseFetch(() => okPayload([row()]));
     const { container } = renderBrowser();
@@ -954,10 +968,11 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(screen.queryByText(/^Stack #/)).toBeNull();
     });
 
-    it("rows sharing (owner, repo, stack.number) render adjacent, in position order, under a header, anchored at the first member's index", async () => {
+    it("rows sharing (owner, repo, stack.number) render adjacent as one card, top layer first, anchored at the first member's index", async () => {
       // Fetch/sort order (updated desc): B (newest), X (no stack), A
-      // (oldest) — the group must still land ADJACENT, in POSITION order,
-      // anchored where B (the first member encountered) sits.
+      // (oldest) — the group must still land ADJACENT, TOP layer first so
+      // the layers read down to the base branch, anchored where B (the
+      // first member encountered) sits.
       const rowB = row({
         number: 2,
         title: "Row B",
@@ -982,35 +997,38 @@ describe("PrBrowser toolbar refresh icon", () => {
       const titles = [...container.querySelectorAll(".pr-browser-title-text")].map(
         (el) => el.textContent,
       );
-      expect(titles).toEqual(["Row A", "Row B", "Row X"]);
+      expect(titles).toEqual(["Row B", "Row A", "Row X"]);
 
       const header = container.querySelector(".pr-browser-stack-header");
       expect(header).not.toBeNull();
-      expect(header?.textContent).toBe("Stack #131 · lands on main");
       // The header's first cell (Court's slot) is empty and its label lives
-      // in the SECOND cell, spanning the rest — so the label text starts
-      // flush with normal rows' `#` column, the same place an indented
-      // member's Number cell starts FROM (before its own indent), rather
-      // than under Court like a plain row's own content would.
+      // in the SECOND cell, spanning the rest, so the card's left edge is
+      // every row's first cell.
       const headerCells = header ? [...header.querySelectorAll("td")] : [];
       expect(headerCells).toHaveLength(2);
       expect(headerCells[0]?.textContent).toBe("");
-      expect(headerCells[1]?.textContent).toBe("Stack #131 · lands on main");
+      expect(headerCells[1]?.textContent).toBe("Stack #1312 layersOpen all as group");
       expect(headerCells[1]).toHaveProperty("colSpan", 11);
-      // The header sits right before its group's first row (Row A).
-      expect(header?.nextElementSibling?.textContent).toContain("Row A");
+      // The header sits right before its group's top layer (Row B).
+      expect(header?.nextElementSibling?.textContent).toContain("Row B");
 
-      // Both members nest under the header like SessionsMenu's
-      // `.stack-group-member` rows: the `<tr>` carries the member class and
-      // the title cell is prefixed with the row's own layer position.
+      // The footer closes the card right after the bottom layer (Row A) and
+      // names the base branch the stack lands on.
+      const footer = container.querySelector(".pr-browser-stack-footer");
+      expect(footer?.previousElementSibling?.textContent).toContain("Row A");
+      expect(footer?.textContent).toBe("lands on main");
+
+      // Each member row carries the member class and a layer badge naming
+      // its own position; the per-row stack chip is gone inside the card.
       const memberRows = [...container.querySelectorAll(".pr-browser-stack-member")];
       expect(memberRows).toHaveLength(2);
       const rowATitleInner = screen.getByText("Row A").closest(".pr-browser-title-inner");
       const rowBTitleInner = screen.getByText("Row B").closest(".pr-browser-title-inner");
       expect(rowATitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
-      expect(rowATitleInner?.textContent?.startsWith("1 · ")).toBe(true);
+      expect(rowATitleInner?.querySelector(".pr-browser-stack-layer")?.textContent).toBe("1");
       expect(rowBTitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
-      expect(rowBTitleInner?.textContent?.startsWith("2 · ")).toBe(true);
+      expect(screen.getByLabelText("Layer 2")).toBeDefined();
+      expect(screen.queryByText(/^Stack #131 · /)).toBeNull();
 
       // Row X isn't stacked at all, so it gets neither treatment.
       const rowXTitleInner = screen.getByText("Row X").closest(".pr-browser-title-inner");
@@ -1043,7 +1061,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(useUi.getState().tabs).toHaveLength(2);
     });
 
-    it("header and members form one contiguous block: header and every member carry the block class, and only the last member closes it", async () => {
+    it("header, members and footer form one contiguous card: every member carries the block class and the footer closes it", async () => {
       const rowB = row({
         number: 2,
         title: "Row B",
@@ -1065,12 +1083,12 @@ describe("PrBrowser toolbar refresh icon", () => {
 
       const rowATr = screen.getByText("Row A").closest("tr");
       const rowBTr = screen.getByText("Row B").closest("tr");
-      // Row A (position 1) is the first member, Row B (position 2) is the
-      // last — only the last one closes the block.
+      // Header, then Row B (top layer), Row A (bottom layer), then the footer.
+      expect(header?.nextElementSibling).toBe(rowBTr);
+      expect(rowBTr?.nextElementSibling).toBe(rowATr);
+      expect(rowATr?.nextElementSibling?.className).toBe("pr-browser-stack-footer");
       expect(rowATr?.className).toContain("pr-browser-stack-member");
-      expect(rowATr?.className).not.toContain("pr-browser-stack-last");
       expect(rowBTr?.className).toContain("pr-browser-stack-member");
-      expect(rowBTr?.className).toContain("pr-browser-stack-last");
     });
 
     it("a lone visible stack row (no header) carries none of the block classes", async () => {
@@ -1086,8 +1104,8 @@ describe("PrBrowser toolbar refresh icon", () => {
       await waitFor(() => expect(screen.getByText("Lone layer")).toBeDefined());
       const tr = screen.getByText("Lone layer").closest("tr");
       expect(tr?.className).not.toContain("pr-browser-stack-member");
-      expect(tr?.className).not.toContain("pr-browser-stack-last");
       expect(container.querySelector(".pr-browser-stack-header")).toBeNull();
+      expect(container.querySelector(".pr-browser-stack-footer")).toBeNull();
     });
 
     it("a stack with only one VISIBLE row shows the chip but no header", async () => {
@@ -1134,11 +1152,12 @@ describe("PrBrowser toolbar refresh icon", () => {
 
       const activeTitle = (): string | null | undefined =>
         container.querySelector("tr.pr-browser-row.active .pr-browser-title-text")?.textContent;
-      // Display order is A, B, X (see the grouping test above) — the
-      // keyboard cursor defaults to row 0 (A), then walks B, then X.
-      expect(activeTitle()).toBe("Row A");
-      fireEvent.keyDown(document.activeElement!, { key: "j" });
+      // Display order is B, A, X (the stack card lists its top layer first;
+      // see the grouping test above) — the keyboard cursor defaults to row 0
+      // (B), then walks A, then X.
       expect(activeTitle()).toBe("Row B");
+      fireEvent.keyDown(document.activeElement!, { key: "j" });
+      expect(activeTitle()).toBe("Row A");
       fireEvent.keyDown(document.activeElement!, { key: "j" });
       expect(activeTitle()).toBe("Row X");
 
@@ -1363,7 +1382,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     expect(toolbarRight?.querySelector(".pr-browser-sort-trigger")).not.toBeNull();
 
     // Sort trigger
-    const sortTrigger = screen.getByRole("button", { name: "Sort: Updated ↓" });
+    const sortTrigger = screen.getByRole("button", { name: "Sort: Updated, descending" });
     fireEvent.click(sortTrigger);
 
     const fieldGroup = await screen.findByRole("group", { name: "Sort field" });
@@ -1375,7 +1394,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     const ascItem = screen.getByRole("menuitemradio", { name: "Ascending" });
     fireEvent.click(ascItem);
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Sort: Updated ↑" })).toBeDefined();
+      expect(screen.getByRole("button", { name: "Sort: Updated, ascending" })).toBeDefined();
     });
 
     // Stale toggle and attached threshold menu
@@ -1500,7 +1519,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     await waitFor(() => expect(screen.getByText("Alice one")).toBeDefined());
 
     const trigger = screen.getByRole("button", { name: /^Author:/ });
-    expect(trigger.textContent).toBe("Author: anyone ▾");
+    expect(trigger.textContent).toBe("Author: anyone");
     expect(trigger.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(trigger);
@@ -1554,7 +1573,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     // "Anyone" clears the selection:
     fireEvent.click(screen.getByRole("menuitem", { name: "Anyone" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone"),
     );
 
     // Re-select alice, then clear via × button and verify focus returns to Author trigger:
@@ -1565,7 +1584,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Clear author filter" }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone"),
     );
     expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Author:/ }));
 
@@ -1579,7 +1598,7 @@ describe("PrBrowser author filter and remote typed search", () => {
     const callsBeforeWiden = calls.length;
     fireEvent.click(screen.getByRole("button", { name: /Widen scope from octo\/purr/ }));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone"),
     );
     expect(readGlobal().browseAuthors).toEqual([]);
     const widenCalls = calls.slice(callsBeforeWiden);
@@ -1606,7 +1625,7 @@ describe("PrBrowser author filter and remote typed search", () => {
       expect(btn.hasAttribute("disabled")).toBe(true);
       return btn;
     });
-    expect(disabledTrigger.textContent).toBe("Author: anyone ▾");
+    expect(disabledTrigger.textContent).toBe("Author: anyone");
     expect(screen.queryByRole("button", { name: "Clear author filter" })).toBeNull();
     expect(calls.at(-1)).toContain("filter=author");
     expect(calls.at(-1)).not.toContain("authors=");

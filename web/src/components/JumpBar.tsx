@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { ArrowRight, Check, ChevronRight, Ellipsis, MessageSquare } from "lucide-react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Menu } from "@base-ui/react";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -37,6 +38,11 @@ import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { cx } from "../lib/cx.ts";
 import styles from "./JumpBar.module.css";
+
+// Built once: the menus render one per row.
+const CHECK_MARK = <Check size={12} aria-hidden="true" />;
+const CRUMB_SEPARATOR = <ChevronRight size={12} aria-hidden="true" />;
+const RENAME_ARROW = <ArrowRight size={12} className="inline-icon" aria-hidden="true" />;
 
 const setDiffContext = (lines: number, client: QueryClient): void => {
   useUi.setState({ context: lines, contextOverride: null });
@@ -177,7 +183,9 @@ export const JumpBar = (): ReactNode => {
                     className={cx(styles["jb-menu-item"], scope === "head" && styles["checked"])}
                     onClick={() => switchScope("head")}
                   >
-                    <span className={styles["jb-menu-check"]}>{scope === "head" ? "✓" : ""}</span>
+                    <span className={styles["jb-menu-check"]}>
+                      {scope === "head" ? CHECK_MARK : null}
+                    </span>
                     <span>All changes</span>
                     <span className={styles["jb-menu-count"]}>
                       {session.summary.reviewed}/{session.summary.total}
@@ -192,7 +200,7 @@ export const JumpBar = (): ReactNode => {
                       onClick={() => switchScope(sinceScopeKey)}
                     >
                       <span className={styles["jb-menu-check"]}>
-                        {scope === sinceScopeKey ? "✓" : ""}
+                        {scope === sinceScopeKey ? CHECK_MARK : null}
                       </span>
                       <span>
                         Since my review{" "}
@@ -209,7 +217,9 @@ export const JumpBar = (): ReactNode => {
                       className={cx(styles["jb-menu-item"], scope === c.oid && styles["checked"])}
                       onClick={() => switchScope(c.oid)}
                     >
-                      <span className={styles["jb-menu-check"]}>{scope === c.oid ? "✓" : ""}</span>
+                      <span className={styles["jb-menu-check"]}>
+                        {scope === c.oid ? CHECK_MARK : null}
+                      </span>
                       <span className={styles["jb-menu-subject"]}>
                         {i + 1} · {c.subject}
                       </span>
@@ -227,7 +237,9 @@ export const JumpBar = (): ReactNode => {
             </Menu.Portal>
           </Menu.Root>
 
-          <span className={cx("sepc", styles["jb-sepc"])}>›</span>
+          <span className={cx("sepc", styles["jb-sepc"])} aria-hidden="true">
+            {CRUMB_SEPARATOR}
+          </span>
         </span>
 
         {/* Folder segment, and its separator */}
@@ -293,7 +305,7 @@ export const JumpBar = (): ReactNode => {
                       onClick={() => openFolderView(fld)}
                     >
                       <span className={styles["jb-menu-check"]}>
-                        {(dir ?? currentFolder) === fld ? "✓" : ""}
+                        {(dir ?? currentFolder) === fld ? CHECK_MARK : null}
                       </span>
                       <span>{fld}</span>
                     </Menu.Item>
@@ -303,7 +315,9 @@ export const JumpBar = (): ReactNode => {
             </Menu.Portal>
           </Menu.Root>
 
-          <span className={cx("sepc", styles["jb-sepc"])}>›</span>
+          <span className={cx("sepc", styles["jb-sepc"])} aria-hidden="true">
+            {CRUMB_SEPARATOR}
+          </span>
         </span>
 
         {/* File segment (the last part of the path to give way) */}
@@ -332,7 +346,7 @@ export const JumpBar = (): ReactNode => {
               file.oldPath !== file.path ? (
                 <>
                   <span className="muted">{file.oldPath.split("/").pop()}</span>
-                  <span> → </span>
+                  <span> {RENAME_ARROW} </span>
                   <span>{file.path.split("/").pop()}</span>
                 </>
               ) : (
@@ -352,7 +366,7 @@ export const JumpBar = (): ReactNode => {
                     onClick={() => setActivePanelPath(entry.path)}
                   >
                     <span className={styles["jb-menu-check"]}>
-                      {entry.path === path ? "✓" : ""}
+                      {entry.path === path ? CHECK_MARK : null}
                     </span>
                     <span>{entry.path.split("/").pop()}</span>
                     <span className="muted mono" style={{ marginLeft: "auto", fontSize: "11px" }}>
@@ -485,7 +499,8 @@ export const JumpBar = (): ReactNode => {
               aria-label="Add file comment"
               onClick={() => openFileComposer(path)}
             >
-              💬<span className={styles["jb-long"]}>{" File comment"}</span>
+              <MessageSquare size={14} aria-hidden="true" />
+              <span className={styles["jb-long"]}>File comment</span>
             </button>
           </Tooltip>
         )}
@@ -597,7 +612,7 @@ export const JumpBar = (): ReactNode => {
         <span className={styles["jb-more"]}>
           <Menu.Root>
             <Menu.Trigger className="btn btn-icon-btn" aria-label="More actions">
-              ⋯
+              <Ellipsis size={16} aria-hidden="true" />
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner side="bottom" align="end" sideOffset={4}>
@@ -607,7 +622,7 @@ export const JumpBar = (): ReactNode => {
                     checked={wrap}
                     onCheckedChange={toggleWrap}
                   >
-                    <span className={styles["jb-menu-check"]}>{wrap ? "✓" : ""}</span>
+                    <span className={styles["jb-menu-check"]}>{wrap ? CHECK_MARK : null}</span>
                     Wrap long lines
                   </Menu.CheckboxItem>
                   <Menu.CheckboxItem
@@ -615,7 +630,9 @@ export const JumpBar = (): ReactNode => {
                     checked={hideWhitespace}
                     onCheckedChange={toggleWhitespace}
                   >
-                    <span className={styles["jb-menu-check"]}>{hideWhitespace ? "✓" : ""}</span>
+                    <span className={styles["jb-menu-check"]}>
+                      {hideWhitespace ? CHECK_MARK : null}
+                    </span>
                     Hide whitespace
                   </Menu.CheckboxItem>
                   <Menu.Item className={styles["jb-menu-item"]} onClick={toggleCommentsCollapsed}>
@@ -635,7 +652,7 @@ export const JumpBar = (): ReactNode => {
                     ].map(([value, label]) => (
                       <Menu.RadioItem key={value} className={styles["jb-menu-item"]} value={value}>
                         <span className={styles["jb-menu-check"]}>
-                          {(context >= 100000 ? 100000 : context) === value ? "✓" : ""}
+                          {(context >= 100000 ? 100000 : context) === value ? CHECK_MARK : null}
                         </span>
                         {label}
                       </Menu.RadioItem>
@@ -651,7 +668,9 @@ export const JumpBar = (): ReactNode => {
                           void setReviewed(path, checked, { advance: true })
                         }
                       >
-                        <span className={styles["jb-menu-check"]}>{file?.reviewed ? "✓" : ""}</span>
+                        <span className={styles["jb-menu-check"]}>
+                          {file?.reviewed ? CHECK_MARK : null}
+                        </span>
                         Reviewed
                       </Menu.CheckboxItem>
                     </>

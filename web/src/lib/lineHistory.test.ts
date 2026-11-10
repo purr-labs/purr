@@ -137,8 +137,8 @@ describe("labels", () => {
       "Likely previous version",
     );
     expect(entryLabel(entry(0, { shape: "line", confidence: "exact" }))).toBeNull();
-    expect(runLabel("whitespace", 12)).toBe("⋯ 12 whitespace-only changes");
-    expect(runLabel("ignored", 1)).toBe("⋯ 1 change ignored by blame");
+    expect(runLabel("whitespace", 12)).toBe("12 whitespace-only changes");
+    expect(runLabel("ignored", 1)).toBe("1 change ignored by blame");
   });
 
   it("states every ending, and offers deep search where an older version may exist", () => {

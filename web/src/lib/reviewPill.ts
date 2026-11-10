@@ -1,7 +1,7 @@
 // Client-side phrasing for `ReviewStatusPill` (§2 of the design spec): the
 // server already computed the VERDICT (`deriveReviewState` in
 // `src/reviewState.ts`, shipped as `ReviewStatePayload`); this only turns
-// that decision into the pill's exact text — names, counts, glyph — per
+// that decision into the pill's exact text — names, counts, status mark — per
 // §2.3's grammar table. The client never re-derives who approved/requested/
 // commented, only how to say it.
 
@@ -39,9 +39,13 @@ const namesText = (logins: readonly string[], viewerLogin: string | null): strin
  * only surviving signal that the PR is still blocked. A `REVIEW_REQUIRED`
  * disagreement is handled entirely by `reviewRequired`, never this
  * fallback. */
-const githubFallback = (review: ReviewStatePayload): string | null => {
-  if (review.githubDecision === "APPROVED") return "✓ approved";
-  if (review.githubDecision === "CHANGES_REQUESTED") return "✗ changes requested";
+const githubFallback = (review: ReviewStatePayload): ReviewPillPart[] | null => {
+  if (review.githubDecision === "APPROVED") {
+    return [{ mark: "approved", verb: null, text: "approved" }];
+  }
+  if (review.githubDecision === "CHANGES_REQUESTED") {
+    return [{ mark: "changes_requested", verb: null, text: "changes requested" }];
+  }
   return null;
 };
 
@@ -61,39 +65,93 @@ export const isGithubDisagreement = (review: ReviewStatePayload): boolean => {
   return false;
 };
 
+/** The status mark a pill part carries — rendered as an icon by the
+ * component (`STATUS_MARK_ICON` in `components/statusIcons.tsx`), never as
+ * a text glyph. */
+export type ReviewMark = "approved" | "changes_requested" | "commented" | "requested" | "dismissed";
+
+/** One " · "-separated part of the pill: its status mark (`null` for a
+ * plain suffix such as "2 awaiting"), the mark's meaning in words (`verb`,
+ * `null` when `text` already says it), and the visible text beside the
+ * mark. The mark is an icon, so `verb` is what carries its meaning for
+ * anyone not seeing it — the pill renders it visually hidden. */
+export interface ReviewPillPart {
+  mark: ReviewMark | null;
+  verb: string | null;
+  text: string;
+}
+
+const namedPart = (mark: ReviewMark, names: string, verb: string): ReviewPillPart => ({
+  mark,
+  verb,
+  text: names,
+});
+
+/** A part in words: "approved by alice", "2 awaiting". */
+export const reviewPillPartLabel = (part: ReviewPillPart): string =>
+  part.verb === null ? part.text : `${part.verb} ${part.text}`;
+
 /**
- * The review pill's full visible text (glyph + names + suffix), or `null`
- * when no pill should render at all (§2.3's first row: an open/draft PR
- * with no reviewers and no reviews yet — the court chip covers that case).
- * `aria-label` is this same string (label-in-name), per §2.3.
+ * The review pill's parts (mark + names + suffix), or `null` when no pill
+ * should render at all (§2.3's first row: an open/draft PR with no
+ * reviewers and no reviews yet — the court chip covers that case).
  */
-export const reviewPillLabel = (
+export const reviewPillParts = (
   review: ReviewStatePayload,
   viewerLogin: string | null,
-): string | null => {
+): ReviewPillPart[] | null => {
   const { decision, changesRequestedBy, approvedBy, commentedBy, dismissed, awaiting } = review;
 
   // Dismissed-only (`decision` stays "none") names the dismissal before any
   // GitHub fallback is considered — a dismissal purr saw and GitHub already
   // dropped from `reviewDecision` shouldn't be shadowed by a stale verdict.
   if (decision === "none" && dismissed.length > 0) {
-    return `– ${namesText(dismissed, viewerLogin)}`;
+    return [namedPart("dismissed", namesText(dismissed, viewerLogin), "review dismissed for")];
   }
 
   if (isGithubDisagreement(review)) return githubFallback(review);
 
   if (decision === "none") return null;
-  if (decision === "requested") return `… ${namesText(awaiting, viewerLogin)}`;
-  if (decision === "commented") return `💬 ${namesText(commentedBy, viewerLogin)}`;
+  if (decision === "requested") {
+    return [namedPart("requested", namesText(awaiting, viewerLogin), "review requested from")];
+  }
+  if (decision === "commented") {
+    return [namedPart("commented", namesText(commentedBy, viewerLogin), "commented by")];
+  }
   if (decision === "changes_requested") {
-    let text = `✗ ${namesText(changesRequestedBy, viewerLogin)}`;
-    if (approvedBy.length > 0) text += ` · ✓ ${namesText(approvedBy, viewerLogin)}`;
-    return text;
+    const parts = [
+      namedPart(
+        "changes_requested",
+        namesText(changesRequestedBy, viewerLogin),
+        "changes requested by",
+      ),
+    ];
+    if (approvedBy.length > 0) {
+      parts.push(namedPart("approved", namesText(approvedBy, viewerLogin), "approved by"));
+    }
+    return parts;
   }
   // decision === "approved"
-  let text = `✓ ${namesText(approvedBy, viewerLogin)}`;
-  if (awaiting.length > 0) text += ` · ${awaiting.length} awaiting`;
-  return text;
+  const parts = [namedPart("approved", namesText(approvedBy, viewerLogin), "approved by")];
+  if (awaiting.length > 0) {
+    const text = `${awaiting.length} awaiting`;
+    parts.push({ mark: null, verb: null, text });
+  }
+  return parts;
+};
+
+/**
+ * The review pill's full text in words ("approved by alice · 2 awaiting"),
+ * or `null` when no pill should render — what the pill's content reads as
+ * to assistive tech (visible names plus the visually hidden verbs) and the
+ * tab card's plain-text form of the verdict.
+ */
+export const reviewPillLabel = (
+  review: ReviewStatePayload,
+  viewerLogin: string | null,
+): string | null => {
+  const parts = reviewPillParts(review, viewerLogin);
+  return parts === null ? null : parts.map(reviewPillPartLabel).join(" · ");
 };
 
 /** Per-reviewer status label, sentence-cased for the popover's per-row

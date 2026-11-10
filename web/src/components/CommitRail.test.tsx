@@ -24,6 +24,7 @@ import { rangeViewQuery } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { BASELINE_REASON_TEXT, CommitRail } from "./CommitRail.tsx";
+import { iconText } from "../test/iconText.ts";
 
 const hover = (element: Element): void => {
   vi.useFakeTimers();
@@ -627,7 +628,7 @@ describe("CommitRail per-commit checks glyph", () => {
     expect(container.querySelector(".checks-chip")).toBeNull();
   });
 
-  it("shows a ✓ glyph and count for an all-green commit", () => {
+  it("shows a passing-checks icon and count for an all-green commit", () => {
     const session = makeSession({
       commits: [
         commitWith({
@@ -644,11 +645,11 @@ describe("CommitRail per-commit checks glyph", () => {
     });
     const { container } = renderWithData(<CommitRail />, { session });
     const chip = container.querySelector(".checks-chip")!;
-    expect(chip.textContent).toBe("✓ 1");
+    expect(iconText(chip)).toBe("[circle-check]1");
     expect(chip.className).toContain("checks-chip-success");
   });
 
-  it("shows a ✗ glyph and count for a commit with a failing check", () => {
+  it("shows a failing-checks icon and count for a commit with a failing check", () => {
     const session = makeSession({
       commits: [
         commitWith({
@@ -671,11 +672,11 @@ describe("CommitRail per-commit checks glyph", () => {
     });
     const { container } = renderWithData(<CommitRail />, { session });
     const chip = container.querySelector(".checks-chip")!;
-    expect(chip.textContent).toBe("✗ 1");
+    expect(iconText(chip)).toBe("[circle-x]1");
     expect(chip.className).toContain("checks-chip-failure");
   });
 
-  it("shows a ● glyph for a commit with a check still running", () => {
+  it("shows a running-checks icon for a commit with a check still running", () => {
     const session = makeSession({
       commits: [
         commitWith({
@@ -691,7 +692,7 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    expect(container.querySelector(".checks-chip")!.textContent).toBe("● 1");
+    expect(iconText(container.querySelector(".checks-chip")!)).toBe("[loader-circle]1");
   });
 
   it("hovering the glyph opens the SAME rich popover as the header chip, with links out to each check", () => {
@@ -758,7 +759,7 @@ describe("CommitRail per-commit checks glyph", () => {
     });
     const { container } = renderWithData(<CommitRail />, { session });
     const chips = [...container.querySelectorAll(".checks-chip")];
-    expect(chips.map((chip) => chip.textContent)).toEqual(["✗ 1", "✓ 1"]);
+    expect(chips.map((chip) => iconText(chip))).toEqual(["[circle-x]1", "[circle-check]1"]);
   });
 
   it("a poller refresh of a commit's checks shows without a session read", async () => {
@@ -831,7 +832,7 @@ describe("CommitRail per-commit checks glyph", () => {
     await waitFor(() => {
       const chip = container.querySelector(".checks-chip");
       expect(chip).not.toBeNull();
-      expect(chip?.textContent).toBe("✗ 1");
+      expect(iconText(chip!)).toBe("[circle-x]1");
     });
 
     // Zero session reads occurred during the checks refresh!
@@ -901,7 +902,7 @@ describe("CommitRail per-commit checks glyph", () => {
       expect(screen.queryByText("Loading more checks…")).toBeNull();
     });
     const chip = container.querySelector(".checks-chip");
-    expect(chip?.textContent).toBe("✓ 1");
+    expect(iconText(chip!)).toBe("[circle-check]1");
   });
 
   it("shows 'Loading more commits…' while commitsLoading is true, then shows 'GitHub lists N of M commits' only when the final list is shorter than commitsTotal", () => {

@@ -591,9 +591,9 @@ describe("Global session navigation and Return to review integration", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(screen.getByRole("heading", { name: "Open sessions (1)" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Open sessions 1" })).toBeDefined();
     expect(sessionBand.querySelector(".session-list-row")).not.toBeNull();
-    expect(screen.getByText("octo/purr#7", { selector: ".session-list-row-ref" })).toBeDefined();
+    expect(screen.getByText("purr #7", { selector: ".session-list-row-ref" })).toBeDefined();
 
     // Clicking the row restores the review session
     const rowBtn = sessionBand.querySelector<HTMLButtonElement>(".session-list-row")!;

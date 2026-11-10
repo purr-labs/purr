@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { FileText, X } from "lucide-react";
 import type { NotePayload } from "@purr/api-types";
 
 import { deleteNote, jumpToNote, renameNote } from "../actions.ts";
@@ -75,7 +76,8 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
               if (isMiddleClick(event)) jumpToNote(note, { split: true });
             }}
           >
-            📝 {note.name}
+            <FileText size={12} className="inline-icon mark-icon" aria-hidden="true" />
+            {note.name}
           </button>
         </Tooltip>
         {stale && <span className="chip outdated-chip">stale</span>}
@@ -132,8 +134,8 @@ export const NotesPanel = ({
     <div className={`notes-panel${className ? ` ${className}` : ""}`}>
       <header>
         <h3>Notes</h3>
-        <button className="btn btn-ghost" onClick={handleClose}>
-          ×
+        <button className="btn btn-ghost" aria-label="Close notes" onClick={handleClose}>
+          <X size={16} aria-hidden="true" />
         </button>
       </header>
       {isPending && <LoadingLine text="Loading…" className="empty" />}

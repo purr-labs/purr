@@ -9,7 +9,7 @@ import type {
   ReviewPayload,
   SessionPayload,
 } from "@purr/api-types";
-import { ChevronDown } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 
 import { deriveCourt } from "../lib/court.ts";
 import { mergedIntoLabel } from "../lib/tabIdentity.ts";
@@ -254,7 +254,7 @@ export const PrDetailsPopover = ({
                         <span className="chip branch-chip">{pr.headRefName}</span>
                         <CopyBranchButton branch={pr.headRefName} />{" "}
                         <span className={styles["pr-details-arrow"]} aria-hidden="true">
-                          →
+                          <ArrowRight size={12} className="inline-icon" />
                         </span>{" "}
                         <span className="chip branch-chip">{pr.baseRefName}</span>
                       </dd>

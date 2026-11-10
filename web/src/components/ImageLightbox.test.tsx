@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { ImageLightbox } from "./ImageLightbox.tsx";
 import { openLightbox, useUi } from "../store.ts";
 import { resetUi } from "../test/fixtures.tsx";
+import { iconText } from "../test/iconText.ts";
 
 describe("ImageLightbox", () => {
   it("renders nothing when no lightbox image is open", () => {
@@ -74,6 +75,7 @@ describe("ImageLightbox", () => {
     const img = screen.getByAltText("Broken");
     fireEvent.error(img);
 
-    expect(screen.getByText("⚠️ Failed to load image")).toBeTruthy();
+    const message = screen.getByText("Failed to load image");
+    expect(iconText(message)).toBe("[triangle-alert]Failed to load image");
   });
 });

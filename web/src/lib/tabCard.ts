@@ -42,7 +42,13 @@ import { deriveCourt } from "./court.ts";
 import { inboxProgress } from "./inbox.ts";
 import { prRefKey } from "./prRef.ts";
 import { prStatusChip, type PrStatusChip } from "./prState.ts";
-import { LATEST_VERB, reviewPillLabel, reviewPillStale } from "./reviewPill.ts";
+import {
+  LATEST_VERB,
+  reviewPillParts,
+  reviewPillStale,
+  type ReviewPillPart,
+} from "./reviewPill.ts";
+import type { StatusLine } from "./statusMark.ts";
 import { mergedIntoLabel } from "./tabIdentity.ts";
 import { relativeTime } from "./time.ts";
 
@@ -104,10 +110,10 @@ export interface TabCardSize {
 }
 
 export interface TabCardVerdict {
-  /** `reviewPillLabel`'s text, with the word " stale" appended when
-   * `reviewPillStale` — see §1.2's per-line rule: "a dashed outline alone
-   * is not legible at tooltip size". */
-  text: string;
+  /** `reviewPillParts`, the pill's own parts, plus a trailing "stale" part
+   * when `reviewPillStale` — see §1.2's per-line rule: "a dashed outline
+   * alone is not legible at tooltip size". */
+  parts: ReviewPillPart[];
   stale: boolean;
 }
 
@@ -120,13 +126,13 @@ export interface TabCardModel {
   size?: TabCardSize;
   verdict?: TabCardVerdict;
   court?: string;
-  checks?: string;
+  checks?: StatusLine;
   threads?: string;
   /** The last-activity line — `updated …`/`merged by … into …`/`closed …`. */
   activity?: string;
   /** Unseen-activity lines (`tabActivity`'s own text), capped at
    * `CARD_MAX_UNSEEN_LINES`. */
-  unseen: string[];
+  unseen: StatusLine[];
   more: number;
   /** An INACTIVE tab whose session query errored (not just never-fetched)
    * — never for the active tab, whose own error is already surfaced by
@@ -201,21 +207,27 @@ const pickChecksRollup = (
   );
 
 /** The fine-grained checks line off a real rollup — counts included. */
-const fineChecksLine = (rollup: ChecksRollupPayload): string | undefined => {
+const fineChecksLine = (rollup: ChecksRollupPayload): StatusLine | undefined => {
   const { failing, running, total } = checksCounts(rollup);
-  if (rollup.overall === "success") return `✓ checks ${total}/${total}`;
-  if (rollup.overall === "failure") return `✗ checks ${failing} failing`;
-  if (rollup.overall === "running") return `● checks ${running} running`;
+  if (rollup.overall === "success") {
+    return { mark: "checks_success", text: `checks ${total}/${total}` };
+  }
+  if (rollup.overall === "failure") {
+    return { mark: "checks_failure", text: `checks ${failing} failing` };
+  }
+  if (rollup.overall === "running") {
+    return { mark: "checks_running", text: `checks ${running} running` };
+  }
   return undefined; // "none"
 };
 
 /** The coarse checks line off `activity.checksOverall` alone — no counts,
  * used both when there is no B rollup to ask AND when A disagrees with it
  * (§1.2: "counts would be lies" if the two disagree). */
-const coarseChecksLine = (overall: PrActivityPayload["checksOverall"]): string | undefined => {
-  if (overall === "success") return "✓ checks";
-  if (overall === "failure") return "✗ checks failing";
-  if (overall === "running") return "● checks running";
+const coarseChecksLine = (overall: PrActivityPayload["checksOverall"]): StatusLine | undefined => {
+  if (overall === "success") return { mark: "checks_success", text: "checks passing" };
+  if (overall === "failure") return { mark: "checks_failure", text: "checks failing" };
+  if (overall === "running") return { mark: "checks_running", text: "checks running" };
   return undefined; // "none"
 };
 
@@ -233,7 +245,7 @@ export const isTrackedActivity = (activity: PrActivityPayload | undefined): bool
 const checksLine = (
   rollup: ChecksRollupPayload | undefined,
   activity: PrActivityPayload | undefined,
-): string | undefined => {
+): StatusLine | undefined => {
   const tracked = isTrackedActivity(activity) ? activity : undefined;
   if (rollup) {
     const disagrees = tracked !== undefined && tracked.checksOverall !== rollup.overall;
@@ -254,10 +266,13 @@ const verdictOf = (
   viewerLogin: string | null,
 ): TabCardVerdict | undefined => {
   if (!source) return undefined;
-  const text = reviewPillLabel(source.review, viewerLogin);
-  if (text === null) return undefined;
+  const parts = reviewPillParts(source.review, viewerLogin);
+  if (parts === null) return undefined;
   const stale = reviewPillStale(source.review);
-  return { text: stale ? `${text} stale` : text, stale };
+  return {
+    parts: stale ? [...parts, { mark: null, verb: null, text: "stale" }] : parts,
+    stale,
+  };
 };
 
 const courtOf = (

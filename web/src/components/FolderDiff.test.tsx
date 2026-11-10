@@ -45,6 +45,7 @@ import {
 import { setActivePanel, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
+import { iconText } from "../test/iconText.ts";
 
 const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
 
@@ -585,7 +586,7 @@ describe("FolderDiff", () => {
     );
   });
 
-  it("a section's 💬 button opens that section's file composer, not another section's", () => {
+  it("a section's file-comment button opens that section's file composer, not another section's", () => {
     renderFolder();
     fireEvent.click(sectionFor("src/other.ts").querySelector<HTMLElement>(".file-comment-button")!);
     expect(useUi.getState().fileComposerPath).toBe("src/other.ts");
@@ -1290,7 +1291,7 @@ describe("FolderDiff range-scope loading", () => {
     const marker = screen.getByRole("button", {
       name: "1 reviewed line changed since your review",
     });
-    expect(marker.textContent).toBe("↺ 1");
+    expect(iconText(marker)).toBe("[rotate-ccw]1");
   });
 });
 
@@ -1427,7 +1428,9 @@ describe("FolderDiff position preservation on display preference changes", () =>
     render(<DiffPane />, { wrapper });
     const section = sectionFor("src/moved.ts");
     expect(section.querySelector(".file-section-old-path")?.textContent).toBe("src/old-name.ts");
-    expect(section.querySelector(".file-section-rename-arrow")?.textContent?.trim()).toBe("→");
+    expect(iconText(section.querySelector(".file-section-rename-arrow")!).trim()).toBe(
+      "[arrow-right]",
+    );
     expect(section.querySelector(".file-section-new-path")?.textContent).toBe("src/moved.ts");
   });
 
@@ -1645,7 +1648,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     expect(neutral!.getAttribute("title")).toBe(
       "Only whitespace changed. Show whitespace to review it.",
     );
-    expect(neutral!.textContent).toBe("≈");
+    expect(iconText(neutral!)).toBe("[equal-approximately]");
   });
 
   it("a deep match in a far section mounts, lands and stays mounted with its IO notification withheld", async () => {

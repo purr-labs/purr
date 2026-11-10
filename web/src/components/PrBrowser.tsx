@@ -45,6 +45,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -59,6 +60,18 @@ import {
   type RemoteSearchState,
 } from "@purr/api-types";
 import { isValidGitHubLogin, normalizeGitHubLogins } from "@purr/github-refs";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  Ellipsis,
+  GitBranch,
+  Layers2,
+  MessageSquare,
+  Minus,
+  SquareStack,
+  X,
+} from "lucide-react";
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
@@ -67,6 +80,7 @@ import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
+import { STATUS_MARK_ICON } from "./statusIcons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { cx } from "../lib/cx.ts";
@@ -277,42 +291,83 @@ const onRowClick = (
  * one case that already reads correctly on an unprotected repo (it simply
  * never appears there).
  */
-const REV_GLYPH: Record<ReturnType<typeof effectiveReviewDecision>, string> = {
-  APPROVED: "✓",
-  CHANGES_REQUESTED: "✎",
-  COMMENTED: "💬",
-  REQUESTED: "○",
-  NONE: "–",
+// The shared status icons (`statusIcons.tsx`), so a review state looks the
+// same here as in the review pill and the tab card. "No review" has no
+// status of its own there, so it gets a muted dash here.
+const NO_REVIEW_ICON = <Minus size={12} className="inline-icon" aria-hidden="true" />;
+const REV_ICON: Record<ReturnType<typeof effectiveReviewDecision>, ReactElement> = {
+  APPROVED: STATUS_MARK_ICON.approved,
+  CHANGES_REQUESTED: STATUS_MARK_ICON.changes_requested,
+  COMMENTED: STATUS_MARK_ICON.commented,
+  REQUESTED: STATUS_MARK_ICON.requested,
+  NONE: NO_REVIEW_ICON,
 };
 
-const revGlyph = (pr: BrowsePrRow): string =>
-  pr.reviewDecision === "REVIEW_REQUIRED" ? "○" : REV_GLYPH[effectiveReviewDecision(pr)];
+const revIcon = (pr: BrowsePrRow): ReactElement =>
+  pr.reviewDecision === "REVIEW_REQUIRED"
+    ? STATUS_MARK_ICON.requested
+    : REV_ICON[effectiveReviewDecision(pr)];
 
-const revTitle = (pr: BrowsePrRow): string => {
-  if (pr.reviewDecision === "REVIEW_REQUIRED") return "REVIEW_REQUIRED";
-  const decision = effectiveReviewDecision(pr);
-  return decision === "NONE" ? "no review" : decision;
+const REV_TITLE: Record<ReturnType<typeof effectiveReviewDecision>, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  COMMENTED: "Commented",
+  REQUESTED: "Review requested",
+  NONE: "No review",
 };
+
+const revTitle = (pr: BrowsePrRow): string =>
+  pr.reviewDecision === "REVIEW_REQUIRED"
+    ? "Review required"
+    : REV_TITLE[effectiveReviewDecision(pr)];
 
 /** Own compact glyph — `ChecksIndicator` expects the full per-check rollup
  * payload the search API doesn't return, only the head commit's aggregate
  * state, so this is a small dedicated mapping (deviation #4's sibling: same
  * color tokens, not the same component). */
-const CHECKS_GLYPH: Record<string, { glyph: string; className: string }> = {
-  SUCCESS: { glyph: "✓", className: "pr-browser-checks-success" },
-  FAILURE: { glyph: "✗", className: "pr-browser-checks-failing" },
-  ERROR: { glyph: "✗", className: "pr-browser-checks-failing" },
-  PENDING: { glyph: "●", className: "pr-browser-checks-pending" },
-  EXPECTED: { glyph: "●", className: "pr-browser-checks-pending" },
+const CHECKS_GLYPH: Record<string, { icon: ReactElement; className: string; label: string }> = {
+  SUCCESS: {
+    icon: STATUS_MARK_ICON.checks_success,
+    className: "pr-browser-checks-success",
+    label: "Checks passing",
+  },
+  FAILURE: {
+    icon: STATUS_MARK_ICON.checks_failure,
+    className: "pr-browser-checks-failing",
+    label: "Checks failing",
+  },
+  ERROR: {
+    icon: STATUS_MARK_ICON.checks_failure,
+    className: "pr-browser-checks-failing",
+    label: "Checks errored",
+  },
+  PENDING: {
+    icon: STATUS_MARK_ICON.checks_running,
+    className: "pr-browser-checks-pending",
+    label: "Checks running",
+  },
+  EXPECTED: {
+    icon: STATUS_MARK_ICON.checks_queued,
+    className: "pr-browser-checks-pending",
+    label: "Checks expected",
+  },
 };
 const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode => {
   const entry = checks === null ? null : CHECKS_GLYPH[checks];
-  if (!entry) return <span className="pr-browser-checks-unknown">–</span>;
+  if (!entry) {
+    return (
+      <span className="pr-browser-checks-unknown" aria-label="No checks" role="img">
+        {NO_REVIEW_ICON}
+      </span>
+    );
+  }
   return (
     // The repo convention is the rich `Tooltip`, not a native `title` —
     // see the README's "no browser titles".
-    <Tooltip content={checks}>
-      <span className={entry.className}>{entry.glyph}</span>
+    <Tooltip content={entry.label}>
+      <span className={entry.className} aria-label={entry.label} role="img">
+        {entry.icon}
+      </span>
     </Tooltip>
   );
 };
@@ -346,9 +401,7 @@ const CourtDot = ({
       <span
         className={`pr-browser-court pr-browser-court-${verdict.side}${verdict.yours ? " pr-browser-court-yours" : ""}`}
         aria-label={tooltip}
-      >
-        ●
-      </span>
+      />
     </Tooltip>
   );
 };
@@ -367,6 +420,20 @@ const yourRole = (pr: BrowsePrRow, viewer: string | null, filter: PrInvolvement)
   return parts.join("");
 };
 
+/** The role column's letters, spelled out for its tooltip. A bare "A" or
+ * "RV" means nothing on its own, and the column header only says "You". */
+const ROLE_NAMES: Record<string, string> = {
+  A: "You authored it",
+  R: "Your review is requested",
+  V: "You reviewed it",
+  M: "You are mentioned",
+};
+const roleTitle = (role: string): string =>
+  role
+    .split("")
+    .map((letter) => ROLE_NAMES[letter] ?? letter)
+    .join(" · ");
+
 /**
  * Each column's header cell, keyed the same way the row's cells are, so the
  * `<thead>` is generated from `columns` rather than hand-ordered beside it.
@@ -380,10 +447,13 @@ const COLUMN_HEADERS: Record<BrowseColumnId, { children?: ReactNode; "aria-label
   number: { children: "#" },
   title: { children: "Title" },
   author: { children: "Author" },
-  role: { "aria-label": "Your role" },
+  role: { children: "You", "aria-label": "Your role" },
   rev: { children: "Rev", "aria-label": "Review" },
   checks: { children: "CI", "aria-label": "Checks" },
-  comments: { children: "💬", "aria-label": "Comments" },
+  comments: {
+    children: <MessageSquare size={12} aria-hidden="true" />,
+    "aria-label": "Comments",
+  },
   created: { children: "Created" },
   updated: { children: "Updated" },
   actions: { "aria-label": "Actions" },
@@ -724,13 +794,10 @@ const Row = ({
    * thread-blind adapter is the best this row can do, and `CourtDot` says
    * so in its tooltip rather than presenting it as equally authoritative. */
   fullFidelityVerdict: CourtVerdict | undefined;
-  /** Set only when this row sits under a rendered stack header (a group
-   * with >1 visible member) — carries the row's own layer position, mirroring
-   * `SessionsMenu`'s `positionLabel`/`indented` pair so a stack's members
-   * nest under their header the same way there. `isLast` marks the group's
-   * final visible row, which gets the `pr-browser-stack-last` closing
-   * border so the block visibly ends before the next row. */
-  member?: { position: number; isLast?: boolean };
+  /** Set only when this row sits inside a rendered stack card (a group with
+   * >1 visible member) — carries the row's own layer position, shown as the
+   * title's layer badge in place of the per-row stack chip. */
+  member?: { position: number };
   onSelect: (key: string) => void;
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
@@ -797,9 +864,7 @@ const Row = ({
           {isOpenTab && (
             <Tooltip content="Open in a review session">
               <span className="chip pr-browser-open-session-chip">
-                <span className="pr-browser-open-tab-glyph" aria-hidden="true">
-                  ●
-                </span>
+                <span className="pr-browser-open-tab-glyph" aria-hidden="true" />
                 <span>Open</span>
               </span>
             </Tooltip>
@@ -808,7 +873,11 @@ const Row = ({
            * sibling of the truncating title span, not folded into it, so a
            * long title still ellipsizes on its own and the position stays
            * fully visible regardless. */}
-          {member && <span className="pr-browser-stack-position">{`${member.position} · `}</span>}
+          {member && (
+            <span className="pr-browser-stack-layer" aria-label={`Layer ${member.position}`}>
+              {member.position}
+            </span>
+          )}
           {/* F15: the title text alone gets the ellipsis treatment — the
            * glyph/chips beside it stay full-size regardless of how long the
            * title is, rather than the whole cell (and everything in it)
@@ -827,7 +896,12 @@ const Row = ({
               {pr.state === "MERGED" ? "merged" : "closed"}
             </span>
           )}
-          {pr.stack && <span className="chip stack-chip">{stackChipLabel(pr.stack)}</span>}
+          {/* Inside a stack card the card's header already names the stack and
+           * the badge gives the layer, so the chip only shows on a stack row
+           * that stands alone. */}
+          {pr.stack && !member && (
+            <span className="chip stack-chip">{stackChipLabel(pr.stack)}</span>
+          )}
           {pr.isDraft && <span className="chip">draft</span>}
           <LabelChips labels={pr.labels} chipLimit={chipLimit} lineKey={lineKey} />
         </span>
@@ -838,14 +912,18 @@ const Row = ({
         {pr.author ?? ""}
       </td>
     ),
-    role: (
-      <td key="role" className="pr-browser-role">
-        {role}
-      </td>
+    role: role ? (
+      <Tooltip key="role" content={roleTitle(role)}>
+        <td className="pr-browser-role">{role}</td>
+      </Tooltip>
+    ) : (
+      <td key="role" className="pr-browser-role" />
     ),
     rev: (
       <Tooltip key="rev" content={revTitle(pr)}>
-        <td className="pr-browser-rev">{revGlyph(pr)}</td>
+        <td className="pr-browser-rev" aria-label={revTitle(pr)}>
+          {revIcon(pr)}
+        </td>
       </Tooltip>
     ),
     checks: (
@@ -913,7 +991,7 @@ const Row = ({
               aria-label={`Actions for ${ref}`}
               onClick={(event) => event.stopPropagation()}
             >
-              ⋯
+              <Ellipsis size={14} aria-hidden="true" />
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner align="end" side="bottom" sideOffset={4}>
@@ -968,7 +1046,6 @@ const Row = ({
         index === activeIndex && "active",
         isOpenTab && "pr-browser-row-open",
         member && "pr-browser-stack-member",
-        member?.isLast && "pr-browser-stack-last",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -1091,7 +1168,10 @@ export const PrBrowser = (): ReactNode => {
   // ON, it's a capture zone) and this effect claims focus once on mount,
   // so `/`, `j`/`k`, `1`-`7` etc. all work the instant the dashboard opens.
   useEffect(() => {
-    containerRef.current?.focus();
+    // `preventScroll`: this focus only arms the keyboard layer. A plain
+    // focus() scrolled the landing down to the table on every load, hiding
+    // the Open sessions list above it.
+    containerRef.current?.focus({ preventScroll: true });
   }, []);
 
   // ONE `ResizeObserver` for the whole table, feeding the `layoutWidth` every
@@ -1450,9 +1530,16 @@ export const PrBrowser = (): ReactNode => {
       prefs.groupByRepoOn && scope.kind !== "repo"
         ? groupByRepo(sorted).map(([repoKey, groupRows]) => ({ repoKey, rows: groupRows }))
         : [{ repoKey: null, rows: sorted }];
+    // A stack shown as a card lists its TOP layer first, so the layers read
+    // down to the base branch in its footer. Reversed here, not at render, so
+    // keyboard order (`displayRows` below) and paint order stay one list.
     return buckets.map((bucket) => ({
       repoKey: bucket.repoKey,
-      stackGroups: groupByStack(bucket.rows, rowStackKeyOf),
+      stackGroups: groupByStack(bucket.rows, rowStackKeyOf).map((group) =>
+        group.stack && group.items.length > 1
+          ? { ...group, items: group.items.toReversed() }
+          : group,
+      ),
     }));
   }, [sorted, prefs.groupByRepoOn, scope.kind]);
 
@@ -1612,11 +1699,7 @@ export const PrBrowser = (): ReactNode => {
     narrow: narrowLabels,
   });
 
-  const renderRow = (
-    pr: BrowsePrRow,
-    index: number,
-    member?: { position: number; isLast?: boolean },
-  ): ReactNode => (
+  const renderRow = (pr: BrowsePrRow, index: number, member?: { position: number }): ReactNode => (
     <Row
       key={keyOf(pr)}
       pr={pr}
@@ -1690,25 +1773,19 @@ export const PrBrowser = (): ReactNode => {
              * saying about itself. */}
             {group.stack && group.items.length > 1 && (
               <tr key={`${group.key}-header`} className="pr-browser-stack-header">
-                {/* An empty first cell for the Court column, then the label
-                 * in a `colSpan` over everything else — so the label text
-                 * lands flush with normal rows' `#` column (where the
-                 * indented members visibly sit to its right) instead of
-                 * starting under Court like it used to. */}
+                {/* Court's slot stays its own cell so the card's left edge
+                 * lines up with every row's first cell. */}
                 <td></td>
                 <td colSpan={columns.length - 1}>
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <span>{`Stack #${group.stack.number} · lands on ${group.stack.baseRefName}`}</span>
+                  <div className="pr-browser-stack-label">
+                    <Layers2 size={14} aria-hidden="true" />
+                    <span className="pr-browser-stack-name">{`Stack #${group.stack.number}`}</span>
+                    <span className="pr-browser-stack-count">
+                      {group.items.length === 1 ? "1 layer" : `${group.items.length} layers`}
+                    </span>
                     <button
                       type="button"
                       className="pr-browser-open-all-group-btn"
-                      aria-label="Open all as group"
                       onClick={() => {
                         const keys: string[] = [];
                         for (const pr of group.items) {
@@ -1719,30 +1796,34 @@ export const PrBrowser = (): ReactNode => {
                         }
                         createTabGroup(keys, `Stack #${group.stack?.number}`, "purple");
                       }}
-                      style={{
-                        fontSize: "11px",
-                        fontWeight: "var(--w-medium)",
-                        padding: "2px 8px",
-                        borderRadius: "var(--r-sm)",
-                        background: "var(--control-bg)",
-                        border: "1px solid var(--hairline)",
-                        color: "var(--text-muted)",
-                        cursor: "pointer",
-                      }}
-                    />
+                    >
+                      <SquareStack size={13} aria-hidden="true" />
+                      Open all as group
+                    </button>
                   </div>
                 </td>
               </tr>
             )}
-            {group.items.map((pr, itemIndex) => {
+            {group.items.map((pr) => {
               const rowIndex = index;
               index += 1;
               const member =
                 group.stack && group.items.length > 1 && pr.stack
-                  ? { position: pr.stack.position, isLast: itemIndex === group.items.length - 1 }
+                  ? { position: pr.stack.position }
                   : undefined;
               return renderRow(pr, rowIndex, member);
             })}
+            {group.stack && group.items.length > 1 && (
+              <tr key={`${group.key}-footer`} className="pr-browser-stack-footer">
+                <td></td>
+                <td colSpan={columns.length - 1}>
+                  <span className="pr-browser-stack-base">
+                    <GitBranch size={12} aria-hidden="true" />
+                    lands on <code>{group.stack.baseRefName}</code>
+                  </span>
+                </td>
+              </tr>
+            )}
           </Fragment>
         ))}
       </Fragment>
@@ -1805,7 +1886,7 @@ export const PrBrowser = (): ReactNode => {
                 aria-label={`Widen scope from ${scopeLabelText}`}
                 onClick={() => chooseScope(widen(scope))}
               >
-                ×
+                <X size={12} aria-hidden="true" />
               </button>
             </span>
           ) : (
@@ -1864,7 +1945,8 @@ export const PrBrowser = (): ReactNode => {
                   aria-pressed={false}
                   disabled
                 >
-                  Author: anyone ▾
+                  Author: anyone
+                  <ChevronDown size={12} aria-hidden="true" />
                 </button>
               </Tooltip>
             ) : (
@@ -1883,9 +1965,14 @@ export const PrBrowser = (): ReactNode => {
                     )}
                     aria-pressed={effectiveAuthors.length > 0}
                   >
-                    {effectiveAuthors.length === 0
-                      ? "Author: anyone ▾"
-                      : `Author: ${effectiveAuthors.join(", ")}`}
+                    {effectiveAuthors.length === 0 ? (
+                      <>
+                        Author: anyone
+                        <ChevronDown size={12} aria-hidden="true" />
+                      </>
+                    ) : (
+                      `Author: ${effectiveAuthors.join(", ")}`
+                    )}
                   </Menu.Trigger>
                   <Menu.Portal>
                     <Menu.Positioner align="start" side="bottom" sideOffset={4}>
@@ -1955,7 +2042,7 @@ export const PrBrowser = (): ReactNode => {
                       authorTriggerRef.current?.focus();
                     }}
                   >
-                    ×
+                    <X size={12} aria-hidden="true" />
                   </button>
                 )}
               </>
@@ -1968,10 +2055,14 @@ export const PrBrowser = (): ReactNode => {
             <Menu.Trigger
               type="button"
               className="btn btn-sm btn-toggle pr-browser-sort-trigger"
-              aria-label={`Sort: ${SORT_FIELD_LABELS[prefs.sortField]} ${prefs.sortDirection === "desc" ? "↓" : "↑"}`}
+              aria-label={`Sort: ${SORT_FIELD_LABELS[prefs.sortField]}, ${prefs.sortDirection === "desc" ? "descending" : "ascending"}`}
             >
-              Sort: {SORT_FIELD_LABELS[prefs.sortField]}{" "}
-              {prefs.sortDirection === "desc" ? "↓" : "↑"}
+              Sort: {SORT_FIELD_LABELS[prefs.sortField]}
+              {prefs.sortDirection === "desc" ? (
+                <ArrowDown size={12} aria-hidden="true" />
+              ) : (
+                <ArrowUp size={12} aria-hidden="true" />
+              )}
             </Menu.Trigger>
             <Menu.Portal>
               <Menu.Positioner align="end" side="bottom" sideOffset={4}>
@@ -2142,7 +2233,8 @@ export const PrBrowser = (): ReactNode => {
                       className="btn btn-sm btn-toggle pr-browser-stale-trigger"
                       aria-label="Stale threshold"
                     >
-                      {prefs.staleDays}d ▾
+                      {prefs.staleDays}d
+                      <ChevronDown size={12} aria-hidden="true" />
                     </Menu.Trigger>
                     <Menu.Portal>
                       <Menu.Positioner align="start" side="bottom" sideOffset={4}>

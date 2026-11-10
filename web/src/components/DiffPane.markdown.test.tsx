@@ -1540,7 +1540,10 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       expect(content?.querySelector(".md-list-item")).not.toBeNull();
     }
     const nestedRow = listRows.find((r) => r.textContent?.includes("Smoke-test staging"));
-    expect(nestedRow?.querySelector(".md-list-marker")?.textContent).toBe("◦");
+    // Depth 1: an open circle (the browser's `circle` bullet), not depth 0's filled disc.
+    const nestedMarker = nestedRow?.querySelector(".md-list-marker svg.lucide-circle");
+    expect(nestedMarker).toBeTruthy();
+    expect(nestedMarker?.getAttribute("fill")).toBe("none");
     expect(nestedRow?.querySelector<HTMLElement>(".md-line-content")?.style.paddingLeft).toBe(
       "20px",
     );
@@ -2122,7 +2125,9 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     ]);
 
     // First fence row has the bullet marker • and code text "let x = 10;"
-    expect(rows[0]?.querySelector(".md-list-marker")?.textContent).toBe("•");
+    expect(rows[0]?.querySelector(".md-list-marker svg.lucide-circle")?.getAttribute("fill")).toBe(
+      "currentColor",
+    );
     expect(rows[0]?.textContent).toContain("let x =");
     // Second fence row has no bullet marker
     expect(rows[1]?.querySelector(".md-list-marker")).toBeNull();

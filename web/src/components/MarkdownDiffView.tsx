@@ -12,6 +12,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
+import { Circle, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
 import { escapeHtml } from "@purr/highlight";
 import type { DiffFile, DiffResponse, MarksPayload, NotePayload, Side } from "@purr/api-types";
@@ -131,6 +132,18 @@ export interface TableScrollStore {
   peerWrites: number;
 }
 
+// A bulleted item's marker by nesting depth — filled disc, open circle, then
+// filled square, the browser's own `disc`/`circle`/`square` sequence. Built
+// once: every list line of a rendered markdown diff renders one.
+const BULLET_DISC = (
+  <Circle size={6} fill="currentColor" className="inline-icon" aria-hidden="true" />
+);
+const BULLET_CIRCLE = <Circle size={6} className="inline-icon" aria-hidden="true" />;
+const BULLET_SQUARE = (
+  <Square size={6} fill="currentColor" className="inline-icon" aria-hidden="true" />
+);
+const bulletFor = (depth: number): ReactNode =>
+  depth === 0 ? BULLET_DISC : depth === 1 ? BULLET_CIRCLE : BULLET_SQUARE;
 export const createTableScrollStore = (): TableScrollStore => {
   const offsets = new Map<string, number>();
   const peers = new Map<string, Set<HTMLElement>>();
@@ -835,11 +848,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
               <span className="md-list-marker" aria-hidden="true">
                 {line.listMeta.kind === "numbered"
                   ? `${line.listMeta.orderNumber ?? 1}.`
-                  : line.listMeta.depth === 0
-                    ? "•"
-                    : line.listMeta.depth === 1
-                      ? "◦"
-                      : "▪"}
+                  : bulletFor(line.listMeta.depth)}
               </span>
             )}
             {line.tableMeta ? (
@@ -1175,11 +1184,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
             <span className="md-list-marker" aria-hidden="true">
               {line.listMeta.kind === "numbered"
                 ? `${line.listMeta.orderNumber ?? 1}.`
-                : line.listMeta.depth === 0
-                  ? "•"
-                  : line.listMeta.depth === 1
-                    ? "◦"
-                    : "▪"}
+                : bulletFor(line.listMeta.depth)}
             </span>
           )}
           {line.tableMeta && tableCells ? (

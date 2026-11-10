@@ -512,7 +512,7 @@ describe("MoveMarkerRow", () => {
         </table>,
       );
 
-      const compareTrigger = screen.getByRole("button", { name: /compare ▾/i });
+      const compareTrigger = screen.getByRole("button", { name: /^compare$/i });
       expect(compareTrigger).toBeTruthy();
 
       // Open the compare destination menu
@@ -818,7 +818,7 @@ describe("MoveMarkerRow", () => {
         expect(screen.getByText("Consolidated unchanged")).toBeTruthy();
 
         // Compare ▾ menu provides choices for each source
-        const compareTrigger = screen.getByRole("button", { name: /compare ▾/i });
+        const compareTrigger = screen.getByRole("button", { name: /^compare$/i });
         fireEvent.click(compareTrigger);
         expect(screen.getByRole("menu")).toBeTruthy();
         expect(screen.getByText("src/priority-a.ts:3–11")).toBeTruthy();
@@ -829,7 +829,7 @@ describe("MoveMarkerRow", () => {
         expect(onCompare).toHaveBeenCalledWith(fanIn2B, expect.anything());
 
         // Go to source ▾ menu provides choices for jumping
-        const jumpTrigger = screen.getByRole("button", { name: /go to source ▾/i });
+        const jumpTrigger = screen.getByRole("button", { name: /^go to source$/i });
         fireEvent.click(jumpTrigger);
         expect(screen.getByRole("menu")).toBeTruthy();
         fireEvent.click(screen.getAllByText("src/priority-b.ts:7–15")[0]!);

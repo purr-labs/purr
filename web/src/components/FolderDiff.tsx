@@ -25,6 +25,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, MessageSquare } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DiffResponse, FileView } from "@purr/api-types";
 
@@ -102,6 +103,12 @@ const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<s
  * closure: a folder document renders one header per file — including for every
  * placeholdered section — so both of those matter on a scroll-driven re-render.
  */
+// Built once: every file section's header renders these.
+const EXPAND_ICON = <ChevronRight size={14} className="inline-icon" aria-hidden="true" />;
+const COLLAPSE_ICON = <ChevronDown size={14} className="inline-icon" aria-hidden="true" />;
+const RENAME_ARROW = <ArrowRight size={12} className="inline-icon" aria-hidden="true" />;
+const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
+
 const SectionHeader = memo(function SectionHeader({
   file,
   collapsed,
@@ -122,7 +129,7 @@ const SectionHeader = memo(function SectionHeader({
         aria-label={`${collapsed ? "Expand" : "Collapse"} ${file.path}`}
         onClick={() => onToggle(file.path)}
       >
-        {collapsed ? "▸" : "▾"}
+        {collapsed ? EXPAND_ICON : COLLAPSE_ICON}
       </button>
       <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
       <Tooltip
@@ -152,7 +159,7 @@ const SectionHeader = memo(function SectionHeader({
               <span className="file-section-old-path">{file.oldPath}</span>
               <span className="file-section-rename-arrow" aria-hidden="true">
                 {" "}
-                →{" "}
+                {RENAME_ARROW}{" "}
               </span>
               <span className="file-section-new-path">{file.path}</span>
             </span>
@@ -183,7 +190,7 @@ const SectionHeader = memo(function SectionHeader({
           aria-label={`Add a comment on ${file.path}`}
           onClick={() => openFileComposer(file.path, panelId)}
         >
-          💬
+          {FILE_COMMENT_ICON}
         </button>
       </Tooltip>
       <CopyFileMenu file={file} path={file.path} variant="section" />

@@ -19,6 +19,7 @@
 // Nothing here is load-bearing for safety on its own.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { ChevronDown } from "lucide-react";
 import { Menu } from "@base-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -148,7 +149,7 @@ const MethodMenu = <T extends string>({
           aria-label={triggerAriaLabel}
           disabled={disabled}
         >
-          ▾
+          <ChevronDown size={14} aria-hidden="true" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner side="bottom" align="end" sideOffset={4}>

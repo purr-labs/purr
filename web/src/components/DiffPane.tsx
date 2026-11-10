@@ -37,7 +37,23 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Popover } from "../ui/Popover/Popover.tsx";
-import { Check } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  SmilePlus,
+  TriangleAlert,
+  X,
+} from "lucide-react";
+
+// Static icon elements, built once: threads, reactions and note chips render
+// per comment, and comments render per diff row.
+const REACTION_ADD_ICON = <SmilePlus size={14} aria-hidden="true" />;
+const REACTION_CLOSE_ICON = <X size={14} aria-hidden="true" />;
+const THREAD_EXPAND_ICON = <ChevronRight size={12} className="inline-icon" aria-hidden="true" />;
+const THREAD_COLLAPSE_ICON = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
+const NOTE_ICON = <FileText size={12} className="inline-icon mark-icon" aria-hidden="true" />;
 import type {
   BlameLine,
   AnnotationEvidencePayload,
@@ -566,9 +582,10 @@ const RenderedMarkdown = ({
           const errorBox = document.createElement("div");
           errorBox.className = "comment-image-error-box";
           // A DOM attribute reads back decoded, so `alt` must only ever reach
-          // the DOM as text.
+          // the DOM as text. The warning icon is the box's own `::before`
+          // (conversation.css) — this box is built outside React.
           const message = document.createElement("span");
-          message.textContent = `⚠️ Failed to load image${altText}`;
+          message.textContent = `Failed to load image${altText}`;
           errorBox.append(message);
           target.parentNode?.insertBefore(errorBox, target.nextSibling);
           target.style.display = "none";
@@ -774,9 +791,11 @@ export const Reactions = ({
       <Tooltip content="Add reaction">
         <button
           className="reaction-chip reaction-add"
+          aria-label={pickerOpen ? "Close reactions" : "Add reaction"}
+          aria-expanded={pickerOpen}
           onClick={() => setPickerOpen((open) => !open)}
         >
-          {pickerOpen ? "×" : "☺+"}
+          {pickerOpen ? REACTION_CLOSE_ICON : REACTION_ADD_ICON}
         </button>
       </Tooltip>
       {pickerOpen && (
@@ -1442,7 +1461,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
       <div className="thread collapsed" data-thread-id={thread.id} ref={cardRef}>
         <button type="button" className="thread-summary" aria-expanded={false} onClick={toggle}>
           <span className="thread-disclosure" aria-hidden="true">
-            ▸
+            {THREAD_EXPAND_ICON}
           </span>
           <span className="thread-summary-text">
             <strong>{root?.author ?? ""}</strong>: {commentSnippet(root?.body ?? "")}
@@ -1469,7 +1488,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           aria-expanded={true}
           onClick={toggle}
         >
-          ▾
+          {THREAD_COLLAPSE_ICON}
         </button>
         {badges}
         {resolvedChip}
@@ -3207,7 +3226,8 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
             setOpen((value) => !value);
           }}
         >
-          📝 {note.name}
+          {NOTE_ICON}
+          {note.name}
         </button>
       </Tooltip>
       {open && (
@@ -5697,8 +5717,9 @@ const RevertedFileBanner = memo(function RevertedFileBanner({
   return (
     <div className="scope-context-banner reverted-file-banner" role="status">
       <span>
-        ⚠️ <strong>This file was reverted or deleted in a later commit</strong> and will not be in
-        the final PR.
+        <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
+        <strong>This file was reverted or deleted in a later commit</strong> and will not be in the
+        final PR.
       </span>
     </div>
   );

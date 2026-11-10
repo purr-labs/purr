@@ -981,91 +981,7 @@ body {
   margin-top: 24px;
 }
 
-/* ----------------------------------------------------- open sessions band */
-
-.session-list {
-  margin-bottom: 24px;
-  background: var(--bg-raised);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-lg);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.session-list-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.session-list-heading {
-  margin: 0;
-  font-size: 13px;
-  font-weight: var(--w-semibold);
-  color: var(--text);
-}
-
-.session-list-items {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.session-list-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 8px 12px;
-  background: var(--control-bg);
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-md);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 0.12s ease,
-    border-color 0.12s ease;
-  box-sizing: border-box;
-}
-
-.session-list-row:hover {
-  background: var(--control-hover);
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--hairline));
-}
-
-.session-list-row:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.session-list-row-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.session-list-row-ref {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: var(--w-semibold);
-  color: var(--accent);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.session-list-row-title {
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* Open sessions band: styled in components/SessionList.module.css.        */
 
 .pr-browser {
   display: flex;
@@ -1213,7 +1129,7 @@ body {
 }
 .pr-browser-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
   font-size: 13px;
   /* F15: fixed layout is what makes `.pr-browser-title-text`'s ellipsis
      possible at all — an auto layout sizes every column to its content,
@@ -1575,97 +1491,129 @@ body {
   border-color: var(--text-muted);
 }
 
-/* The stack sub-header (task 5) — LIGHTER than `.pr-browser-group-header`
-   (no bold, smaller text, less top padding): it nests inside whatever repo
-   grouping is active, so it must read as a second-tier label, not repeat
-   the repo header's own weight. Appended here, at the file's end, rather
-   than beside `.pr-browser-group-header` above — inserting mid-file would
-   shift every LINE NUMBER below it, and `styleDiscipline.test.ts`'s legacy
-   allowlists are keyed by exact file:line.
+/* The stack card (design: docs/superpowers/mockups/2026-11-10-browse-sessions-
+   and-stacks.html, option 2). A stack group with more than one visible
+   member reads as one outlined card: a header row (stack number, layer count,
+   "Open all as group"), the member rows top layer first, and a footer row
+   naming the base branch, so the layers visibly sit on it in merge order.
 
-   Header and members now read as ONE contiguous block, with the members
-   VISIBLY INDENTED under the header — user feedback on the rail+tint-only
-   version (still below) was that neither was noticeable and there was no
-   indentation at all, unlike `SessionsMenu`'s `.stack-group-member`, where
-   the whole row shifts under its header. A fixed-layout table row can't be
-   indented as a unit without starving some column, and the Court column
-   (`.pr-browser-col-court`, 26px) is the one that would eat it — its
-   content box is already only 10px after `.pr-browser-table td`'s 8px
-   horizontal padding, so a `padding-left` there clips `CourtDot` against
-   the cell's `overflow: hidden`. So the indent lands on the two cells that
-   CAN afford it instead — Number and Title — via `--space-6` (16px,
-   the largest spacing token; `SessionsMenu`'s own indent is a bespoke
-   14px, not a token, so this is the closest token match and reads at a
-   glance next to a plain row). Number's column width (`.pr-browser-col-
-   number`, sized for "#123456" plus the cell's 8px×2 padding) is widened
-   by the same 16px so the indent can never push a six-digit member number
-   into an ellipsis — that column's width is shared by every row, which is
-   fine: it just leaves 16px of breathing room on non-member rows too.
-
-   The header's OWN text no longer sits in the Court cell's slot: it now
-   starts with an empty `<td>` for Court (see the `.tsx` render) and its
-   label spans the rest, landing flush with normal rows' `#` column — so
-   the indented members visibly sit to its right of where the header text
-   starts, instead of both starting under Court.
-
-   The rail lives on `td:first-child` (the Court cell, always first — see
-   `browseColumns.ts`) rather than the Title cell, so it runs down the row's
-   actual left edge instead of landing mid-row; it paints INSIDE the
-   existing 8px padding via `box-shadow: inset`, so it costs no layout
-   width. `--border` (tried first, same as the closing border below) read
-   as too faint to register as a rail at 3px; `--accent` is the one token
-   in both themes' palettes (tokens.css) that stays clearly visible against
-   both `--bg` and the tint below without being mistaken for the active-row
-   `outline` (that's 1px, this is 3px and inset rather than an outline).
-
-   `--control-hover` (10% text-mix) replaces the original `--control-bg`
-   (6%) for the same reason — `--control-bg` measured too close to the
-   plain row background to register as a tint in light mode. It is
-   deliberately NOT `--bg-sunken`: that's the hover/active color, on
-   `.pr-browser-row` below at 020 specificity (a pseudo-class plus a class)
-   — higher than this single-class 010 selector, so hover/active still win
-   without any extra specificity games. */
-.pr-browser-stack-header,
-.pr-browser-stack-member {
-  background: var(--control-hover);
-}
-.pr-browser-stack-header td:first-child,
-.pr-browser-stack-member td:first-child {
-  box-shadow: inset 3px 0 0 var(--accent);
+   It stays a run of ordinary table rows, so columns, keyboard navigation and
+   the active-row outline work exactly as for any other row. The outline is
+   drawn with cell borders: left on each row's first cell, right on its last,
+   top on the header, bottom on the footer. That is why `.pr-browser-table`
+   uses `border-collapse: separate` with zero spacing: collapsed borders
+   cannot take a radius, and the card's four corners need one. */
+.pr-browser-table {
+  border-spacing: 0;
+  --stack-edge: color-mix(in srgb, var(--purple) 35%, var(--border-muted));
+  --stack-tint: color-mix(in srgb, var(--purple) 5%, transparent);
 }
 .pr-browser-stack-header td {
-  padding-top: var(--space-4);
-  font-size: var(--fs-small);
-  color: var(--text-muted);
-  border-bottom: none;
+  height: auto;
+  padding: 6px 8px;
+  font-size: var(--fs-caption);
+  background: var(--stack-tint);
+  border-top: 1px solid var(--stack-edge);
+  border-bottom: 1px solid var(--hairline-soft);
 }
-.pr-browser-stack-position {
+.pr-browser-stack-header td:first-child {
+  border-left: 1px solid var(--stack-edge);
+  border-top-left-radius: var(--r-md);
+}
+.pr-browser-stack-header td:last-child {
+  border-right: 1px solid var(--stack-edge);
+  border-top-right-radius: var(--r-md);
+}
+.pr-browser-stack-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pr-browser-stack-label > svg {
+  color: var(--purple);
+}
+.pr-browser-stack-name {
+  color: var(--text);
+  font-weight: var(--w-semibold);
+}
+.pr-browser-stack-count {
+  color: var(--text-muted);
+}
+.pr-browser-open-all-group-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.pr-browser-open-all-group-btn:hover,
+.pr-browser-open-all-group-btn:focus-visible {
+  color: var(--text);
+  background: var(--control-bg);
+  border-color: var(--hairline);
+}
+.pr-browser-stack-member td {
+  border-bottom-color: var(--hairline-soft);
+}
+/* Member rows draw the card's sides as inset shadows, not borders: a border
+   takes layout width, and the 26px Court cell has none to spare (its dot was
+   clipping to an ellipsis). Header and footer keep real borders for their
+   radius; their first cell is empty. */
+.pr-browser-stack-member td:first-child {
+  box-shadow: inset 1px 0 0 var(--stack-edge);
+}
+.pr-browser-stack-member td:last-child {
+  box-shadow: inset -1px 0 0 var(--stack-edge);
+}
+/* The layer number, in the title cell where the old "2 · " prefix sat: a
+   small badge rather than text, so it reads as a position, not a title. */
+.pr-browser-stack-layer {
   flex: none;
-  white-space: nowrap;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: var(--fs-caption);
+  font-weight: var(--w-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--purple);
+  background: color-mix(in srgb, var(--purple) 14%, transparent);
+}
+.pr-browser-stack-footer td {
+  height: auto;
+  padding: 4px 8px 5px;
+  font-size: var(--fs-caption);
   color: var(--text-muted);
+  background: var(--stack-tint);
+  border-bottom: 1px solid var(--stack-edge);
 }
-/* The visible indent (see the block comment above): only on MEMBER rows,
-   not the header — the header's own label is meant to start flush with
-   the `#` column, exactly where an un-indented row's Number cell would, so
-   the members read as sitting to its right rather than both starting from
-   the same left edge. */
-.pr-browser-stack-member .pr-browser-number,
-.pr-browser-stack-member .pr-browser-title {
-  padding-left: calc(var(--space-4) + var(--space-6));
+.pr-browser-stack-footer td:first-child {
+  border-left: 1px solid var(--stack-edge);
+  border-bottom-left-radius: var(--r-md);
 }
-.pr-browser-col-number {
-  width: calc(72px + var(--space-6));
+.pr-browser-stack-footer td:last-child {
+  border-right: 1px solid var(--stack-edge);
+  border-bottom-right-radius: var(--r-md);
 }
-/* The last member of a group closes the block: a full-strength `--border`
-   (louder than every other row's `--border-muted`) plus a little extra
-   bottom padding so the block visibly ends before the next row starts. */
-.pr-browser-stack-last td {
-  border-bottom: 1px solid var(--border);
-  padding-bottom: var(--space-5);
+.pr-browser-stack-base {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
-
-.pr-browser-open-all-group-btn::after {
-  content: "Open all as group";
+.pr-browser-stack-base code {
+  font-family: var(--mono);
+  font-size: var(--fs-caption);
+  color: var(--text);
 }
 
 .pr-browser-open-session-chip {
@@ -1763,4 +1711,50 @@ body {
   margin: 0;
   font-size: var(--fs-caption);
   color: var(--text-muted);
+}
+
+/* Browse polish. Appended at the file's end, like the stack block above,
+   so `styleDiscipline.test.ts`'s line-keyed allowlists don't shift.
+
+   `.pr-browser` is a keyboard capture zone (`tabIndex={-1}`, focused on
+   mount, see PrBrowser.tsx) and is never in the Tab order. With nothing to
+   point at, Chrome still matched `:focus-visible` on that programmatic
+   focus and drew the global 3px ring around the whole dashboard on every
+   load. Same treatment as `.conversation-pane`. */
+.pr-browser:focus {
+  outline: none;
+}
+/* When the toolbar wraps (about 1024px), Sort and Refresh drop to a second
+   line. Keep them at the right edge, where they sit on one line, instead
+   of letting `space-between` park a lone group at the left. */
+.pr-browser-toolbar-right {
+  margin-left: auto;
+}
+/* The filter box sat at about 37px against the 24px controls on the rows
+   around it. Trimmed to a 28px box that still reads as a text field. */
+.pr-browser-searchbar {
+  padding-block: 2px;
+}
+.pr-browser-searchbar input {
+  padding-block: 2px;
+}
+/* The comments column header is a drawn icon, not an emoji. */
+.pr-browser-table th svg {
+  vertical-align: -2px;
+}
+/* The court dot and the "Open" chip's dot are drawn circles, not a font's
+   "●", so they're the same size and shape on every platform. Their colour
+   rules above set `color`; the circle paints with it. */
+.pr-browser-court,
+.pr-browser-open-tab-glyph {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+}
+.pr-browser-open-tab-glyph {
+  width: 6px;
+  height: 6px;
 }

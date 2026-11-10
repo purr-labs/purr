@@ -2088,3 +2088,17 @@ table.diff-table.md-diff-table.split td.empty {
 .md-diff-table.split td.md-table-gap {
   background: var(--bg-sunken);
 }
+
+/* Centers the close icon (a Lucide `X`) in the move comparison's buttons. */
+.move-comparison-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Centers the file-comment icon (a Lucide `MessageSquare`) in its button. */
+.file-comment-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

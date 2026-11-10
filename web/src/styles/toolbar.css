@@ -375,3 +375,10 @@ button.history-indicator:hover {
   font-weight: var(--w-medium);
   color: var(--text);
 }
+
+/* Centers the stop icon (a Lucide `X`) in the history chip's button. */
+.history-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { RotateCw, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
@@ -8,9 +9,11 @@ import { reviewerAddKey, reviewerKey, useInflight } from "../lib/inflight.ts";
 import {
   isGithubDisagreement,
   LATEST_VERB,
-  reviewPillLabel,
+  reviewPillParts,
   reviewPillStale,
   STATE_LABEL,
+  type ReviewMark,
+  type ReviewPillPart,
 } from "../lib/reviewPill.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import {
@@ -27,16 +30,29 @@ import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
+import { STATUS_MARK_ICON, ReviewPillPartsView } from "./statusIcons.tsx";
 import styles from "./ReviewStatusPill.module.css";
 
-const STATE_GLYPH: Record<ReviewerState, string> = {
-  REQUESTED: "…",
-  PENDING: "…",
-  APPROVED: "✓",
-  CHANGES_REQUESTED: "✗",
-  COMMENTED: "💬",
-  DISMISSED: "–",
+/** Each reviewer state's mark — the pill's own icon set
+ * (`STATUS_MARK_ICON`), so a row and the pill never disagree on what
+ * "approved" looks like. */
+const STATE_MARK: Record<ReviewerState, ReviewMark> = {
+  REQUESTED: "requested",
+  PENDING: "requested",
+  APPROVED: "approved",
+  CHANGES_REQUESTED: "changes_requested",
+  COMMENTED: "commented",
+  DISMISSED: "dismissed",
 };
+
+const RE_REQUEST_LABEL = (
+  <>
+    <RotateCw size={11} className="inline-icon mark-icon" aria-hidden="true" />
+    re-request
+  </>
+);
+
+const REMOVE_ICON = <X size={12} aria-hidden="true" />;
 
 /** Only a reviewer who has actually submitted something (as opposed to a
  * bare, not-yet-answered request) is a candidate for the re-request action —
@@ -146,15 +162,22 @@ const githubLine = (review: ReviewStatePayload, reviewRequiredApplies: boolean):
  * `locked` has already taken off the table. "No reviewers" reports the
  * same fact without the false invitation.
  */
-const pillText = (
+const pillParts = (
   review: ReviewStatePayload,
   viewerLogin: string | null,
   locked: boolean,
-): string | null => {
-  const verdict = reviewPillLabel(review, viewerLogin);
+): ReviewPillPart[] => {
+  const verdict = reviewPillParts(review, viewerLogin);
   if (verdict !== null) return verdict;
-  if (review.reviewers.length === 0) return locked ? "No reviewers" : "Add reviewer";
-  return review.reviewers.length === 1 ? "1 reviewer" : `${review.reviewers.length} reviewers`;
+  const text =
+    review.reviewers.length === 0
+      ? locked
+        ? "No reviewers"
+        : "Add reviewer"
+      : review.reviewers.length === 1
+        ? "1 reviewer"
+        : `${review.reviewers.length} reviewers`;
+  return [{ mark: null, verb: null, text }];
 };
 
 /**
@@ -203,7 +226,7 @@ const ReviewerRow = ({
       className={cx(styles["reviewer-row"], styles[`reviewer-row-${reviewer.state.toLowerCase()}`])}
     >
       <span className={styles["reviewer-row-glyph"]} aria-hidden="true">
-        {STATE_GLYPH[reviewer.state]}
+        {STATUS_MARK_ICON[STATE_MARK[reviewer.state]]}
       </span>
       <span className={styles["reviewer-row-login"]}>
         <Avatar login={reviewer.login} size={16} />
@@ -240,7 +263,11 @@ const ReviewerRow = ({
           aria-label={`Re-request review from ${reviewer.login}`}
           onClick={() => void requestReviewerAgain(reviewer.login)}
         >
-          <ButtonProgress busy={requestPending} idleLabel="↻ re-request" busyLabel="requesting…" />
+          <ButtonProgress
+            busy={requestPending}
+            idleLabel={RE_REQUEST_LABEL}
+            busyLabel="requesting…"
+          />
         </button>
       )}
       {removable && (
@@ -261,7 +288,7 @@ const ReviewerRow = ({
           aria-label={`Remove the review request for ${reviewer.login}`}
           onClick={() => void removeReviewer(reviewer.login)}
         >
-          {removePending ? <Spinner size="sm" /> : "×"}
+          {removePending ? <Spinner size="sm" /> : REMOVE_ICON}
         </button>
       )}
     </li>
@@ -366,8 +393,7 @@ export const ReviewStatusPill = ({
       hoverDelayMs: 0,
     });
   const descendantAncestors = useTooltipNesting(open, close);
-  const label = pillText(review, viewerLogin, locked);
-  if (label === null) return null;
+  const parts = pillParts(review, viewerLogin, locked);
 
   const stale = reviewPillStale(review);
   const latest = latestLine(review);
@@ -415,7 +441,7 @@ export const ReviewStatusPill = ({
         // with the rich dialog popover once it's actually open.
         title={open ? undefined : "Reviewers"}
       >
-        {label}
+        <ReviewPillPartsView parts={parts} />
         {open &&
           (() => {
             const popoverNode = (

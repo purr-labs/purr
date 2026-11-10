@@ -145,3 +145,20 @@
   padding-top: var(--space-2);
   border-top: 1px solid var(--border-muted);
 }
+
+.reviewer-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.reviewer-row-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The row's mark stands alone in its fixed-width column — no lead gap. */
+.reviewer-row-glyph svg {
+  margin: 0;
+}

@@ -35,6 +35,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { Bold, Code, Diff, ImagePlus, Italic, Link, List, Quote } from "lucide-react";
 
 import { markdown, type MarkdownFence } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
@@ -65,7 +66,8 @@ const composeRefs =
   };
 
 interface ToolbarAction {
-  label: string;
+  /** The button's icon; `title` is its accessible name and tooltip. */
+  icon: ReactNode;
   title: string;
   /** ⌘/Ctrl + this key also fires the action, scoped to this editor's own
    * keydown handler (never a document-level listener) — pressing it anywhere
@@ -80,19 +82,19 @@ interface ToolbarAction {
 
 const TOOLBAR_ACTIONS: ToolbarAction[] = [
   {
-    label: "B",
+    icon: <Bold size={14} aria-hidden="true" />,
     title: "Bold (⌘B)",
     shortcutKey: "b",
     apply: (value, start, end) => wrapSelection(value, start, end, "**", "**", "bold text"),
   },
   {
-    label: "I",
+    icon: <Italic size={14} aria-hidden="true" />,
     title: "Italic (⌘I)",
     shortcutKey: "i",
     apply: (value, start, end) => wrapSelection(value, start, end, "_", "_", "italic text"),
   },
   {
-    label: "</>",
+    icon: <Code size={14} aria-hidden="true" />,
     title: "Code",
     // A multi-line selection becomes a fence, not inline backticks — see
     // `wrapCode`'s doc for why (and why bold/italic deliberately don't get
@@ -100,18 +102,18 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
     apply: (value, start, end) => wrapCode(value, start, end),
   },
   {
-    label: "🔗",
+    icon: <Link size={14} aria-hidden="true" />,
     title: "Link (⌘K)",
     shortcutKey: "k",
     apply: (value, start, end) => applyLink(value, start, end),
   },
   {
-    label: "❝",
+    icon: <Quote size={14} aria-hidden="true" />,
     title: "Quote",
     apply: (value, start, end) => prefixLines(value, start, end, "> "),
   },
   {
-    label: "•",
+    icon: <List size={14} aria-hidden="true" />,
     title: "Bullet list",
     apply: (value, start, end) => prefixLines(value, start, end, "- "),
   },
@@ -120,8 +122,10 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
 /** The "Suggest a change" toolbar button, present only when the composer knows
  * which line range it is commenting on (see `SuggestionAnchor` in
  * `SuggestionDiff.tsx`) — GitHub offers it in exactly the same places. */
+const SUGGEST_ICON = <Diff size={14} aria-hidden="true" />;
+
 const suggestAction = (lines: readonly string[]): ToolbarAction => ({
-  label: "±",
+  icon: SUGGEST_ICON,
   title: "Suggest a change",
   apply: (value, start, end) => insertSuggestion(value, start, end, lines),
 });
@@ -306,7 +310,7 @@ export const MarkdownEditor = ({
         {tab === "write" && (
           <div className="md-editor-toolbar" role="toolbar" aria-label="Formatting">
             {actions.map((action) => (
-              <Tooltip key={action.label} content={action.title}>
+              <Tooltip key={action.title} content={action.title}>
                 <button
                   type="button"
                   className="btn md-editor-toolbar-btn"
@@ -314,7 +318,7 @@ export const MarkdownEditor = ({
                   disabled={readOnly}
                   onClick={() => applyToolbar(action)}
                 >
-                  {action.label}
+                  {action.icon}
                 </button>
               </Tooltip>
             ))}
@@ -330,7 +334,7 @@ export const MarkdownEditor = ({
                       if (!readOnly) fileInputRef.current?.click();
                     }}
                   >
-                    🖼️
+                    <ImagePlus size={14} aria-hidden="true" />
                   </button>
                 </Tooltip>
                 <input

@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { Dialog } from "@base-ui/react";
+import { X } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
 import { focusableIn, useFocusTrap } from "../../lib/focusTrap.ts";
@@ -147,7 +148,7 @@ export function SheetHead({ title, children, className, onClose }: SheetHeadProp
           onClick={onClose}
           className={styles["sheet-close-btn"]}
         >
-          ×
+          <X size={14} aria-hidden="true" />
         </button>
       )}
     </header>

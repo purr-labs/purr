@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
 import { createPortal } from "react-dom";
 import type { AssigneePayload } from "@purr/api-types";
 
@@ -84,7 +85,7 @@ const AssigneeRow = ({
           aria-label={`Unassign ${assignee.login}`}
           onClick={() => void removeAssignee(assignee.login)}
         >
-          {pending ? <Spinner size="sm" /> : "×"}
+          {pending ? <Spinner size="sm" /> : <X size={12} aria-hidden="true" />}
         </button>
       )}
     </li>

@@ -36,6 +36,7 @@ import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
+import { iconText } from "../test/iconText.ts";
 
 /** Focus opens the shared tooltip primitive instantly (no hover-intent
  * delay), so this reads a trigger's tooltip content without needing fake
@@ -75,7 +76,7 @@ describe("Toolbar", () => {
     expect(document.querySelector(".churn-tooltip")!.textContent).toContain("Hand-written");
 
     const dialog = openDetails();
-    expect(dialog.textContent).toContain("widgets → main");
+    expect(iconText(dialog)).toMatch(/widgets.*\[arrow-right\] main/);
     expect(dialog.textContent).toContain("+12");
     expect(dialog.textContent).toContain("−4");
   });
@@ -374,13 +375,14 @@ describe("Toolbar — checks chip and review pill", () => {
         },
       }),
     });
-    expect(screen.getByText("✗ 1")).toBeTruthy();
     const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    expect(iconText(capsuleChecks!)).toBe("[circle-x]1");
     expect(capsuleChecks?.classList.contains("checks-chip-failure")).toBe(true);
     openDetails();
     const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
     expect(detailsChecks?.classList.contains("checks-chip-failure")).toBe(true);
-    expect(screen.getByText("✓ alice")).toBeTruthy();
+    const detailsPill = document.querySelector(".pr-details-popover .reviewer-pill");
+    expect(iconText(detailsPill!)).toBe("[check]approved by alice");
     expect(reviewerPopoverText(container)).toContain("alice");
   });
 
@@ -417,13 +419,14 @@ describe("Toolbar — checks chip and review pill", () => {
         }),
       }),
     });
-    expect(screen.getByText("✓ 1")).toBeTruthy();
     const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    expect(iconText(capsuleChecks!)).toBe("[circle-check]1");
     expect(capsuleChecks?.classList.contains("checks-chip-success")).toBe(true);
     openDetails();
     const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
     expect(detailsChecks?.classList.contains("checks-chip-success")).toBe(true);
-    expect(screen.getByText("… bob")).toBeTruthy();
+    const detailsPill = document.querySelector(".pr-details-popover .reviewer-pill");
+    expect(iconText(detailsPill!)).toBe("[circle-dashed]review requested from bob");
     const popover = reviewerPopoverText(container);
     expect(popover).toContain("bob");
     expect(popover).not.toContain("alice");
@@ -1047,7 +1050,7 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     const dialog = screen.getByRole("dialog", { name: "PR details" });
     expect(dialog).toBeTruthy();
     expect(dialog.textContent).toContain("octocat");
-    expect(dialog.textContent).toContain("widgets → main");
+    expect(iconText(dialog)).toMatch(/widgets.*\[arrow-right\] main/);
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
@@ -1448,7 +1451,7 @@ describe("Sessions dropdown in Toolbar", () => {
 
     renderWithData(<Toolbar />);
 
-    const returnBtn = screen.getByRole("button", { name: `← Return to PR #${fixtureRef.number}` });
+    const returnBtn = screen.getByRole("button", { name: `Return to PR #${fixtureRef.number}` });
     expect(returnBtn).toBeTruthy();
 
     await waitFor(() => expect(screen.getByText("commit inspection test subject")).toBeTruthy());

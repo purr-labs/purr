@@ -4,6 +4,7 @@ import { fireEvent, screen } from "@testing-library/react";
 import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { prTabKey, useUi } from "../store.ts";
 import { SinceMarker } from "./SinceMarker.tsx";
+import { iconText } from "../test/iconText.ts";
 
 describe("SinceMarker", () => {
   beforeEach(() => resetUi({ scope: "head" }));
@@ -13,7 +14,7 @@ describe("SinceMarker", () => {
     const marker = screen.getByRole("button", {
       name: "1 reviewed line changed since your review",
     });
-    expect(marker.textContent).toBe("↺ 1");
+    expect(iconText(marker)).toBe("[rotate-ccw]1");
   });
 
   it("formats tooltip for rename-only file", () => {

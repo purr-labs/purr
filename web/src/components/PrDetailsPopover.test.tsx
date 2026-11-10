@@ -24,6 +24,7 @@ import {
   PrDetailsPopover,
   type PrDetailsPopoverProps,
 } from "./PrDetailsPopover.tsx";
+import { iconText } from "../test/iconText.ts";
 
 const defaultProps = (): PrDetailsPopoverProps => {
   const session = makeSession({
@@ -123,7 +124,7 @@ describe("PrDetailsPopover", () => {
 
     // Values
     expect(dialog.textContent).toContain("octocat");
-    expect(dialog.textContent).toContain("widgets → main");
+    expect(iconText(dialog)).toMatch(/widgets.*\[arrow-right\] main/);
     expect(dialog.textContent).toContain("+12");
     expect(dialog.textContent).toContain("−4");
     expect(dialog.textContent).toContain("1 / 2");
@@ -171,7 +172,8 @@ describe("PrDetailsPopover", () => {
       openKeys: new Set(["octo/purr#128"]),
       onOpenLayer: vi.fn(),
     });
-    expect(screen.queryByText(/→/)).toBeNull();
+    // No head → base branch row (its arrow is an icon): the stack map replaces it.
+    expect(document.querySelector("svg.lucide-arrow-right")).toBeNull();
     expect(screen.getByText("Stack #131 · 3 layers · lands on main")).toBeTruthy();
     // Every layer's branch can be copied from the stack map.
     for (const branch of ["v1", "v2", "v3"]) {

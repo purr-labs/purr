@@ -17,6 +17,7 @@ import { queryClient } from "../queryClient.ts";
 import { projectChecks } from "../queries/checksMutations.ts";
 import { useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
+import { iconText } from "../test/iconText.ts";
 
 /** See ReviewStatusPill.test.tsx's identical helpers' doc — same reasoning,
  * same primitive (`useTooltip`), same regression: EACH native event gets its
@@ -197,7 +198,7 @@ describe("AssigneeStrip", () => {
       await waitFor(() => expect(button().disabled).toBe(false));
     });
 
-    it("shows a spinner (not the static ×) while removing, with the aria-label unchanged", async () => {
+    it("shows a spinner (not the static X icon) while removing, with the aria-label unchanged", async () => {
       let unblock!: (value: { ok: boolean; json: () => Promise<unknown> }) => void;
       const held = new Promise<{ ok: boolean; json: () => Promise<unknown> }>((resolve) => {
         unblock = resolve;
@@ -214,10 +215,10 @@ describe("AssigneeStrip", () => {
       const button = (): HTMLButtonElement =>
         container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
       expect(button().querySelector(".spinner")).toBeNull();
-      expect(button().textContent).toBe("×");
+      expect(iconText(button())).toBe("[x]");
       fireEvent.click(button());
       await waitFor(() => expect(button().querySelector(".spinner")).toBeTruthy());
-      expect(button().textContent).not.toContain("×");
+      expect(iconText(button())).not.toContain("[x]");
       expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
 
       // Reverting a genuine network failure (not the success path the other
@@ -225,7 +226,7 @@ describe("AssigneeStrip", () => {
       // back to its static "×" once the mutation settles.
       unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
       await waitFor(() => expect(button().querySelector(".spinner")).toBeNull());
-      expect(button().textContent).toBe("×");
+      expect(iconText(button())).toBe("[x]");
       expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
     });
 

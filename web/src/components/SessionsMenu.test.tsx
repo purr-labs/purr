@@ -20,6 +20,7 @@ import {
 import { activityKey, checksKey, sessionKey } from "../queries.ts";
 import { markSeen, useUi } from "../store.ts";
 import { SessionsMenu } from "./SessionsMenu.tsx";
+import { iconText } from "../test/iconText.ts";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const sessionsCss = readFileSync(join(currentDir, "SessionsMenu.module.css"), "utf-8");
@@ -194,12 +195,12 @@ describe("SessionsMenu", () => {
       expect(trigger.querySelector(".pill")).toBeNull();
     });
 
-    it("renders trigger in browse variant with Sessions ▾ text", () => {
+    it("renders trigger in browse variant with the Sessions caret label", () => {
       resetUi({ pr: null, tabs: [prA, prB], sessionsMenuOpen: false });
       renderMenu("browse", [prA, prB]);
       const trigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
       expect(trigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
-      expect(trigger.textContent).toContain("Sessions ▾");
+      expect(iconText(trigger)).toContain("Sessions [chevron-down]");
     });
 
     it("displays badge and updates aria-label when unseen activity exists", () => {
@@ -1363,7 +1364,10 @@ describe("SessionsMenu", () => {
       expect(screen.getByText("Backend Auth")).toBeTruthy();
       expect(screen.getByText("(2)")).toBeTruthy();
       expect(screen.getByText("feat/auth")).toBeTruthy();
-      expect(screen.getByText("⚑ 1")).toBeTruthy(); // 1 merged
+      // 1 merged
+      expect(
+        [...document.querySelectorAll("span")].some((el) => iconText(el) === "[git-merge]1 merged"),
+      ).toBe(true);
 
       // Both rows are rendered as indented group members
       const rowA = screen.getByText("purr#7").closest(".sessions-row");
@@ -1819,7 +1823,9 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB], {}, null, undefined, client);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const failurePill = screen.getByText("✗ 1");
+      const failurePill = [...document.querySelectorAll("span")].find(
+        (el) => iconText(el) === "[circle-x]1 failing",
+      )!;
       expect(failurePill).toBeTruthy();
 
       vi.useFakeTimers();

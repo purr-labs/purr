@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { TriangleAlert, X } from "lucide-react";
 import { cx } from "../lib/cx.ts";
 import { closeLightbox, useUi } from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
@@ -81,7 +82,7 @@ export const ImageLightbox = (): ReactNode => {
             onClick={closeLightbox}
             aria-label="Close image viewer"
           >
-            ×
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -101,7 +102,10 @@ export const ImageLightbox = (): ReactNode => {
 
         {error && (
           <div className={styles["error"]}>
-            <span>⚠️ Failed to load image</span>
+            <span>
+              <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
+              Failed to load image
+            </span>
           </div>
         )}
 

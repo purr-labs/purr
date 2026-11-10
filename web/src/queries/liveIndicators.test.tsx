@@ -676,7 +676,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     client.setQueryData(checksQuery(pr).queryKey, initial);
 
     render(createElement(QueryClientProvider, { client }, createElement(SessionList)));
-    expect(screen.queryByText("✓ 1")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Approved" })).toBeNull();
 
     await act(async () => {
       client.setQueryData(checksQuery(pr).queryKey, {
@@ -685,7 +685,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(screen.queryByText("✓ 1")).not.toBeNull();
+    expect(screen.queryByRole("img", { name: "Approved" })).not.toBeNull();
   });
 
   it("group status observes session arrivals without an unrelated render", async () => {
@@ -697,7 +697,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
     });
     const s = makeSession();
     render(createElement(QueryClientProvider, { client }, createElement(SessionList)));
-    expect(screen.queryByText("✓ 1")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Approved" })).toBeNull();
 
     await act(async () => {
       client.setQueryData(sessionQuery(pr).queryKey, {
@@ -709,7 +709,7 @@ describe("live indicators, authentication, checks, activity, and identity querie
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(screen.queryByText("✓ 1")).not.toBeNull();
+    expect(screen.queryByRole("img", { name: "Approved" })).not.toBeNull();
   });
 
   it.each(["checks", "session"] as const)(

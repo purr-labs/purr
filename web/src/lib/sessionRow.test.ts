@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
-import { sessionAriaLabel, sessionLabel, sessionTitle, unseenSessionCount } from "./sessionRow.ts";
+import {
+  sessionAriaLabel,
+  sessionLabel,
+  sessionSince,
+  sessionTitle,
+  unseenSessionCount,
+} from "./sessionRow.ts";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
@@ -103,5 +109,79 @@ describe("sessionRow", () => {
       // prC has no activity -> showDot is false
       expect(unseenSessionCount([prA, prB, prC], activity, lastSeen, "viewer")).toBe(1);
     });
+  });
+});
+
+const mark = {
+  seenAt: "2026-11-01T00:00:00Z",
+  updatedAt: "2026-11-01T00:00:00Z",
+  headOid: "aaa",
+};
+// Same `updatedAt`/`headOid` as the mark, so only logged events count as
+// new (a newer `updatedAt` alone lights the "updated" fallback instead).
+const payload = (events: PrActivityPayload["events"]): PrActivityPayload => ({
+  updatedAt: "2026-11-01T00:00:00Z",
+  headOid: "aaa",
+  checksOverall: "success",
+  events,
+});
+
+describe("sessionSince", () => {
+  it("is null when nothing is unseen", () => {
+    expect(sessionSince(payload([]), mark, "me")).toBeNull();
+    expect(sessionSince(undefined, mark, "me")).toBeNull();
+  });
+
+  it.each([
+    ["success", "checks-success", "checks passing"],
+    ["failure", "checks-failure", "checks failing"],
+    ["running", "activity", "checks running"],
+    ["none", "activity", "no checks"],
+  ] as const)("describes checks transitioning to %s", (to, kind, text) => {
+    const since = sessionSince(
+      payload([{ type: "checks", at: "2026-11-02T00:00:00Z", from: "success", to }]),
+      mark,
+      "me",
+    );
+    expect(since).toEqual({ kind, text, more: 0 });
+  });
+
+  it("names the highest-priority unseen change and counts the rest", () => {
+    const since = sessionSince(
+      payload([
+        { type: "review", at: "2026-11-03T00:00:00Z", login: "alice", state: "COMMENTED" },
+        { type: "review", at: "2026-11-02T12:00:00Z", login: "bob", state: "APPROVED" },
+        { type: "commits", at: "2026-11-02T06:00:00Z", from: "aaa", to: "bbb" },
+      ]),
+      mark,
+      "me",
+    );
+    expect(since).toEqual({ kind: "approved", text: "bob approved", more: 2 });
+  });
+
+  it("folds several pushes into one count", () => {
+    const since = sessionSince(
+      payload([
+        { type: "commits", at: "2026-11-03T00:00:00Z", from: "bbb", to: "ccc" },
+        { type: "commits", at: "2026-11-02T00:00:00Z", from: "aaa", to: "bbb" },
+      ]),
+      mark,
+      "me",
+    );
+    expect(since).toEqual({ kind: "commits", text: "2 pushes", more: 0 });
+  });
+
+  it("ignores events from before the last look", () => {
+    const since = sessionSince(
+      payload([{ type: "commits", at: "2026-10-30T00:00:00Z", from: "aaa", to: "bbb" }]),
+      mark,
+      "me",
+    );
+    expect(since).toBeNull();
+  });
+
+  it("says only 'updated' when the PR moved but no event was logged", () => {
+    const moved = { ...payload([]), updatedAt: "2026-11-02T00:00:00Z" };
+    expect(sessionSince(moved, mark, "me")).toEqual({ kind: "activity", text: "updated", more: 0 });
   });
 });

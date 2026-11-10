@@ -13,7 +13,17 @@ import {
   makeSession,
   makeThread,
 } from "../test/fixtures.tsx";
-import { buildTabCard, truncateBranchHead, type TabCardInputs } from "./tabCard.ts";
+import { reviewPillPartLabel } from "./reviewPill.ts";
+import {
+  buildTabCard,
+  truncateBranchHead,
+  type TabCardInputs,
+  type TabCardModel,
+} from "./tabCard.ts";
+
+/** The verdict line in words, as the card's text reads it. */
+const verdictText = (model: TabCardModel): string | undefined =>
+  model.verdict?.parts.map(reviewPillPartLabel).join(" · ");
 
 const NOW = Date.parse("2026-09-02T12:00:00Z");
 
@@ -162,8 +172,8 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         mode: "shown",
       },
     });
-    expect(model.verdict?.text).toContain("bob");
-    expect(model.checks).toBe("✓ checks 1/1");
+    expect(verdictText(model)).toContain("bob");
+    expect(model.checks).toEqual({ mark: "checks_success", text: "checks 1/1" });
     expect(model.threads).toBe("1 unresolved thread");
     expect(model.activity).toContain("updated");
     expect(model.staleAs).toBeUndefined();
@@ -202,7 +212,7 @@ describe("buildTabCard — T2 without a snapshot: tracked activity is all there 
       }),
     );
     expect(model.identity.chip).toEqual({ label: "draft", kind: "draft" });
-    expect(model.checks).toBe("✗ checks failing");
+    expect(model.checks).toEqual({ mark: "checks_failure", text: "checks failing" });
     expect(model.activity).toContain("updated");
     expect(model.title).toBeUndefined();
     expect(model.identity.author).toBeUndefined();
@@ -311,7 +321,7 @@ describe("buildTabCard — freshness: pr-checks vs session", () => {
         checksAt: NOW - 1_000,
       }),
     );
-    expect(model.verdict?.text).toContain("carol");
+    expect(verdictText(model)).toContain("carol");
   });
 
   it("an older pr-checks payload loses to a newer session", () => {
@@ -329,7 +339,7 @@ describe("buildTabCard — freshness: pr-checks vs session", () => {
         checksAt: NOW - 10_000,
       }),
     );
-    expect(model.verdict?.text).toContain("alice");
+    expect(verdictText(model)).toContain("alice");
   });
 });
 
@@ -344,7 +354,7 @@ describe("buildTabCard — activity checksOverall disagrees with the chosen roll
         activity: activityPayload({ checksOverall: "failure" }),
       }),
     );
-    expect(model.checks).toBe("✗ checks failing");
+    expect(model.checks).toEqual({ mark: "checks_failure", text: "checks failing" });
   });
 });
 
@@ -374,7 +384,7 @@ describe("buildTabCard — viewer-relative wording", () => {
         viewerLogin: "octocat",
       }),
     );
-    expect(model.verdict?.text).toContain("you");
+    expect(verdictText(model)).toContain("you");
     expect(model.court).toBe("your court");
   });
 });
@@ -393,7 +403,7 @@ describe("buildTabCard — stale verdict", () => {
     });
     const model = buildTabCard(baseInputs({ session, sessionAt: NOW - 1000 }));
     expect(model.verdict?.stale).toBe(true);
-    expect(model.verdict?.text.endsWith("stale")).toBe(true);
+    expect(verdictText(model)).toBe("approved by bob · stale");
   });
 });
 
@@ -473,7 +483,7 @@ describe("buildTabCard — unseen lines capped at 3", () => {
         mark,
       }),
     );
-    expect(model.unseen).toEqual(["updated since you last looked"]);
+    expect(model.unseen).toEqual([{ mark: "updated", text: "updated since you last looked" }]);
     expect(model.more).toBe(0);
   });
 });
@@ -554,7 +564,7 @@ describe("buildTabCard — freshest ties resolve to pr-checks (§2.1's '≥')", 
         checksAt: NOW,
       }),
     );
-    expect(model.verdict?.text).toContain("carol");
+    expect(verdictText(model)).toContain("carol");
   });
 });
 
@@ -571,7 +581,7 @@ describe("buildTabCard — an untracked activity payload's 'none' isn't authorit
         activity: { updatedAt: "", headOid: "", checksOverall: "none", events: [] },
       }),
     );
-    expect(model.checks).toBe("✓ checks 0/0");
+    expect(model.checks).toEqual({ mark: "checks_success", text: "checks 0/0" });
   });
 
   it("a TRACKED activity payload's real disagreement still wins (unchanged behavior)", () => {
@@ -584,7 +594,7 @@ describe("buildTabCard — an untracked activity payload's 'none' isn't authorit
         activity: activityPayload({ checksOverall: "failure" }),
       }),
     );
-    expect(model.checks).toBe("✗ checks failing");
+    expect(model.checks).toEqual({ mark: "checks_failure", text: "checks failing" });
   });
 });
 
@@ -695,7 +705,7 @@ describe("buildTabCard — T2: a snapshot plus live activity", () => {
     );
     expect(model.identity.chip).toEqual({ label: "merged", kind: "merged" });
     expect(model.title).toBe("Renamed upstream");
-    expect(model.checks).toBe("✓ checks");
+    expect(model.checks).toEqual({ mark: "checks_success", text: "checks passing" });
     // The snapshot is still the only NON-live source, so it alone dates the footer.
     expect(model.staleAs).toBeUndefined();
   });

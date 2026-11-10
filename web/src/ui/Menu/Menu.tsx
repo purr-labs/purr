@@ -1,5 +1,6 @@
 import { forwardRef, type ElementType, type ReactNode } from "react";
 import { Menu as BaseMenu } from "@base-ui/react";
+import { Check } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 import styles from "./Menu.module.css";
@@ -9,6 +10,8 @@ export const MenuTrigger = BaseMenu.Trigger;
 export const MenuPortal = BaseMenu.Portal;
 export const MenuPositioner = BaseMenu.Positioner;
 export const MenuGroup = BaseMenu.Group;
+
+const CHECK_MARK = <Check size={12} aria-hidden="true" />;
 
 export const MenuSeparator = forwardRef<HTMLDivElement, BaseMenu.Separator.Props>(
   function MenuSeparator({ className, ...props }, ref) {
@@ -112,7 +115,7 @@ export const MenuRadioItem = forwardRef<HTMLElement, MenuRadioItemProps>(functio
       {...props}
     >
       <BaseMenu.RadioItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
-        {indicator ?? "✓"}
+        {indicator ?? CHECK_MARK}
       </BaseMenu.RadioItemIndicator>
       {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
       {label && <span className={styles["menu-item-label"]}>{label}</span>}
@@ -143,7 +146,7 @@ export const MenuCheckboxItem = forwardRef<HTMLElement, MenuCheckboxItemProps>(
         {...props}
       >
         <BaseMenu.CheckboxItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
-          {indicator ?? "✓"}
+          {indicator ?? CHECK_MARK}
         </BaseMenu.CheckboxItemIndicator>
         {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
         {label && <span className={styles["menu-item-label"]}>{label}</span>}

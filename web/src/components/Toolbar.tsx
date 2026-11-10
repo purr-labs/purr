@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft } from "lucide-react";
 import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
@@ -330,7 +331,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         ? `${returnTargetName} — ${returnTitle}`
         : returnTargetName
       : "";
-    const returnLabel = returnTarget ? `← Return to PR #${returnTarget.number}` : "← Return to PR";
+    const returnLabel = returnTarget ? `Return to PR #${returnTarget.number}` : "Return to PR";
 
     return (
       <header
@@ -353,6 +354,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                 aria-label={returnLabel}
                 onClick={returnToPrReview}
               >
+                <ArrowLeft size={14} aria-hidden="true" />
                 {returnLabel}
               </button>
             </Tooltip>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Check } from "lucide-react";
 import { Menu } from "@base-ui/react";
 
 import { cx } from "../lib/cx.ts";
@@ -24,6 +25,7 @@ export interface SearchCrumbMenuProps {
   onChoose: (key: string) => void;
 }
 
+const CHECK_MARK = <Check size={12} aria-hidden="true" />;
 export const SearchCrumbMenu = ({
   ariaLabel,
   icon,
@@ -85,7 +87,9 @@ export const SearchCrumbMenu = ({
                   setOpen(false);
                 }}
               >
-                {hasCheck && <span className={jb["jb-menu-check"]}>{item.checked ? "✓" : ""}</span>}
+                {hasCheck && (
+                  <span className={jb["jb-menu-check"]}>{item.checked ? CHECK_MARK : null}</span>
+                )}
                 {item.icon}
                 <span className={item.icon ? "content-path" : undefined}>{item.label}</span>
               </Menu.Item>

@@ -1,4 +1,5 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { TriangleAlert } from "lucide-react";
 import type { DiffFile } from "@purr/api-types";
 import { cx } from "../lib/cx.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
@@ -10,6 +11,10 @@ import styles from "./ImageDiffView.module.css";
 
 import { isSvgFilename } from "../lib/diff.ts";
 
+// Built once: shared by every load-failure message below.
+const WARNING_ICON = (
+  <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
+);
 export const SVG_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<SvgDiffViewMode>> = [
   { value: "rendered", label: "Rendered" },
   { value: "raw", label: "Raw" },
@@ -242,7 +247,10 @@ export const ImageDiffView = ({
                 )}
                 {beforeError && (
                   <div className={styles["image-error"]}>
-                    <span>⚠️ Failed to load image</span>
+                    <span>
+                      {WARNING_ICON}
+                      Failed to load image
+                    </span>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -312,7 +320,10 @@ export const ImageDiffView = ({
                 )}
                 {afterError && (
                   <div className={styles["image-error"]}>
-                    <span>⚠️ Failed to load image</span>
+                    <span>
+                      {WARNING_ICON}
+                      Failed to load image
+                    </span>
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -368,7 +379,10 @@ export const ImageDiffView = ({
           )}
           {(beforeError || afterError) && (
             <div className={styles["image-error"]}>
-              <span>⚠️ Failed to load comparison image</span>
+              <span>
+                {WARNING_ICON}
+                Failed to load comparison image
+              </span>
             </div>
           )}
           <div
@@ -437,7 +451,10 @@ export const ImageDiffView = ({
           )}
           {(beforeError || afterError) && (
             <div className={styles["image-error"]}>
-              <span>⚠️ Failed to load comparison image</span>
+              <span>
+                {WARNING_ICON}
+                Failed to load comparison image
+              </span>
             </div>
           )}
           <div

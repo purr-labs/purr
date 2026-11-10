@@ -107,3 +107,9 @@
   font-size: var(--fs-small);
   color: var(--text-muted);
 }
+
+.sheet-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

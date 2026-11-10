@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
-import { reviewPillLabel, reviewPillStale } from "./reviewPill.ts";
+import { reviewPillLabel, reviewPillParts, reviewPillStale } from "./reviewPill.ts";
 
 const reviewer = (overrides: Partial<ReviewerStatusPayload> = {}): ReviewerStatusPayload => ({
   login: "alice",
@@ -33,43 +33,43 @@ const TABLE: Array<[string, ReviewStatePayload, string | null, string | null]> =
     "requested from alice, bob",
     state({ decision: "requested", awaiting: ["alice", "bob"] }),
     "octouser",
-    "… alice, bob",
+    "review requested from alice, bob",
   ],
   [
     "requested from alice, bob, viewer is alice → 'you' first",
     state({ decision: "requested", awaiting: ["alice", "bob"] }),
     "alice",
-    "… you, bob",
+    "review requested from you, bob",
   ],
   [
     "requested from 3+",
     state({ decision: "requested", awaiting: ["alice", "bob", "carol"] }),
     "octouser",
-    "… alice +2",
+    "review requested from alice +2",
   ],
   [
     "approved by alice; bob, carol awaiting",
     state({ decision: "approved", approvedBy: ["alice"], awaiting: ["bob", "carol"] }),
     "octouser",
-    "✓ alice · 2 awaiting",
+    "approved by alice · 2 awaiting",
   ],
   [
     "approved by alice and bob; carol awaiting",
     state({ decision: "approved", approvedBy: ["alice", "bob"], awaiting: ["carol"] }),
     "octouser",
-    "✓ alice, bob · 1 awaiting",
+    "approved by alice, bob · 1 awaiting",
   ],
   [
     "all three approved",
     state({ decision: "approved", approvedBy: ["alice", "bob", "carol"] }),
     "octouser",
-    "✓ alice +2",
+    "approved by alice +2",
   ],
   [
     "changes requested by carol",
     state({ decision: "changes_requested", changesRequestedBy: ["carol"] }),
     "octouser",
-    "✗ carol",
+    "changes requested by carol",
   ],
   [
     "mixed: carol changes, alice approved",
@@ -79,31 +79,31 @@ const TABLE: Array<[string, ReviewStatePayload, string | null, string | null]> =
       approvedBy: ["alice"],
     }),
     "octouser",
-    "✗ carol · ✓ alice",
+    "changes requested by carol · approved by alice",
   ],
   [
     "commented only (dave)",
     state({ decision: "commented", commentedBy: ["dave"] }),
     "octouser",
-    "💬 dave",
+    "commented by dave",
   ],
   [
     "dismissed only (carol) — decision stays 'none', dismissed still renders",
     state({ decision: "none", dismissed: ["carol"] }),
     "octouser",
-    "– carol",
+    "review dismissed for carol",
   ],
   [
     "GitHub APPROVED, purr has no names (§1.5 fallback)",
     state({ decision: "none", githubDecision: "APPROVED" }),
     "octouser",
-    "✓ approved",
+    "approved",
   ],
   [
     "GitHub CHANGES_REQUESTED, purr has no names (§1.5 fallback)",
     state({ decision: "none", githubDecision: "CHANGES_REQUESTED" }),
     "octouser",
-    "✗ changes requested",
+    "changes requested",
   ],
   [
     // cli/cli#13899: BagToad's CHANGES_REQUESTED review got re-requested, so
@@ -117,7 +117,7 @@ const TABLE: Array<[string, ReviewStatePayload, string | null, string | null]> =
       githubDecision: "CHANGES_REQUESTED",
     }),
     "octouser",
-    "✗ changes requested",
+    "changes requested",
   ],
   [
     // The same gap, mirrored: an APPROVED reviewer dropped from
@@ -126,13 +126,13 @@ const TABLE: Array<[string, ReviewStatePayload, string | null, string | null]> =
     "GitHub APPROVED, purr derives 'commented' (approve-then-comment) → §1.5 fallback",
     state({ decision: "commented", commentedBy: ["dave"], githubDecision: "APPROVED" }),
     "octouser",
-    "✓ approved",
+    "approved",
   ],
   [
     "approved but reviewRequired — no suffix, popover carries the GitHub line",
     state({ decision: "approved", approvedBy: ["alice"], reviewRequired: true }),
     "octouser",
-    "✓ alice",
+    "approved by alice",
   ],
 ];
 
@@ -149,7 +149,7 @@ describe("reviewPillLabel — viewer edge cases", () => {
 
   it("never says 'you' when viewerLogin is null", () => {
     const review = state({ decision: "approved", approvedBy: ["alice"] });
-    expect(reviewPillLabel(review, null)).toBe("✓ alice");
+    expect(reviewPillLabel(review, null)).toBe("approved by alice");
   });
 });
 
@@ -160,7 +160,7 @@ describe("reviewPillStale — text never changes, but the modifier flags it", ()
       changesRequestedBy: ["carol"],
       reviewers: [reviewer({ login: "carol", state: "CHANGES_REQUESTED", stale: true })],
     });
-    expect(reviewPillLabel(review, "octouser")).toBe("✗ carol");
+    expect(reviewPillLabel(review, "octouser")).toBe("changes requested by carol");
     expect(reviewPillStale(review)).toBe(true);
   });
 
@@ -194,11 +194,40 @@ describe("reviewPillStale — text never changes, but the modifier flags it", ()
 describe("reviewPillLabel — F6: 'you' substitution is case-insensitive", () => {
   it("renders 'you' when the viewer's login differs only in case from an approver", () => {
     const review = state({ decision: "approved", approvedBy: ["OctoCat"] });
-    expect(reviewPillLabel(review, "octocat")).toBe("✓ you");
+    expect(reviewPillLabel(review, "octocat")).toBe("approved by you");
   });
 
   it("renders 'you' first among several names, case-insensitively", () => {
     const review = state({ decision: "requested", awaiting: ["Alice", "Bob"] });
-    expect(reviewPillLabel(review, "alice")).toBe("… you, Bob");
+    expect(reviewPillLabel(review, "alice")).toBe("review requested from you, Bob");
+  });
+});
+
+const marks = (review: ReviewStatePayload): Array<string | null> | undefined =>
+  reviewPillParts(review, null)?.map((part) => part.mark);
+
+describe("reviewPillParts — each part carries its status mark", () => {
+  it("marks names by state, the suffix with none, and keeps the verb apart from the names", () => {
+    const review = state({
+      decision: "changes_requested",
+      changesRequestedBy: ["carol"],
+      approvedBy: ["alice"],
+    });
+    expect(reviewPillParts(review, "octouser")).toEqual([
+      { mark: "changes_requested", verb: "changes requested by", text: "carol" },
+      { mark: "approved", verb: "approved by", text: "alice" },
+    ]);
+    const approved = state({ decision: "approved", approvedBy: ["alice"], awaiting: ["bob"] });
+    expect(reviewPillParts(approved, "octouser")).toEqual([
+      { mark: "approved", verb: "approved by", text: "alice" },
+      { mark: null, verb: null, text: "1 awaiting" },
+    ]);
+  });
+
+  it("marks requested, commented, dismissed and the GitHub fallback", () => {
+    expect(marks(state({ decision: "requested", awaiting: ["bob"] }))).toEqual(["requested"]);
+    expect(marks(state({ decision: "commented", commentedBy: ["dave"] }))).toEqual(["commented"]);
+    expect(marks(state({ dismissed: ["carol"] }))).toEqual(["dismissed"]);
+    expect(marks(state({ githubDecision: "CHANGES_REQUESTED" }))).toEqual(["changes_requested"]);
   });
 });

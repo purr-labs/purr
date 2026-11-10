@@ -967,11 +967,18 @@ describe("red/green consumers keep a non-color (glyph/text) cue", () => {
     expect(churn).toMatch(/[+＋]/);
   });
 
-  it("the checks chip and reviewer glyphs use ✓/✗, not color alone", () => {
-    expect(read("components/ChecksIndicator.tsx")).toContain("✓");
-    expect(read("components/ChecksIndicator.tsx")).toContain("✗");
-    expect(read("components/ReviewStatusPill.tsx")).toContain("✓");
-    expect(read("components/ReviewStatusPill.tsx")).toContain("✗");
+  it("the checks chip and reviewer marks use distinct icon shapes, not color alone", () => {
+    // Pass/fail and approved/changes-requested each get their own Lucide
+    // shape (statusIcons.tsx), and both consumers render through it.
+    const icons = read("components/statusIcons.tsx");
+    expect(icons).toMatch(/checks_success:\s*<CircleCheck\b/);
+    expect(icons).toMatch(/checks_failure:\s*<CircleX\b/);
+    expect(icons).toMatch(/approved:\s*<Check\b/);
+    expect(icons).toMatch(/changes_requested:\s*<FileDiff\b/);
+    expect(read("components/ChecksIndicator.tsx")).toContain("STATUS_MARK_ICON.checks_success");
+    expect(read("components/ChecksIndicator.tsx")).toContain("STATUS_MARK_ICON.checks_failure");
+    expect(read("components/ReviewStatusPill.tsx")).toContain("STATUS_MARK_ICON[");
+    expect(read("components/ReviewStatusPill.tsx")).toContain("<ReviewPillPartsView");
   });
 
   it("the PR status chip and file-status dot carry a text label/letter, not color alone", () => {

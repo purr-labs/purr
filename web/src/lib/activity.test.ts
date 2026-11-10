@@ -201,7 +201,8 @@ describe("eventLine", () => {
       { type: "commits", at: "2026-09-01T00:00:00Z", from: "aaaaaaa1234", to: "bbbbbbb5678" },
       now,
     );
-    expect(line).toContain("↑ new commits aaaaaaa → bbbbbbb");
+    expect(line.mark).toBe("commits");
+    expect(line.text).toMatch(/^new commits aaaaaaa → bbbbbbb · /);
   });
 
   it("formats a changes-requested review", () => {
@@ -209,7 +210,8 @@ describe("eventLine", () => {
       { type: "review", at: "2026-09-01T00:00:00Z", login: "carol", state: "CHANGES_REQUESTED" },
       now,
     );
-    expect(line).toContain("✗ carol requested changes");
+    expect(line.mark).toBe("changes_requested");
+    expect(line.text).toMatch(/^carol requested changes · /);
   });
 
   it("formats an approved review", () => {
@@ -217,7 +219,8 @@ describe("eventLine", () => {
       { type: "review", at: "2026-09-01T00:00:00Z", login: "alice", state: "APPROVED" },
       now,
     );
-    expect(line).toContain("✓ alice approved");
+    expect(line.mark).toBe("approved");
+    expect(line.text).toMatch(/^alice approved · /);
   });
 
   it("formats an anonymous review with 'someone'", () => {
@@ -225,7 +228,8 @@ describe("eventLine", () => {
       { type: "review", at: "2026-09-01T00:00:00Z", login: null, state: "APPROVED" },
       now,
     );
-    expect(line).toContain("✓ someone approved");
+    expect(line.mark).toBe("approved");
+    expect(line.text).toMatch(/^someone approved · /);
   });
 
   it("formats a checks-failing event", () => {
@@ -233,7 +237,8 @@ describe("eventLine", () => {
       { type: "checks", at: "2026-09-01T00:00:00Z", from: "running", to: "failure" },
       now,
     );
-    expect(line).toContain("checks failing");
+    expect(line.mark).toBe("checks_failure");
+    expect(line.text).toMatch(/^checks failing · /);
   });
 
   it("formats a merged state event", () => {
@@ -241,12 +246,14 @@ describe("eventLine", () => {
       { type: "state", at: "2026-09-01T00:00:00Z", from: "OPEN", to: "MERGED" },
       now,
     );
-    expect(line).toContain("merged");
+    expect(line.mark).toBeNull();
+    expect(line.text).toMatch(/^merged · /);
   });
 
   it("formats the generic activity event", () => {
     const line = eventLine({ type: "activity", at: "2026-09-01T00:00:00Z" }, now);
-    expect(line).toContain("updated (comments or edits)");
+    expect(line.mark).toBe("updated");
+    expect(line.text).toMatch(/^updated \(comments or edits\) · /);
   });
 
   it("formats a retarget event", () => {
@@ -254,7 +261,8 @@ describe("eventLine", () => {
       { type: "retarget", at: "2026-09-01T00:00:00Z", from: "layer-1", to: "main" },
       now,
     );
-    expect(line).toContain("retargeted layer-1 → main");
+    expect(line.mark).toBeNull();
+    expect(line.text).toMatch(/^retargeted layer-1 → main · /);
   });
 });
 
@@ -285,16 +293,26 @@ describe("queue events (async-merge §3.10)", () => {
   const now = Date.parse(at);
   const base = { queued: false, position: null, autoMerge: false, state: null, entryId: null };
   it("names entering, leaving, position and auto-merge changes", () => {
-    const line = (from: typeof base | object, to: object): string =>
-      eventLine({ type: "queue", at, from: { ...base, ...from }, to: { ...base, ...to } }, now);
-    expect(line({}, { queued: true, position: 3 })).toMatch(/^⇢ added to the merge queue/);
-    expect(line({ queued: true, position: 1 }, {})).toMatch(/^⇠ left the merge queue/);
+    // Mark and words together: `queue_in`/`queue_out` render as arrow icons.
+    const line = (from: typeof base | object, to: object): string => {
+      const queueLine = eventLine(
+        { type: "queue", at, from: { ...base, ...from }, to: { ...base, ...to } },
+        now,
+      );
+      return `${queueLine.mark ?? "none"}: ${queueLine.text}`;
+    };
+    expect(line({}, { queued: true, position: 3 })).toMatch(/^queue_in: added to the merge queue/);
+    expect(line({ queued: true, position: 1 }, {})).toMatch(/^queue_out: left the merge queue/);
     expect(line({ queued: true, position: 3 }, { queued: true, position: 2 })).toMatch(
-      /^⇢ merge queue position 2/,
+      /^queue_in: merge queue position 2/,
     );
-    expect(line({ autoMerge: true }, {})).toMatch(/^auto-merge disabled/);
+    expect(line({ autoMerge: true }, {})).toMatch(/^none: auto-merge disabled/);
     const queued = { queued: true, position: 1, state: "QUEUED", entryId: "E1" };
-    expect(line(queued, { ...queued, state: "MERGEABLE" })).toMatch(/^⇢ merge queue: mergeable/);
-    expect(line(queued, { ...queued, entryId: "E2" })).toMatch(/^⇢ re-added to the merge queue/);
+    expect(line(queued, { ...queued, state: "MERGEABLE" })).toMatch(
+      /^queue_in: merge queue: mergeable/,
+    );
+    expect(line(queued, { ...queued, entryId: "E2" })).toMatch(
+      /^queue_in: re-added to the merge queue/,
+    );
   });
 });

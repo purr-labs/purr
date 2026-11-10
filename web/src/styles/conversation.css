@@ -546,3 +546,23 @@ td.num {
   font-size: var(--fs-caption);
   margin: var(--space-3) 0;
 }
+
+/* The failed-image box's warning icon (Lucide `triangle-alert`, drawn as a
+   mask in the text color): the box is built outside React (DiffPane's image
+   error handler), so the icon comes from CSS rather than a component. */
+.comment-image-error-box::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3'/%3E%3Cpath d='M12 9v4'/%3E%3Cpath d='M12 17h.01'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  .comment-image-error-box::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}

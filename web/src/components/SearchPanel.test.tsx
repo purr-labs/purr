@@ -124,13 +124,13 @@ describe("SearchPanel", () => {
     resetUi({ searchPanelOpen: true, dir: "src/app", path: null });
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/app/");
-    expect(screen.getByRole("button", { name: "× all files" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Clear the folder: search all files" })).toBeTruthy();
 
     cleanup();
     resetUi({ searchPanelOpen: true, dir: "", path: null });
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
-    expect(screen.queryByRole("button", { name: "× all files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear the folder: search all files" })).toBeNull();
   });
 
   it("reopen with a surviving query after the view changed keeps scope and path and issues exactly ONE request (test 3)", () => {
@@ -233,7 +233,7 @@ describe("SearchPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
     const items = screen.getAllByRole("menuitem");
-    const labels = items.map((i) => i.textContent?.replace("✓", "").trim());
+    const labels = items.map((i) => i.textContent?.trim());
     expect(labels).toEqual(["a1..b2", "All changes", "Since my review · rev1", "1 · c1", "2 · c2"]);
   });
 
@@ -251,7 +251,7 @@ describe("SearchPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
     const items = screen.getAllByRole("menuitem");
-    const labels = items.map((i) => i.textContent?.replace("✓", "").trim());
+    const labels = items.map((i) => i.textContent?.trim());
     expect(labels[0]).toBe("Since my review · otheroi");
   });
 
@@ -304,16 +304,16 @@ describe("SearchPanel", () => {
     expect(items).toEqual(["All files", "src/app/"]);
   });
 
-  it("'× all files' clears the path (test 7)", () => {
+  it("'all files' clears the path (test 7)", () => {
     resetUi({ searchPanelOpen: true, path: "src/app/x.ts" });
     renderPanel();
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
       "src/app/x.ts",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "× all files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear the folder: search all files" }));
     expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("All files");
-    expect(screen.queryByRole("button", { name: "× all files" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear the folder: search all files" })).toBeNull();
   });
 
   it("a query that can't run says why and sends no request", () => {
