@@ -19,6 +19,7 @@
 // the interval THAT SAME fetch was scheduled under.
 
 import { useEffect, useState } from "react";
+import { DEGRADED_REMOTE_STATUSES } from "@purr/api-types";
 
 /** True while the document is visible AND the window holds focus — the
  * "someone is actually looking at this" signal a background poll should
@@ -44,25 +45,14 @@ export const useVisibleAndFocused = (): boolean => {
 
 const REFRESH_INTERVAL_MS = 60_000;
 
-/**
- * Every status a background refresh should NOT blindly retry into — mirrors
- * `PrBrowser.tsx`'s own `DEGRADED` set: `budget`/`rate-limited` because
- * retrying is exactly what a shared budget can't afford, `offline` because
- * the design says so explicitly ("no refresh attempts" — §3.7), `error`
- * because a repeatedly-failing fetch every 60s is noise, not resilience; the
- * design's own retry avenue for that last one is a manual action (a filter
- * click, which is a different queryKey and so always tries again).
- */
-const PAUSE_ON: ReadonlySet<string> = new Set(["budget", "rate-limited", "offline", "error"]);
-
 /** The design's own literal floor (§3.5): "when the finder needs headroom,
  * the dashboard's background refresh pauses" at this many GraphQL points. */
 const BUDGET_FLOOR = 500;
 
 /**
  * `false` (no auto-refresh) unless the tab is visible+focused, the last
- * fetch didn't itself land in one of the statuses above, AND the shared
- * budget's last-known `remaining` is not below the floor (a null — no
+ * fetch didn't itself land in one of `DEGRADED_REMOTE_STATUSES`, AND the
+ * shared budget's last-known `remaining` is not below the floor (a null — no
  * search has reported one yet — never blocks the interval on its own).
  */
 export const browseRefetchInterval = (
@@ -71,7 +61,9 @@ export const browseRefetchInterval = (
   lastRemaining: number | null | undefined,
 ): number | false => {
   if (!activeAndFocused) return false;
-  if (lastRemoteStatus !== undefined && PAUSE_ON.has(lastRemoteStatus)) return false;
+  if (lastRemoteStatus !== undefined && DEGRADED_REMOTE_STATUSES.has(lastRemoteStatus)) {
+    return false;
+  }
   if (lastRemaining !== null && lastRemaining !== undefined && lastRemaining < BUDGET_FLOOR) {
     return false;
   }

@@ -6,7 +6,7 @@
 // observable as fetch-call counts, not just rendered text.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import type { BrowsePayload, BrowsePrRow, PrRefPayload } from "@purr/api-types";
@@ -20,9 +20,16 @@ import {
   makeThread,
   resetUi,
 } from "../test/fixtures.tsx";
-import { persistGlobal } from "../lib/uiState.ts";
+import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { setLandingScope } from "../lib/landingScope.ts";
-import { bootKey, browsePrefix, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  bootKey,
+  browsePrsQuery,
+  browsePrefix,
+  recentPrsKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 
@@ -1440,5 +1447,466 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     await waitFor(() =>
       expect(screen.getByText("No open pull requests in octo/purr.")).toBeDefined(),
     );
+  });
+});
+
+describe("PrBrowser author filter and remote typed search", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, tabs: [] });
+    persistGlobal({
+      browseFilter: "involves",
+      browseAuthors: [],
+      browseState: "open",
+      browseSortField: "updated",
+      browseSortDirection: "desc",
+      browseGroupByRepo: false,
+      browseRefinements: [],
+      browseReview: "any",
+      browseStaleDays: 7,
+    });
+  });
+
+  afterEach(() => {
+    focusManager.setFocused(undefined);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("suggests authors from the unfiltered view even after picking an author, filters by typed text, offers 'Use …' only for valid logins, supports multi-select, Anyone/× clear (restoring focus), persists, and clears on scope change without a stale-author fetch", async () => {
+    const allRows = [
+      row({ number: 1, author: "alice", title: "Alice one" }),
+      row({ number: 2, author: "alice", title: "Alice two" }),
+      row({ number: 3, author: "bob", title: "Bob one" }),
+    ];
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls.push(path);
+        const authorsParam = url.searchParams.get("authors");
+        const selected = authorsParam ? authorsParam.split(",") : [];
+        const matching =
+          selected.length === 0
+            ? allRows
+            : allRows.filter((r) => r.author && selected.includes(r.author));
+        return Promise.resolve(new Response(JSON.stringify(okPayload(matching))));
+      }),
+    );
+
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Alice one")).toBeDefined());
+
+    const trigger = screen.getByRole("button", { name: /^Author:/ });
+    expect(trigger.textContent).toBe("Author: anyone ▾");
+    expect(trigger.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(trigger);
+    const aliceItem = await screen.findByRole("menuitemcheckbox", { name: /alice/ });
+    const bobItem = screen.getByRole("menuitemcheckbox", { name: /bob/ });
+    expect(aliceItem.textContent).toContain("2 PRs here");
+    expect(bobItem.textContent).toContain("1 PR here");
+
+    // Typed filter narrows suggestions and offers "Use …" only for valid unlisted logins:
+    const authorInput = screen.getByLabelText("Filter or type a GitHub username");
+    fireEvent.change(authorInput, { target: { value: "ali" } });
+    expect(screen.queryByRole("menuitemcheckbox", { name: /bob/ })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: /Use “ali”/ }).textContent).toContain(
+      "any GitHub user",
+    );
+
+    // Invalid login does NOT offer "Use …":
+    fireEvent.change(authorInput, { target: { value: "-invalid--login" } });
+    expect(screen.queryByRole("menuitem", { name: /Use “/ })).toBeNull();
+
+    // Clear filter input and select alice:
+    fireEvent.change(authorInput, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /alice/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
+    );
+    await waitFor(() => expect(screen.queryByText("Bob one")).toBeNull());
+    // Even though the current table rows only have alice's PRs now, bob is STILL
+    // suggested from the passive unfiltered browse query with "1 PR here":
+    expect(screen.getByRole("menuitemcheckbox", { name: /bob/ }).textContent).toContain(
+      "1 PR here",
+    );
+
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /bob/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe(
+        "Author: alice, bob",
+      ),
+    );
+    expect(calls.some((url) => url.includes("authors=alice%2Cbob"))).toBe(true);
+
+    // Selecting "Use “charlie-dev”" adds a custom valid login:
+    fireEvent.change(authorInput, { target: { value: "charlie-dev" } });
+    fireEvent.click(screen.getByRole("menuitem", { name: /Use “charlie-dev”/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe(
+        "Author: alice, bob, charlie-dev",
+      ),
+    );
+
+    // "Anyone" clears the selection:
+    fireEvent.click(screen.getByRole("menuitem", { name: "Anyone" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+    );
+
+    // Re-select alice, then clear via × button and verify focus returns to Author trigger:
+    fireEvent.click(screen.getByRole("button", { name: /^Author:/ }));
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /alice/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear author filter" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Author:/ }));
+
+    // Re-select alice (menu is still open), verify persistence, then change scope ->
+    // clears authors on the very first frame (no user:octo fetch with authors=alice):
+    fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /alice/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
+    );
+    expect(readGlobal().browseAuthors).toEqual(["alice"]);
+    const callsBeforeWiden = calls.length;
+    fireEvent.click(screen.getByRole("button", { name: /Widen scope from octo\/purr/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: anyone ▾"),
+    );
+    expect(readGlobal().browseAuthors).toEqual([]);
+    const widenCalls = calls.slice(callsBeforeWiden);
+    expect(widenCalls.some((url) => url.includes("authors="))).toBe(false);
+  });
+
+  it("disables the Author control under 'Created' with a tooltip, omits authors from the request, and restores them when switching back", async () => {
+    const { calls } = stubBrowseFetch(() =>
+      okPayload([row({ number: 1, author: "alice", title: "Alice one" })]),
+    );
+    persistGlobal({ browseAuthors: ["alice"] });
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
+    );
+    expect(calls[0]).toContain("authors=alice");
+
+    // Switch to "Created" (filter=author): Author control is disabled with tooltip,
+    // and the fetch omits authors=:
+    fireEvent.click(screen.getByRole("button", { name: "Created" }));
+    const disabledTrigger = await waitFor(() => {
+      const btn = screen.getByRole("button", { name: /^Author:/ });
+      expect(btn.hasAttribute("disabled")).toBe(true);
+      return btn;
+    });
+    expect(disabledTrigger.textContent).toBe("Author: anyone ▾");
+    expect(screen.queryByRole("button", { name: "Clear author filter" })).toBeNull();
+    expect(calls.at(-1)).toContain("filter=author");
+    expect(calls.at(-1)).not.toContain("authors=");
+
+    // Hovering the disabled Author button shows the tooltip "Created already means your own PRs":
+    fireEvent.mouseEnter(disabledTrigger.parentElement!);
+    expect(await screen.findByText("Created already means your own PRs")).toBeDefined();
+
+    // Switching back to "Involved" restores the remembered "alice" selection:
+    fireEvent.click(screen.getByRole("button", { name: "Involved" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe("Author: alice"),
+    );
+  });
+
+  it("waits for a new filter's first page to resolve before firing q, skips q if that page is complete, and does not refetch q on window focus", async () => {
+    let resolveAssignedPage!: (res: Response) => void;
+    let resolveMentionsPage!: (res: Response) => void;
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls.push(path);
+        const filter = url.searchParams.get("filter");
+        const q = url.searchParams.get("q");
+        if (filter === "assignee" && !q) {
+          return new Promise<Response>((resolve) => {
+            resolveAssignedPage = resolve;
+          });
+        }
+        if (filter === "mentions" && !q) {
+          return new Promise<Response>((resolve) => {
+            resolveMentionsPage = resolve;
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              okPayload(
+                [row({ number: 1, title: "Cache item" })],
+                250, // incomplete on initial "involves" filter
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+
+    setLandingScope({ kind: "owner", owner: "octo" });
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Cache item")).toBeDefined());
+
+    // Type "cache" and wait for the initial q search on "involves":
+    fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+      target: { value: "cache" },
+    });
+    await waitFor(() =>
+      expect(calls.some((u) => u.includes("filter=involves") && u.includes("q=cache"))).toBe(true),
+    );
+    const qCallsForInvolved = calls.filter(
+      (u) => u.includes("filter=involves") && u.includes("q=cache"),
+    ).length;
+    expect(qCallsForInvolved).toBe(1);
+
+    // Mark the q cache entry stale (refetchType: "none") and refocus via focusManager:
+    // because `browsePrsQuery` sets `refetchOnWindowFocus: false` and omits
+    // `recoverOnReconnect` when `q` is present, window focus never refetches `q`:
+    const qDef = browsePrsQuery({
+      scope: "user:octo",
+      filter: "involves",
+      state: "open",
+      sort: "updated-desc",
+      recentlyClosed: false,
+      unresolvedThreads: false,
+      q: "cache",
+    });
+    expect(qDef.refetchOnWindowFocus).toBe(false);
+    expect(qDef.meta.recoverOnReconnect).toBeUndefined();
+    await client.invalidateQueries({ queryKey: qDef.queryKey, refetchType: "none" });
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.filter((u) => u.includes("filter=involves") && u.includes("q=cache")).length).toBe(
+      1,
+    );
+
+    // Click "Assigned": while the new first page is in flight, NO q request for "assignee" may fire:
+    fireEvent.click(screen.getByRole("button", { name: "Assigned" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.some((u) => u.includes("filter=assignee") && !u.includes("q="))).toBe(true);
+    expect(calls.some((u) => u.includes("filter=assignee") && u.includes("q=cache"))).toBe(false);
+
+    // Resolve "Assigned" first page as COMPLETE (total = 1): still NO q request fires!
+    resolveAssignedPage(
+      new Response(JSON.stringify(okPayload([row({ number: 2, title: "Cache assigned" })], 1))),
+    );
+    await waitFor(() => expect(screen.getByText("Cache assigned")).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.some((u) => u.includes("filter=assignee") && u.includes("q=cache"))).toBe(false);
+
+    // Click "Mentioned": while its first page is in flight, no q request fires;
+    // once its first page resolves as INCOMPLETE (total = 120), the q request fires:
+    fireEvent.click(screen.getByRole("button", { name: "Mentioned" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls.some((u) => u.includes("filter=mentions") && u.includes("q=cache"))).toBe(false);
+
+    resolveMentionsPage(
+      new Response(JSON.stringify(okPayload([row({ number: 3, title: "Cache mentioned" })], 120))),
+    );
+    await waitFor(() =>
+      expect(calls.some((u) => u.includes("filter=mentions") && u.includes("q=cache"))).toBe(true),
+    );
+  });
+
+  it("a background refresh of the first page does not refetch the text search", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls.push(path);
+        // A real poll takes a while; a page that answers in the same tick
+        // would never render the "first page is refetching" state at all.
+        return new Promise<Response>((resolve) => {
+          setTimeout(
+            () =>
+              resolve(
+                new Response(
+                  JSON.stringify(okPayload([row({ number: 1, title: "Cache item" })], 250)),
+                ),
+              ),
+            30,
+          );
+        });
+      }),
+    );
+    setLandingScope({ kind: "owner", owner: "octo" });
+    const { client } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Cache item")).toBeDefined());
+    fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+      target: { value: "cache" },
+    });
+    const textCalls = (): number => calls.filter((u) => u.includes("q=cache")).length;
+    await waitFor(() => expect(textCalls()).toBe(1));
+
+    // The text answer goes stale, then the once-a-minute poll refetches the
+    // first page: only the first page may go out again.
+    const params = {
+      scope: "user:octo",
+      filter: "involves" as const,
+      state: "open" as const,
+      sort: "updated-desc" as const,
+      recentlyClosed: false,
+      unresolvedThreads: false,
+    };
+    const textKey = browsePrsQuery({ ...params, q: "cache" }).queryKey;
+    await client.invalidateQueries({ queryKey: textKey, refetchType: "none" });
+    const pagesBefore = calls.filter((u) => !u.includes("q=")).length;
+    void client.refetchQueries({ queryKey: browsePrsQuery(params).queryKey, exact: true });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(calls.filter((u) => !u.includes("q=")).length).toBeGreaterThan(pagesBefore);
+    expect(textCalls()).toBe(1);
+  });
+
+  it("sends no remote text search when the scope is fully loaded (rows.length >= total)", async () => {
+    const { calls } = stubBrowseFetch(() =>
+      okPayload([row({ number: 1, title: "Cache layer" })], 1),
+    );
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Cache layer")).toBeDefined());
+
+    fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+      target: { value: "cache" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(calls.some((url) => url.includes("q=cache"))).toBe(false);
+    expect(screen.queryByText("Searching GitHub…")).toBeNull();
+  });
+
+  it("searches GitHub after debounce when the scope is incomplete, merges and dedupes hits into the single sorted table, applies refinements, and shows Searching/paused status lines", async () => {
+    let resolveSearch!: (res: Response) => void;
+    let searchDegraded = false;
+    const calls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls.push(path);
+        const q = url.searchParams.get("q");
+        if (q === "session cache") {
+          return new Promise<Response>((resolve) => {
+            resolveSearch = resolve;
+          });
+        }
+        if (q === "rate-me" && searchDegraded) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                rows: [],
+                total: 0,
+                viewer: "octo",
+                remote: {
+                  status: "rate-limited",
+                  resetAt: new Date(Date.now() + 45_000).toISOString(),
+                },
+              }),
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(
+              okPayload(
+                [
+                  row({
+                    number: 10,
+                    title: "Fix session cache invalidation",
+                    updatedAt: "2026-08-29T00:00:00Z",
+                    isDraft: false,
+                  }),
+                ],
+                250, // total > rows.length (incomplete scope!)
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+
+    setLandingScope({ kind: "owner", owner: "octo" });
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix session cache invalidation")).toBeDefined());
+
+    // Type a query in an incomplete scope: shows "Searching GitHub…" immediately:
+    const filterInput = screen.getByLabelText("Filter visible pull requests");
+    fireEvent.change(filterInput, { target: { value: "session cache" } });
+    expect(screen.getByText("Searching GitHub…")).toBeDefined();
+
+    // Wait for the 300ms debounce to fire the request:
+    await waitFor(() => expect(calls.some((url) => url.includes("q=session+cache"))).toBe(true));
+    expect(screen.getByText("Searching GitHub…")).toBeDefined();
+
+    // Resolve the remote search with a duplicate (#10) and a newer body-matched PR (#20, draft):
+    resolveSearch(
+      new Response(
+        JSON.stringify(
+          okPayload(
+            [
+              row({
+                number: 10,
+                title: "Stale title that loaded row should beat",
+                updatedAt: "2026-08-29T00:00:00Z",
+                searchRank: 1,
+              }),
+              row({
+                number: 20,
+                title: "Move pricing lookup behind a service",
+                updatedAt: "2026-08-30T12:00:00Z",
+                isDraft: true,
+                searchRank: 0,
+              }),
+            ],
+            2,
+          ),
+        ),
+      ),
+    );
+
+    // Merged into the single table, deduped (#10 keeps loaded title), and sorted by Updated desc (#20 before #10):
+    await waitFor(() =>
+      expect(screen.getByText("Move pricing lookup behind a service")).toBeDefined(),
+    );
+    expect(screen.queryByText("Searching GitHub…")).toBeNull();
+    const titles = [...document.querySelectorAll(".pr-browser-title-text")].map(
+      (el) => el.textContent,
+    );
+    expect(titles).toEqual([
+      "Move pricing lookup behind a service",
+      "Fix session cache invalidation",
+    ]);
+
+    // Refinements (Draft) apply to the merged set just like loaded rows:
+    fireEvent.click(screen.getByRole("button", { name: "Draft" }));
+    await waitFor(() => expect(screen.queryByText("Fix session cache invalidation")).toBeNull());
+    expect(screen.getByText("Move pricing lookup behind a service")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Draft" }));
+
+    // Degraded text search shows "GitHub search paused — filtering loaded PRs only" with countdown:
+    searchDegraded = true;
+    fireEvent.change(filterInput, { target: { value: "rate-me" } });
+    await waitFor(() =>
+      expect(screen.getByText(/GitHub search paused — filtering loaded PRs only/)).toBeDefined(),
+    );
+    expect(screen.getByText(/retry in \d+s/)).toBeDefined();
   });
 });

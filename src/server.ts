@@ -175,7 +175,13 @@ import {
   type PrCommitRef,
   type Scope,
 } from "@purr/scope";
-import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
+import {
+  createPrBrowser,
+  parseAuthorsParam,
+  parseFilterParam,
+  parseSortParam,
+  parseStateParam,
+} from "./browse.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -7474,21 +7480,22 @@ export const startServer = async ({
      * doc — it is opt-in because the GraphQL POINT cost of the wider
      * selection is still unmeasured against live GitHub.
      *
-     * This handler ignores the dispatcher's `signal` (the shared
-     * `RouteHandler` type carries one for every route, but a handler
-     * declaring fewer parameters is still a valid implementation of it):
-     * unlike the finder's per-keystroke coalescing, `browsePrs`'s
-     * single-flight cache is harmless to let finish even if THIS caller
-     * navigated away — the next caller for the same key gets an
-     * already-warm answer instead of the request being wasted.
+     * Forwards the dispatcher's `signal` so a parked `q=` text search whose
+     * caller typed past it releases its latest-wins slot instead of spawning a
+     * wasted `gh` call; first-page fetches run through `browsePrs`'s
+     * single-flight cache so the next caller for the same key gets the warm
+     * answer.
      */
-    "GET /api/prs/browse": async (url): Promise<BrowsePayload> => {
+    "GET /api/prs/browse": async (url, _body, signal): Promise<BrowsePayload> => {
       const filter = parseFilterParam(url.searchParams.get("filter"));
       const { rows, total, cursor, remote } = await browsePrs({
         scope: parseScopeParam(url.searchParams.get("scope")),
         filter,
         state: parseStateParam(url.searchParams.get("state")),
         sort: parseSortParam(url.searchParams.get("sort")),
+        authors: parseAuthorsParam(url.searchParams.get("authors")),
+        q: url.searchParams.get("q") ?? undefined,
+        signal,
         after: url.searchParams.get("after") ?? undefined,
         recentlyClosed: url.searchParams.get("recentlyClosed") === "1",
         unresolvedThreads: filter === "author" && url.searchParams.get("unresolved") === "1",

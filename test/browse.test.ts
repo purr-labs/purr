@@ -16,6 +16,7 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { RateLimitedError } from "../src/github.ts";
 import {
   createPrBrowser,
+  parseAuthorsParam,
   parseFilterParam,
   parseSortParam,
   parseStateParam,
@@ -110,7 +111,7 @@ void test("parseStateParam and parseSortParam degrade to their defaults", () => 
 
 /* --------------------------------------------------------------- mapping */
 
-void test("a repo scope asks for a bigger page than global/owner", async () => {
+void test("every scope asks for the same 50-row page (100 timed out on busy repos)", async () => {
   const asked: PrBrowseRemoteRequest[] = [];
   const browse = makeBrowse({
     budget: openBudget(),
@@ -122,7 +123,7 @@ void test("a repo scope asks for a bigger page than global/owner", async () => {
   await browse({ ...REQUEST_BASE, scope: GLOBAL });
   await browse({ ...REQUEST_BASE, scope: PURR });
   assert.equal(asked[0]?.first, 50);
-  assert.equal(asked[1]?.first, 100);
+  assert.equal(asked[1]?.first, 50);
 });
 
 void test("filter maps to involvement 1:1", async () => {
@@ -383,4 +384,271 @@ void test("a successful fetch returns the rows, total and cursor verbatim", asyn
   assert.equal(outcome.cursor, "NEXT");
   assert.equal(outcome.rows[0]?.number, 9);
   assert.deepEqual(outcome.remote, { status: "ok", remaining: null });
+});
+
+void test("parseAuthorsParam and browse authors build author:<login> qualifiers, drop invalid logins, cap at 10, and participate in the cache key", async () => {
+  const raw = [
+    "alice",
+    "bob-1",
+    "dependabot[bot]",
+    "-bad-start",
+    "bad--double",
+    "bad-end-",
+    "bad/slash",
+    "bad space",
+    "a".repeat(40),
+    "ALICE", // duplicate case-insensitively
+    "u4",
+    "u5",
+    "u6",
+    "u7",
+    "u8",
+    "u9",
+    "u10",
+    "u11", // 11th valid login — dropped by cap of 10
+  ].join(",");
+
+  const parsed = parseAuthorsParam(raw);
+  assert.deepEqual(parsed, [
+    "alice",
+    "bob-1",
+    "dependabot[bot]",
+    "u4",
+    "u5",
+    "u6",
+    "u7",
+    "u8",
+    "u9",
+    "u10",
+  ]);
+
+  const asked: PrBrowseRemoteRequest[] = [];
+  const browse = makeBrowse({
+    now: FIXED_CLOCK,
+    budget: openBudget(FIXED_CLOCK),
+    remote: async (request) => {
+      asked.push(request);
+      return { rows: [row()], total: 1 };
+    },
+  });
+
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    state: "closed",
+    recentlyClosed: true,
+    authors: ["alice", "-invalid", "bob"],
+  });
+  assert.deepEqual(asked[0]?.extra, ["author:alice", "author:bob", "updated:>=2026-08-19"]);
+
+  // Same authors (case-insensitive) hit cache; different authors miss cache:
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    state: "closed",
+    recentlyClosed: true,
+    authors: ["ALICE", "bob"],
+  });
+  assert.equal(asked.length, 1, "same normalized authors hit cache");
+
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    state: "closed",
+    recentlyClosed: true,
+    authors: ["alice"],
+  });
+  assert.equal(asked.length, 2, "different authors produce a distinct cache key");
+});
+
+void test("browse q text search requests first: 25, assigns searchRank, coalesces latest-wins, and is refused by an exhausted budget gate", async () => {
+  const asked: PrBrowseRemoteRequest[] = [];
+  const budget = openBudget();
+  const browse = makeBrowse({
+    now: FIXED_CLOCK,
+    budget,
+    remote: async (request) => {
+      asked.push(request);
+      return {
+        rows: [row({ number: 10 }), row({ number: 20 })],
+        total: 2,
+      };
+    },
+  });
+
+  // Short / digits-only query is skipped without calling remote:
+  const skipped = await browse({ ...REQUEST_BASE, scope: PURR, q: "a" });
+  assert.equal(skipped.remote.status, "skipped");
+  assert.equal(asked.length, 0);
+
+  // Real text query sends text, first: 25, and all qualifiers, and tags rows with searchRank:
+  const res = await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    filter: "involves",
+    state: "closed",
+    recentlyClosed: true,
+    authors: ["alice"],
+    q: "session cache",
+  });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]?.text, "session cache");
+  assert.equal(asked[0]?.first, 25);
+  assert.deepEqual(asked[0]?.extra, ["author:alice", "updated:>=2026-08-19"]);
+  assert.deepEqual(
+    res.rows.map((r) => [r.number, r.searchRank]),
+    [
+      [10, 0],
+      [20, 1],
+    ],
+  );
+
+  // Repeat of same q + params is a cache hit:
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    filter: "involves",
+    state: "closed",
+    recentlyClosed: true,
+    authors: ["alice"],
+    q: "session cache",
+  });
+  assert.equal(asked.length, 1, "60s text cache hit");
+
+  // Exhausted budget refuses a new q search without calling remote:
+  budget.markExhausted("graphql", "2026-09-02T01:00:00.000Z");
+  const refused = await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    q: "another query",
+  });
+  assert.equal(refused.remote.status, "rate-limited");
+  assert.equal(asked.length, 1, "exhausted budget gate refused text search before calling remote");
+});
+
+void test("filter 'author' (Created) ignores authors in both extra qualifiers and the cache key", async () => {
+  const asked: PrBrowseRemoteRequest[] = [];
+  const browse = makeBrowse({
+    budget: openBudget(),
+    remote: async (request) => {
+      asked.push(request);
+      return { rows: [row()], total: 1 };
+    },
+  });
+
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    filter: "author",
+    authors: ["alice", "bob"],
+  });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]?.extra, undefined, "authors must not be ORed with author:@me");
+
+  // Calling again without authors hits the same cache entry:
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    filter: "author",
+  });
+  assert.equal(asked.length, 1, "authors are excluded from the cache key under filter 'author'");
+});
+
+void test("a first page and a q search for the same scope never overlap, and a 403 on the first page refuses the queued q search via the budget gate", async () => {
+  let clock = Date.parse("2026-09-02T00:00:00.000Z");
+  const resetAt = "2026-09-02T00:10:00.000Z";
+  const budget = createGitHubBudget({ now: () => clock });
+  const started: string[] = [];
+  let releaseFirstPage!: () => void;
+  let rateLimitFirstPage = false;
+
+  const browse = makeBrowse({
+    now: () => clock,
+    budget,
+    remote: async (request) => {
+      const tag = request.text !== undefined ? `q:${request.text}` : `page:${request.involvement}`;
+      started.push(tag);
+      if (request.text === undefined) {
+        await new Promise<void>((resolve) => {
+          releaseFirstPage = resolve;
+        });
+        if (rateLimitFirstPage) {
+          budget.markExhausted("graphql", resetAt);
+          throw new RateLimitedError("HTTP 403: API rate limit exceeded", {
+            resetAt,
+            secondary: false,
+          });
+        }
+      }
+      return { rows: [row()], total: 200 };
+    },
+  });
+
+  // 1. Start a first-page fetch and a q search for the same scope concurrently:
+  const pPage = browse({ ...REQUEST_BASE, scope: PURR, filter: "involves" });
+  const pQuery = browse({ ...REQUEST_BASE, scope: PURR, filter: "involves", q: "cache" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    started,
+    ["page:involves"],
+    "q search must wait in the scope queue while the first page is in flight",
+  );
+
+  releaseFirstPage();
+  const [resPage, resQuery] = await Promise.all([pPage, pQuery]);
+  assert.equal(resPage.remote.status, "ok");
+  assert.equal(resQuery.remote.status, "ok");
+  assert.deepEqual(started, ["page:involves", "q:cache"]);
+
+  // 2. When a first-page fetch fails with 403, the queued q search is refused by
+  // the closed budget gate with 0 extra remote calls:
+  started.length = 0;
+  rateLimitFirstPage = true;
+  const pPage403 = browse({ ...REQUEST_BASE, scope: PURR, filter: "review-requested" });
+  const pQueryRefused = browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    filter: "review-requested",
+    q: "unseen query",
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, ["page:review-requested"]);
+
+  releaseFirstPage();
+  const [resPage403, resQueryRefused] = await Promise.all([pPage403, pQueryRefused]);
+  assert.equal(resPage403.remote.status, "rate-limited");
+  assert.equal(resQueryRefused.remote.status, "rate-limited");
+  assert.deepEqual(
+    started,
+    ["page:review-requested"],
+    "queued q search was refused by the budget gate without calling remote",
+  );
+});
+
+void test("bare q= behaves like a first-page fetch and q searches ignore after=", async () => {
+  const asked: PrBrowseRemoteRequest[] = [];
+  const browse = makeBrowse({
+    budget: openBudget(),
+    remote: async (request) => {
+      asked.push(request);
+      return { rows: [row()], total: 1 };
+    },
+  });
+
+  // Bare q="" runs the first page (and caches it as the first page):
+  const first = await browse({ ...REQUEST_BASE, scope: PURR, q: "   " });
+  assert.equal(first.remote.status, "ok");
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0]?.text, undefined);
+  assert.equal(asked[0]?.first, 50);
+
+  // Subsequent normal first-page call hits that cache entry:
+  await browse({ ...REQUEST_BASE, scope: PURR });
+  assert.equal(asked.length, 1);
+
+  // A q search with after= strips after= so it never paginates or pollutes the text cache:
+  await browse({ ...REQUEST_BASE, scope: PURR, q: "cache", after: "CURSOR" });
+  assert.equal(asked.length, 2);
+  assert.equal(asked[1]?.text, "cache");
+  assert.equal(asked[1]?.after, undefined);
 });

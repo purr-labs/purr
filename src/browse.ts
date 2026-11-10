@@ -22,21 +22,25 @@
 
 import {
   isPrInvolvement,
+  isRemoteSearchable,
   type BrowsePrRow,
   type FinderScope,
   type PrInvolvement,
   type RemoteSearchState,
 } from "@purr/api-types";
+import { normalizeGitHubLogins } from "@purr/github-refs";
 
 import type { Account } from "./account/account.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
+import { createLatestWins } from "./latestWins.ts";
 import { responseError } from "./responseErrors.ts";
 import { formatScopeParam } from "./search.ts";
 import {
   classifyRemoteError,
   classifyReservationDenial,
   createCache,
+  type Answer,
   type Classified,
   type DisposerScope,
 } from "./cache.ts";
@@ -53,6 +57,10 @@ export const parseStateParam = (raw: string | null): "open" | "closed" =>
 export const parseSortParam = (raw: string | null): "updated-desc" | "created-desc" =>
   raw === "created-desc" ? "created-desc" : "updated-desc";
 
+/** `authors=`: comma-separated GitHub logins, validated and capped at 10. */
+export const parseAuthorsParam = (raw: string | null): string[] =>
+  raw ? normalizeGitHubLogins(raw.split(",")) : [];
+
 /**
  * "Recently closed" reaches back this many days. A PR merged years ago is
  * search-box territory, not a dashboard toggle — mirrors the design's own
@@ -68,6 +76,11 @@ export interface PrBrowseRequest {
   filter: PrInvolvement;
   state: "open" | "closed";
   sort: "updated-desc" | "created-desc";
+  /** Author logins (ORed by GitHub); validated and capped at 10. */
+  authors?: readonly string[];
+  /** Typed search text; when set, runs a `first: 25` text search. */
+  q?: string;
+  signal?: AbortSignal;
   /** `endCursor` of a previous page — its presence is what skips the cache. */
   after?: string;
   /** Only meaningful with `state: "closed"`. */
@@ -90,6 +103,7 @@ export interface PrBrowseRemoteRequest {
   involvement: PrInvolvement;
   state: "open" | "closed";
   sort: "updated-desc" | "created-desc";
+  text?: string;
   after?: string;
   extra?: string[];
   withUnresolvedThreads?: boolean;
@@ -122,10 +136,21 @@ export interface PrBrowser {
  * not grow this cache without bound. */
 const MAX_CACHE_ENTRIES = 50;
 
-/** A `repo` scope can hold its whole open set in one page (mirrors the
- * finder's scope-prefetch cap); elsewhere the design's own `first: 50`. */
+/**
+ * One page for every scope. A `repo` scope used to ask for 100 to hold a
+ * whole repo at once, but this selection (checks, reviews, labels, stack)
+ * at 100 rows makes GitHub time out on busy repos: vercel/next.js answered
+ * 502 after ~11 s, so "All" there showed an error. Anything past the first
+ * 50 is "load more" or the typed-text search away.
+ */
 const PAGE_SIZE = 50;
-const REPO_SCOPE_PAGE_SIZE = 100;
+const TEXT_SEARCH_FIRST = 25;
+
+const SUPERSEDED: PrBrowseOutcome = {
+  rows: [],
+  total: 0,
+  remote: { status: "superseded" },
+};
 
 /** Same grace period as the finder's text tier: not an instant retry, but
  * not stuck for the full 60s cache TTL either. */
@@ -144,15 +169,38 @@ const ERROR_TTL_MS = 10_000;
  */
 const BUDGET_BACKOFF_MS = 30_000;
 
-const cacheKey = (request: PrBrowseRequest): string =>
-  [
+const effectiveAuthors = (request: PrBrowseRequest): string[] =>
+  request.filter === "author" ? [] : normalizeGitHubLogins(request.authors ?? []);
+
+const cacheKey = (request: PrBrowseRequest): string => {
+  const authors = effectiveAuthors(request)
+    .map((login) => login.toLowerCase())
+    .join(",");
+  return [
     formatScopeParam(request.scope),
     request.filter,
     request.state,
     request.sort,
     request.recentlyClosed === true ? "recent" : "-",
     request.unresolvedThreads === true ? "unresolved" : "-",
+    authors || "-",
   ].join("|");
+};
+
+const withNextAttemptAt = (
+  outcome: Answer<PrBrowseOutcome> | Classified<PrBrowseOutcome>,
+): PrBrowseOutcome => {
+  if (outcome.kind === "failure" && outcome.retryAt !== undefined) {
+    return {
+      ...outcome.value,
+      remote: {
+        ...outcome.value.remote,
+        nextAttemptAt: new Date(outcome.retryAt).toISOString(),
+      },
+    };
+  }
+  return outcome.value;
+};
 
 /**
  * The browse backend. Every remote call passes the budget gate; a first
@@ -183,6 +231,26 @@ export const createPrBrowser = ({
     { account, scope, now },
     (k) => k,
   );
+
+  const textCache = createCache<string, PrBrowseOutcome>(
+    {
+      name: "browse-text",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope, now },
+    (k) => k,
+  );
+
+  const coalescedText = createLatestWins({
+    name: "browse-text-queues",
+    account,
+    scope,
+    cache: textCache,
+    superseded: SUPERSEDED,
+  });
 
   /** The shared meter's last-known GraphQL headroom — rides on EVERY outcome
    * (not just failures), so the client's refresh gate can honor the design's
@@ -227,24 +295,39 @@ export const createPrBrowser = ({
         retryAt: denial.retryAt,
       };
     }
-    const extra =
-      request.state === "closed" && request.recentlyClosed === true
+    const authors = effectiveAuthors(request);
+    const extraList = [
+      ...authors.map((login) => `author:${login}`),
+      ...(request.state === "closed" && request.recentlyClosed === true
         ? [`updated:>=${isoDateDaysAgo(RECENTLY_CLOSED_DAYS, now)}`]
-        : undefined;
+        : []),
+    ];
+    const extra = extraList.length > 0 ? extraList : undefined;
+    const trimmedQ = request.q?.trim();
+    const isTextSearch = Boolean(trimmedQ);
     try {
       const { rows, total, cursor } = await remote({
         scope: request.scope,
         involvement: request.filter,
         state: request.state,
         sort: request.sort,
-        after: request.after,
+        ...(isTextSearch && trimmedQ ? { text: trimmedQ } : {}),
+        after: isTextSearch ? undefined : request.after,
         extra,
         withUnresolvedThreads: request.unresolvedThreads,
-        first: request.scope.kind === "repo" ? REPO_SCOPE_PAGE_SIZE : PAGE_SIZE,
+        first: isTextSearch ? TEXT_SEARCH_FIRST : PAGE_SIZE,
       });
+      const mappedRows = isTextSearch
+        ? rows.map((row, index) => ({ ...row, searchRank: index }))
+        : rows;
       return {
         kind: "ok",
-        value: { rows, total, cursor, remote: { status: "ok", remaining: remaining() } },
+        value: {
+          rows: mappedRows,
+          total,
+          cursor,
+          remote: { status: "ok", remaining: remaining() },
+        },
       };
     } catch (error) {
       const classified = classifyRemoteError(error, {
@@ -321,24 +404,35 @@ export const createPrBrowser = ({
     if (request.filter === "all" && request.scope.kind === "global") {
       return { rows: [], total: 0, remote: { status: "skipped", code: "needs-scope" } };
     }
-    const outcome =
-      request.after !== undefined
-        ? await run(request)
-        : await cache.get(cacheKey(request), () => run(request));
-    if (outcome.kind === "failure" && outcome.retryAt !== undefined) {
-      return {
-        ...outcome.value,
-        remote: {
-          ...outcome.value.remote,
-          nextAttemptAt: new Date(outcome.retryAt).toISOString(),
-        },
-      };
+    const scopeKey = formatScopeParam(request.scope);
+    const trimmedQ = request.q?.trim() ?? "";
+    if (trimmedQ !== "") {
+      if (!isRemoteSearchable(trimmedQ)) {
+        return { rows: [], total: 0, remote: { status: "skipped", remaining: remaining() } };
+      }
+      const textKey = `${cacheKey(request)}|${trimmedQ.toLowerCase()}`;
+      const hit = textCache.peek(textKey);
+      if (hit !== undefined) return withNextAttemptAt(hit);
+      const val = await coalescedText(scopeKey, textKey, () => run(request), request.signal);
+      const settled = textCache.peek(textKey);
+      return settled ? withNextAttemptAt(settled) : val;
     }
-    return outcome.value;
+    if (request.after !== undefined) {
+      return coalescedText.serial(scopeKey, null, async () =>
+        withNextAttemptAt(await run(request)),
+      );
+    }
+    const key = cacheKey(request);
+    const hit = cache.peek(key);
+    if (hit !== undefined) return withNextAttemptAt(hit);
+    return coalescedText.serial(scopeKey, `page:${key}`, async () =>
+      withNextAttemptAt(await cache.get(key, () => run(request))),
+    );
   };
 
   browser.clear = () => {
     cache.clear();
+    textCache.clear();
   };
 
   return browser;

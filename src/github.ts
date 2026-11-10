@@ -525,6 +525,14 @@ export interface PrSearchResult<Row extends SearchResultPr = BrowsePrRow> {
   rateLimit?: RateLimitReport;
 }
 
+/**
+ * A deadline for every PR search. Searches for one scope run one at a time
+ * (src/latestWins.ts), so a request GitHub never answers would otherwise hold
+ * up every later search for that scope until the socket dies. GitHub's own
+ * slow answers came back as a 502 after ~11 s.
+ */
+const SEARCH_TIMEOUT_MS = 30_000;
+
 const INVOLVEMENT_QUALIFIER: Record<Exclude<PrInvolvement, "all">, string> = {
   author: "author:@me",
   assignee: "assignee:@me",
@@ -2543,6 +2551,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         variables,
         {
           usable: (envelope) => Boolean(envelope.data?.search),
+          timeoutMs: SEARCH_TIMEOUT_MS,
         },
       );
       const search = data?.search;

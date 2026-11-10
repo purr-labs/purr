@@ -779,3 +779,19 @@ void test("a successful search teaches the process-wide meter what it spent", as
     exhaustedUntil: null,
   });
 });
+
+void test("every PR search carries a deadline, so a hung request can't block its scope's queue", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([prNode()], { issueCount: 1 }));
+  gh.respondWhen("search(query:$q", searchResponse([prNode()], { issueCount: 1 }));
+  await gh.github.searchPrs({
+    scope: { kind: "global" },
+    involvement: "involves",
+    selection: "browse",
+  });
+  await gh.github.searchPrs({ scope: { kind: "global" }, text: "cache", selection: "finder" });
+  assert.deepEqual(
+    gh.requests().map((request) => request.timeoutMs),
+    [30_000, 30_000],
+  );
+});

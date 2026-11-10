@@ -1869,8 +1869,8 @@ export interface SearchResultPr extends PrRefPayload {
  * neither title nor branch, and an overlapping text-search hit contributes its
  * `searchRank` (keeping the smallest defined rank).
  */
-export const mergeSearchPrs = (...lists: SearchResultPr[][]): SearchResultPr[] => {
-  const byKey = new Map<string, SearchResultPr>();
+export const mergeSearchPrs = <T extends SearchResultPr>(...lists: T[][]): T[] => {
+  const byKey = new Map<string, T>();
   for (const pr of lists.flat()) {
     const key = `${pr.owner}/${pr.repo}#${pr.number}`.toLowerCase();
     const existing = byKey.get(key);
@@ -1965,6 +1965,18 @@ export type RemoteSearchStatus =
   | "budget"
   | "offline"
   | "error";
+
+/**
+ * Remote search/browse statuses that represent a degraded remote outcome
+ * (`rate-limited`, `budget`, `offline`, `error`) — shared by the server
+ * searcher, the PR finder, the PR dashboard, and the background-refresh gate.
+ */
+export const DEGRADED_REMOTE_STATUSES: ReadonlySet<string> = new Set<RemoteSearchStatus>([
+  "rate-limited",
+  "budget",
+  "offline",
+  "error",
+]);
 
 /** The remote half's self-report, so the client can render an honest status line. */
 export interface RemoteSearchState {

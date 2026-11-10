@@ -62,6 +62,7 @@ export interface FakeRecordedRequest {
   query?: Record<string, string>;
   body?: unknown;
   signal?: AbortSignal;
+  timeoutMs?: number;
   generation: number;
 }
 
@@ -332,6 +333,7 @@ export const createFakeGitHubEngine = ({
           ...(queryRecord ? { query: queryRecord } : {}),
           ...(parsedBody !== undefined ? { body: parsedBody } : {}),
           ...(request.signal ? { signal: request.signal } : {}),
+          ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
           generation: lease.generation,
         });
 

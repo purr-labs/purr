@@ -65,6 +65,7 @@ import {
   type StaleDays,
 } from "./prFilters.ts";
 import { isPrInvolvement } from "@purr/api-types";
+import { normalizeGitHubLogins } from "@purr/github-refs";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { asPrIdentity } from "./tabIdentity.ts";
 import { isSortField, type SortField } from "./prSort.ts";
@@ -146,6 +147,7 @@ export interface GlobalUiState {
    * this schema).
    */
   browseFilter: PrInvolvement;
+  browseAuthors: readonly string[];
   browseState: "open" | "closed";
   browseSortField: SortField;
   browseSortDirection: SortDirection;
@@ -488,6 +490,12 @@ const asRefinements = (value: unknown): readonly RefinementId[] | undefined => {
   return value.filter((id): id is RefinementId => typeof id === "string" && known.has(id));
 };
 
+const asBrowseAuthors = (value: unknown): readonly string[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const strings = value.filter((item): item is string => typeof item === "string");
+  return normalizeGitHubLogins(strings);
+};
+
 const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | undefined): void => {
   if (value !== undefined) target[key] = value;
 };
@@ -532,6 +540,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
     }
   }
   set(out, "browseFilter", asGuarded(raw.browseFilter, isPrInvolvement));
+  set(out, "browseAuthors", asBrowseAuthors(raw.browseAuthors));
   set(out, "browseState", asGuarded(raw.browseState, isBrowseState));
   set(out, "browseSortField", asGuarded(raw.browseSortField, isSortField));
   set(out, "browseSortDirection", asGuarded(raw.browseSortDirection, isSortDirection));

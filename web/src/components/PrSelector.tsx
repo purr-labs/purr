@@ -33,6 +33,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
   mergeSearchPrs,
   type FinderScope,
@@ -59,12 +60,13 @@ import { rankPrs } from "../lib/fuzzy.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import { parsePrText } from "../lib/prRef.ts";
 import { identityFromSearchHit } from "../lib/tabIdentity.ts";
-import { relativeTime, secondsUntil } from "../lib/time.ts";
+import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { focusableIn } from "../lib/focusTrap.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { prSearchPrefix, recentPrsKey, useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
+import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
@@ -138,66 +140,6 @@ interface ActionRow {
   run: () => void;
   className: string;
 }
-
-/**
- * The remote statuses that have something to SAY. The other four (`ok`,
- * `local-complete`, `skipped`, `superseded`) are silent by design — a finder
- * that narrates its successes is noise. Membership is checked explicitly
- * rather than by rendering `RemoteStatus` and testing the result, because a
- * JSX element is always truthy: that mistake silently swallowed every other
- * status line below it.
- */
-const DEGRADED: ReadonlySet<RemoteSearchState["status"]> = new Set([
-  "rate-limited",
-  "budget",
-  "offline",
-  "error",
-]);
-
-/**
- * The degraded-mode status line. Rate limits get a LIVE countdown, because the
- * only useful thing to tell someone who cannot search is when they can again —
- * and because the honest message is "purr is still searching what it knows",
- * not "search failed".
- */
-const RemoteStatus = ({ remote }: { remote: RemoteSearchState }): ReactNode => {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const limited = remote.status === "rate-limited" || remote.status === "budget";
-  useEffect(() => {
-    if (!limited || remote.resetAt === undefined) return undefined;
-    const timer = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [limited, remote.resetAt]);
-
-  if (limited) {
-    const seconds = secondsUntil(remote.resetAt, nowMs);
-    const who =
-      remote.status === "budget"
-        ? "GitHub search paused to save rate budget"
-        : "GitHub search rate-limited";
-    return (
-      <p className="pr-selector-status pr-selector-warn" role="status">
-        {who}
-        {seconds === null ? "" : ` — retry in ${seconds}s`}. Searching locally.
-      </p>
-    );
-  }
-  if (remote.status === "offline") {
-    return (
-      <p className="pr-selector-status pr-selector-warn" role="status">
-        Offline — showing PRs purr knows locally.
-      </p>
-    );
-  }
-  if (remote.status === "error") {
-    return (
-      <p className="pr-selector-status pr-selector-error" role="alert">
-        Search failed ({remote.message}) — showing what purr knows locally.
-      </p>
-    );
-  }
-  return null;
-};
 
 export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): ReactNode => {
   const [query, setQuery] = useState("");
@@ -552,7 +494,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // there is no interval — so the only way out of degraded mode was to type.
   // The small grace period keeps the refetch on the far side of the server's own
   // view of `resetAt`, whose clock is not this one.
-  const retryAt = DEGRADED.has(remote.status) ? remote.resetAt : undefined;
+  const retryAt = DEGRADED_REMOTE_STATUSES.has(remote.status) ? remote.resetAt : undefined;
   useEffect(() => {
     if (retryAt === undefined) return undefined;
     const at = Date.parse(retryAt);
@@ -579,7 +521,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           Could not open: {openError}
         </p>
       );
-    if (DEGRADED.has(remote.status)) return <RemoteStatus remote={remote} />;
+    if (DEGRADED_REMOTE_STATUSES.has(remote.status)) return <RemoteSearchStatus remote={remote} />;
     if (recents.isError)
       return (
         <p className="pr-selector-status pr-selector-error" role="alert">

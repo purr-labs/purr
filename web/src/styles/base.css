@@ -1715,12 +1715,14 @@ body {
   user-select: none;
 }
 
-.pr-browser-stale-group {
+.pr-browser-stale-group,
+.pr-browser-author-group {
   display: inline-flex;
   align-items: stretch;
 }
 
-.pr-browser-stale-btn.pr-browser-stale-attached {
+.pr-browser-stale-btn.pr-browser-stale-attached,
+.pr-browser-author-trigger.pr-browser-stale-attached {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -1730,4 +1732,35 @@ body {
   border-bottom-left-radius: 0;
   border-left: none;
   padding-inline: 4px 6px;
+}
+
+.pr-browser-author-popup {
+  min-width: 240px;
+}
+
+.pr-browser-author-search {
+  padding: 4px;
+}
+
+.pr-browser-author-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: var(--fs-small);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+
+.pr-browser-author-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.pr-browser-search-status {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
 }

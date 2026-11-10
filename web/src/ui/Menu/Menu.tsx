@@ -122,6 +122,38 @@ export const MenuRadioItem = forwardRef<HTMLElement, MenuRadioItemProps>(functio
   );
 });
 
+export interface MenuCheckboxItemProps extends Omit<BaseMenu.CheckboxItem.Props, "label"> {
+  icon?: ReactNode;
+  label?: ReactNode;
+  shortcut?: ReactNode;
+  indicator?: ReactNode;
+}
+
+export const MenuCheckboxItem = forwardRef<HTMLElement, MenuCheckboxItemProps>(
+  function MenuCheckboxItem(
+    { icon, label, shortcut, indicator, className, children, closeOnClick = false, ...props },
+    ref,
+  ) {
+    const itemClassName = typeof className === "string" ? className : undefined;
+    return (
+      <BaseMenu.CheckboxItem
+        ref={ref}
+        className={cx(styles["menu-item"], styles["menu-radio-item"], itemClassName)}
+        closeOnClick={closeOnClick}
+        {...props}
+      >
+        <BaseMenu.CheckboxItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
+          {indicator ?? "✓"}
+        </BaseMenu.CheckboxItemIndicator>
+        {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
+        {label && <span className={styles["menu-item-label"]}>{label}</span>}
+        {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+        {children}
+      </BaseMenu.CheckboxItem>
+    );
+  },
+);
+
 export const Menu = Object.assign(BaseMenu.Root, {
   Root: MenuRoot,
   Trigger: MenuTrigger,
@@ -129,6 +161,7 @@ export const Menu = Object.assign(BaseMenu.Root, {
   Positioner: MenuPositioner,
   Popup: MenuPopup,
   Item: MenuItem,
+  CheckboxItem: MenuCheckboxItem,
   Separator: MenuSeparator,
   Group: MenuGroup,
   GroupLabel: MenuGroupLabel,

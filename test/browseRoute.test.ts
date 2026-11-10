@@ -449,6 +449,41 @@ void test("browse: repeated signed-out reads in same generation are never cached
   assert.ok(res2.remote.code);
 });
 
+void test("GET /api/prs/browse with authors= and q= composes all qualifiers + literal text with first: 25", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondWhen("search(query:$q", searchResponse([prNode(42)], { issueCount: 1 }));
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const response = await fetch(
+    `${base}/api/prs/browse?scope=repo%3Afaux-org%2Fdemo&filter=involves&state=closed&recentlyClosed=1&sort=created-desc&authors=alice,-invalid,bob&q=session+cache+repo%3Ax%2Fy`,
+  );
+  assert.equal(response.status, 200);
+  const payload = await json<BrowsePayload>(response);
+  assert.equal(payload.rows[0]?.number, 42);
+  assert.equal(payload.rows[0]?.searchRank, 0);
+
+  const searchCalls = getSearchCalls(gh);
+  assert.equal(searchCalls.length, 1);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const rawBody = (
+    typeof searchCalls[0]?.body === "string"
+      ? JSON.parse(searchCalls[0].body)
+      : searchCalls[0]?.body
+  ) as { variables: { q: string; first: number } };
+  assert.equal(rawBody.variables.first, 25);
+  assert.match(
+    rawBody.variables.q,
+    /^is:pr is:closed repo:faux-org\/demo involves:@me sort:created-desc author:alice author:bob updated:>=\d{4}-\d{2}-\d{2} session cache "repo:x\/y"$/,
+  );
+});
+
 void test("browse: rate-limited reservation preserves resetAt and sets nextAttemptAt", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondAlways(

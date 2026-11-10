@@ -69,6 +69,44 @@ export const splitRepoName = (nameWithOwner: string): { owner: string; repo: str
   return { owner: owner.toLowerCase(), repo: repo.toLowerCase() };
 };
 
+const GITHUB_LOGIN_BASE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
+
+/** Maximum number of `author:` qualifiers accepted on a dashboard browse query. */
+export const MAX_BROWSE_AUTHORS = 10;
+
+/**
+ * Validates a GitHub username/login: 1–39 ASCII alphanumerics or single
+ * internal hyphens (never leading, trailing, or consecutive), with an optional
+ * trailing `[bot]` suffix for GitHub App accounts.
+ */
+export const isValidGitHubLogin = (login: string): boolean => {
+  const trimmed = login.trim();
+  const base = trimmed.endsWith("[bot]") ? trimmed.slice(0, -"[bot]".length) : trimmed;
+  return GITHUB_LOGIN_BASE.test(base);
+};
+
+/**
+ * Validates, trims, deduplicates case-insensitively, and caps a list of GitHub
+ * logins at `max` (default `MAX_BROWSE_AUTHORS`). Invalid entries are dropped.
+ */
+export const normalizeGitHubLogins = (
+  raw: readonly string[],
+  max = MAX_BROWSE_AUTHORS,
+): string[] => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const trimmed = item.trim();
+    if (!isValidGitHubLogin(trimmed)) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+};
+
 const makePrRef = (owner: string, repo: string, number: number): PrRef | null =>
   isValidRepoSegment(owner) && isValidRepoSegment(repo)
     ? { owner: owner.toLowerCase(), repo: repo.toLowerCase(), number }

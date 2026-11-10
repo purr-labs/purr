@@ -19,6 +19,12 @@ export const browseUrl = (params: BrowseParams, after?: string): string => {
     state: params.state,
     sort: params.sort,
   });
+  if (params.authors && params.authors.length > 0) {
+    search.set("authors", params.authors.join(","));
+  }
+  if (params.q !== undefined && params.q !== "") {
+    search.set("q", params.q);
+  }
   if (params.recentlyClosed) search.set("recentlyClosed", "1");
   if (params.unresolvedThreads) search.set("unresolved", "1");
   if (after !== undefined) search.set("after", after);
@@ -28,20 +34,23 @@ export const browseUrl = (params: BrowseParams, after?: string): string => {
 export const browsePrsQuery = (
   params: BrowseParams,
   refetchInterval?: number | false,
-): QueryDef<BrowsePayload, DefaultError, ReturnType<typeof browseKey>> =>
-  defineQuery({
+): QueryDef<BrowsePayload, DefaultError, ReturnType<typeof browseKey>> => {
+  const isTextSearch = Boolean(params.q);
+  return defineQuery({
     class: "on-demand",
     account: "github",
-    recoverOnReconnect: true,
+    ...(isTextSearch ? { refetchOnWindowFocus: false } : { recoverOnReconnect: true }),
     queryKey: browseKey(params),
     staleTime: 60_000,
     ...(refetchInterval !== undefined ? { refetchInterval } : {}),
-    queryFn: () => api<BrowsePayload>(browseUrl(params)),
+    queryFn: ({ signal }) => api<BrowsePayload>(browseUrl(params), { signal }),
   });
+};
 
 export const useBrowsePrs = (
   params: BrowseParams,
   refetchInterval: number | false,
+  { passive = false }: { passive?: boolean } = {},
 ): UseQueryResult<BrowsePayload> => {
   const client = useQueryClient();
   const account = useAccountRevision();
@@ -53,7 +62,27 @@ export const useBrowsePrs = (
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery({
     ...queryDef,
-    placeholderData: (previous) =>
-      previous ?? previousGithubData<BrowsePayload>(client, queryDef.queryKey),
+    ...(passive
+      ? { enabled: false }
+      : {
+          placeholderData: (previous) =>
+            previous ?? previousGithubData<BrowsePayload>(client, queryDef.queryKey),
+        }),
+  } as UseQueryOptions<BrowsePayload>);
+};
+
+export const useBrowsePrsSearch = (
+  params: BrowseParams,
+  q: string,
+  enabled: boolean,
+): UseQueryResult<BrowsePayload> => {
+  const account = useAccountRevision();
+  const searchParams = useMemo(() => ({ ...params, q }), [params, q]);
+  const queryDef = useMemo(() => browsePrsQuery(searchParams), [searchParams, account]);
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery({
+    ...queryDef,
+    enabled,
   } as UseQueryOptions<BrowsePayload>);
 };

@@ -44,6 +44,10 @@ export interface BrowseParams {
   recentlyClosed: boolean;
   /** The opt-in unresolved-thread count — only meaningful for `filter: "author"`. */
   unresolvedThreads: boolean;
+  /** Selected author logins (OR). */
+  authors?: readonly string[];
+  /** Typed search text for `first: 25` remote search. */
+  q?: string;
 }
 
 export type KeyArea =
@@ -1132,6 +1136,8 @@ export const browseKey = (params: BrowseParams) =>
     params.sort,
     params.recentlyClosed,
     params.unresolvedThreads,
+    ...(params.authors?.length ? [params.authors.join(",")] : []),
+    ...(params.q !== undefined && params.q !== "" ? [`q:${params.q}`] : []),
   ] as const);
 export const browsePrefix = ["global", "browse"] as const;
 

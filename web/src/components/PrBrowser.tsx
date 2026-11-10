@@ -6,20 +6,15 @@
 // DEVIATIONS from the design doc, concrete and listed here (see also the
 // task report):
 //
-//  1. The local filter box is a PLAIN local-only fuzzy filter over the rows
-//     already fetched (via `rankPrs`, the same ranker the finder uses) — it
-//     does NOT additionally stream in a separate remote text-search tier
-//     merged into the table. The design's §3.1 ("streams the remote tier in
-//     below, exactly the finder's tiers") describes a fuller merge; ⌘K
-//     remains the surface for an open-ended remote search. Reusing the
-//     table's already-fetched ≤ 100 rows for instant local filtering covers
-//     the common "find it in what I'm already looking at" case without
-//     doubling the data model this component has to reconcile.
-//  2. Author avatars are not fetched/rendered — the author column is a plain
-//     login string. Avatars are a per-row image request the table's ≤ 100
-//     rows would multiply; the existing hovercard remains a follow-up.
+//  1. Author avatars are not fetched/rendered — the author column is a plain
+//     login string. Avatars are a per-row image request the table's rows would
+//     multiply; the existing hovercard remains a follow-up.
 //
 // RESOLVED, formerly deviations:
+//  - The filter box filters the loaded rows locally via `rankPrs` and, when
+//    the current scope is not fully loaded (`rows.length < total`), queries
+//    GitHub (`?q=`, `first: 25`) after the 300 ms debounce and merges those
+//    matches into the single sorted table.
 //  - The scope chip is now SHARED, live, with the finder's inline selector
 //    (`lib/landingScope.ts`) — one chip, per the design, not an independent
 //    one under a third `finderScope` variant.
@@ -53,18 +48,23 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type {
-  BrowsePayload,
-  BrowsePrRow,
-  FinderScope,
-  PrInvolvement,
-  RemoteSearchState,
+import {
+  DEGRADED_REMOTE_STATUSES,
+  isRemoteSearchable,
+  mergeSearchPrs,
+  type BrowsePayload,
+  type BrowsePrRow,
+  type FinderScope,
+  type PrInvolvement,
+  type RemoteSearchState,
 } from "@purr/api-types";
+import { isValidGitHubLogin, normalizeGitHubLogins } from "@purr/github-refs";
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
 import { SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
+import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -121,20 +121,19 @@ import { identityFromBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
+import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
 import {
   browseUrl,
   useBoot,
   useBrowsePrs,
+  useBrowsePrsSearch,
   useOpenTabCourtVerdicts,
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
 import { addTabsToGroup, createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
-
-/** Statuses the design's degraded-mode banner covers (§3.7 / §2.7's vocabulary). */
-const DEGRADED: ReadonlySet<string> = new Set(["rate-limited", "budget", "offline", "error"]);
 
 const prUrl = (pr: BrowsePrRow): string =>
   `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -1006,6 +1005,7 @@ const initialPrefs = () => {
   const saved = readGlobal();
   return {
     filter: saved.browseFilter ?? DEFAULT_INVOLVEMENT,
+    authors: [...(saved.browseAuthors ?? [])],
     // "Open" / "Recently closed" (design §3.2's state toggle) — the one
     // refinement-shaped control that DOES refetch, because it changes the
     // row set rather than filtering what's already in hand.
@@ -1057,10 +1057,12 @@ export const PrBrowser = (): ReactNode => {
 
   const [prefs, setPrefs] = useState(initialPrefs);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [authorQuery, setAuthorQuery] = useState("");
   const [searchText, setSearchText] = useState("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [lastGoodRows, setLastGoodRows] = useState<BrowsePrRow[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
+  const authorTriggerRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   // Whichever of the two scope-menu triggers is currently rendered — the
   // chip's own name button, or its global-scope "Search in owner/repo…"
@@ -1131,6 +1133,37 @@ export const PrBrowser = (): ReactNode => {
         : null,
     });
 
+  const setAuthors = (next: readonly string[]): void => {
+    const normalized = normalizeGitHubLogins(next);
+    setPrefs((prev) => ({ ...prev, authors: normalized }));
+  };
+  const toggleAuthor = (login: string): void => {
+    const lower = login.toLowerCase();
+    const has = prefs.authors.some((a) => a.toLowerCase() === lower);
+    setAuthors(
+      has ? prefs.authors.filter((a) => a.toLowerCase() !== lower) : [...prefs.authors, login],
+    );
+  };
+
+  // Single mechanism for clearing authors on scope change (covers both
+  // `chooseScope` and external `setLandingScope` updates) without a render
+  // frame that fetches the new scope with the old authors.
+  const currentScopeKey = scopeParam(scope);
+  const [lastScopeKey, setLastScopeKey] = useState(currentScopeKey);
+  const scopeJustChanged = lastScopeKey !== currentScopeKey;
+  if (scopeJustChanged) {
+    setLastScopeKey(currentScopeKey);
+    if (prefs.authors.length > 0) setPrefs((prev) => ({ ...prev, authors: [] }));
+  }
+  const activeAuthors = prefs.authors;
+  // Saved in one place, after render: covers picks, clears and the scope
+  // change above (which may not write during render).
+  const savedAuthorsKey = prefs.authors.join(",");
+  useEffect(() => {
+    persistGlobal({ browseAuthors: prefs.authors });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- savedAuthorsKey tracks prefs.authors content
+  }, [savedAuthorsKey]);
+
   const chooseScope = (next: FinderScope): void => {
     setLandingScope(next);
     rememberScope("inline", next);
@@ -1184,15 +1217,29 @@ export const PrBrowser = (): ReactNode => {
   // when BOTH the filter that makes it meaningful AND the refinement that
   // consumes it are active).
   const unresolvedAvailable = prefs.filter === "author";
+  const authorFilterDisabled = prefs.filter === "author";
+  const effectiveAuthors = authorFilterDisabled ? [] : activeAuthors;
   const unresolvedThreads = unresolvedAvailable && prefs.refinements.has("unresolved");
-  const browseParams: BrowseParams = {
-    scope: scopeParam(scope),
-    filter: prefs.filter,
-    state: prefs.state,
-    sort: fetchSort,
-    recentlyClosed: prefs.state === "closed",
-    unresolvedThreads,
-  };
+  const authorsKey = effectiveAuthors.join(",");
+  const unfilteredAuthorParams: BrowseParams = useMemo(
+    () => ({
+      scope: currentScopeKey,
+      filter: prefs.filter,
+      state: prefs.state,
+      sort: fetchSort,
+      recentlyClosed: prefs.state === "closed",
+      unresolvedThreads,
+    }),
+    [currentScopeKey, prefs.filter, prefs.state, fetchSort, unresolvedThreads],
+  );
+  const browseParams: BrowseParams = useMemo(
+    () => ({
+      ...unfilteredAuthorParams,
+      ...(effectiveAuthors.length > 0 ? { authors: effectiveAuthors } : {}),
+    }),
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- authorsKey tracks effectiveAuthors content
+    [unfilteredAuthorParams, authorsKey],
+  );
 
   // Gated per design §3.5: 60s while visible+focused, paused whenever the
   // LAST fetch itself landed in a degraded status (rate-limited/budget/
@@ -1205,6 +1252,7 @@ export const PrBrowser = (): ReactNode => {
   const [lastRemaining, setLastRemaining] = useState<number | null | undefined>(undefined);
   const refetchInterval = browseRefetchInterval(activeAndFocused, lastRemoteStatus, lastRemaining);
   const browse = useBrowsePrs(browseParams, refetchInterval);
+  const unfilteredBrowse = useBrowsePrs(unfilteredAuthorParams, false, { passive: true });
   // `browse.isFetching` is true for a silent background poll too (the
   // refetch interval above) — spinning the toolbar icon on every one of
   // those would animate the chrome every few seconds with nothing the user
@@ -1250,6 +1298,7 @@ export const PrBrowser = (): ReactNode => {
     browseParams.sort,
     browseParams.recentlyClosed,
     browseParams.unresolvedThreads,
+    authorsKey,
   ]);
   const cursor = nextCursor ?? browse.data?.cursor;
   const loadMore = (): void => {
@@ -1264,7 +1313,7 @@ export const PrBrowser = (): ReactNode => {
       .finally(() => setLoadingMore(false));
   };
 
-  const degraded = browse.data ? DEGRADED.has(browse.data.remote.status) : false;
+  const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
   // DEDUPED by `prRefKey`, defensively: `extraRows` comes from a SECOND fetch
   // ("load more", one cursor page later), and a PR updated between the two
   // moves in the sort order — so the same row can legitimately arrive in both
@@ -1280,9 +1329,83 @@ export const PrBrowser = (): ReactNode => {
   // stamped with (never `Date.now()`, which would claim a stale row is fresh).
   const rowsAt = browse.dataUpdatedAt;
 
+  const trimmedSearch = searchText.trim();
+  const debouncedSearch = useDebouncedValue(trimmedSearch, 300);
+  // The current view's own first page has answered. Not `!isFetching`: a
+  // background poll flips that, and re-enabling the text query afterwards
+  // refetched it (a second GitHub call per poll). A placeholder from the
+  // previous filter/author is what must not count; the server's per-scope
+  // lane already keeps a poll and a text search from overlapping.
+  const firstPageSettled = browse.data !== undefined && !browse.isPlaceholderData && !degraded;
+  const scopeIncomplete = firstPageSettled && rows.length < browse.data.total;
+  const remoteSearchEnabled =
+    scopeIncomplete && isRemoteSearchable(trimmedSearch) && isRemoteSearchable(debouncedSearch);
+  const remoteSearch = useBrowsePrsSearch(browseParams, debouncedSearch, remoteSearchEnabled);
+
+  const candidateRows = useMemo(() => {
+    if (!remoteSearchEnabled || !remoteSearch.data?.rows.length) return rows;
+    const remoteRows =
+      trimmedSearch !== debouncedSearch
+        ? remoteSearch.data.rows.map(({ searchRank: _dropped, ...rest }) => rest)
+        : remoteSearch.data.rows;
+    return mergeSearchPrs(rows, remoteRows);
+  }, [rows, remoteSearchEnabled, remoteSearch.data, trimmedSearch, debouncedSearch]);
+
+  const textSearching =
+    scopeIncomplete &&
+    isRemoteSearchable(trimmedSearch) &&
+    (trimmedSearch !== debouncedSearch || remoteSearch.isFetching);
+  const textRemote: RemoteSearchState | undefined =
+    scopeIncomplete && isRemoteSearchable(trimmedSearch) && trimmedSearch === debouncedSearch
+      ? remoteSearch.isError
+        ? {
+            status: "error",
+            message:
+              remoteSearch.error instanceof Error
+                ? remoteSearch.error.message
+                : String(remoteSearch.error),
+          }
+        : remoteSearch.data?.remote
+      : undefined;
+  const textRemoteDegraded =
+    textRemote !== undefined && DEGRADED_REMOTE_STATUSES.has(textRemote.status);
+
+  const suggestionSourceRows =
+    !unfilteredBrowse.isPlaceholderData && unfilteredBrowse.data?.rows
+      ? unfilteredBrowse.data.rows
+      : rows;
+  const authorSuggestions = useMemo(() => {
+    const counts = new Map<string, { login: string; count: number }>();
+    for (const row of suggestionSourceRows) {
+      if (!row.author) continue;
+      const key = row.author.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { login: row.author, count: 1 });
+    }
+    for (const selected of activeAuthors) {
+      const key = selected.toLowerCase();
+      if (!counts.has(key)) {
+        counts.set(key, { login: selected, count: 0 });
+      }
+    }
+    const filterLower = authorQuery.trim().toLowerCase();
+    return [...counts.values()]
+      .filter((entry) => !filterLower || entry.login.toLowerCase().includes(filterLower))
+      .toSorted((a, b) => b.count - a.count || a.login.localeCompare(b.login));
+  }, [suggestionSourceRows, activeAuthors, authorQuery]);
+
+  const trimmedAuthorQuery = authorQuery.trim();
+  const canUseTypedAuthor =
+    isValidGitHubLogin(trimmedAuthorQuery) &&
+    !authorSuggestions.some(
+      (entry) => entry.login.toLowerCase() === trimmedAuthorQuery.toLowerCase(),
+    ) &&
+    !activeAuthors.some((login) => login.toLowerCase() === trimmedAuthorQuery.toLowerCase());
+
   const textFiltered = useMemo(
-    () => rankPrs(searchText, rows, () => 0, { scope }),
-    [searchText, rows, scope],
+    () => rankPrs(searchText, candidateRows, () => 0, { scope }),
+    [searchText, candidateRows, scope],
   );
   const refinementCtx: RefinementContext = { viewer, now: Date.now(), staleDays: prefs.staleDays };
   // F8: `prefs.refinements` PERSISTS across filter switches and relaunches,
@@ -1731,6 +1854,113 @@ export const PrBrowser = (): ReactNode => {
               return btn;
             })}
           </div>
+          <div className="pr-browser-author-group">
+            {authorFilterDisabled ? (
+              <Tooltip content="Created already means your own PRs">
+                <button
+                  type="button"
+                  ref={authorTriggerRef}
+                  className="btn btn-sm btn-toggle pr-browser-author-trigger"
+                  aria-pressed={false}
+                  disabled
+                >
+                  Author: anyone ▾
+                </button>
+              </Tooltip>
+            ) : (
+              <>
+                <Menu.Root
+                  onOpenChange={(open) => {
+                    if (!open) setAuthorQuery("");
+                  }}
+                >
+                  <Menu.Trigger
+                    type="button"
+                    ref={authorTriggerRef}
+                    className={cx(
+                      "btn btn-sm btn-toggle pr-browser-author-trigger",
+                      effectiveAuthors.length > 0 && "pr-browser-stale-attached",
+                    )}
+                    aria-pressed={effectiveAuthors.length > 0}
+                  >
+                    {effectiveAuthors.length === 0
+                      ? "Author: anyone ▾"
+                      : `Author: ${effectiveAuthors.join(", ")}`}
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner align="start" side="bottom" sideOffset={4}>
+                      <Menu.Popup tone="pop" className="pr-browser-author-popup">
+                        <div className="pr-browser-author-search">
+                          <input
+                            {...NO_AUTOCORRECT}
+                            type="text"
+                            className="pr-browser-author-input"
+                            placeholder="Filter or type a GitHub username…"
+                            aria-label="Filter or type a GitHub username"
+                            value={authorQuery}
+                            onChange={(event) => setAuthorQuery(event.target.value)}
+                            onKeyDown={(event) => {
+                              event.stopPropagation();
+                              if (event.key === "Enter" && isValidGitHubLogin(trimmedAuthorQuery)) {
+                                event.preventDefault();
+                                toggleAuthor(trimmedAuthorQuery);
+                                setAuthorQuery("");
+                              }
+                            }}
+                          />
+                        </div>
+                        <Menu.Item
+                          onClick={() => {
+                            setAuthors([]);
+                            setAuthorQuery("");
+                          }}
+                          label="Anyone"
+                        />
+                        {(authorSuggestions.length > 0 || canUseTypedAuthor) && <Menu.Separator />}
+                        {authorSuggestions.map(({ login, count }) => (
+                          <Menu.CheckboxItem
+                            key={login.toLowerCase()}
+                            checked={effectiveAuthors.some(
+                              (a) => a.toLowerCase() === login.toLowerCase(),
+                            )}
+                            onCheckedChange={() => toggleAuthor(login)}
+                            label={login}
+                            shortcut={
+                              count > 0 ? `${count} PR${count === 1 ? "" : "s"} here` : undefined
+                            }
+                          />
+                        ))}
+                        {canUseTypedAuthor && (
+                          <Menu.Item
+                            closeOnClick={false}
+                            onClick={() => {
+                              toggleAuthor(trimmedAuthorQuery);
+                              setAuthorQuery("");
+                            }}
+                            label={`Use “${trimmedAuthorQuery}”`}
+                            shortcut="any GitHub user"
+                          />
+                        )}
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+                {effectiveAuthors.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-toggle pr-browser-author-clear pr-browser-stale-trigger"
+                    aria-label="Clear author filter"
+                    onClick={() => {
+                      setAuthors([]);
+                      authorTriggerRef.current?.focus();
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </>
+            )}
+          </div>
           <OfflineIndicator variant="landing" />
         </div>
         <div className="pr-browser-toolbar-right">
@@ -1811,12 +2041,11 @@ export const PrBrowser = (): ReactNode => {
         />
       )}
 
-      {/* The dashboard's OWN local text filter — a plain fuzzy filter over
-          rows already fetched (see the file's header doc, deviation #1), not
-          a second finder; labelled and placed as one. No Backspace-widens-the-
-          scope coupling here (the finder's own convention) — the chip lives in
-          the toolbar now, not beside this box, so tying the two together
-          would move state the user can no longer see change right next to it. */}
+      {/* Filters loaded rows locally and, when the current scope is not fully
+          loaded (`rows.length < total`), queries GitHub after the 300 ms
+          debounce and merges matches into the single table. No Backspace-widens-
+          the-scope coupling here (the finder's own convention) — the chip lives
+          in the toolbar, not beside this box. */}
       <div className="pr-browser-searchbar">
         <input
           {...NO_AUTOCORRECT}
@@ -1828,6 +2057,15 @@ export const PrBrowser = (): ReactNode => {
           onChange={(event) => setSearchText(event.target.value)}
         />
       </div>
+      {textSearching ? (
+        <LoadingLine
+          text="Searching GitHub…"
+          size="sm"
+          className="pr-browser-search-status loading-line-inline"
+        />
+      ) : textRemoteDegraded && textRemote ? (
+        <RemoteSearchStatus remote={textRemote} variant="browse" />
+      ) : null}
 
       <div className="pr-browser-refine" role="group" aria-label="Refine">
         <div className="segmented-group segmented-sm" role="group" aria-label="State">

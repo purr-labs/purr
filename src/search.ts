@@ -31,34 +31,31 @@
 // merges and rations.
 
 import {
+  DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
   mergeSearchPrs,
   type FinderScope,
   type PrInvolvement,
   type RecentPr,
   type RemoteSearchState,
-  type RemoteSearchStatus,
   type SearchPrsPayload,
   type SearchResultPr,
 } from "@purr/api-types";
 
-import { AccountChangedError, type Account } from "./account/account.ts";
+import type { Account } from "./account/account.ts";
 import { isOnline as defaultIsOnline } from "./connectivity.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
 import type { GitHub } from "./github.ts";
+import { createLatestWins } from "./latestWins.ts";
 import { responseError } from "./responseErrors.ts";
 import { isValidRepoSegment } from "@purr/github-refs";
 import { mergeRecentPrs } from "./sessions.ts";
 import {
-  captureCurrency,
   classifyRemoteError,
   classifyReservationDenial,
   createCache,
-  DisposedError,
-  registerAccountScoped,
   type Cache,
   type Classified,
-  type CurrencyCheck,
   type DisposerScope,
 } from "./cache.ts";
 
@@ -182,15 +179,6 @@ const ERROR_TTL_MS = 10_000;
  */
 const RECOVERY_STAGGER_MS = 5_000;
 
-/** Statuses that mean "the remote tier did not answer", worth surfacing. */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: search failure status strings
-const FAILED: ReadonlySet<RemoteSearchStatus> = new Set([
-  "rate-limited",
-  "budget",
-  "offline",
-  "error",
-]);
-
 /** One tier's contribution: its rows and how it went. */
 interface TierOutcome {
   prs: SearchResultPr[];
@@ -205,25 +193,6 @@ interface TierOutcome {
  * and it must not be cached as if it were an answer.
  */
 const SUPERSEDED: TierOutcome = { prs: [], total: 0, state: { status: "superseded" } };
-
-/**
- * The one parked slot per scope. `waiters` is a LIST because two requests for
- * the same query must share one eventual answer instead of displacing each
- * other — and because a displacement has to resolve every waiter it actually
- * owns, and only those.
- */
-interface ParkedSlot {
-  cacheKey: string;
-  run: () => Promise<Classified<TierOutcome>>;
-  waiters: ((outcome: TierOutcome) => void)[];
-  rejecters: ((err: unknown) => void)[];
-}
-
-interface ScopeQueue {
-  busy: boolean;
-  runningKey: string | null;
-  pending: ParkedSlot | null;
-}
 
 type StaleLookup<V> =
   | { immediate: V; refresh?: () => Promise<void> }
@@ -327,146 +296,18 @@ export const createPrSearcher = ({
     (k) => k,
   );
 
-  let resetEpoch = 0;
-  // oxlint-disable-next-line purr/no-adhoc-state -- controller: search scope request queues
-  let queues = new Map<string, ScopeQueue>();
   let disposed = false;
-
-  const controller = {
-    get resetEpoch() {
-      return resetEpoch;
-    },
-    isDisposed() {
-      return disposed;
-    },
-  };
-
-  const abandonQueues = (err: Error): void => {
-    resetEpoch += 1;
-    const oldQueues = queues;
-    queues = new Map<string, ScopeQueue>();
-    for (const queue of oldQueues.values()) {
-      if (queue.pending) {
-        for (const reject of queue.pending.rejecters) {
-          reject(err);
-        }
-        queue.pending.waiters.length = 0;
-        queue.pending.rejecters.length = 0;
-        queue.pending = null;
-      }
-    }
-  };
-
-  const unregisterScoped = registerAccountScoped(account, disposerScope, {
-    name: "search-queues",
-    reset(_accountGeneration: number) {
-      abandonQueues(new AccountChangedError("search cancelled: account changed"));
-    },
-  });
-
   disposerScope.add(() => {
-    if (disposed) return;
     disposed = true;
-    unregisterScoped();
-    abandonQueues(new DisposedError("search disposed"));
   });
 
-  /** Hands every waiter on a displaced/abandoned slot the same non-answer. */
-  const supersede = (slot: ParkedSlot): void => {
-    for (const waiter of slot.waiters) waiter(SUPERSEDED);
-    slot.waiters.length = 0;
-    slot.rejecters.length = 0;
-  };
-
-  /**
-   * Latest-wins per scope: one text search in flight, one parked. A NEWER query
-   * displaces the parked one, whose waiters get `SUPERSEDED` — the whole point
-   * being that abandoned keystrokes never reach gh.
-   */
-  const drain = (scopeKey: string, queueInstance: ScopeQueue, currency: CurrencyCheck): void => {
-    if (!currency.check() || queues.get(scopeKey) !== queueInstance) return;
-    const next = queueInstance.pending;
-    queueInstance.pending = null;
-    if (!next || next.waiters.length === 0) {
-      // A slot whose only waiter went away (an unmounted selector) is dropped
-      // rather than run — spending a call on a query nobody is waiting for is
-      // exactly the waste latest-wins exists to prevent.
-      queueInstance.busy = false;
-      queueInstance.runningKey = null;
-      return;
-    }
-    // Publishing happens HERE, not at park time: the call is starting now.
-    queueInstance.runningKey = next.cacheKey;
-    const nextCurrency = captureCurrency(controller, account);
-    const promise = textCache.get(next.cacheKey, next.run);
-    for (let i = 0; i < next.waiters.length; i++) {
-      const resolve = next.waiters[i]!;
-      const reject = next.rejecters[i]!;
-      promise.then((ans) => resolve(ans.value), reject);
-    }
-    void promise.then(
-      () => drain(scopeKey, queueInstance, nextCurrency),
-      () => drain(scopeKey, queueInstance, nextCurrency),
-    );
-  };
-
-  /**
-   * The text tier's gate. A running call is shared through the cache; a query
-   * arriving while one is in flight parks in a slot that belongs to ITS waiters
-   * alone, so a displacement can never answer a live request for a different
-   * query.
-   */
-  const coalesced = (
-    scopeKey: string,
-    cacheKey: string,
-    run: () => Promise<Classified<TierOutcome>>,
-    signal?: AbortSignal,
-  ): Promise<TierOutcome> => {
-    if (disposed) return Promise.reject(new DisposedError("search disposed"));
-    const queue = queues.get(scopeKey) ?? { busy: false, runningKey: null, pending: null };
-    queues.set(scopeKey, queue);
-    if (!queue.busy) {
-      const currency = captureCurrency(controller, account);
-      const curQueue = queue;
-      queue.busy = true;
-      queue.runningKey = cacheKey;
-      const promise = textCache.get(cacheKey, run);
-      void promise.then(
-        () => drain(scopeKey, curQueue, currency),
-        () => drain(scopeKey, curQueue, currency),
-      );
-      return promise.then((ans) => ans.value);
-    }
-    // Already gone before it even parked — a request aborted during the await
-    // that got us here. `addEventListener` would never fire for it, so the slot
-    // must not be taken out on its behalf at all.
-    if (signal?.aborted === true) return Promise.resolve(SUPERSEDED);
-    // Same query as the currently running one: join it.
-    if (queue.runningKey === cacheKey) {
-      return textCache.get(cacheKey, run).then((ans) => ans.value);
-    }
-    // Same query as the parked one: join it instead of displacing it.
-    if (queue.pending?.cacheKey !== cacheKey) {
-      if (queue.pending) supersede(queue.pending);
-      queue.pending = { cacheKey, run, waiters: [], rejecters: [] };
-    }
-    const slot = queue.pending;
-    return new Promise<TierOutcome>((resolve, reject) => {
-      slot.waiters.push(resolve);
-      slot.rejecters.push(reject);
-      // An abandoned request (the selector unmounted, the client aborted)
-      // releases its place. When it was the slot's last waiter, `drain` drops
-      // the slot entirely and no call is ever made for it.
-      signal?.addEventListener("abort", () => {
-        const at = slot.waiters.indexOf(resolve);
-        if (at !== -1) {
-          slot.waiters.splice(at, 1);
-          slot.rejecters.splice(at, 1);
-        }
-        resolve(SUPERSEDED);
-      });
-    });
-  };
+  const coalesced = createLatestWins({
+    name: "search-queues",
+    account,
+    scope: disposerScope,
+    cache: textCache,
+    superseded: SUPERSEDED,
+  });
 
   const toResponseErrorPayload = (err: unknown) => {
     const st = account.state();
@@ -706,9 +547,9 @@ export const createPrSearcher = ({
     // text tier did not answer at all does a background failure explain why the
     // remaining tiers look thin.
     const background = [prefetch?.state, yours?.state].find(
-      (state) => state !== undefined && FAILED.has(state.status),
+      (state) => state !== undefined && DEGRADED_REMOTE_STATUSES.has(state.status),
     );
-    const failure = FAILED.has(text.state.status)
+    const failure = DEGRADED_REMOTE_STATUSES.has(text.state.status)
       ? text.state
       : text.state.status === "ok"
         ? undefined
