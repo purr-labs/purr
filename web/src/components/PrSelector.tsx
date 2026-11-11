@@ -67,6 +67,7 @@ import { focusableIn } from "../lib/focusTrap.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { prSearchPrefix, recentPrsKey, useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
+import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
@@ -726,28 +727,21 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                     <Menu.Popup tone="pop">
                       {tabGroups && tabGroups.length > 0 && (
                         <>
-                          <Menu.Group>
-                            <Menu.GroupLabel>Add to group</Menu.GroupLabel>
-                            {tabGroups.map((g) => (
-                              <Menu.Item
-                                key={g.id}
-                                onClick={(event) => {
-                                  event.stopPropagation();
-                                  const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
-                                  const identity: PrIdentity = {
-                                    title: pr.title ?? "",
-                                    headRefName: pr.branch,
-                                    asOf: new Date().toISOString(),
-                                  };
-                                  openPrBackground(ref, identity);
-                                  addTabsToGroup(g.id, [prRefKey(ref)]);
-                                  toast(`Added to ${g.name}`);
-                                }}
-                              >
-                                {g.name}
-                              </Menu.Item>
-                            ))}
-                          </Menu.Group>
+                          <AddToGroupMenuSection
+                            groups={tabGroups}
+                            onSelect={(g, event) => {
+                              event.stopPropagation();
+                              const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                              const identity: PrIdentity = {
+                                title: pr.title ?? "",
+                                headRefName: pr.branch,
+                                asOf: new Date().toISOString(),
+                              };
+                              openPrBackground(ref, identity);
+                              addTabsToGroup(g.id, [prRefKey(ref)]);
+                              toast(`Added to ${g.name}`);
+                            }}
+                          />
                           <Menu.Separator />
                         </>
                       )}

@@ -1023,8 +1023,8 @@ const runAutoGroupRules = (state: {
       dismissedBranches: state.dismissedBranches,
       autoGroupByBranch: true,
     });
-    tabs = [...branchRes.tabs];
-    tabGroups = [...branchRes.tabGroups];
+    tabs = branchRes.tabs;
+    tabGroups = branchRes.tabGroups;
   }
   if (state.autoGroupByTitle) {
     const titleRes = applyTitleRules({
@@ -1034,8 +1034,8 @@ const runAutoGroupRules = (state: {
       dismissedTitles: state.dismissedTitles,
       autoGroupByTitle: true,
     });
-    tabs = [...titleRes.tabs];
-    tabGroups = [...titleRes.tabGroups];
+    tabs = titleRes.tabs;
+    tabGroups = titleRes.tabGroups;
   }
   return { tabs, tabGroups };
 };

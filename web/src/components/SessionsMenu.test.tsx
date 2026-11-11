@@ -18,7 +18,8 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { activityKey, checksKey, sessionKey } from "../queries.ts";
-import { markSeen, useUi } from "../store.ts";
+import { markSeen, upsertTabIdentity, useUi } from "../store.ts";
+import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { iconText } from "../test/iconText.ts";
 
@@ -485,6 +486,7 @@ describe("SessionsMenu", () => {
       const mainC = asElement(screen.getByText("gadgets#9").closest(".sessions-row-main"));
       const browseBtn = screen.getByRole("button", { name: "Browse all pull requests" });
       const findBtn = screen.getByRole("button", { name: /Find a pull request…/ });
+      const actionsBtn = screen.getByRole("button", { name: "More session actions" });
 
       mainA.focus();
       expect(document.activeElement).toBe(mainA);
@@ -501,13 +503,50 @@ describe("SessionsMenu", () => {
       fireEvent.keyDown(popup, { key: "ArrowDown" });
       expect(document.activeElement).toBe(findBtn);
 
-      // Wrap to first
       fireEvent.keyDown(popup, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(actionsBtn);
+      expect(actionsBtn.getAttribute("aria-expanded")).not.toBe("true");
+
+      // Wrap to first without opening the Actions menu
+      fireEvent.keyDown(actionsBtn, { key: "ArrowDown" });
+      expect(actionsBtn.getAttribute("aria-expanded")).not.toBe("true");
       expect(document.activeElement).toBe(mainA);
 
-      // Wrap back to last
+      // Wrap back to last (Actions button)
       fireEvent.keyDown(popup, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(actionsBtn);
+
+      // Step up from Actions button to Find button without opening the menu
+      fireEvent.keyDown(actionsBtn, { key: "ArrowUp" });
+      expect(actionsBtn.getAttribute("aria-expanded")).not.toBe("true");
       expect(document.activeElement).toBe(findBtn);
+    });
+
+    it("opening the footer Actions menu keeps ArrowDown/ArrowUp inside the menu and Escape closes only the menu", async () => {
+      renderMenu("capsule", [prA, prB, prC]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      const actionsBtn = screen.getByRole("button", { name: "More session actions" });
+      actionsBtn.focus();
+      fireEvent.click(actionsBtn);
+
+      const autoGroupItem = await screen.findByRole("menuitem", { name: "Auto-group now" });
+      autoGroupItem.focus();
+      expect(document.activeElement).toBe(autoGroupItem);
+
+      // ArrowDown inside the portaled menu must not be hijacked by SessionsMenu's focus walk
+      fireEvent.keyDown(autoGroupItem, { key: "ArrowDown" });
+      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      expect(document.activeElement).not.toBe(mainA);
+      expect(screen.getByRole("menu")).toContain(document.activeElement);
+
+      // Escape closes the Actions menu first, keeping SessionsMenu open and returning focus
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await waitFor(() => {
+        expect(screen.queryByRole("menuitem", { name: "Auto-group now" })).toBeNull();
+      });
+      expect(useUi.getState().sessionsMenuOpen).toBe(true);
+      expect(document.activeElement).toBe(actionsBtn);
     });
 
     it("⌥⇧↓ / ⌥⇧↑ moves the focused session, announces in live region, and stays focused", async () => {
@@ -2022,6 +2061,94 @@ describe("SessionsMenu", () => {
       fireEvent.click(expandBtn);
       expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:131");
       expect(screen.getByText("2 · purr#7")).toBeTruthy();
+    });
+
+    it("typing in Rename & Color… preserves draft name and color across background identity updates", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          {
+            id: "group-1",
+            name: "Core",
+            color: "teal",
+            keys: ["octo/purr#7"],
+          },
+        ],
+        identities: {
+          "octo/purr#7": { title: "Auth PR", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      // Pressing Escape cancels EditGroupDialog without closing SessionsMenu
+      fireEvent.click(screen.getByRole("button", { name: "Actions for group Core" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename & Color…" }));
+      const cancelInput = screen.getByPlaceholderText<HTMLInputElement>("Group name");
+      fireEvent.change(cancelInput, { target: { value: "Discarded Draft" } });
+      fireEvent.keyDown(cancelInput, { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Edit group" })).toBeNull();
+      expect(useUi.getState().sessionsMenuOpen).toBe(true);
+      expect(useUi.getState().tabGroups[0]?.name).toBe("Core");
+
+      // Re-open Rename & Color…, type, and verify background identity poll preserves draft
+      fireEvent.click(screen.getByRole("button", { name: "Actions for group Core" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename & Color…" }));
+
+      const input = screen.getByPlaceholderText<HTMLInputElement>("Group name");
+      expect(input.value).toBe("Core");
+
+      fireEvent.change(input, { target: { value: "Platform Core" } });
+      fireEvent.click(screen.getByRole("button", { name: "Purple" }));
+      expect(input.value).toBe("Platform Core");
+
+      // Simulate a background identity poll recomputing `groups` with a new TabGroup object
+      act(() => {
+        upsertTabIdentity(prA, { title: "Auth PR", asOf: "2026-09-02T00:00:00Z" });
+      });
+
+      expect(input.value).toBe("Platform Core");
+      expect(screen.getByRole("button", { name: "Purple" }).getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Pressing Enter saves the edited name and color
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(useUi.getState().tabGroups[0]?.name).toBe("Platform Core");
+      expect(useUi.getState().tabGroups[0]?.color).toBe("purple");
+      expect(screen.queryByRole("dialog", { name: "Edit group" })).toBeNull();
+    });
+
+    it("row actions menu shows group color dots in Add to group and matches SessionList actions", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [
+          { id: "g1", name: "Group 1", color: "teal", keys: ["octo/purr#7"] },
+          { id: "g2", name: "Group 2", color: "coral", keys: ["octo/widgets#3"] },
+        ],
+        identities: {
+          "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#7" }));
+      const group2Item = await screen.findByRole("menuitem", { name: "Group 2" });
+      const dot = group2Item.querySelector<HTMLElement>('[data-group-color="coral"]');
+      expect(dot).not.toBeNull();
+      expect(dot?.style.getPropertyValue("--group-dot")).toBe(TAB_GROUP_COLOR_CONFIG.coral.dot);
+      expect(screen.getByRole("menuitem", { name: "Remove from group" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "New group with this PR" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Close session" })).toBeTruthy();
     });
   });
 });

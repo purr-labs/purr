@@ -147,6 +147,7 @@ import {
   type BrowseParams,
 } from "../queries.ts";
 import { addTabsToGroup, createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
+import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const prUrl = (pr: BrowsePrRow): string =>
@@ -998,24 +999,17 @@ const Row = ({
                 <Menu.Popup tone="pop">
                   {tabGroups && tabGroups.length > 0 && (
                     <>
-                      <Menu.Group>
-                        <Menu.GroupLabel>Add to group</Menu.GroupLabel>
-                        {tabGroups.map((g) => (
-                          <Menu.Item
-                            key={g.id}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              const r = refOf(pr);
-                              const id = identityFromBrowseRow(pr, rowsAt);
-                              openPrBackground(r, id);
-                              addTabsToGroup(g.id, [prRefKey(r)]);
-                              toast(`Added to ${g.name}`);
-                            }}
-                          >
-                            {g.name}
-                          </Menu.Item>
-                        ))}
-                      </Menu.Group>
+                      <AddToGroupMenuSection
+                        groups={tabGroups}
+                        onSelect={(g, event) => {
+                          event.stopPropagation();
+                          const r = refOf(pr);
+                          const id = identityFromBrowseRow(pr, rowsAt);
+                          openPrBackground(r, id);
+                          addTabsToGroup(g.id, [prRefKey(r)]);
+                          toast(`Added to ${g.name}`);
+                        }}
+                      />
                       <Menu.Separator />
                     </>
                   )}

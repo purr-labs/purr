@@ -61,10 +61,8 @@ import {
   addTabsToGroup,
   autoGroupNow,
   closeMergedAndClosed,
-  closeTabsInGroup,
   closeTab,
   createTabGroup,
-  deleteTabGroup,
   moveGroup,
   moveTabs,
   openExclusiveModal,
@@ -76,10 +74,14 @@ import {
   setTabGroupCollapsed,
   showLanding,
   sortTabs,
-  stopFollowingBranch,
-  stopFollowingTitle,
   useUi,
 } from "../store.ts";
+import {
+  CustomGroupMenuItems,
+  SessionRowMenuItems,
+  SessionSubmenu,
+  StackGroupMenuItems,
+} from "./SessionMenuItems.tsx";
 import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useListDrag } from "../lib/useListDrag.ts";
@@ -204,8 +206,6 @@ const SessionRowItem = memo(
     const refLabel =
       positionLabel !== undefined ? `${positionLabel} · ${sessionLabel(tab)}` : sessionLabel(tab);
 
-    const availableGroups = tabGroups ? tabGroups.filter((g) => !g.keys.includes(key)) : [];
-
     return (
       <li
         className={cx(
@@ -223,7 +223,7 @@ const SessionRowItem = memo(
         onPointerDown={(event) => {
           if (
             event.target instanceof Element &&
-            event.target.closest('[data-sessions-part="close"]')
+            event.target.closest('button:not([data-sessions-part="row-main"])')
           ) {
             return;
           }
@@ -271,43 +271,19 @@ const SessionRowItem = memo(
           </button>
         </Tooltip>
         {tabGroups !== undefined && (
-          <Menu.Root>
-            <Menu.Trigger
-              type="button"
-              className={styles["sessions-row-menu-btn"]}
-              aria-label={`Actions for ${sessionTitle(tab)}`}
-              onClick={(event) => event.stopPropagation()}
-            >
-              {ROW_MENU_ICON}
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                <Menu.Popup tone="pop">
-                  {availableGroups.length > 0 && (
-                    <>
-                      <Menu.Group>
-                        <Menu.GroupLabel>Add to group</Menu.GroupLabel>
-                        {availableGroups.map((g) => (
-                          <Menu.Item key={g.id} onClick={() => addTabsToGroup(g.id, [key])}>
-                            {g.name}
-                          </Menu.Item>
-                        ))}
-                      </Menu.Group>
-                      <Menu.Separator />
-                    </>
-                  )}
-                  {isInCustomGroup && (
-                    <Menu.Item onClick={() => removeTabFromGroup(key)}>Remove from group</Menu.Item>
-                  )}
-                  <Menu.Item onClick={() => createTabGroup([key], tabTitle ?? sessionTitle(tab))}>
-                    New group with this tab
-                  </Menu.Item>
-                  <Menu.Separator />
-                  <Menu.Item onClick={() => onClose(tab, false, index)}>Close</Menu.Item>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
+          <SessionSubmenu
+            triggerClassName={styles["sessions-row-menu-btn"]}
+            triggerAriaLabel={`Actions for ${sessionTitle(tab)}`}
+            triggerChildren={ROW_MENU_ICON}
+          >
+            <SessionRowMenuItems
+              tab={tab}
+              tabTitle={tabTitle}
+              tabGroups={tabGroups}
+              isInCustomGroup={Boolean(isInCustomGroup)}
+              onClose={() => onClose(tab, false, index)}
+            />
+          </SessionSubmenu>
         )}
         <Tooltip
           content={`Close ${sessionTitle(tab)}`}
@@ -336,116 +312,130 @@ SessionRowItem.displayName = "SessionRowItem";
 
 interface EditGroupDialogProps {
   group: TabGroup;
-  open: boolean;
   onClose: () => void;
 }
 
-const EditGroupDialog = ({ group, open, onClose }: EditGroupDialogProps): ReactNode => {
+const EditGroupDialog = ({ group, onClose }: EditGroupDialogProps): ReactNode => {
   const [name, setName] = useState(group.name ?? "");
   const [color, setColor] = useState<TabGroupColor | undefined>(group.color);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setName(group.name ?? "");
-    setColor(group.color);
-  }, [group, open]);
+    const frame = requestAnimationFrame(() => {
+      inputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
-  if (!open) return null;
+  useEffect(() => pushDismissible(onClose), [onClose]);
+
+  const handleSave = (): void => {
+    if (group.id) {
+      renameTabGroup(group.id, name, color);
+    }
+    onClose();
+  };
 
   return (
-    <div
-      role="dialog"
-      aria-label="Edit group"
-      style={{
-        padding: "8px 10px",
-        margin: "4px 8px",
-        background: "var(--bg-raised)",
-        border: "1px solid var(--border)",
-        borderRadius: "var(--r-md)",
-        display: "flex",
-        flexDirection: "column",
-        gap: "8px",
-      }}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <input
-        {...NO_AUTOCORRECT}
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Group name"
-        autoFocus
+    <li style={{ listStyle: "none" }}>
+      <div
+        role="dialog"
+        aria-label="Edit group"
         style={{
-          padding: "4px 8px",
-          fontSize: "12px",
-          borderRadius: "var(--r-sm)",
+          padding: "8px 10px",
+          margin: "4px 8px",
+          background: "var(--bg-raised)",
           border: "1px solid var(--border)",
-          background: "var(--bg)",
-          color: "var(--text)",
-          width: "100%",
-          boxSizing: "border-box",
+          borderRadius: "var(--r-md)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
         }}
-      />
-      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-        {TAB_GROUP_COLORS.map((c) => {
-          const isSelected = color === c;
-          return (
-            <button
-              key={c}
-              type="button"
-              aria-label={TAB_GROUP_COLOR_CONFIG[c].label}
-              aria-pressed={isSelected}
-              onClick={() => setColor(c)}
-              style={{
-                width: "18px",
-                height: "18px",
-                borderRadius: "50%",
-                backgroundColor: TAB_GROUP_COLOR_CONFIG[c].dot,
-                border: isSelected ? "2px solid var(--text)" : "1px solid transparent",
-                cursor: "pointer",
-                padding: 0,
-              }}
-            />
-          );
-        })}
-      </div>
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
-        <button
-          type="button"
-          onClick={onClose}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <input
+          {...NO_AUTOCORRECT}
+          ref={inputRef}
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              handleSave();
+            }
+          }}
+          placeholder="Group name"
+          autoFocus
           style={{
-            padding: "2px 8px",
-            fontSize: "11px",
+            padding: "4px 8px",
+            fontSize: "12px",
             borderRadius: "var(--r-sm)",
             border: "1px solid var(--border)",
-            background: "transparent",
-            color: "var(--text-muted)",
-            cursor: "pointer",
+            background: "var(--bg)",
+            color: "var(--text)",
+            width: "100%",
+            boxSizing: "border-box",
           }}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (group.id) {
-              renameTabGroup(group.id, name, color);
-            }
-            onClose();
-          }}
-          style={{
-            padding: "2px 8px",
-            fontSize: "11px",
-            borderRadius: "var(--r-sm)",
-            border: "none",
-            background: "var(--accent)",
-            color: "var(--accent-fg)",
-            cursor: "pointer",
-          }}
-        >
-          Save
-        </button>
+        />
+        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          {TAB_GROUP_COLORS.map((c) => {
+            const isSelected = color === c;
+            return (
+              <button
+                key={c}
+                type="button"
+                aria-label={TAB_GROUP_COLOR_CONFIG[c].label}
+                aria-pressed={isSelected}
+                onClick={() => setColor(c)}
+                style={{
+                  width: "18px",
+                  height: "18px",
+                  borderRadius: "50%",
+                  backgroundColor: TAB_GROUP_COLOR_CONFIG[c].dot,
+                  border: isSelected ? "2px solid var(--text)" : "1px solid transparent",
+                  cursor: "pointer",
+                  padding: 0,
+                }}
+              />
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              padding: "2px 8px",
+              fontSize: "11px",
+              borderRadius: "var(--r-sm)",
+              border: "1px solid var(--border)",
+              background: "transparent",
+              color: "var(--text-muted)",
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            style={{
+              padding: "2px 8px",
+              fontSize: "11px",
+              borderRadius: "var(--r-sm)",
+              border: "none",
+              background: "var(--accent)",
+              color: "var(--accent-fg)",
+              cursor: "pointer",
+            }}
+          >
+            Save
+          </button>
+        </div>
       </div>
-    </div>
+    </li>
   );
 };
 
@@ -477,6 +467,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const sessionsMap = useGroupStatusSessions(tabs);
 
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const closeEditGroup = useCallback(() => setEditingGroupId(null), []);
 
   const groups = useMemo(
     () => groupTabs(tabs, identities, tabGroups, collapsedStackKeys),
@@ -713,13 +704,32 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
 
   // Keyboard navigation inside popover
   const onPopupKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
+    if (
+      (popupRef.current &&
+        event.target instanceof Node &&
+        !popupRef.current.contains(event.target)) ||
+      document.querySelector('[data-surface="menu"]') !== null
+    ) {
+      return;
+    }
+
     if (event.key === "Escape") {
       if (hasOtherOpenSurface(popupRef.current)) {
+        return;
+      }
+      if (editingGroupId !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        setEditingGroupId(null);
         return;
       }
       event.preventDefault();
       event.stopPropagation();
       setSessionsMenuOpen(false);
+      return;
+    }
+
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
       return;
     }
 
@@ -849,7 +859,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       if (!popup) return;
       const focusables = Array.from(
         popup.querySelectorAll<HTMLElement>(
-          '[data-sessions-part="group-header"], [data-sessions-part="row-main"], [data-sessions-part="foot"]',
+          '[data-sessions-part="group-header"], [data-sessions-part="row-main"], [data-sessions-part="foot"], [data-sessions-part="foot-menu"]',
         ),
       );
       if (focusables.length === 0) return;
@@ -892,7 +902,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
     setSessionsMenuOpen(nextOpen);
   };
 
-  const resolveInitialFocus = (): HTMLElement | null => {
+  const resolveInitialFocus = useCallback((): HTMLElement | null => {
     if (popupRef.current) {
       const active = popupRef.current.querySelector<HTMLElement>(
         '[data-sessions-part="row-main"][aria-current="true"]',
@@ -902,11 +912,13 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         '[data-sessions-part="row-main"], [data-sessions-part="group-header"]',
       );
       if (first) return first;
-      const foot = popupRef.current.querySelector<HTMLElement>('[data-sessions-part="foot"]');
+      const foot = popupRef.current.querySelector<HTMLElement>(
+        '[data-sessions-part="foot"], [data-sessions-part="foot-menu"]',
+      );
       if (foot) return foot;
     }
     return null;
-  };
+  }, []);
 
   return (
     <Popover.Root open={open} onOpenChange={onPopoverOpenChange} guardNested modal={false}>
@@ -1171,80 +1183,23 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                           )}
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                          <Menu.Root>
-                            <Menu.Trigger
-                              type="button"
-                              className={styles["group-actions-btn"]}
-                              aria-label={`Actions for group ${group.name}`}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <MoreHorizontal size={14} />
-                            </Menu.Trigger>
-                            <Menu.Portal>
-                              <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                                <Menu.Popup tone="pop">
-                                  <Menu.Item onClick={() => setEditingGroupId(group.id ?? null)}>
-                                    Rename & Color…
-                                  </Menu.Item>
-                                  <Menu.Item
-                                    onClick={() => {
-                                      const currentActiveInGroup = group.tabs.findIndex((t) =>
-                                        samePrRef(t, pr),
-                                      );
-                                      const nextTab =
-                                        group.tabs[(currentActiveInGroup + 1) % group.tabs.length]!;
-                                      onActivate(nextTab);
-                                    }}
-                                  >
-                                    Next in group
-                                  </Menu.Item>
-                                  <Menu.Item onClick={() => group.id && moveGroup(group.id, "up")}>
-                                    Move group up
-                                  </Menu.Item>
-                                  <Menu.Item
-                                    onClick={() => group.id && moveGroup(group.id, "down")}
-                                  >
-                                    Move group down
-                                  </Menu.Item>
-                                  <Menu.Item
-                                    onClick={() => group.id && closeMergedAndClosed(group.id)}
-                                  >
-                                    Sweep merged & closed
-                                  </Menu.Item>
-                                  <Menu.Item onClick={() => group.id && closeTabsInGroup(group.id)}>
-                                    Close all in group
-                                  </Menu.Item>
-                                  {group.branch && (
-                                    <Menu.Item
-                                      onClick={() => group.id && stopFollowingBranch(group.id)}
-                                    >
-                                      Stop following branch
-                                    </Menu.Item>
-                                  )}
-                                  {group.title && (
-                                    <Menu.Item
-                                      onClick={() => group.id && stopFollowingTitle(group.id)}
-                                    >
-                                      Stop following title
-                                    </Menu.Item>
-                                  )}
-                                  <Menu.Separator />
-                                  <Menu.Item onClick={() => group.id && deleteTabGroup(group.id)}>
-                                    Ungroup (keep tabs)
-                                  </Menu.Item>
-                                </Menu.Popup>
-                              </Menu.Positioner>
-                            </Menu.Portal>
-                          </Menu.Root>
+                          <SessionSubmenu
+                            triggerClassName={styles["group-actions-btn"]}
+                            triggerAriaLabel={`Actions for group ${group.name}`}
+                            triggerChildren={<MoreHorizontal size={14} />}
+                          >
+                            <CustomGroupMenuItems
+                              group={group}
+                              activePr={pr}
+                              onEdit={() => setEditingGroupId(group.id ?? null)}
+                              onActivateTab={onActivate}
+                            />
+                          </SessionSubmenu>
                         </div>
                       </li>
                     )}
-                    {editingGroupId === group.id && (
-                      <EditGroupDialog
-                        group={group}
-                        open={true}
-                        onClose={() => setEditingGroupId(null)}
-                      />
+                    {editingGroupId !== null && editingGroupId === group.id && (
+                      <EditGroupDialog key={group.id} group={group} onClose={closeEditGroup} />
                     )}
                     {group.stack && (
                       <li
@@ -1419,34 +1374,13 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                             );
                           })()}
                         </div>
-                        <Menu.Root>
-                          <Menu.Trigger
-                            type="button"
-                            className={styles["group-actions-btn"]}
-                            aria-label={`Actions for Stack #${group.stack.number}`}
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <MoreHorizontal size={14} />
-                          </Menu.Trigger>
-                          <Menu.Portal>
-                            <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                              <Menu.Popup tone="pop">
-                                <Menu.Item onClick={() => moveGroup(group.key, "up")}>
-                                  Move stack up
-                                </Menu.Item>
-                                <Menu.Item onClick={() => moveGroup(group.key, "down")}>
-                                  Move stack down
-                                </Menu.Item>
-                                <Menu.Item onClick={() => closeTabsInGroup(group.key)}>
-                                  Close all in stack
-                                </Menu.Item>
-                                <Menu.Item onClick={() => closeMergedAndClosed(group.key)}>
-                                  Sweep merged & closed
-                                </Menu.Item>
-                              </Menu.Popup>
-                            </Menu.Positioner>
-                          </Menu.Portal>
-                        </Menu.Root>
+                        <SessionSubmenu
+                          triggerClassName={styles["group-actions-btn"]}
+                          triggerAriaLabel={`Actions for Stack #${group.stack.number}`}
+                          triggerChildren={<MoreHorizontal size={14} />}
+                        >
+                          <StackGroupMenuItems groupKey={group.key} />
+                        </SessionSubmenu>
                       </li>
                     )}
                     {!group.collapsed &&
@@ -1552,34 +1486,27 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   <span>Find a pull request…</span>
                   <kbd>⌘K</kbd>
                 </button>
-                <Menu.Root>
-                  <Menu.Trigger
-                    type="button"
-                    className={styles["sessions-foot-actions-btn"]}
-                    data-sessions-part="foot-menu"
-                    aria-label="More session actions"
-                  >
-                    <span>Actions {MENU_CARET}</span>
-                  </Menu.Trigger>
-                  <Menu.Portal>
-                    <Menu.Positioner align="end" side="top" sideOffset={6}>
-                      <Menu.Popup tone="pop">
-                        <Menu.Item onClick={() => autoGroupNow()}>Auto-group now</Menu.Item>
-                        <Menu.Separator />
-                        <Menu.Group>
-                          <Menu.GroupLabel>Sort by</Menu.GroupLabel>
-                          <Menu.Item onClick={() => sortTabs("unread")}>Unread</Menu.Item>
-                          <Menu.Item onClick={() => sortTabs("repo")}>Repo</Menu.Item>
-                          <Menu.Item onClick={() => sortTabs("updated")}>Updated</Menu.Item>
-                        </Menu.Group>
-                        <Menu.Separator />
-                        <Menu.Item onClick={() => closeMergedAndClosed()}>
-                          Close merged & closed
-                        </Menu.Item>
-                      </Menu.Popup>
-                    </Menu.Positioner>
-                  </Menu.Portal>
-                </Menu.Root>
+                <SessionSubmenu
+                  triggerClassName={styles["sessions-foot-actions-btn"]}
+                  triggerAriaLabel="More session actions"
+                  triggerPart="foot-menu"
+                  triggerChildren={<span>Actions {MENU_CARET}</span>}
+                  side="top"
+                  sideOffset={6}
+                >
+                  <Menu.Item onClick={() => autoGroupNow()}>Auto-group now</Menu.Item>
+                  <Menu.Separator />
+                  <Menu.Group>
+                    <Menu.GroupLabel>Sort by</Menu.GroupLabel>
+                    <Menu.Item onClick={() => sortTabs("unread")}>Unread</Menu.Item>
+                    <Menu.Item onClick={() => sortTabs("repo")}>Repo</Menu.Item>
+                    <Menu.Item onClick={() => sortTabs("updated")}>Updated</Menu.Item>
+                  </Menu.Group>
+                  <Menu.Separator />
+                  <Menu.Item onClick={() => closeMergedAndClosed()}>
+                    Close merged & closed
+                  </Menu.Item>
+                </SessionSubmenu>
               </div>
             </Popover.Popup>
           </Popover.Positioner>

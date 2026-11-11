@@ -1201,6 +1201,7 @@ describe("PrBrowser toolbar refresh icon", () => {
           {
             id: "group-1",
             name: "Core Features",
+            color: "teal",
             keys: [],
           },
         ],
@@ -1213,8 +1214,8 @@ describe("PrBrowser toolbar refresh icon", () => {
       const actionsMenuBtn = screen.getByRole("button", { name: "Actions for octo/purr#1" });
       fireEvent.click(actionsMenuBtn);
 
-      const addToGroupItem = await screen.findByText("Core Features");
-      expect(addToGroupItem).toBeDefined();
+      const addToGroupItem = await screen.findByRole("menuitem", { name: "Core Features" });
+      expect(addToGroupItem.querySelector('[data-group-color="teal"]')).not.toBeNull();
 
       fireEvent.click(addToGroupItem);
 

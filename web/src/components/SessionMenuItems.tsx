@@ -1,0 +1,217 @@
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import type { PrRefPayload } from "@purr/api-types";
+
+import { pushDismissible } from "../lib/dismissStack.ts";
+import { samePrRef } from "../lib/hash.ts";
+import { sessionTitle } from "../lib/sessionRow.ts";
+import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
+import type { TabGroup, TabGroupColor, TabGroupRecord } from "../lib/tabGroups.ts";
+import {
+  addTabsToGroup,
+  closeMergedAndClosed,
+  closeTabsInGroup,
+  createTabGroup,
+  deleteTabGroup,
+  moveGroup,
+  prTabKey,
+  removeTabFromGroup,
+  stopFollowingBranch,
+  stopFollowingTitle,
+} from "../store.ts";
+import { Menu } from "../ui/Menu/Menu.tsx";
+import styles from "./SessionMenuItems.module.css";
+
+export const GroupColorDot = ({ color }: { color: TabGroupColor | undefined }): ReactNode => {
+  const dotColor = color ? TAB_GROUP_COLOR_CONFIG[color].dot : "var(--text-muted)";
+  return (
+    <span
+      className={styles["group-color-dot"]}
+      data-group-color={color ?? "none"}
+      style={{ "--group-dot": dotColor }}
+      aria-hidden="true"
+    />
+  );
+};
+
+type MenuItemClickEvent = Parameters<NonNullable<ComponentProps<typeof Menu.Item>["onClick"]>>[0];
+
+export interface AddToGroupItemsProps {
+  groups: readonly TabGroupRecord[];
+  onSelect: (group: TabGroupRecord, event: MenuItemClickEvent) => void;
+}
+
+export const AddToGroupItems = ({ groups, onSelect }: AddToGroupItemsProps): ReactNode => (
+  <>
+    {groups.map((group) => (
+      <Menu.Item
+        key={group.id}
+        icon={<GroupColorDot color={group.color} />}
+        onClick={(event) => onSelect(group, event)}
+      >
+        {group.name}
+      </Menu.Item>
+    ))}
+  </>
+);
+
+export const AddToGroupMenuSection = ({ groups, onSelect }: AddToGroupItemsProps): ReactNode => (
+  <Menu.Group>
+    <Menu.GroupLabel>Add to group</Menu.GroupLabel>
+    <AddToGroupItems groups={groups} onSelect={onSelect} />
+  </Menu.Group>
+);
+
+export interface SessionRowMenuItemsProps {
+  tab: PrRefPayload;
+  tabTitle: string | undefined;
+  tabGroups: readonly TabGroupRecord[];
+  isInCustomGroup: boolean;
+  onClose: () => void;
+}
+
+export const SessionRowMenuItems = ({
+  tab,
+  tabTitle,
+  tabGroups,
+  isInCustomGroup,
+  onClose,
+}: SessionRowMenuItemsProps): ReactNode => {
+  const key = prTabKey(tab);
+  const availableGroups = tabGroups.filter((g) => !g.keys.includes(key));
+
+  return (
+    <>
+      {availableGroups.length > 0 && (
+        <>
+          <AddToGroupMenuSection
+            groups={availableGroups}
+            onSelect={(group) => addTabsToGroup(group.id, [key])}
+          />
+          <Menu.Separator />
+        </>
+      )}
+      {isInCustomGroup && (
+        <Menu.Item onClick={() => removeTabFromGroup(key)}>Remove from group</Menu.Item>
+      )}
+      <Menu.Item onClick={() => createTabGroup([key], tabTitle ?? sessionTitle(tab))}>
+        New group with this PR
+      </Menu.Item>
+      <Menu.Separator />
+      <Menu.Item onClick={onClose}>Close session</Menu.Item>
+    </>
+  );
+};
+
+export interface CustomGroupMenuItemsProps {
+  group: TabGroup;
+  activePr: PrRefPayload | null;
+  onEdit: () => void;
+  onActivateTab: (tab: PrRefPayload) => void;
+}
+
+export const CustomGroupMenuItems = ({
+  group,
+  activePr,
+  onEdit,
+  onActivateTab,
+}: CustomGroupMenuItemsProps): ReactNode => (
+  <>
+    <Menu.Item onClick={onEdit}>Rename & Color…</Menu.Item>
+    {group.tabs.length > 0 && (
+      <Menu.Item
+        onClick={() => {
+          const currentActiveInGroup = group.tabs.findIndex((t) => samePrRef(t, activePr));
+          const nextTab = group.tabs[(currentActiveInGroup + 1) % group.tabs.length];
+          if (nextTab) onActivateTab(nextTab);
+        }}
+      >
+        Next in group
+      </Menu.Item>
+    )}
+    <Menu.Item onClick={() => group.id && moveGroup(group.id, "up")}>Move group up</Menu.Item>
+    <Menu.Item onClick={() => group.id && moveGroup(group.id, "down")}>Move group down</Menu.Item>
+    <Menu.Item onClick={() => group.id && closeMergedAndClosed(group.id)}>
+      Sweep merged & closed
+    </Menu.Item>
+    <Menu.Item onClick={() => group.id && closeTabsInGroup(group.id)}>Close all in group</Menu.Item>
+    {group.branch && (
+      <Menu.Item onClick={() => group.id && stopFollowingBranch(group.id)}>
+        Stop following branch
+      </Menu.Item>
+    )}
+    {group.title && (
+      <Menu.Item onClick={() => group.id && stopFollowingTitle(group.id)}>
+        Stop following title
+      </Menu.Item>
+    )}
+    <Menu.Separator />
+    <Menu.Item onClick={() => group.id && deleteTabGroup(group.id)}>Ungroup (keep tabs)</Menu.Item>
+  </>
+);
+
+export const StackGroupMenuItems = ({ groupKey }: { groupKey: string }): ReactNode => (
+  <>
+    <Menu.Item onClick={() => moveGroup(groupKey, "up")}>Move stack up</Menu.Item>
+    <Menu.Item onClick={() => moveGroup(groupKey, "down")}>Move stack down</Menu.Item>
+    <Menu.Item onClick={() => closeTabsInGroup(groupKey)}>Close all in stack</Menu.Item>
+    <Menu.Item onClick={() => closeMergedAndClosed(groupKey)}>Sweep merged & closed</Menu.Item>
+  </>
+);
+
+export interface SessionSubmenuProps {
+  triggerClassName?: string;
+  triggerAriaLabel?: string;
+  triggerPart?: string;
+  triggerChildren: ReactNode;
+  side?: "top" | "bottom";
+  sideOffset?: number;
+  children: ReactNode;
+}
+
+export const SessionSubmenu = ({
+  triggerClassName,
+  triggerAriaLabel,
+  triggerPart,
+  triggerChildren,
+  side = "bottom",
+  sideOffset = 4,
+  children,
+}: SessionSubmenuProps): ReactNode => {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    return pushDismissible(() => {
+      setOpen(false);
+      triggerRef.current?.focus();
+    });
+  }, [open]);
+
+  return (
+    <Menu.Root open={open} onOpenChange={setOpen} modal={false}>
+      <Menu.Trigger
+        ref={triggerRef}
+        type="button"
+        className={triggerClassName}
+        aria-label={triggerAriaLabel}
+        {...(triggerPart ? { "data-sessions-part": triggerPart } : {})}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !open) {
+            event.preventBaseUIHandler();
+          }
+        }}
+      >
+        {triggerChildren}
+      </Menu.Trigger>
+      {open && (
+        <Menu.Portal>
+          <Menu.Positioner align="end" side={side} sideOffset={sideOffset}>
+            <Menu.Popup tone="pop">{children}</Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      )}
+    </Menu.Root>
+  );
+};

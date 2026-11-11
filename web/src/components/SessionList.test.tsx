@@ -7,6 +7,7 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
 import { stackGroupKey } from "../lib/tabGroups.ts";
+import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
 
@@ -507,7 +508,7 @@ describe("SessionList", () => {
     expect(screen.getByText("PR 7")).toBeDefined();
   });
 
-  it("row options menu allows adding to group, removing from group, and closing session", () => {
+  it("row options menu allows adding to group (with group color), creating a new group, removing from group, and closing session", () => {
     resetUi({
       pr: null,
       tabs: [prA, prB],
@@ -515,11 +516,13 @@ describe("SessionList", () => {
         {
           id: "g1",
           name: "Group 1",
+          color: "teal",
           keys: ["octo/purr#7"],
         },
         {
           id: "g2",
           name: "Group 2",
+          color: "amber",
           keys: ["octo/widgets#42"],
         },
       ],
@@ -535,25 +538,41 @@ describe("SessionList", () => {
     const menuBtnA = screen.getByRole("button", { name: "Actions for #7" });
     fireEvent.click(menuBtnA);
 
-    // Shows "Add to group" with Group 2
+    // Shows "Add to group" with Group 2 and its color dot
     expect(screen.getByText("Add to group")).toBeDefined();
-    expect(screen.getByRole("menuitem", { name: "Group 2" })).toBeDefined();
-    // Shows "Remove from group"
+    const group2Item = screen.getByRole("menuitem", { name: "Group 2" });
+    expect(group2Item).toBeDefined();
+    const dot = group2Item.querySelector<HTMLElement>('[data-group-color="amber"]');
+    expect(dot).not.toBeNull();
+    expect(dot?.style.getPropertyValue("--group-dot")).toBe(TAB_GROUP_COLOR_CONFIG.amber.dot);
+    // Shows "Remove from group" and "New group with this PR" and "Close session"
     expect(screen.getByText("Remove from group")).toBeDefined();
-    // Shows "Close session"
+    expect(screen.getByRole("menuitem", { name: "New group with this PR" })).toBeDefined();
     expect(screen.getByText("Close session")).toBeDefined();
 
     // Click "Remove from group"
     fireEvent.click(screen.getByText("Remove from group"));
     expect(useUi.getState().tabGroups.find((g) => g.id === "g1")).toBeUndefined();
 
-    // Open options menu again on prA
-    const freshMenuBtnA = screen.getByRole("button", { name: "Actions for #7" });
-    fireEvent.click(freshMenuBtnA);
-    // Now "Remove from group" should not be shown since it's no longer in a custom group
+    // Open options menu again on prA and create a new group with this PR
+    fireEvent.click(screen.getByRole("button", { name: "Actions for #7" }));
     expect(screen.queryByText("Remove from group")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "New group with this PR" }));
+    const createdGroup = useUi.getState().tabGroups.find((g) => g.keys.includes("octo/purr#7"));
+    expect(createdGroup?.name).toBe("PR 7");
 
-    // Click "Close session"
+    // Multi-select bar's "Add to group" also renders group colors
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#7" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to group" }));
+    const barGroup2 = screen.getByRole("menuitem", { name: "Group 2" });
+    expect(
+      barGroup2
+        .querySelector<HTMLElement>('[data-group-color="amber"]')
+        ?.style.getPropertyValue("--group-dot"),
+    ).toBe(TAB_GROUP_COLOR_CONFIG.amber.dot);
+
+    // Open options menu again on prA and close session
+    fireEvent.click(screen.getByRole("button", { name: "Actions for #7" }));
     fireEvent.click(screen.getByText("Close session"));
     expect(useUi.getState().tabs).toEqual([prB]);
   });

@@ -53,10 +53,8 @@ import {
   addTabsToGroup,
   autoGroupNow,
   closeMergedAndClosed,
-  closeTabsInGroup,
   closeTab,
   createTabGroup,
-  deleteTabGroup,
   moveGroup,
   moveTabs,
   prTabKey,
@@ -65,10 +63,14 @@ import {
   setStackGroupCollapsed,
   setTabGroupCollapsed,
   sortTabs,
-  stopFollowingBranch,
-  stopFollowingTitle,
   useUi,
 } from "../store.ts";
+import {
+  AddToGroupItems,
+  CustomGroupMenuItems,
+  SessionRowMenuItems,
+  StackGroupMenuItems,
+} from "./SessionMenuItems.tsx";
 import styles from "./SessionList.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
@@ -331,11 +333,10 @@ export const SessionList = (): ReactNode => {
                 <Menu.Portal>
                   <Menu.Positioner align="end" side="bottom" sideOffset={4}>
                     <Menu.Popup tone="pop">
-                      {tabGroups.map((g) => (
-                        <Menu.Item key={g.id} onClick={() => handleAddToGroup(g.id)}>
-                          {g.name}
-                        </Menu.Item>
-                      ))}
+                      <AddToGroupItems
+                        groups={tabGroups}
+                        onSelect={(g) => handleAddToGroup(g.id)}
+                      />
                     </Menu.Popup>
                   </Menu.Positioner>
                 </Menu.Portal>
@@ -453,41 +454,16 @@ export const SessionList = (): ReactNode => {
                     <Menu.Portal>
                       <Menu.Positioner align="end" side="bottom" sideOffset={4}>
                         <Menu.Popup tone="pop">
-                          <Menu.Item
-                            onClick={() => {
+                          <CustomGroupMenuItems
+                            group={group}
+                            activePr={pr}
+                            onEdit={() => {
                               setEditingGroupId(group.id ?? null);
                               setEditName(group.name ?? "");
                               setEditColor(group.color);
                             }}
-                          >
-                            Rename & Color…
-                          </Menu.Item>
-                          <Menu.Item onClick={() => group.id && moveGroup(group.id, "up")}>
-                            Move group up
-                          </Menu.Item>
-                          <Menu.Item onClick={() => group.id && moveGroup(group.id, "down")}>
-                            Move group down
-                          </Menu.Item>
-                          <Menu.Item onClick={() => group.id && closeMergedAndClosed(group.id)}>
-                            Sweep merged & closed
-                          </Menu.Item>
-                          <Menu.Item onClick={() => group.id && closeTabsInGroup(group.id)}>
-                            Close all in group
-                          </Menu.Item>
-                          {group.branch && (
-                            <Menu.Item onClick={() => group.id && stopFollowingBranch(group.id)}>
-                              Stop following branch
-                            </Menu.Item>
-                          )}
-                          {group.title && (
-                            <Menu.Item onClick={() => group.id && stopFollowingTitle(group.id)}>
-                              Stop following title
-                            </Menu.Item>
-                          )}
-                          <Menu.Separator />
-                          <Menu.Item onClick={() => group.id && deleteTabGroup(group.id)}>
-                            Ungroup (keep tabs)
-                          </Menu.Item>
+                            onActivateTab={(tab) => openPr(tab, identities[prTabKey(tab)])}
+                          />
                         </Menu.Popup>
                       </Menu.Positioner>
                     </Menu.Portal>
@@ -566,18 +542,7 @@ export const SessionList = (): ReactNode => {
                     <Menu.Portal>
                       <Menu.Positioner align="end" side="bottom" sideOffset={4}>
                         <Menu.Popup tone="pop">
-                          <Menu.Item onClick={() => moveGroup(group.key, "up")}>
-                            Move stack up
-                          </Menu.Item>
-                          <Menu.Item onClick={() => moveGroup(group.key, "down")}>
-                            Move stack down
-                          </Menu.Item>
-                          <Menu.Item onClick={() => closeTabsInGroup(group.key)}>
-                            Close all in stack
-                          </Menu.Item>
-                          <Menu.Item onClick={() => closeMergedAndClosed(group.key)}>
-                            Sweep merged & closed
-                          </Menu.Item>
+                          <StackGroupMenuItems groupKey={group.key} />
                         </Menu.Popup>
                       </Menu.Positioner>
                     </Menu.Portal>
@@ -589,10 +554,11 @@ export const SessionList = (): ReactNode => {
                 group.tabs.map((tab) => {
                   const key = prTabKey(tab);
                   const identity = identities[key];
-                  const title = identity?.title;
+                  const payload = activity?.[key];
+                  const title =
+                    (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
                   const position = inGroup ? identity?.stack?.position : undefined;
                   const refText = formatRef(tab);
-                  const payload = activity?.[key];
                   const mark = lastSeen[key];
                   const act = tabActivity(payload, mark, viewerLogin);
                   const since = sessionSince(payload, mark, viewerLogin);
@@ -600,9 +566,6 @@ export const SessionList = (): ReactNode => {
                   const isSelected = selectedKeys.has(key);
                   const checks = isTrackedActivity(payload) ? payload?.checksOverall : undefined;
                   const state = rowState(identity, payload);
-                  const availableGroups = tabGroups
-                    ? tabGroups.filter((g) => !g.keys.includes(key))
-                    : [];
 
                   return (
                     <div
@@ -698,28 +661,13 @@ export const SessionList = (): ReactNode => {
                           <Menu.Portal>
                             <Menu.Positioner align="end" side="bottom" sideOffset={4}>
                               <Menu.Popup tone="pop">
-                                {availableGroups.length > 0 && (
-                                  <>
-                                    <Menu.Group>
-                                      <Menu.GroupLabel>Add to group</Menu.GroupLabel>
-                                      {availableGroups.map((g) => (
-                                        <Menu.Item
-                                          key={g.id}
-                                          onClick={() => addTabsToGroup(g.id, [key])}
-                                        >
-                                          {g.name}
-                                        </Menu.Item>
-                                      ))}
-                                    </Menu.Group>
-                                    <Menu.Separator />
-                                  </>
-                                )}
-                                {group.kind === "custom" && (
-                                  <Menu.Item onClick={() => removeTabFromGroup(key)}>
-                                    Remove from group
-                                  </Menu.Item>
-                                )}
-                                <Menu.Item onClick={() => closeTab(tab)}>Close session</Menu.Item>
+                                <SessionRowMenuItems
+                                  tab={tab}
+                                  tabTitle={title}
+                                  tabGroups={tabGroups}
+                                  isInCustomGroup={group.kind === "custom"}
+                                  onClose={() => closeTab(tab)}
+                                />
                               </Menu.Popup>
                             </Menu.Positioner>
                           </Menu.Portal>
@@ -917,6 +865,17 @@ const GroupEditor = ({
       className={styles["editor-input"]}
       value={name}
       onChange={(e) => onNameChange(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          onSave();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onCancel();
+        }
+      }}
       placeholder="Group name"
       autoFocus
     />

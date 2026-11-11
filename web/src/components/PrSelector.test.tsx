@@ -1345,6 +1345,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
         {
           id: "group-1",
           name: "My Team Group",
+          color: "purple",
           keys: [],
         },
       ],
@@ -1357,8 +1358,8 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     const menuBtn = screen.getByRole("button", { name: "Actions for #42" });
     fireEvent.click(menuBtn);
 
-    const groupItem = screen.getByText("My Team Group");
-    expect(groupItem).toBeDefined();
+    const groupItem = screen.getByRole("menuitem", { name: "My Team Group" });
+    expect(groupItem.querySelector('[data-group-color="purple"]')).not.toBeNull();
 
     fireEvent.click(groupItem);
 
