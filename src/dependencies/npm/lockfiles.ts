@@ -119,6 +119,16 @@ const DEP_SECTIONS = [
   "peerDependencies",
 ] as const;
 
+const PNPM_DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
+
+const sectionsWithDeclaredFirst = (
+  declaredSection: string,
+  sections: readonly string[],
+): string[] =>
+  sections.includes(declaredSection)
+    ? [declaredSection, ...sections.filter((s) => s !== declaredSection)]
+    : [...sections];
+
 // --- NPM ---
 
 export const npmLockReader: LockfileReader = {
@@ -137,7 +147,7 @@ export const npmLockReader: LockfileReader = {
       if (!isRecord(impRecord)) return { kind: "absent" };
 
       let lockedSpec: string | undefined;
-      for (const sec of DEP_SECTIONS) {
+      for (const sec of sectionsWithDeclaredFirst(dep.section, DEP_SECTIONS)) {
         const secObj = impRecord[sec];
         if (isRecord(secObj)) {
           const val = secObj[dep.declaredAs];
@@ -295,7 +305,8 @@ const slicePnpmLock = (text: string): string => {
   const keep: string[] = [];
   let capturing = false;
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (line.length === 0) {
       if (capturing) keep.push(line);
       continue;
@@ -315,12 +326,36 @@ const slicePnpmLock = (text: string): string => {
 export const pnpmLockReader: LockfileReader = {
   names: ["pnpm-lock.yaml"],
   parse(text: string): unknown {
+    if (text.trim() === "") return {};
     const sliced = slicePnpmLock(text);
-    const parsed: unknown = yaml.parse(sliced);
+    const doc = yaml.parseDocument(sliced, {
+      schema: "failsafe",
+      strict: false,
+      uniqueKeys: false,
+      stringKeys: true,
+      logLevel: "silent",
+    });
+    if (!yaml.isMap(doc.contents)) {
+      throw new Error("Invalid pnpm-lock.yaml");
+    }
+    const parsed: unknown = doc.toJS({ maxAliasCount: -1 });
     return isRecord(parsed) ? parsed : {};
   },
   resolve(lock: unknown, importer: string, dep: DeclaredDependency): LockAnswer {
     if (!isRecord(lock)) return { kind: "absent" };
+
+    if (dep.section === "catalog" || dep.section.startsWith("catalogs.")) {
+      if (!isRecord(lock.catalogs)) return { kind: "absent" };
+      const catName = dep.section === "catalog" ? "default" : dep.section.slice("catalogs.".length);
+      const catObj = lock.catalogs[catName];
+      if (!isRecord(catObj)) return { kind: "stale" };
+      const catEntry = catObj[dep.declaredAs];
+      if (!isRecord(catEntry)) return { kind: "stale" };
+      if (catEntry.specifier !== dep.spec) return { kind: "stale" };
+      if (typeof catEntry.version !== "string" || !catEntry.version) return { kind: "stale" };
+      if (catEntry.version.startsWith("link:")) return { kind: "workspace" };
+      return { kind: "version", version: normalizeLockedVersion(catEntry.version) };
+    }
 
     let imp: Record<string, unknown>;
     if (isRecord(lock.importers)) {
@@ -333,7 +368,7 @@ export const pnpmLockReader: LockfileReader = {
     }
 
     let entry: unknown;
-    for (const sec of ["dependencies", "devDependencies", "optionalDependencies"]) {
+    for (const sec of sectionsWithDeclaredFirst(dep.section, PNPM_DEP_SECTIONS)) {
       const secMap = imp[sec];
       if (isRecord(secMap) && secMap[dep.declaredAs] !== undefined) {
         entry = secMap[dep.declaredAs];
@@ -424,8 +459,9 @@ export const pnpmLockReader: LockfileReader = {
     };
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (line === undefined) continue;
+      const rawLine = lines[i];
+      if (rawLine === undefined) continue;
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
 
       if (!inPackages) {
         if (/^['"]?packages['"]?:\s*$/.test(line)) {
@@ -783,7 +819,7 @@ export const bunLockReader: LockfileReader = {
     if (!isRecord(imp)) return { kind: "absent" };
 
     let lockedSpec: string | undefined;
-    for (const sec of DEP_SECTIONS) {
+    for (const sec of sectionsWithDeclaredFirst(dep.section, DEP_SECTIONS)) {
       const secMap = imp[sec];
       if (isRecord(secMap)) {
         const val = secMap[dep.declaredAs];

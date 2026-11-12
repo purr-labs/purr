@@ -45,6 +45,8 @@ const insight: DependencyInsightPayload = {
     weeklyDownloads: null,
     firstPublishedAt: "2014-03-14T00:00:00Z",
     installScripts: [],
+    rangeMinVersion: null,
+    rangeMinPublishedAt: null,
   },
   links: [
     { label: "npm", url: "https://www.npmjs.com/package/left-pad" },
@@ -447,5 +449,136 @@ describe("DependencyChip", () => {
     expect(screen.getByText("supported until 2027-04-30")).toBeTruthy();
     expect(screen.getByText("end-of-life since 2025-04-30")).toBeTruthy();
     expect(screen.getByText("end-of-life date unknown")).toBeTruthy();
+  });
+
+  it("shows locked version + age on Version published when older than Latest, omits duplicate when equal to Latest, and shows Range minimum when range resolves newer", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const nowMs = Date.now();
+    const threeMonthsAgo = new Date(nowMs - 90 * 24 * 60 * 60 * 1000).toISOString();
+    const fifteenHoursAgo = new Date(nowMs - 15 * 60 * 60 * 1000).toISOString();
+
+    // 1. Locked at 26.0.1 while 26.0.2 is Latest: both versions and their ages are shown distinctly
+    const lockedItem: DependencyChangeItem = {
+      ...item,
+      name: "@tsconfig/node26",
+      declaredAs: "@tsconfig/node26",
+      displayName: "@tsconfig/node26",
+      spec: "^26.0.1",
+      version: "26.0.1",
+      versionSource: "lockfile",
+      lockfile: "pnpm-lock.yaml",
+      lookup: { ecosystem: "npm", name: "@tsconfig/node26", version: "26.0.1", range: "^26.0.1" },
+    };
+    const lockedInsight: DependencyInsightPayload = {
+      ...insight,
+      signals: [],
+      deprecated: null,
+      unavailable: [],
+      name: "@tsconfig/node26",
+      version: "26.0.1",
+      versionSource: "given",
+      publishedAt: threeMonthsAgo,
+      latestVersion: "26.0.2",
+      latestPublishedAt: fifteenHoursAgo,
+    };
+
+    const client1 = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    clients.push(client1);
+    client1.setQueryData(dependencyInsightKey(lockedItem.lookup!, null), lockedInsight);
+    const { unmount: unmount1 } = render(
+      <QueryClientProvider client={client1}>
+        <DependencyChip item={lockedItem} />
+      </QueryClientProvider>,
+    );
+    act(() => screen.getByRole("button").focus());
+    expect(screen.getByText("Version published")).toBeTruthy();
+    const verPubDd = screen.getByText("26.0.1 (3mo ago)");
+    expect(verPubDd.getAttribute("title")).toBeTruthy();
+    expect(screen.getByText("Latest")).toBeTruthy();
+    expect(screen.getByText("26.0.2 (15h ago)").getAttribute("title")).toBeTruthy();
+    unmount1();
+
+    // 2. Range ^26.0.1 with no lockfile resolving to 26.0.2 (Latest): no duplicate Version published, shows Range minimum 26.0.1
+    const rangeItem: DependencyChangeItem = {
+      ...lockedItem,
+      version: null,
+      versionSource: "range",
+      lockfile: null,
+      lookup: { ecosystem: "npm", name: "@tsconfig/node26", version: null, range: "^26.0.1" },
+    };
+    const rangeInsight: DependencyInsightPayload = {
+      ...lockedInsight,
+      version: "26.0.2",
+      versionSource: "range",
+      publishedAt: fifteenHoursAgo,
+      details: {
+        kind: "npm",
+        weeklyDownloads: 200400,
+        firstPublishedAt: "2026-05-29T07:48:51Z",
+        installScripts: [],
+        rangeMinVersion: "26.0.1",
+        rangeMinPublishedAt: threeMonthsAgo,
+      },
+    };
+    const client2 = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    clients.push(client2);
+    client2.setQueryData(dependencyInsightKey(rangeItem.lookup!, null), rangeInsight);
+    const { unmount: unmount2 } = render(
+      <QueryClientProvider client={client2}>
+        <DependencyChip item={rangeItem} />
+      </QueryClientProvider>,
+    );
+    act(() => screen.getByRole("button").focus());
+    expect(screen.queryByText("Version published")).toBeNull();
+    expect(screen.getByText("Range minimum")).toBeTruthy();
+    expect(screen.getByText("26.0.1 (3mo ago)").getAttribute("title")).toBeTruthy();
+    expect(screen.getByText("Latest")).toBeTruthy();
+    expect(screen.getByText("26.0.2 (15h ago)")).toBeTruthy();
+    unmount2();
+
+    // 3. Range ^25.0.1 resolving to 25.4.0 while Latest is 26.0.2: shows Version published, Range minimum, and Latest
+    const olderMajorRangeItem: DependencyChangeItem = {
+      ...rangeItem,
+      spec: "^25.0.1",
+      lookup: { ecosystem: "npm", name: "@tsconfig/node26", version: null, range: "^25.0.1" },
+    };
+    const eightMonthsAgo = new Date(nowMs - 240 * 24 * 60 * 60 * 1000).toISOString();
+    const olderMajorInsight: DependencyInsightPayload = {
+      ...rangeInsight,
+      version: "25.4.0",
+      publishedAt: threeMonthsAgo,
+      details: {
+        kind: "npm",
+        weeklyDownloads: 200400,
+        firstPublishedAt: "2025-01-01T00:00:00Z",
+        installScripts: [],
+        rangeMinVersion: "25.0.1",
+        rangeMinPublishedAt: eightMonthsAgo,
+      },
+    };
+    const client3 = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    clients.push(client3);
+    client3.setQueryData(
+      dependencyInsightKey(olderMajorRangeItem.lookup!, null),
+      olderMajorInsight,
+    );
+    render(
+      <QueryClientProvider client={client3}>
+        <DependencyChip item={olderMajorRangeItem} />
+      </QueryClientProvider>,
+    );
+    act(() => screen.getByRole("button").focus());
+    expect(screen.getByText("Version published")).toBeTruthy();
+    expect(screen.getByText("25.4.0 (3mo ago)")).toBeTruthy();
+    expect(screen.getByText("Range minimum")).toBeTruthy();
+    expect(screen.getByText("25.0.1 (8mo ago)")).toBeTruthy();
+    expect(screen.getByText("Latest")).toBeTruthy();
+    expect(screen.getByText("26.0.2 (15h ago)")).toBeTruthy();
   });
 });

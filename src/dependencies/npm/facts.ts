@@ -47,6 +47,7 @@ interface DepsDevBatchResponse {
       publishedAt?: string;
     };
   }[];
+  nextPageToken?: string;
 }
 
 interface VersionFactPayload {
@@ -282,22 +283,47 @@ const scheduleVersionBatch = (
           const requests = chunk.map((item) => ({
             versionKey: { system: "NPM" as const, name: item.name, version: item.version },
           }));
-          const res = await deps.outbound.json<DepsDevBatchResponse>(depsDevVersionBatchUrl(), {
-            body: { requests },
-            fresh: batch.fresh,
-          });
 
-          if (res.kind !== "ok" || !isRecord(res.value)) {
+          const allResponses: NonNullable<DepsDevBatchResponse["responses"]> = [];
+          let pageToken: string | undefined;
+          let failed = false;
+
+          while (allResponses.length < chunk.length) {
+            const body: Record<string, unknown> = { requests };
+            if (pageToken) body.pageToken = pageToken;
+            const res = await deps.outbound.json<DepsDevBatchResponse>(depsDevVersionBatchUrl(), {
+              body,
+              fresh: batch.fresh,
+            });
+
+            if (res.kind !== "ok" || !isRecord(res.value)) {
+              failed = true;
+              break;
+            }
+
+            const pageResponses = Array.isArray(res.value.responses) ? res.value.responses : [];
+            allResponses.push(...pageResponses);
+            if (
+              typeof res.value.nextPageToken === "string" &&
+              res.value.nextPageToken &&
+              pageResponses.length > 0
+            ) {
+              pageToken = res.value.nextPageToken;
+            } else {
+              break;
+            }
+          }
+
+          if (failed) {
             for (const item of chunk) {
               item.resolve({ kind: "unavailable" });
             }
             continue;
           }
 
-          const responses = Array.isArray(res.value.responses) ? res.value.responses : [];
           for (let j = 0; j < chunk.length; j++) {
             const item = chunk[j]!;
-            const resp = responses[j]?.version;
+            const resp = allResponses[j]?.version;
             if (!resp) {
               item.resolve({ kind: "not-found" });
             } else {

@@ -251,6 +251,66 @@ void test("a catalog entry edit is an item on pnpm-workspace.yaml (no lockfile: 
   );
 });
 
+void test("catalog entry bump in pnpm-workspace.yaml resolves version and previousVersion from pnpm-lock.yaml, and skips symlinked lockfiles", async (t) => {
+  const root = initRepo(t, "purr-pkg-catalog-lock-");
+  const lockBefore = fixture("pnpm/pnpm-lock.yaml").replace(
+    "specifier: ^18.2.0\n      version: 18.3.1",
+    "specifier: ^17.0.0\n      version: 17.0.2",
+  );
+  commitFile(root, "pnpm-lock.yaml", lockBefore, "lock before");
+  const base = commitFile(
+    root,
+    "pnpm-workspace.yaml",
+    "packages:\n  - packages/*\ncatalog:\n  react: ^17.0.0\n",
+    "ws before",
+  );
+
+  commitFile(root, "pnpm-lock.yaml", fixture("pnpm/pnpm-lock.yaml"), "lock after");
+  commitFile(
+    root,
+    "packages/a/package.json",
+    '{"name":"a","dependencies":{"@types/node":"^18.0.0"}}\n',
+    "a before",
+  );
+  // Commit a symlinked pnpm-lock.yaml in packages/a pointing to ../pnpm-lock.yaml (git mode 120000)
+  execFileSync("ln", ["-s", "../../pnpm-lock.yaml", `${root}/packages/a/pnpm-lock.yaml`]);
+  execFileSync("git", ["-C", root, "add", "packages/a/pnpm-lock.yaml"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "symlink lock"]);
+  const subBaseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const head = commitFile(
+    root,
+    "pnpm-workspace.yaml",
+    fixture("pnpm/pnpm-workspace.yaml"),
+    "ws after",
+  );
+  const catPayload = await run(root, base.oid, head.oid);
+  const reactCat = catPayload.items.find(
+    (i) => i.path === "pnpm-workspace.yaml" && i.section === "catalog" && i.declaredAs === "react",
+  );
+  assert.ok(reactCat);
+  assert.equal(reactCat.version, "18.3.1");
+  assert.equal(reactCat.previousVersion, "17.0.2");
+  assert.equal(reactCat.versionSource, "lockfile");
+  assert.equal(reactCat.lockfile, "pnpm-lock.yaml");
+
+  // Symlinked packages/a/pnpm-lock.yaml is skipped so packages/a/package.json resolves against root pnpm-lock.yaml
+  const subHead = commitFile(
+    root,
+    "packages/a/package.json",
+    '{"name":"a","dependencies":{"@types/node":"^20.0.0"}}\n',
+    "a bump",
+  );
+  const subPayload = await run(root, subBaseOid, subHead.oid);
+  const typesNode = subPayload.items.find((i) => i.declaredAs === "@types/node");
+  assert.ok(typesNode);
+  assert.equal(typesNode.version, "20.19.43");
+  assert.equal(typesNode.versionSource, "lockfile");
+  assert.equal(typesNode.lockfile, "pnpm-lock.yaml");
+});
+
 void test("caps: an oversized manifest is a note; an oversized lockfile is not read", async (t) => {
   const root = initRepo(t, "purr-pkg-caps-");
   commitFile(root, "package-lock.json", fixture("npm/package-lock.json"), "lock");

@@ -303,3 +303,10 @@ __metadata:
   assert.equal(bazEntry.source, "registry");
   assert.equal(bazEntry.version, "2.3.4");
 });
+
+void test("pnpmLockReader.entries handles CRLF line endings without dropping packages", () => {
+  const lfEntries = pnpmLockReader.entries(fixture("pnpm/pnpm-lock.yaml"));
+  const crlfEntries = pnpmLockReader.entries(fixture("pnpm/pnpm-lock.yaml").replace(/\n/g, "\r\n"));
+  assert.ok(lfEntries && lfEntries.length > 0);
+  assert.deepEqual(crlfEntries, lfEntries);
+});

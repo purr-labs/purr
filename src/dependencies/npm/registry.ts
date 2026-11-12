@@ -33,6 +33,12 @@ export const maxSatisfying = (versions: readonly string[], range: string): strin
   return semver.maxSatisfying(nonPrerelease, range);
 };
 
+/** Lowest non-prerelease version satisfying `range`, or null. */
+export const minSatisfying = (versions: readonly string[], range: string): string | null => {
+  const nonPrerelease = versions.filter((v) => semver.prerelease(v) === null);
+  return semver.minSatisfying(nonPrerelease, range);
+};
+
 export const parseInstallScripts = (doc: unknown): string[] => {
   if (!isRecord(doc)) return [];
   const scripts: string[] = [];

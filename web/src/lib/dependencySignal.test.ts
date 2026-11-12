@@ -81,6 +81,8 @@ describe("chipText", () => {
           weeklyDownloads: 1_234_567,
           firstPublishedAt: null,
           installScripts: null,
+          rangeMinVersion: null,
+          rangeMinPublishedAt: null,
         },
         publishedAt: "2026-10-07T00:00:00Z",
       }),

@@ -79,6 +79,8 @@ export const dependencyInsight = (
     weeklyDownloads: 1000,
     firstPublishedAt: "2014-03-14T00:00:00Z",
     installScripts: [],
+    rangeMinVersion: null,
+    rangeMinPublishedAt: null,
   },
   links: [
     { label: "npm", url: "https://www.npmjs.com/package/left-pad" },

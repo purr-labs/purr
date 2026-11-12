@@ -242,6 +242,8 @@ void test("no version: maxSatisfying picks the highest non-prerelease match", as
   assert.equal(got.versionSource, "range");
   assert.equal(got.details.kind, "npm");
   assert(got.details.kind === "npm");
+  assert.equal(got.details.rangeMinVersion, "1.2.0");
+  assert.equal(got.details.rangeMinPublishedAt, "2026-01-01T00:00:00Z");
   assert.deepEqual(got.details.installScripts, ["postinstall", "gyp"]);
   assert.deepEqual(
     got.signals.map((s) => [s.kind, s.level]),
@@ -1116,6 +1118,106 @@ void test("insight: previousRange resolved using maxSatisfying to 4.17.20", asyn
   assert.ok(
     requestedOsvVersions.includes("4.17.20"),
     "OSV requested for resolved previous version 4.17.20",
+  );
+});
+
+void test("rangeMinVersion uses minSatisfying (including when floor was unpublished) and is null for wildcard * or given versions", async () => {
+  const routes: Routes = {
+    [`${DD}/systems/npm/packages/y`]: pkgBody("y", [
+      ["0.0.0", "2020-01-01T00:00:00Z"],
+      ["1.2.1", "2025-05-01T00:00:00Z"],
+      ["1.4.0", "2026-02-01T00:00:00Z", true],
+    ]),
+    [`${DD}/systems/npm/packages/y/versions/1.4.0`]: {
+      publishedAt: "2026-02-01T00:00:00Z",
+      licenses: ["MIT"],
+      relatedProjects: [],
+    },
+    "https://registry.npmjs.org/y/1.4.0": {},
+    "https://api.npmjs.org/downloads/point/last-week/y": { downloads: 10 },
+    "POST https://api.osv.dev/v1/query": { vulns: [] },
+  };
+  const svc = service(routes);
+
+  // ^1.2.0 where 1.2.0 was unpublished: minSatisfying picks 1.2.1
+  const caret = await svc.insight({ ecosystem: "npm", name: "y", version: null, range: "^1.2.0" });
+  assert(caret.details.kind === "npm");
+  assert.equal(caret.details.rangeMinVersion, "1.2.1");
+  assert.equal(caret.details.rangeMinPublishedAt, "2025-05-01T00:00:00Z");
+
+  // Wildcard "*" does not populate rangeMinVersion
+  const star = await svc.insight({ ecosystem: "npm", name: "y", version: null, range: "*" });
+  assert(star.details.kind === "npm");
+  assert.equal(star.details.rangeMinVersion, null);
+  assert.equal(star.details.rangeMinPublishedAt, null);
+
+  // Explicit version ("given") does not populate rangeMinVersion
+  const given = await svc.insight({
+    ecosystem: "npm",
+    name: "y",
+    version: "1.4.0",
+    range: "^1.2.0",
+  });
+  assert(given.details.kind === "npm");
+  assert.equal(given.details.rangeMinVersion, null);
+  assert.equal(given.details.rangeMinPublishedAt, null);
+});
+
+void test("versionbatch follows nextPageToken pagination across pages", async () => {
+  const seenTokens: (string | undefined)[] = [];
+  const routes: Routes = {
+    "POST https://api.deps.dev/v3alpha/versionbatch": (b: unknown) => {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- test fake router
+      const body = b as { pageToken?: string };
+      seenTokens.push(body.pageToken);
+      if (!body.pageToken) {
+        return {
+          responses: [{ version: { publishedAt: "2026-01-01T00:00:00Z", isDeprecated: false } }],
+          nextPageToken: "page-2",
+        };
+      }
+      return {
+        responses: [
+          {
+            version: {
+              publishedAt: "2026-03-01T00:00:00Z",
+              isDeprecated: true,
+              deprecatedReason: "old",
+            },
+          },
+        ],
+        nextPageToken: "",
+      };
+    },
+    "POST https://api.osv.dev/v1/querybatch": { results: [{ vulns: [] }, { vulns: [] }] },
+  };
+
+  const screens = await service(routes).screen([
+    {
+      lookup: {
+        ecosystem: "npm",
+        name: "a",
+        version: "1.0.0",
+        range: "1.0.0",
+        installScripts: false,
+      },
+    },
+    {
+      lookup: {
+        ecosystem: "npm",
+        name: "b",
+        version: "2.0.0",
+        range: "2.0.0",
+        installScripts: false,
+      },
+    },
+  ]);
+
+  assert.deepEqual(seenTokens, [undefined, "page-2"]);
+  assert.deepEqual(screens[0]?.signals, []);
+  assert.deepEqual(
+    screens[1]?.signals.map((s) => [s.kind, s.detail]),
+    [["deprecated", "old"]],
   );
 });
 

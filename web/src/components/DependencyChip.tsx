@@ -18,7 +18,7 @@ import {
   eolStatusText,
   formatCompactCount,
 } from "../lib/dependencySignal.ts";
-import { relativeTime } from "../lib/time.ts";
+import { exactTime, relativeTime } from "../lib/time.ts";
 import { retryDependencyInsight, useDependencyInsight } from "../queries.ts";
 import { useDependencyScreenFor } from "./FileAnnotations.tsx";
 import { useUi } from "../store.ts";
@@ -136,31 +136,58 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
                   <dd>{formatCompactCount(insight.details.weeklyDownloads)}</dd>
                 </>
               )}
-            {insight.details.kind === "npm" && insight.publishedAt && (
-              <>
-                <dt>Version published</dt>
-                <dd>{relativeTime(insight.publishedAt)}</dd>
-              </>
-            )}
+            {insight.details.kind === "npm" &&
+              insight.publishedAt &&
+              !(
+                insight.version !== null &&
+                insight.version === insight.latestVersion &&
+                Boolean(insight.latestPublishedAt)
+              ) && (
+                <>
+                  <dt>Version published</dt>
+                  <dd title={exactTime(insight.publishedAt)}>
+                    {insight.version
+                      ? `${insight.version} (${relativeTime(insight.publishedAt)})`
+                      : relativeTime(insight.publishedAt)}
+                  </dd>
+                </>
+              )}
+            {insight.details.kind === "npm" &&
+              insight.details.rangeMinVersion &&
+              insight.details.rangeMinPublishedAt && (
+                <>
+                  <dt>Range minimum</dt>
+                  <dd title={exactTime(insight.details.rangeMinPublishedAt)}>
+                    {`${insight.details.rangeMinVersion} (${relativeTime(insight.details.rangeMinPublishedAt)})`}
+                  </dd>
+                </>
+              )}
             {insight.details.kind === "docker" && insight.publishedAt && (
               <>
                 <dt>Last rebuilt</dt>
-                <dd>{relativeTime(insight.publishedAt)}</dd>
+                <dd title={exactTime(insight.publishedAt)}>{relativeTime(insight.publishedAt)}</dd>
               </>
             )}
             {insight.latestVersion && (
               <>
                 <dt>Latest</dt>
-                <dd>
-                  {insight.latestVersion}
-                  {insight.latestPublishedAt && ` (${relativeTime(insight.latestPublishedAt)})`}
+                <dd
+                  title={
+                    insight.latestPublishedAt ? exactTime(insight.latestPublishedAt) : undefined
+                  }
+                >
+                  {insight.latestPublishedAt
+                    ? `${insight.latestVersion} (${relativeTime(insight.latestPublishedAt)})`
+                    : insight.latestVersion}
                 </dd>
               </>
             )}
             {insight.details.kind === "npm" && insight.details.firstPublishedAt && (
               <>
                 <dt>First published</dt>
-                <dd>{relativeTime(insight.details.firstPublishedAt)}</dd>
+                <dd title={exactTime(insight.details.firstPublishedAt)}>
+                  {relativeTime(insight.details.firstPublishedAt)}
+                </dd>
               </>
             )}
             {insight.license && (

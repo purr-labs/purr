@@ -14,6 +14,7 @@ import {
   depsDevProjectUrl,
   depsDevVersionUrl,
   maxSatisfying,
+  minSatisfying,
   npmDownloadsUrl,
 } from "./registry.ts";
 import { advisoriesFor, installScriptsFor, versionFactsFor, type AdvisoriesFact } from "./facts.ts";
@@ -423,6 +424,8 @@ export const npmInsight = async (
         weeklyDownloads: null,
         firstPublishedAt: null,
         installScripts: null,
+        rangeMinVersion: null,
+        rangeMinPublishedAt: null,
       },
       signals: [{ kind: "not-found", level: "caution", text: "Not on npm", detail: null }],
       unavailable: [],
@@ -625,6 +628,20 @@ export const npmInsight = async (
   const latestPublishedAt = pkgRes.kind === "ok" ? pkgRes.value.latestPublishedAt : null;
   const firstPublishedAt = pkgRes.kind === "ok" ? pkgRes.value.firstPublishedAt : null;
 
+  let rangeMinVersion: string | null = null;
+  let rangeMinPublishedAt: string | null = null;
+  if (versionSource === "range" && pkgRes.kind === "ok" && semver.validRange(query.range) !== "*") {
+    const candidateVersions = pkgRes.value.versions.map((v) => v.v);
+    const minVer = minSatisfying(candidateVersions, query.range);
+    if (minVer !== null && minVer !== assessedVersion) {
+      const foundMin = pkgRes.value.versions.find((v) => v.v === minVer);
+      if (foundMin) {
+        rangeMinVersion = foundMin.v;
+        rangeMinPublishedAt = foundMin.publishedAt;
+      }
+    }
+  }
+
   const license =
     versionDoc.kind === "ok" && versionDoc.value.licenses.length > 0
       ? versionDoc.value.licenses.join(" OR ")
@@ -678,6 +695,8 @@ export const npmInsight = async (
       weeklyDownloads,
       firstPublishedAt,
       installScripts,
+      rangeMinVersion,
+      rangeMinPublishedAt,
     },
     signals,
     unavailable,

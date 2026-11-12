@@ -355,3 +355,150 @@ void test("deno.lock: normalised keys, peer suffix, single non-satisfying key is
     { kind: "version", version: "4.17.21" },
   );
 });
+
+void test("pnpm: CRLF line endings, numeric specifiers, duplicate keys, catalog section edits, and section-first lookup", () => {
+  const crlfLock = fixture("pnpm/pnpm-lock.yaml").replace(/\n/g, "\r\n");
+  assert.deepEqual(resolve(pnpmLockReader, crlfLock, "packages/a", dep("@types/node", "^20.0.0")), {
+    kind: "version",
+    version: "20.19.43",
+  });
+  // Single-project CRLF also strips trailing \r from version strings
+  const crlfSingle = fixture("pnpm8/pnpm-lock.yaml").replace(/\n/g, "\r\n");
+  assert.deepEqual(resolve(pnpmLockReader, crlfSingle, ".", dep("react-dom", "^18.2.0")), {
+    kind: "version",
+    version: "18.3.1",
+  });
+
+  // pnpm-workspace.yaml catalog and named-catalog declarations resolve from lock.catalogs
+  const lock = fixture("pnpm/pnpm-lock.yaml");
+  assert.deepEqual(
+    resolve(pnpmLockReader, lock, ".", dep("react", "^18.2.0", "react", "^18.2.0", "catalog")),
+    {
+      kind: "version",
+      version: "18.3.1",
+    },
+  );
+  assert.deepEqual(
+    resolve(
+      pnpmLockReader,
+      lock,
+      ".",
+      dep("react", "^17.0.2", "react", "^17.0.2", "catalogs.react17"),
+    ),
+    { kind: "version", version: "17.0.2" },
+  );
+  assert.deepEqual(
+    resolve(pnpmLockReader, lock, ".", dep("react", "^19.0.0", "react", "^19.0.0", "catalog")),
+    {
+      kind: "stale",
+    },
+  );
+
+  // Bare numeric specifier ("26"), duplicate YAML keys, and unquoted @-prefixed alias versions do not drop the lockfile
+  const numericAndDupLock = [
+    "lockfileVersion: '9.0'",
+    "",
+    "importers:",
+    "",
+    "  .:",
+    "    dependencies:",
+    "      scoped-alias:",
+    "        specifier: npm:@scope/pkg@^1.0.0",
+    "        version: @scope/pkg@1.2.3",
+    "    devDependencies:",
+    "      dup-pkg:",
+    "        specifier: ^1.0.0",
+    "        version: 1.0.0",
+    "      dup-pkg:",
+    "        specifier: ^1.0.0",
+    "        version: 1.1.0",
+    "      '@tsconfig/node26':",
+    "        specifier: 26",
+    "        version: 26.0.1",
+  ].join("\n");
+  assert.deepEqual(
+    resolve(
+      pnpmLockReader,
+      numericAndDupLock,
+      ".",
+      dep("@tsconfig/node26", "26", "@tsconfig/node26", "26", "devDependencies"),
+    ),
+    { kind: "version", version: "26.0.1" },
+  );
+  assert.deepEqual(
+    resolve(
+      pnpmLockReader,
+      numericAndDupLock,
+      ".",
+      dep("scoped-alias", "npm:@scope/pkg@^1.0.0", "@scope/pkg", "^1.0.0", "dependencies"),
+    ),
+    { kind: "version", version: "1.2.3" },
+  );
+
+  // Section-first lookup across pnpm, npm, and bun when two sections hold different specs
+  const dualSecPnpm = [
+    "lockfileVersion: '9.0'",
+    "importers:",
+    "  .:",
+    "    dependencies:",
+    "      foo:",
+    "        specifier: ^1.0.0",
+    "        version: 1.2.0",
+    "    devDependencies:",
+    "      foo:",
+    "        specifier: 1.5.0",
+    "        version: 1.5.0",
+  ].join("\n");
+  assert.deepEqual(
+    resolve(
+      pnpmLockReader,
+      dualSecPnpm,
+      ".",
+      dep("foo", "1.5.0", "foo", "1.5.0", "devDependencies"),
+    ),
+    { kind: "version", version: "1.5.0" },
+  );
+
+  const dualSecNpm = JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      "": {
+        dependencies: { foo: "^1.0.0" },
+        peerDependencies: { foo: ">=1.0.0" },
+      },
+      "node_modules/foo": { version: "1.2.0" },
+    },
+  });
+  assert.deepEqual(
+    resolve(
+      npmLockReader,
+      dualSecNpm,
+      ".",
+      dep("foo", ">=1.0.0", "foo", ">=1.0.0", "peerDependencies"),
+    ),
+    { kind: "version", version: "1.2.0" },
+  );
+
+  const dualSecBun = JSON.stringify({
+    lockfileVersion: 2,
+    workspaces: {
+      "": {
+        name: "root",
+        dependencies: { foo: "^1.0.0" },
+        peerDependencies: { foo: ">=1.0.0" },
+      },
+    },
+    packages: {
+      foo: ["foo@1.2.0", "", {}, "sha512-x"],
+    },
+  });
+  assert.deepEqual(
+    resolve(
+      bunLockReader,
+      dualSecBun,
+      ".",
+      dep("foo", ">=1.0.0", "foo", ">=1.0.0", "peerDependencies"),
+    ),
+    { kind: "version", version: "1.2.0" },
+  );
+});

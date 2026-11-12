@@ -383,8 +383,8 @@ const findFilesUp = async (
     const path = entry.slice(tabIdx + 1);
     const meta = entry.slice(0, tabIdx).split(" ");
     if (meta.length !== 3) continue;
-    const [_mode, type, oid] = meta;
-    if (type && oid) {
+    const [mode, type, oid] = meta;
+    if (mode !== "120000" && type && oid) {
       foundFiles.set(path, { oid, type });
     }
   }

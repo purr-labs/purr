@@ -870,6 +870,8 @@ describe("merge, dependencies, search, browse, and global queries", () => {
           weeklyDownloads: null,
           firstPublishedAt: null,
           installScripts: null,
+          rangeMinVersion: null,
+          rangeMinPublishedAt: null,
         },
         signals: [],
         unavailable: [],

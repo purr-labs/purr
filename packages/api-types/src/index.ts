@@ -4054,6 +4054,8 @@ export type InsightDetails =
       weeklyDownloads: number | null;
       firstPublishedAt: string | null;
       installScripts: string[] | null;
+      rangeMinVersion: string | null;
+      rangeMinPublishedAt: string | null;
     }
   | {
       kind: "docker";
