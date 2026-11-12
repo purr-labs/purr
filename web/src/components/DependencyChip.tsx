@@ -482,7 +482,7 @@ export const DependencyChip = ({ item }: { item: DependencyChangeItem }): ReactN
         <HoverSurface
           id={id}
           className={styles.surface}
-          position={hover.open.position}
+          trigger={hover.open.trigger}
           onPointerEnter={hover.cancelClose}
           onPointerLeave={hover.scheduleClose}
         >

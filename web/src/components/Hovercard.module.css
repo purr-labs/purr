@@ -1,14 +1,16 @@
 .hovercard {
   z-index: var(--z-hovercard);
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  margin-top: var(--space-2);
   padding: 10px 12px;
   /* A card that needs more room sets these on the surface (HoverSurface's
      `className`), so its width never depends on stylesheet order. */
-  min-width: var(--hovercard-min-width, 220px);
-  max-width: var(--hovercard-max-width, 300px);
+  min-width: min(var(--hovercard-min-width, 220px), calc(100vw - 16px));
+  max-width: min(var(--hovercard-max-width, 300px), calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   white-space: normal;
 }
 

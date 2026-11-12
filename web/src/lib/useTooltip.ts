@@ -15,7 +15,14 @@ import { SURFACE_SELECTOR } from "../ui/surface.ts";
 /** Kept between a tooltip and the viewport edge when clamping it
  * horizontally, and how far above/below the trigger it's willing to sit
  * flush without margin (see `placeTooltip` below). */
-const VIEWPORT_MARGIN = 8;
+export const VIEWPORT_MARGIN = 8;
+
+export interface PlaceTooltipOptions {
+  /** Vertical gap (px) between trigger and popup. Defaults to 0 (flush, for CSS-padded hover bridges). */
+  gap?: number;
+  /** When true, enforces `VIEWPORT_MARGIN` vertically as well: flips to the roomier side and clamps `top` inside the viewport. */
+  clampVertical?: boolean;
+}
 
 export interface TooltipPosition {
   top: number;
@@ -28,17 +35,11 @@ export interface TooltipPosition {
 }
 
 /**
- * Fixed-position placement for a tooltip, anchored off its trigger's own
- * `getBoundingClientRect()` — the same convention as the mention
- * autocomplete popup and the user hovercard (`MentionAutocomplete.tsx`,
- * `Hovercard.tsx`). A tooltip's content (and thus height) can vary a lot —
- * a one-line hint vs. a churn breakdown with a scrolling file list — so this
- * also takes the tooltip's own measured size and flips it above the trigger
- * when there isn't room below, and clamps left/right into the viewport with
- * a margin. Escaping `position: fixed` (rather than `position: absolute`,
- * relative to the trigger) is the point: an absolutely-positioned tooltip
- * gets clipped by any scrolling ancestor's `overflow: hidden` — exactly what
- * the sidebar's file-pane/commit-rail panes do to a tooltip near their edge.
+ * Fixed-position placement for a tooltip or hovercard, anchored off its trigger's
+ * own `getBoundingClientRect()`. Measures the popup's size, flips above the
+ * trigger when there isn't room below, and clamps into the viewport with a margin.
+ * Escaping `position: fixed` (rather than `position: absolute`, relative to the
+ * trigger) avoids clipping by any scrolling ancestor's `overflow: hidden`.
  */
 export const placeTooltip = (
   triggerRect: DOMRect | { top: number; left: number; right: number; bottom: number },
@@ -47,26 +48,31 @@ export const placeTooltip = (
     width: typeof window !== "undefined" ? window.innerWidth : 1024,
     height: typeof window !== "undefined" ? window.innerHeight : 768,
   },
+  options: PlaceTooltipOptions = {},
 ): TooltipPosition => {
+  const { gap = 0, clampVertical = false } = options;
   const viewportHeight = viewport.height;
   const viewportWidth = viewport.width;
 
-  const fitsBelow = triggerRect.bottom + tooltipSize.height <= viewportHeight;
-  const above = !fitsBelow;
-  // Flush against the trigger's far edge either way (no gap) — the visual
-  // gap is the tooltip's own padding. For a popover rendered as an actual
-  // DOM CHILD of its trigger (the churn widgets, ChurnWidget.tsx) that
-  // padding keeps the popover part of the trigger's own hoverable box, so
-  // the pointer's path from the trigger down into it never crosses a dead
-  // zone that would fire `mouseleave` before arriving — the pointer can
-  // move into the popover itself (to scroll a long generated-files list)
-  // without closing it. That is NOT true of a popover rendered through a
-  // portal (the `Tooltip` primitive, `components/Tooltip.tsx`): a portaled
-  // node lives outside the trigger's own DOM subtree entirely, so hovering
-  // into it always counts as having left the trigger, however flush the
-  // padding makes it look — a portaled tooltip only stays open while the
-  // pointer is still over the TRIGGER itself.
-  const top = above ? triggerRect.top - tooltipSize.height : triggerRect.bottom;
+  const verticalMargin = clampVertical ? VIEWPORT_MARGIN : 0;
+  const belowTop = triggerRect.bottom + gap;
+  const aboveTop = triggerRect.top - tooltipSize.height - gap;
+  const fitsBelow = belowTop + tooltipSize.height + verticalMargin <= viewportHeight;
+  const fitsAbove = aboveTop >= verticalMargin;
+  const above = clampVertical
+    ? !fitsBelow && (fitsAbove || triggerRect.top > viewportHeight - triggerRect.bottom)
+    : !fitsBelow;
+
+  // Flush against the trigger's far edge by default (`gap = 0`) — for a popover
+  // rendered as a DOM child of its trigger (`ChurnWidget.tsx`), its CSS padding
+  // bridges the hover box. Portaled hovercards pass `{ gap, clampVertical: true }`.
+  const rawTop = above ? aboveTop : belowTop;
+  const top = clampVertical
+    ? Math.min(
+        Math.max(rawTop, VIEWPORT_MARGIN),
+        Math.max(VIEWPORT_MARGIN, viewportHeight - tooltipSize.height - VIEWPORT_MARGIN),
+      )
+    : rawTop;
 
   const maxLeft = Math.max(viewportWidth - tooltipSize.width - VIEWPORT_MARGIN, VIEWPORT_MARGIN);
   const left = Math.min(Math.max(triggerRect.left, VIEWPORT_MARGIN), maxLeft);

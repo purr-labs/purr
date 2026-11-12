@@ -386,7 +386,7 @@ const Probe = () => {
       </button>
       {hover.open && (
         <HoverSurface
-          position={hover.open.position}
+          trigger={hover.open.trigger}
           onPointerEnter={hover.cancelClose}
           onPointerLeave={hover.scheduleClose}
         >
@@ -440,4 +440,74 @@ it("mention hovercards keep their DOM listeners across renders", () => {
 
   const callsAfter = addListenerSpy.mock.calls.filter((c: any) => c[0] === "mouseover").length;
   expect(callsAfter).toBe(1);
+});
+
+describe("HoverSurface viewport positioning", () => {
+  it("HoverSurface clamps right/bottom overflow on mount and re-places when ResizeObserver fires", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+
+    let cardSize = { width: 360, height: 120 };
+    let resizeCallback: (() => void) | null = null;
+    class FakeResizeObserver {
+      constructor(cb: () => void) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("data-surface") === "hovercard") {
+          return {
+            top: 0,
+            left: 0,
+            right: cardSize.width,
+            bottom: cardSize.height,
+            width: cardSize.width,
+            height: cardSize.height,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        // Trigger near right edge (left: 820) and lower half (top: 420, bottom: 440)
+        return {
+          top: 420,
+          left: 820,
+          right: 960,
+          bottom: 440,
+          width: 140,
+          height: 20,
+          x: 820,
+          y: 420,
+          toJSON: () => ({}),
+        };
+      });
+
+    render(<Probe />);
+    fireEvent.pointerEnter(screen.getByText("trigger"));
+    act(() => {
+      vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS);
+    });
+
+    const card = screen.getByRole("tooltip");
+    // Initial height 120 fits below (444 + 120 + 8 = 572 <= 600), right is clamped (1000 - 360 - 8 = 632)
+    expect(card.style.left).toBe("632px");
+    expect(card.style.top).toBe("444px");
+
+    // Card content grows (e.g. async insight arrives: height 280 no longer fits below 440 -> flips above to 420 - 280 - 4 = 136)
+    cardSize = { width: 380, height: 280 };
+    act(() => {
+      resizeCallback?.();
+    });
+    expect(card.style.left).toBe("612px");
+    expect(card.style.top).toBe("136px");
+
+    rectSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
 });

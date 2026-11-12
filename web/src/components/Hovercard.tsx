@@ -24,6 +24,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -33,6 +34,7 @@ import { createPortal } from "react-dom";
 
 import { useUserProfile } from "../queries.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { placeTooltip, VIEWPORT_MARGIN } from "../lib/useTooltip.ts";
 import { cx } from "../lib/cx.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -47,12 +49,7 @@ export const HOVER_OPEN_DELAY_MS = 300;
  * itself, so moving the pointer from one to the other never flickers shut. */
 export const HOVER_CLOSE_GRACE_MS = 200;
 
-interface Position {
-  top: number;
-  left: number;
-}
-
-const positionBelow = (rect: DOMRect): Position => ({ top: rect.bottom, left: rect.left });
+const HOVER_GAP = 4;
 
 /**
  * A hover/focus target's identity. Plain `{ login }` (the common case) means
@@ -76,7 +73,7 @@ export interface HoverSubject {
 }
 
 export interface HoverIntent<T> {
-  open: { subject: T; position: { top: number; left: number } } | null;
+  open: { subject: T; trigger: HTMLElement } | null;
   /** Opens (after the intent delay, or immediately for `immediate` — focus). */
   scheduleOpen: (subject: T, trigger: HTMLElement, immediate?: boolean) => void;
   /** Closes after the grace gap — cancelled by a `cancelClose()` in between. */
@@ -96,7 +93,7 @@ export interface HoverIntent<T> {
  * `useChurnTooltip` satisfies for its own tooltips.
  */
 export function useHoverIntent<T>(): HoverIntent<T> {
-  const [open, setOpen] = useState<{ subject: T; position: Position } | null>(null);
+  const [open, setOpen] = useState<{ subject: T; trigger: HTMLElement } | null>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -114,13 +111,13 @@ export function useHoverIntent<T>(): HoverIntent<T> {
   const scheduleOpen = useCallback((subject: T, trigger: HTMLElement, immediate = false) => {
     clearCloseTimer();
     clearOpenTimer();
-    const position = positionBelow(trigger.getBoundingClientRect());
     if (immediate) {
-      setOpen({ subject, position });
+      setOpen({ subject, trigger });
       return;
     }
     openTimer.current = setTimeout(() => {
-      setOpen({ subject, position });
+      if (!trigger.isConnected) return;
+      setOpen({ subject, trigger });
     }, HOVER_OPEN_DELAY_MS);
   }, []);
 
@@ -173,28 +170,72 @@ export function useHoverIntent<T>(): HoverIntent<T> {
  * card). `className` adjusts the surface itself, e.g. a wider card.
  */
 export const HoverSurface = ({
-  position,
+  trigger,
   id,
   className,
   onPointerEnter,
   onPointerLeave,
   children,
 }: {
-  position: { top: number; left: number };
+  trigger: HTMLElement;
   id?: string;
   className?: string;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
   children: ReactNode;
-}): ReactNode =>
-  createPortal(
+}): ReactNode => {
+  const surfaceRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef(trigger);
+  triggerRef.current = trigger;
+
+  const applyPlacement = useCallback((): void => {
+    const card = surfaceRef.current;
+    const anchor = triggerRef.current;
+    if (!card || !anchor.isConnected) return;
+
+    const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 768;
+
+    let cardRect = card.getBoundingClientRect();
+    if (
+      Number.parseFloat(card.style.left) > VIEWPORT_MARGIN &&
+      cardRect.right >= viewportWidth - 1
+    ) {
+      card.style.left = "0px";
+      cardRect = card.getBoundingClientRect();
+    }
+
+    const placed = placeTooltip(
+      anchor.getBoundingClientRect(),
+      { width: cardRect.width, height: cardRect.height },
+      { width: viewportWidth, height: viewportHeight },
+      { gap: HOVER_GAP, clampVertical: true },
+    );
+    card.style.top = `${placed.top}px`;
+    card.style.left = `${placed.left}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    applyPlacement();
+  });
+
+  useEffect(() => {
+    const card = surfaceRef.current;
+    if (!card || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(applyPlacement);
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [applyPlacement]);
+
+  return createPortal(
     <Surface
+      ref={surfaceRef}
       kind="hovercard"
       tone="card"
       id={id}
       role="tooltip"
       className={cx(styles["hovercard"], className)}
-      style={{ position: "fixed", top: position.top, left: position.left }}
+      style={{ position: "fixed", top: 0, left: 0 }}
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onMouseEnter={onPointerEnter}
@@ -206,6 +247,7 @@ export const HoverSurface = ({
     </Surface>,
     document.body,
   );
+};
 
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
 /**
@@ -301,7 +343,7 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
 export interface HovercardProps {
   id: string;
   subject: HoverSubject;
-  position: Position;
+  trigger: HTMLElement;
   /** Kept open while the pointer is over the card itself, not just the trigger. */
   onMouseEnter: () => void;
   onMouseLeave: () => void;
@@ -313,13 +355,13 @@ export interface HovercardProps {
 export const Hovercard = ({
   id,
   subject,
-  position,
+  trigger,
   onMouseEnter,
   onMouseLeave,
 }: HovercardProps): ReactNode => (
   <HoverSurface
     id={id}
-    position={position}
+    trigger={trigger}
     onPointerEnter={onMouseEnter}
     onPointerLeave={onMouseLeave}
   >
@@ -377,7 +419,7 @@ export const UserHoverTrigger = ({
       {hover.open && (
         <HoverSurface
           id={id}
-          position={hover.open.position}
+          trigger={hover.open.trigger}
           onPointerEnter={hover.cancelClose}
           onPointerLeave={hover.scheduleClose}
         >
@@ -482,7 +524,7 @@ export const useMentionHovercards = (): MentionHovercards => {
   const hovercard = open ? (
     <HoverSurface
       id={id}
-      position={open.position}
+      trigger={open.trigger}
       onPointerEnter={cancelClose}
       onPointerLeave={scheduleClose}
     >

@@ -581,4 +581,50 @@ describe("DependencyChip", () => {
     expect(screen.getByText("Latest")).toBeTruthy();
     expect(screen.getByText("26.0.2 (15h ago)")).toBeTruthy();
   });
+
+  it("keeps the dependency popper inside the viewport when the chip is near the right and bottom edges", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("data-surface") === "hovercard") {
+          return {
+            top: 0,
+            left: 0,
+            right: 380,
+            bottom: 300,
+            width: 380,
+            height: 300,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          top: 620,
+          left: 1000,
+          right: 1180,
+          bottom: 640,
+          width: 180,
+          height: 20,
+          x: 1000,
+          y: 620,
+          toJSON: () => ({}),
+        };
+      });
+
+    renderChip(insight);
+    const chip = screen.getByRole("button", { name: /Deprecated/ });
+    act(() => chip.focus());
+
+    const popper = screen.getByRole("tooltip");
+    // Clamped horizontally: 1200 - 380 - 8 = 812; flipped above trigger: 620 - 300 - 4 = 316
+    expect(popper.style.left).toBe("812px");
+    expect(popper.style.top).toBe("316px");
+
+    rectSpy.mockRestore();
+  });
 });
