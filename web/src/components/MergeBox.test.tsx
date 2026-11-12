@@ -1323,11 +1323,14 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
 
     it("clicking update branch posts method and head, and enters busy state", async () => {
       let resolveFetch!: (res: unknown) => void;
-      fetchSpy = vi.fn<StubbedFetch>(
-        () =>
-          new Promise((resolve) => {
-            resolveFetch = resolve;
-          }),
+      fetchSpy = vi.fn<StubbedFetch>((url) =>
+        url.endsWith("/merge/update-branch")
+          ? new Promise((resolve) => {
+              resolveFetch = resolve;
+            })
+          : url.endsWith("/refresh")
+            ? Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession()) })
+            : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
       );
       vi.stubGlobal("fetch", fetchSpy);
 
@@ -1414,13 +1417,29 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
     it("stays busy until the box has re-read after a successful update", async () => {
       const updateBox = makeMergeBox({ updateBranchOffered: true, headRefOid: "1".repeat(40) });
       let resolveRead!: (res: unknown) => void;
-      fetchSpy = vi.fn<StubbedFetch>((url) =>
-        url.endsWith("/merge/update-branch")
-          ? Promise.resolve({ ok: true, json: () => Promise.resolve({ landed: true }) })
-          : new Promise((resolve) => {
-              resolveRead = resolve;
-            }),
-      );
+      fetchSpy = vi.fn<StubbedFetch>((url) => {
+        if (url.endsWith("/merge/update-branch")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ landed: true }) });
+        }
+        if (url.endsWith("/merge")) {
+          return new Promise((resolve) => {
+            resolveRead = resolve;
+          });
+        }
+        if (url.endsWith("/refresh")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession()) });
+        }
+        if (url.endsWith("/status")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(unchangedStatus) });
+        }
+        if (url.endsWith("/checks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
+        }
+        if (url.includes("/api/activity")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      });
       vi.stubGlobal("fetch", fetchSpy);
       // The app's own client, with the pane open so the box query is live:
       // the action re-reads the box through it.
@@ -1451,6 +1470,190 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         expect(screen.queryByRole("button", { name: "Updating…" })).toBeNull();
       });
       expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
+    });
+
+    it("refreshes the session after Update branch lands so Enable auto-merge stays enabled instead of locking behind headMoved", async () => {
+      const oldHead = "1".repeat(40);
+      const newHead = "2".repeat(40);
+      // Models the real server sequence: `POST .../merge/update-branch`'s
+      // `acknowledgeHeadMove` sets `poller.status(ref).headMoved = true` until
+      // `POST .../refresh` rebuilds the session on `newHead` and resets the
+      // poller baseline (`headMoved = false`).
+      let updateCompleted = false;
+      let sessionRefreshed = false;
+      const beforeBox = makeMergeBox({
+        headRefOid: oldHead,
+        gate: "behind",
+        canMerge: false,
+        updateBranchOffered: true,
+        autoMergeAllowed: true,
+        startActions: [{ action: "enable_auto_merge", pin: "pin-before" }],
+      });
+      const afterBox = makeMergeBox({
+        headRefOid: newHead,
+        gate: "blocked",
+        canMerge: false,
+        updateBranchOffered: false,
+        autoMergeAllowed: true,
+        startActions: [{ action: "enable_auto_merge", pin: "pin-after" }],
+      });
+
+      fetchSpy = vi.fn<StubbedFetch>((url) => {
+        if (url.endsWith("/merge/update-branch")) {
+          updateCompleted = true;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ landed: true }) });
+        }
+        if (url.endsWith("/refresh")) {
+          sessionRefreshed = true;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeSession({ head: newHead })),
+          });
+        }
+        if (url.endsWith("/status")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve(
+                sessionRefreshed
+                  ? makeStatus({
+                      changed: false,
+                      headMoved: false,
+                      updatedAt: "2026-11-12T15:48:08Z",
+                    })
+                  : updateCompleted
+                    ? makeStatus({
+                        changed: true,
+                        headMoved: true,
+                        updatedAt: "2026-11-12T15:48:08Z",
+                      })
+                    : makeStatus({
+                        changed: false,
+                        headMoved: false,
+                        updatedAt: "2026-11-12T14:32:30Z",
+                      }),
+              ),
+          });
+        }
+        if (url.endsWith("/merge")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                box: updateCompleted ? afterBox : beforeBox,
+                boxError: null,
+                operations: [],
+              }),
+          });
+        }
+        if (url.endsWith("/checks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
+        }
+        if (url.includes("/api/activity")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      useUi.setState({ conversationOpen: true });
+      renderBox(beforeBox, {
+        client: queryClient,
+        status: makeStatus({ changed: false, headMoved: false, updatedAt: "2026-11-12T14:32:30Z" }),
+      });
+
+      // Let the initial mount read (`staleTime: 0`) settle before clicking Update branch.
+      await waitFor(() => {
+        expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/merge"))).toBe(true);
+      });
+      const mergeReadsBefore = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge")).length;
+
+      expect(screen.getByRole("button", { name: "Enable auto-merge" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Update branch" }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
+      });
+      expect(sessionRefreshed).toBe(true);
+      expect(document.querySelector(".merge-stale")).toBeNull();
+      // `Update branch` triggers exactly ONE `/merge` re-read, not a second one
+      // when `status.updatedAt` advances from `14:32:30Z` to `15:48:08Z`.
+      const mergeReadsAfter = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge")).length;
+      expect(mergeReadsAfter - mergeReadsBefore).toBe(1);
+      const autoMergeBtn = screen.getByRole("button", { name: "Enable auto-merge" });
+      expect(autoMergeBtn).toHaveProperty("disabled", false);
+      fireEvent.click(autoMergeBtn);
+      expect(confirmButton()).not.toBeNull();
+    });
+
+    it("offers an inline Refresh button inside .merge-stale when upstream commits arrive so Enable auto-merge can be re-enabled from the box", async () => {
+      const newHead = "3".repeat(40);
+      const staleAutoMergeBox = makeMergeBox({
+        headRefOid: newHead,
+        gate: "blocked",
+        canMerge: false,
+        autoMergeAllowed: true,
+        startActions: [{ action: "enable_auto_merge", pin: "pin-auto" }],
+      });
+      let refreshed = false;
+      fetchSpy = vi.fn<StubbedFetch>((url) => {
+        if (url.endsWith("/refresh")) {
+          refreshed = true;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeSession({ head: newHead })),
+          });
+        }
+        if (url.endsWith("/merge")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ box: staleAutoMergeBox, boxError: null, operations: [] }),
+          });
+        }
+        if (url.endsWith("/status")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve(
+                refreshed ? unchangedStatus : makeStatus({ changed: true, headMoved: true }),
+              ),
+          });
+        }
+        if (url.endsWith("/checks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
+        }
+        if (url.includes("/api/activity")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      useUi.setState({ conversationOpen: true });
+      renderBox(staleAutoMergeBox, {
+        client: queryClient,
+        status: makeStatus({ changed: true, headMoved: true }),
+      });
+
+      expect(screen.getByRole("button", { name: "Enable auto-merge" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      const staleRefreshBtn = within(document.querySelector(".merge-stale")!).getByRole("button", {
+        name: "Refresh",
+      });
+      fireEvent.click(staleRefreshBtn);
+
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "Enable auto-merge" })).toHaveProperty(
+          "disabled",
+          false,
+        );
+      });
+      expect(document.querySelector(".merge-stale")).toBeNull();
     });
   });
 
@@ -1520,6 +1723,135 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       await waitFor(() => {
         expect(screen.queryByRole("button", { name: "Rebasing…" })).toBeNull();
       });
+    });
+
+    it("refreshes the session when Rebase stack rebases the active PR", async () => {
+      const newHead = "9".repeat(40);
+      let sessionRefreshed = false;
+      fetchSpy = vi.fn<StubbedFetch>((url) => {
+        if (url.endsWith("/merge/rebase-stack")) {
+          queryClient.setQueryData(
+            statusKey(fixtureRef),
+            makeStatus({ changed: true, headMoved: true }),
+          );
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ rebased: [fixtureRef.number] }),
+          });
+        }
+        if (url.endsWith("/refresh")) {
+          sessionRefreshed = true;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeSession({ head: newHead })),
+          });
+        }
+        if (url.endsWith("/status")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve(
+                sessionRefreshed ? unchangedStatus : makeStatus({ changed: true, headMoved: true }),
+              ),
+          });
+        }
+        if (url.endsWith("/merge")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                box: makeMergeBox({ headRefOid: newHead, stackRebase: null }),
+                boxError: null,
+                operations: [],
+              }),
+          });
+        }
+        if (url.endsWith("/checks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeChecksPayload()) });
+        }
+        if (url.includes("/api/activity")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      useUi.setState({ conversationOpen: true });
+      renderBox(
+        makeMergeBox({
+          stackRebase: { behind: [{ number: fixtureRef.number, baseRefName: "main" }], pin: "p1" },
+        }),
+        { client: queryClient },
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Rebase stack" }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Rebase stack" })).toBeNull();
+      });
+      expect(sessionRefreshed).toBe(true);
+      expect(startButton()).toHaveProperty("disabled", false);
+    });
+
+    it("still refreshes the active PR session when a later stack layer conflicts after rebasing this PR", async () => {
+      const newHead = "8".repeat(40);
+      let sessionRefreshed = false;
+      fetchSpy = vi.fn<StubbedFetch>((url) => {
+        if (url.endsWith("/merge/rebase-stack")) {
+          return Promise.resolve({
+            ok: false,
+            status: 409,
+            json: () =>
+              Promise.resolve({
+                code: "update_conflict",
+                error: "merge conflict between base and head",
+                failedAt: 9,
+                rebased: [fixtureRef.number],
+              }),
+          });
+        }
+        if (url.endsWith("/refresh")) {
+          sessionRefreshed = true;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeSession({ head: newHead })),
+          });
+        }
+        if (url.endsWith("/merge")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                box: makeMergeBox({ headRefOid: newHead, stackRebase: null }),
+                boxError: null,
+                operations: [],
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      useUi.setState({ conversationOpen: true });
+      renderBox(
+        makeMergeBox({
+          stackRebase: {
+            behind: [
+              { number: fixtureRef.number, baseRefName: "main" },
+              { number: 9, baseRefName: "widgets" },
+            ],
+            pin: "p2",
+          },
+        }),
+        { client: queryClient },
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Rebase stack" }));
+
+      await waitFor(() => {
+        expect(sessionRefreshed).toBe(true);
+      });
+      expect(useUi.getState().toast?.message).toContain("#9");
     });
 
     it("keeps merge start disabled while rebase runs", async () => {

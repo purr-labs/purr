@@ -33,6 +33,7 @@ import {
   enableAutoMerge,
   mergePullRequest,
   rebaseStack,
+  refresh,
   updateBranch,
 } from "../actions.ts";
 import { ApiError } from "../api.ts";
@@ -44,6 +45,7 @@ import {
   dequeueKey,
   mergeKey,
   rebaseStackKey,
+  refreshKey,
   updateBranchKey,
   useInflight,
 } from "../lib/inflight.ts";
@@ -71,6 +73,8 @@ import {
   MERGE_METHOD_COPY,
   REBASE_STACK_BUTTON,
   REBASE_STACK_BUSY,
+  REFRESH_STALE_BUSY,
+  REFRESH_STALE_BUTTON,
   UPDATE_BRANCH_BUSY,
   RESET_TO_DEFAULT,
   UPDATE_BRANCH_METHOD_COPY,
@@ -268,6 +272,7 @@ const BranchWriteRow = ({
  */
 const useMergeBoxUi = (
   refetching: boolean,
+  busy: boolean,
 ): {
   ui: MergeBoxUi;
   set: (patch: Partial<MergeBoxUi>) => void;
@@ -276,10 +281,6 @@ const useMergeBoxUi = (
   retarget: () => void;
 } => {
   const [own, setOwn] = useState(initialMergeBoxUi);
-  const pr = useUi((state) => state.pr);
-  const mergeBusy = useInflight(pr ? mergeKey(pr) : null);
-  const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
-  const busy = mergeBusy || autoMergeBusy;
   const online = useGithubReachable();
   const headMoved = useStatus().data?.headMoved ?? false;
 
@@ -427,7 +428,8 @@ export const MergeBox = (): ReactNode => {
   const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
   const updateBusy = useInflight(pr ? updateBranchKey(pr) : null);
   const rebaseBusy = useInflight(pr ? rebaseStackKey(pr) : null);
-  const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy;
+  const refreshing = useInflight(pr ? refreshKey(pr) : null);
+  const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
@@ -449,8 +451,10 @@ export const MergeBox = (): ReactNode => {
   );
   const operations = query.data?.operations ?? NO_OPERATIONS;
   // `isFetching`, not `isLoading`: a REFETCH of an already-loaded box is exactly
-  // the case Confirm must not be live through (§4.3).
-  const { ui, set, expand, collapse, retarget } = useMergeBoxUi(query.isFetching);
+  // the case Confirm must not be live through (§4.3). `branchWriteBusy` is the
+  // single shared busy fact across merge, auto-merge, update-branch, rebase-stack,
+  // and session refresh so every button in the box agrees.
+  const { ui, set, expand, collapse, retarget } = useMergeBoxUi(query.isFetching, branchWriteBusy);
 
   // Refetch when the poller's `updatedAt` moves: a push, a check, a base merge,
   // anything that could change mergeability. Never on the 30s loop itself — the
@@ -651,7 +655,23 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
       {view.staleNotice !== null && (
-        <div className="merge-note merge-stale">{view.staleNotice}</div>
+        <div className={`merge-note merge-stale ${styles["merge-stale-row"]}`}>
+          <span>{view.staleNotice}</span>
+          {view.canRefreshStaleHead && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={refreshing}
+              onClick={() => void refresh(pr)}
+            >
+              <ButtonProgress
+                busy={refreshing}
+                idleLabel={REFRESH_STALE_BUTTON}
+                busyLabel={REFRESH_STALE_BUSY}
+              />
+            </button>
+          )}
+        </div>
       )}
       {view.targetChangedNotice !== null && (
         <div className="merge-note merge-stale" role="status">
@@ -792,9 +812,9 @@ export const MergeBox = (): ReactNode => {
                   presentation?.caret ? " merge-start" : ""
                 }`}
                 ref={startRef}
-                // One write to the branch at a time: a merge, update, or
-                // rebase in flight holds the server's merge lock.
-                disabled={!view.canStart || branchWriteBusy}
+                // `view.canStart` already folds in `!ui.busy`, which covers merge,
+                // auto-merge, update-branch, rebase-stack, and session refresh.
+                disabled={!view.canStart}
                 onClick={() => {
                   if (view.selectedAction === null) return;
                   // Step 1 captures the offer; Confirm sends its pin (§4.1).

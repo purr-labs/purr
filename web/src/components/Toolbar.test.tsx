@@ -32,6 +32,7 @@ import {
   statusKey,
 } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { runExclusive, updateBranchKey } from "../lib/inflight.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
@@ -895,6 +896,73 @@ describe("headMoved toast", () => {
     );
 
     expect(useUi.getState().toast?.message).toBe("PR retargeted — refresh");
+  });
+
+  it("suppresses the upstream headMoved toast while Purr's own Update branch is in flight, and notifies only if drift remains afterward", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+
+    let finishUpdate!: () => void;
+    const inflight = runExclusive(
+      updateBranchKey(fixtureRef),
+      () =>
+        new Promise<void>((resolve) => {
+          finishUpdate = resolve;
+        }),
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <Toolbar />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      client.setQueryData(
+        statusKey(fixtureRef),
+        makeStatus({ changed: true, headMoved: true, updatedAt: "t-own-update" }),
+      );
+    });
+    expect(useUi.getState().toast).toBeNull();
+
+    // If the session refresh cleared `headMoved` before `updateBranch` settled,
+    // no stale toast ever appears.
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), unchangedStatus);
+      finishUpdate();
+    });
+    await inflight;
+    expect(useUi.getState().toast).toBeNull();
+
+    // Conversely, if a second update fails to clear `headMoved`, the residual
+    // drift still notifies as soon as `updateBranch` finishes.
+    let finishSecond!: () => void;
+    const second = runExclusive(
+      updateBranchKey(fixtureRef),
+      () =>
+        new Promise<void>((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+    act(() => {
+      client.setQueryData(
+        statusKey(fixtureRef),
+        makeStatus({ changed: true, headMoved: true, updatedAt: "t-residual" }),
+      );
+    });
+    expect(useUi.getState().toast).toBeNull();
+
+    await act(async () => {
+      finishSecond();
+      await second;
+    });
+    await waitFor(() => {
+      expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
+    });
   });
 });
 

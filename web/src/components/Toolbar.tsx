@@ -6,7 +6,7 @@ import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.
 import { deriveCourt } from "../lib/court.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
-import { refreshKey, useInflight } from "../lib/inflight.ts";
+import { rebaseStackKey, refreshKey, updateBranchKey, useInflight } from "../lib/inflight.ts";
 import { prStatusChip } from "../lib/prState.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
 import { mergedIntoLabel } from "../lib/tabIdentity.ts";
@@ -146,6 +146,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const identities = useUi((state) => state.identities);
 
   const refreshing = useInflight(activeRef ? refreshKey(activeRef) : null);
+  const updatingBranch = useInflight(activeRef ? updateBranchKey(activeRef) : null);
+  const rebasingStack = useInflight(activeRef ? rebaseStackKey(activeRef) : null);
+  const syncingOwnHead = refreshing || updatingBranch || rebasingStack;
   const pr = session?.pr;
   const summary = session?.summary;
   const pendingCount = review?.threads ? pendingCommentCount(review.threads) : 0;
@@ -178,15 +181,17 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     }
   }
 
-  // Toasts once per (PR, drift) pair
+  // Toasts once per (PR, drift) pair — suppressed while Purr's own branch
+  // update, stack rebase, or session refresh is actively syncing the new head
+  // (residual drift if a refresh fails still notifies once `syncingOwnHead` clears).
   const notifiedDrift = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!activeRef || (!status?.headMoved && !status?.baseMoved)) return;
+    if (!activeRef || syncingOwnHead || (!status?.headMoved && !status?.baseMoved)) return;
     const key = `${prTabKey(activeRef)}:${status.updatedAt}`;
     if (notifiedDrift.current.has(key)) return;
     notifiedDrift.current.add(key);
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
-  }, [activeRef, status?.headMoved, status?.baseMoved, status?.updatedAt]);
+  }, [activeRef, syncingOwnHead, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
   const boot = useBoot(false).data;
   const auth = useAuth().data;

@@ -240,6 +240,28 @@ describe("permission, the kill switch and lifecycle", () => {
     const box = view(makeMergeBox({ prState: "CLOSED", gate: "closed", canMerge: false }));
     expect(box.kind).toBe("read-only");
     expect(box.strip.headline).toBe("This pull request is closed");
+    expect(
+      view(makeMergeBox({ prState: "CLOSED", gate: "closed", canMerge: false }), {
+        headMoved: true,
+      }).staleNotice,
+    ).toBeNull();
+  });
+
+  it("derives canRefreshStaleHead only for online actionable boxes with poller headMoved", () => {
+    expect(view(makeMergeBox(), { headMoved: true, online: true }).canRefreshStaleHead).toBe(true);
+    expect(view(makeMergeBox(), { headMoved: true, online: false }).canRefreshStaleHead).toBe(
+      false,
+    );
+    expect(
+      view(makeMergeBox({ headRefOid: "b".repeat(40) }), {
+        headMoved: false,
+        openedForHeadOid: "a".repeat(40),
+        online: true,
+      }).canRefreshStaleHead,
+    ).toBe(false);
+    expect(
+      view(makeMergeBox({ writeAccess: false }), { headMoved: true, online: true }).staleNotice,
+    ).toBeNull();
   });
 
   it("gives an admin the same refusal as anyone else — no bypass in v1", () => {

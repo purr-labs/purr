@@ -317,6 +317,8 @@ export interface MergeBoxView {
   autoMergeDetail: string | null;
   /** §3.4's "new commits since this box was opened" warning. */
   staleNotice: string | null;
+  /** Whether `.merge-stale` offers an inline Refresh button to adopt upstream commits. */
+  canRefreshStaleHead: boolean;
   /** The offered start action the box presents, or `null` when none is offered. */
   selectedAction: MergeStartAction | null;
   /** The bypass consent checkbox (§4.3). `scopeLine` is set only while consent holds. */
@@ -760,11 +762,15 @@ export const mergeBoxView = (
           : autoMergeNotice(payload.autoMerge.login, payload.autoMerge.mergeMethod),
     autoMergeDetail:
       payload.autoMerge === null || payload.queueTarget ? null : AUTO_MERGE_REQUIREMENTS_NOTE,
-    // Only worth saying while the box is OPEN on a still-open PR: after a merge
-    // the head moving is not the user's problem any more.
-    // Survives the collapse `headMovedUnderEditor` triggers, so the user can see
-    // WHY the editor shut rather than watching it vanish for no stated reason.
-    staleNotice: (ui.headMoved || headUnderEditorMoved) && !merged ? HEAD_MOVED_NOTICE : null,
+    // Only worth saying on an actionable open box (`merge` or `queue`): after a
+    // merge, on a closed PR, or on a read-only box (`PURR_NO_MERGE` / no write
+    // access) there is no merge gesture to warn before. Survives the collapse
+    // `headMovedUnderEditor` triggers so the user sees WHY the editor shut.
+    staleNotice:
+      (ui.headMoved || headUnderEditorMoved) && (kind === "merge" || kind === "queue")
+        ? HEAD_MOVED_NOTICE
+        : null,
+    canRefreshStaleHead: ui.headMoved && (kind === "merge" || kind === "queue") && ui.online,
     selectedAction,
     disableAutoMergeLabel: payload.queueTarget ? CANCEL : DISABLE_AUTO_MERGE_BUTTON,
     canDequeue: payload.cancelActions.includes("dequeue") && ui.online,

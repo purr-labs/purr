@@ -3160,16 +3160,48 @@ const runBranchWrite = async <T>(input: {
   failurePrefix: string;
   successText: (result: T) => string;
   failureText: (error: unknown) => unknown;
+  didMoveHead: (result: T) => boolean;
+  didMoveHeadOnError?: (error: unknown) => boolean;
 }): Promise<T> => {
-  const { pr, url, body, failurePrefix, successText, failureText: resolveFailureText } = input;
+  const {
+    pr,
+    url,
+    body,
+    failurePrefix,
+    successText,
+    failureText: resolveFailureText,
+    didMoveHead,
+    didMoveHeadOnError,
+  } = input;
+  const syncMovedHead = (): Promise<void> =>
+    runExclusive(refreshKey(pr), () => refreshPr(pr, true, { quiet: true }));
   try {
     const result = await post<T>(url, body);
     toast(successText(result));
-    // Awaited, so the button stays busy until the box has re-read: until then
-    // it still offers an update/rebase GitHub would now refuse.
-    await queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    // Sequenced deliberately: when this write moved the active PR's head,
+    // `syncMovedHead` rebuilds the session on the server, resets the poller's
+    // baseline (`headMoved: false`), and settles `statusKey(pr)` first. If
+    // `MergeBox`'s `updatedAt` effect already started or completed a box read
+    // during `syncMovedHead`, join or reuse that read rather than issuing a
+    // second `GET .../merge` GraphQL call.
+    const boxUpdatedBefore = queryClient.getQueryState(mergeBoxKey(pr))?.dataUpdatedAt ?? 0;
+    if (didMoveHead(result)) {
+      await syncMovedHead();
+    }
+    const boxState = queryClient.getQueryState(mergeBoxKey(pr));
+    if (boxState?.fetchStatus === "fetching") {
+      await queryClient.refetchQueries(
+        { queryKey: mergeBoxKey(pr), exact: true, type: "active" },
+        { cancelRefetch: false },
+      );
+    } else if ((boxState?.dataUpdatedAt ?? 0) <= boxUpdatedBefore || boxState?.isInvalidated) {
+      await queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    }
     return result;
   } catch (error) {
+    if (didMoveHeadOnError?.(error)) {
+      void syncMovedHead();
+    }
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     failureToast(failurePrefix, resolveFailureText(error));
     throw error;
@@ -3198,6 +3230,7 @@ const updateBranchOn = async (
       error instanceof ApiError && error.code === "update_conflict"
         ? updateBranchConflictMessage(baseRefName)
         : error,
+    didMoveHead: (result) => result.landed,
   });
 };
 
@@ -3249,6 +3282,11 @@ const rebaseStackOn = async (
       }
       return error;
     },
+    didMoveHead: (result) => result.rebased.includes(pr.number),
+    didMoveHeadOnError: (error) =>
+      error instanceof ApiError &&
+      Array.isArray(error.payload.rebased) &&
+      error.payload.rebased.includes(pr.number),
   });
 };
 
@@ -4713,9 +4751,9 @@ export const refreshPr = async (
     // very same request works the moment that fetch ends. So say what is
     // happening, and run it then, once.
     if (isCloneBusyError(error) && retryWhenBusy) {
-      toast(CLONE_BUSY_REFRESH_TOAST);
+      if (!options?.quiet) toast(CLONE_BUSY_REFRESH_TOAST);
       if (await waitOutFinisher(`${pr.owner}/${pr.repo}`)) return refreshPr(pr, false, options);
-      toast(CLONE_BUSY_GAVE_UP_TOAST);
+      if (!options?.quiet) toast(CLONE_BUSY_GAVE_UP_TOAST);
       return;
     }
     // Offline (the server refuses to rebuild a session it can't fetch) or a
@@ -4780,7 +4818,9 @@ export const refreshPr = async (
     // "Up to date" says the least: a toast that came up during the refresh — a
     // commit scope it dropped, a carry-over — stays.
     const shown = useUi.getState().toast?.message;
-    if (shown === undefined || shown === REFRESHING_TOAST) toast("Up to date");
+    if (shown === undefined || shown === REFRESHING_TOAST || shown === CLONE_BUSY_REFRESH_TOAST) {
+      toast("Up to date");
+    }
   }
 };
 
@@ -4817,9 +4857,10 @@ const markRefreshSeen = async (pr: PrRefPayload): Promise<void> => {
 };
 
 /** A whole-PR rebuild: one at a time per PR (the header button stays disabled
- * meanwhile), and a second click can't kick off a competing rebuild. */
-export const refresh = (): Promise<void> => {
-  const pr = activePr();
+ * meanwhile), and a second click can't kick off a competing rebuild. Accepts
+ * an optional pinned `target` from components that already hold their `pr`. */
+export const refresh = (target?: PrRefPayload): Promise<void> => {
+  const pr = target ?? activePr();
   return runExclusive(refreshKey(pr), () => refreshPr(pr, true));
 };
 

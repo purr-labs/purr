@@ -374,6 +374,8 @@ export const EMPTY_HEADLINE = "A commit title is required";
 
 /** §3.4: the head moved while the box was open. */
 export const HEAD_MOVED_NOTICE = "New commits since this box was opened — review them, then merge";
+export const REFRESH_STALE_BUTTON = "Refresh";
+export const REFRESH_STALE_BUSY = "Refreshing…";
 
 /** §1.7: the repo deletes the head itself, so there is no checkbox. */
 export const autoDeleteNotice = (headRefName: string | null): string =>
