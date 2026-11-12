@@ -90,10 +90,10 @@ const checkboxFor = (dirLabel: string): HTMLInputElement => {
 describe("FilePane", () => {
   beforeEach(() => resetUi());
 
-  it("groups files under directory labels", () => {
+  it("groups files under directory labels, using `(root)` for root-level files to distinguish from pinned `/`", () => {
     renderWithData(<FilePane />);
     const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
-    expect(labels).toEqual(["src", "/"]);
+    expect(labels).toEqual(["src", "(root)"]);
     expect(screen.getByText("widget.ts")).toBeTruthy();
     expect(screen.getByText("README.md")).toBeTruthy();
   });
@@ -147,7 +147,10 @@ describe("FilePane", () => {
     });
     resetUi({ treeView: true, filter: fileFilter("s/comm/ac") });
     const { container } = renderWithData(<FilePane />, { session });
-    expect(container.querySelector(".dir-name")?.textContent).toBe("src/common");
+    expect([...container.querySelectorAll(".dir-name")].map((el) => el.textContent)).toEqual([
+      "/",
+      "src/common",
+    ]);
     expect(
       [...container.querySelectorAll(".dir-name mark.filter-match")].map((el) => el.textContent),
     ).toEqual(["s", "comm"]);
@@ -261,12 +264,30 @@ describe("FilePane", () => {
 
     beforeEach(() => resetUi({ treeView: true }));
 
-    it("renders a directory node with an aggregate reviewed/total badge", () => {
-      renderWithData(<FilePane />, { session });
-      expect(screen.getByText("src")).toBeTruthy();
+    it("renders a pinned `/` root row at depth 0 without a collapse chevron and without indenting sibling folders", () => {
+      const { container } = renderWithData(<FilePane />, { session });
+      const rootBtn = screen.getByRole("button", { name: "/" });
+      const rootRow = rootBtn.closest("li")!;
+      expect(rootRow.style.paddingLeft).toBe("8px");
+      expect(screen.queryByLabelText("Collapse /")).toBeNull();
+      expect(screen.getByText("1/3")).toBeTruthy();
+
+      const srcRow = screen.getByRole("button", { name: "src" }).closest("li")!;
+      expect(srcRow.style.paddingLeft).toBe("8px");
       expect(screen.getByText("1/2")).toBeTruthy();
       expect(screen.getByText("a.ts")).toBeTruthy();
       expect(screen.getByText("b.ts")).toBeTruthy();
+      expect(screen.getByText("README.md")).toBeTruthy();
+      // `.sb-group` does not duplicate `1/3` above `/`.
+      expect(container.querySelector(".sb-group")?.textContent).not.toContain("1/3");
+    });
+
+    it("clicking the root `/` name opens the whole-repo ('All files') folder view", () => {
+      seedSession(queryClient, fixtureRef, session);
+      renderWithData(<FilePane />, { session });
+      fireEvent.click(screen.getByRole("button", { name: "/" }));
+      expect(useUi.getState().dir).toBe("");
+      expect(useUi.getState().path).toBe("src/b.ts");
     });
 
     // Collapse moved to the CHEVRON alone when the folder view landed: the
@@ -387,6 +408,130 @@ describe("FilePane", () => {
         const box = checkboxFor("src");
         expect(box.checked).toBe(false);
         expect(box.indeterminate).toBe(true);
+      });
+
+      it("clicking the root `/` checkbox bulk-marks every file in the tree, including root-level files", async () => {
+        const spy = fakeFetchSpy({
+          "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+          "/reviewed/bulk": {
+            summary: {
+              total: 3,
+              reviewed: 3,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
+              carryOver: null,
+              mode: "shown",
+            },
+            syncPaths: [],
+            views: [],
+            transactionId: "t-root",
+            blocked: [],
+          },
+          "/session": makeSession({
+            summary: {
+              total: 3,
+              reviewed: 3,
+              remaining: 0,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
+              carryOver: null,
+              mode: "shown",
+            },
+          }),
+        });
+        vi.stubGlobal("fetch", spy);
+        renderWithData(<FilePane />, { session, client: queryClient });
+        const rootBox = checkboxFor("/");
+        expect(rootBox.indeterminate).toBe(true);
+        await act(async () => {
+          fireEvent.click(rootBox);
+        });
+        const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+        expect(bulkCall).toBeDefined();
+        const body = jsonBulkBody(bulkCall?.[1]);
+        expect(body.reviewed).toBe(true);
+        expect(new Set(body.paths)).toEqual(new Set(["src/a.ts", "src/b.ts", "README.md"]));
+      });
+
+      it("clicking `/` in flat mode with a path filter active bulk-marks only the matching files", async () => {
+        const filteredSession = makeSession({
+          headFiles: [
+            makeFile("src/a.snap"),
+            makeFile("web/b.snap"),
+            makeFile("src/keep.ts"),
+            makeFile("README.md"),
+          ],
+        });
+        resetUi({ treeView: false, filter: fileFilter(".snap") });
+        const spy = fakeFetchSpy({
+          "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+          "/reviewed/bulk": {
+            summary: {
+              total: 4,
+              reviewed: 2,
+              remaining: 2,
+              size: { total: 0, reviewed: 0 },
+              sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
+              carryOver: null,
+              mode: "shown",
+            },
+            syncPaths: [],
+            views: [],
+            transactionId: "t-filter",
+            blocked: [],
+          },
+        });
+        vi.stubGlobal("fetch", spy);
+        renderWithData(<FilePane />, { session: filteredSession, client: queryClient });
+        const rootBox = checkboxFor("/");
+        expect(rootBox.checked).toBe(false);
+        expect(rootBox.indeterminate).toBe(false);
+        expect(screen.getByText("0/2")).toBeTruthy();
+        await act(async () => {
+          fireEvent.click(rootBox);
+        });
+        const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+        expect(bulkCall).toBeDefined();
+        const body = jsonBulkBody(bulkCall?.[1]);
+        expect(body.reviewed).toBe(true);
+        expect(new Set(body.paths)).toEqual(new Set(["src/a.snap", "web/b.snap"]));
+      });
+
+      it("aggregates `/` over the visible post-hideReviewed file set, matching folder rows like `src`", () => {
+        const halfDone = makeSession({
+          headFiles: [makeFile("src/a.ts", { reviewed: true }), makeFile("src/b.ts")],
+        });
+        resetUi({ treeView: true, hideReviewed: true });
+        renderWithData(<FilePane />, { session: halfDone });
+        const rootRow = folderRowOf("/");
+        const srcRow = folderRowOf("src");
+        expect(rootRow.querySelector(".dir-count")?.textContent).toBe("0/1");
+        expect(srcRow.querySelector(".dir-count")?.textContent).toBe("0/1");
+        expect(checkboxFor("/").checked).toBe(false);
+        expect(checkboxFor("/").indeterminate).toBe(false);
+        expect(checkboxFor("src").checked).toBe(false);
+        expect(checkboxFor("src").indeterminate).toBe(false);
+      });
+
+      it("hides `/` along with every file row and shows 'all files reviewed' when Hide reviewed hides everything", () => {
+        const allDone = makeSession({
+          headFiles: [
+            makeFile("src/a.ts", { reviewed: true }),
+            makeFile("README.md", { reviewed: true }),
+          ],
+        });
+        resetUi({ treeView: false, hideReviewed: true });
+        renderWithData(<FilePane />, { session: allDone });
+        expect(screen.getByText("all files reviewed")).toBeTruthy();
+        expect(screen.queryByText("no files match")).toBeNull();
+        expect(screen.queryByRole("button", { name: "/" })).toBeNull();
       });
 
       it("clicking a partially-reviewed folder's checkbox marks every file under it, including nested subdirectories", async () => {
@@ -1135,6 +1280,45 @@ describe("FilePane folder row menu", () => {
     ).toEqual(["src/a.ts", "src/b.ts"]);
   });
 
+  it("Reset review here on root `/` unchecks every file in the repo, including root-level files", async () => {
+    const sessionWithRoot = makeSession({
+      headFiles: [
+        makeFile("src/a.ts", { reviewed: true, coverage: { covered: 2, total: 2 } }),
+        makeFile("README.md", { reviewed: true, coverage: { covered: 1, total: 1 } }),
+        makeFile("lib/c.ts"),
+      ],
+    });
+    resetUi({ treeView: true, scope: "head", path: "lib/c.ts" });
+    seedSession(queryClient, fixtureRef, sessionWithRoot);
+    const spy = fakeFetchSpy({
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t1", blocked: [] },
+    });
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session: sessionWithRoot, client: queryClient });
+    fireEvent.contextMenu(folderRowOf("/"), { clientX: 40, clientY: 60 });
+    const item = await screen.findByRole("menuitem", { name: "Reset review here" });
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(item);
+    await vi.waitFor(() =>
+      expect(
+        spy.mock.calls.some(([url]) =>
+          new URL(url, "http://x").pathname.endsWith("/reviewed/bulk"),
+        ),
+      ).toBe(true),
+    );
+    const bulkCall = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.endsWith("/reviewed/bulk"),
+    );
+    const sent = bulkCall?.[1]?.body;
+    const body: unknown = typeof sent === "string" ? JSON.parse(sent) : null;
+    expect(body).toMatchObject({ reviewed: false, commit: "head" });
+    expect(
+      typeof body === "object" && body !== null && "paths" in body && Array.isArray(body.paths)
+        ? body.paths.map(String).toSorted((x, y) => x.localeCompare(y))
+        : null,
+    ).toEqual(["lib/c.ts", "README.md", "src/a.ts"]);
+  });
+
   it("disables Reset review here for a folder nothing under which is touched", async () => {
     resetUi({ treeView: true, scope: "head", path: "src/b.ts" });
     seedSession(queryClient, fixtureRef, folderSession());
@@ -1155,7 +1339,7 @@ describe("FilePane nothingToReview files", () => {
     queryClient.clear();
   });
 
-  it("a nothingToReview row renders no checkbox and renders the neutral state", () => {
+  it("renders no checkbox and renders the neutral state on the file, its folder, and `/` when every file is nothingToReview", () => {
     resetUi({ treeView: true, scope: "head" });
     const session = makeSession({
       headFiles: [makeFile("src/whitespace.ts", { reviewed: false, nothingToReview: true })],
@@ -1163,16 +1347,19 @@ describe("FilePane nothingToReview files", () => {
     renderWithData(<FilePane />, { session });
 
     const wsRow = fileRowOf("whitespace.ts");
-    expect(wsRow).toBeTruthy();
+    const srcRow = folderRowOf("src");
+    const rootRow = folderRowOf("/");
     expect(wsRow.querySelector<HTMLInputElement>("input.file-check")).toBeNull();
+    expect(srcRow.querySelector<HTMLInputElement>("input.dir-check")).toBeNull();
+    expect(rootRow.querySelector<HTMLInputElement>("input.dir-check")).toBeNull();
 
-    const neutralMarker = screen.getByTitle(
-      "Only whitespace changed. Show whitespace to review it.",
-    );
-    expect(neutralMarker).toBeTruthy();
-    expect(neutralMarker.getAttribute("aria-label")).toBe(
-      "Only whitespace changed. Show whitespace to review it.",
-    );
+    for (const row of [wsRow, srcRow, rootRow]) {
+      const neutralMarker = row.querySelector(".sb-nothing-to-review");
+      expect(neutralMarker).toBeTruthy();
+      expect(neutralMarker?.getAttribute("aria-label")).toBe(
+        "Only whitespace changed. Show whitespace to review it.",
+      );
+    }
   });
 
   it("a nothingToReview file stays listed with hide-reviewed on", () => {

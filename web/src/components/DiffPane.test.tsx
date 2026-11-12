@@ -5226,6 +5226,52 @@ describe("ScopeContextBanner", () => {
     expect(container.querySelectorAll('[data-pr-relative="replayed"]').length).toBe(0);
     expect(container.textContent).toContain("may include changes from the base");
   });
+
+  it("renders combined range churn on a range scope", () => {
+    const fromSha = "a".repeat(40);
+    const toSha = "b".repeat(40);
+    const scope = `${fromSha}..${toSha}`;
+    resetUi({ scope });
+    const session = {
+      ...makeSession({
+        commits: [
+          makeCommit({ oid: fromSha, short: "aaaaaaa" }),
+          makeCommit({ oid: toSha, short: "bbbbbbb" }),
+        ],
+      }),
+      ranges: {
+        [scope]: {
+          ...makeRangeView({ from: fromSha, to: toSha }),
+          churn: {
+            handwritten: { additions: 5, deletions: 2 },
+            generated: { additions: 3, deletions: 1, totalFiles: 1, files: [] },
+            suffixes: [],
+          },
+        },
+      },
+    };
+    renderWithData(<ScopeContextBanner scope={scope} />, { session });
+    expect(screen.getByText("+8")).toBeTruthy();
+    expect(screen.getByText("−3")).toBeTruthy();
+  });
+
+  it("renders a banner with 'Back to All changes' (and no 'Compare with HEAD') when viewing the tip commit directly", () => {
+    const headOid = "b".repeat(40);
+    resetUi({ scope: headOid });
+    const session = makeSession({
+      head: headOid,
+      commits: [
+        makeCommit({ oid: "a".repeat(40), short: "aaaaaaa", subject: "first" }),
+        makeCommit({ oid: headOid, short: "bbbbbbb", subject: "tip commit" }),
+      ],
+    });
+    renderWithData(<ScopeContextBanner scope={headOid} />, { session });
+    expect(screen.getByText(/Viewing commit/)).toBeTruthy();
+    expect(screen.getByText("bbbbbbb")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Compare with HEAD" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Back to All changes" }));
+    expect(useUi.getState().scope).toBe("head");
+  });
 });
 
 // A line's blame is a popover on its row's B button, and lives exactly as

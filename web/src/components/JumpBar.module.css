@@ -157,26 +157,20 @@
   color: var(--accent);
 }
 
-.jb-menu-count {
-  margin-left: auto;
-  font-size: var(--fs-small);
-  color: var(--text-muted);
-}
-
 /* How a narrow bar gives way: one priority order, least important first.
    The file name is the last thing to go, and its copy button never does.
 
    1. Long action labels drop their second half ("Folder view" -> "Folder"),
       below a 1200px bar. Each button keeps its full name as its aria-label.
-   2. The chips shrink to nothing (they repeat the commit crumb's scope).
-   3. The commit and folder crumbs' labels ellipsize, down to icon and caret,
-      which still open their menus.
+   2. The renamed-from chip shrinks to nothing.
+   3. The folder crumb's label ellipsizes, down to icon and caret, which
+      still open its menu.
    4. The display toggles and the Reviewed checkbox move into the ⋯ menu,
       below a 960px bar: the compact actions (about 600px) would leave the
       path under about 350px.
-   5. The crumbs go whole, below a 760px bar: the menus they open are also
-      in the sidebar, and a crumb narrower than its icon painted a fragment
-      of it.
+   5. The folder crumb goes whole, below a 760px bar: the menu it opens is
+      also in the sidebar, and a crumb narrower than its icon painted a
+      fragment of it.
    6. The file name ellipsizes.
 
    Steps 2, 3 and 6 are one flex row shrinking by weight; flexbox shrinks by
@@ -185,7 +179,7 @@
    which is enough to ellipsize it). The file name's weight stays 1: weights
    summing below 1 shrink by only that fraction of the overflow. Steps 1, 4
    and 5 are container queries: a switch, never a render on resize. The copy
-   button and the churn never shrink: a clipped number reads as another.
+   button never shrinks.
 
    The path clips at its own edge rather than painting under the actions, on
    the inline axis only, so a focused segment's ring still shows above and
@@ -197,7 +191,7 @@
   margin: 0 -4px;
 }
 
-/* Step 3: a commit or folder segment and the separator after it, as one.
+/* Step 3: the folder segment and the separator after it, as one.
    The label shrinks and the separator keeps its width, so no chevron paints
    half-clipped beside a segment that is still there. The clip keeps the
    focus ring (3px at a 1px offset) outside the box. */

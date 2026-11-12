@@ -17,6 +17,7 @@ import {
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
+import { underDir } from "../lib/folderView.ts";
 import {
   compilePathFilter,
   EMPTY_MATCH_SPANS,
@@ -37,6 +38,7 @@ import {
   buildTree,
   filePathsInDir,
   isTouched,
+  summarizeFiles,
   visibleRows,
   type DirNode,
   type FileNode,
@@ -67,22 +69,31 @@ const DIR_EXPAND_ICON = <ChevronRight size={12} className="inline-icon" aria-hid
 const DIR_COLLAPSE_ICON = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
 
 /**
- * The directory row's bulk-reviewed checkbox. Tri-state: checked when every
- * contained file is reviewed, unchecked when none are, indeterminate (a
- * DOM-only property, not a JSX attribute — set imperatively via ref) in
- * between. Toggling marks or unmarks that same set — the files aggregated
- * into `dir.fileCount`/`reviewedCount` (post filter/hide-reviewed, per tree
- * mode's shared file list), so the checkbox and the count badge always agree
- * about what "this folder" covers.
+ * Tri-state bulk-reviewed checkbox shared by directory rows and the pinned `/`
+ * root row: checked when every counted file is reviewed, unchecked when none
+ * are touched, indeterminate (set imperatively via ref) in between.
  *
- * A folder mark is one POST reviewed/bulk request applied as one server write.
+ * A bulk mark is one POST reviewed/bulk request applied as one server write.
  * Writes queue per-PR and apply optimistically, with nothing disabled.
  */
-const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
-  const allReviewed = dir.fileCount > 0 && dir.reviewedCount === dir.fileCount;
+const BulkCheckbox = ({
+  label,
+  fileCount,
+  reviewedCount,
+  touchedCount,
+  getPaths,
+}: {
+  label: string;
+  fileCount: number;
+  reviewedCount: number;
+  touchedCount: number;
+  getPaths: () => string[];
+}): ReactNode => {
+  if (fileCount === 0) return <NothingToReview />;
+  const allReviewed = reviewedCount === fileCount;
   // Partial when any file under it is touched — reviewed, partly covered, or
   // with a changed-since entry — but not every file is reviewed.
-  const someReviewed = !allReviewed && dir.touchedCount > 0;
+  const someReviewed = !allReviewed && touchedCount > 0;
   return (
     <input
       type="checkbox"
@@ -91,12 +102,22 @@ const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
       ref={(el) => {
         if (el) el.indeterminate = someReviewed;
       }}
-      aria-label={`Mark ${dir.key} as ${allReviewed ? "unviewed" : "viewed"}`}
+      aria-label={`Mark ${label} as ${allReviewed ? "unviewed" : "viewed"}`}
       onClick={(event) => event.stopPropagation()}
-      onChange={() => void bulkSetReviewed(filePathsInDir(dir), !allReviewed)}
+      onChange={() => void bulkSetReviewed(getPaths(), !allReviewed)}
     />
   );
 };
+
+const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => (
+  <BulkCheckbox
+    label={dir.key}
+    fileCount={dir.fileCount}
+    reviewedCount={dir.reviewedCount}
+    touchedCount={dir.touchedCount}
+    getPaths={() => filePathsInDir(dir)}
+  />
+);
 
 /** Where a file row's menu opens: the pointer for a right-click, the row itself from the keyboard. */
 type RowMenuAnchor = Element | { getBoundingClientRect: () => DOMRect };
@@ -412,19 +433,26 @@ export const FileList = (): ReactNode => {
   const compiledFilter = useMemo(() => compilePathFilter(filter), [filter]);
   const filterError = compiledFilter.error;
 
+  const allFilesInScope = useMemo(
+    () => (session ? filesInScope(session, scope) : []),
+    [session, scope],
+  );
+  const matchingFiles = useMemo(
+    () =>
+      compiledFilter.active
+        ? allFilesInScope.filter((file) => compiledFilter.test(file.path))
+        : allFilesInScope,
+    [allFilesInScope, compiledFilter],
+  );
+
   const files = useMemo(
     () =>
       session
-        ? visibleFiles(
-            filesInScope(session, scope),
-            compiledFilter,
-            hideReviewed,
-            fileSort,
-            fileSortDirection,
-          )
+        ? visibleFiles(allFilesInScope, compiledFilter, hideReviewed, fileSort, fileSortDirection)
         : [],
-    [session, scope, compiledFilter, hideReviewed, fileSort, fileSortDirection],
+    [session, allFilesInScope, compiledFilter, hideReviewed, fileSort, fileSortDirection],
   );
+  const rootSummary = useMemo(() => summarizeFiles(files), [files]);
   const highlights = useMemo(
     () => buildFileHighlights(files, compiledFilter),
     [files, compiledFilter],
@@ -445,15 +473,6 @@ export const FileList = (): ReactNode => {
   const commit = session?.commits.find((c) => c.oid === scope);
   const scopeDisplayName =
     scope === "head" ? "All changes" : (scopeChip ?? (commit ? `commit ${commit.short}` : scope));
-
-  const allFilesInScope = session ? filesInScope(session, scope) : [];
-  const countedFilesInScope = allFilesInScope.filter(countsForReview);
-  const reviewedTotal =
-    session && scope === "head"
-      ? session.summary.reviewed
-      : countedFilesInScope.filter((file) => file.reviewed).length;
-  const filesTotal =
-    session && scope === "head" ? session.summary.total : countedFilesInScope.length;
 
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => {
     const isReverted = file.survivesToHead === false;
@@ -677,12 +696,11 @@ export const FileList = (): ReactNode => {
     // Every file of the folder in this view and filter, reviewed ones too
     // even while Hide reviewed leaves them out of the tree: they are what a
     // reset is for (changed-since-noise spec §5).
-    const prefix = `${rowMenu.path}/`;
     const under = allFilesInScope.filter(
-      (file) => file.path.startsWith(prefix) && compiledFilter.test(file.path),
+      (file) => underDir(file.path, rowMenu.path) && compiledFilter.test(file.path),
     );
     return {
-      label: rowMenu.path,
+      label: rowMenu.path || "/",
       touched: under.some(isTouched),
       reset: () =>
         void bulkSetReviewed(
@@ -698,15 +716,68 @@ export const FileList = (): ReactNode => {
       <li className="group sb-group">
         Files{" "}
         <span className="muted sb-group-meta" style={{ fontWeight: 400 }}>
-          · {scopeDisplayName} · {reviewedTotal}/{filesTotal}
+          · {scopeDisplayName}
         </span>
       </li>
-      {empty && scopeLoading && (
+      {!empty && (
+        <li
+          className="dir-node sb-dir-node root-dir-node"
+          style={{ paddingLeft: 8 }}
+          tabIndex={0}
+          onKeyDown={(event) => {
+            if (event.key === "F10" && event.shiftKey) {
+              event.preventDefault();
+              setRowMenu({ kind: "dir", path: "", anchor: event.currentTarget });
+            }
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+            setRowMenu({
+              kind: "dir",
+              path: "",
+              anchor: fromKeyboard
+                ? event.currentTarget
+                : pointAnchor(event.clientX, event.clientY),
+            });
+          }}
+        >
+          <BulkCheckbox
+            label="/"
+            fileCount={rootSummary.fileCount}
+            reviewedCount={rootSummary.reviewedCount}
+            touchedCount={rootSummary.touchedCount}
+            getPaths={() => rootSummary.paths}
+          />
+          <Tooltip content="/">
+            <button
+              type="button"
+              className="dir-open sb-dir-open"
+              onClick={() => openFolderView("")}
+            >
+              <span className="dir-name sb-dir-name">/</span>
+            </button>
+          </Tooltip>
+          <ChurnWidget
+            additions={
+              rootSummary.churn.handwritten.additions + rootSummary.churn.generated.additions
+            }
+            deletions={
+              rootSummary.churn.handwritten.deletions + rootSummary.churn.generated.deletions
+            }
+            breakdown={rootSummary.churn}
+          />
+          <span className="dir-count sb-dir-count">
+            {rootSummary.reviewedCount}/{rootSummary.fileCount}
+          </span>
+        </li>
+      )}
+      {matchingFiles.length === 0 && scopeLoading && (
         <li className="dir-label sb-dirlabel dirlabel">
           <LoadingLine text="Loading…" size="sm" className="loading-line-inline" />
         </li>
       )}
-      {empty && !scopeLoading && (
+      {matchingFiles.length === 0 && !scopeLoading && (
         <li
           className="dir-label sb-dirlabel dirlabel"
           title={filterError ? `Invalid regex: ${filterError}` : undefined}
@@ -714,13 +785,19 @@ export const FileList = (): ReactNode => {
           {filterError ? "invalid regex" : "no files match"}
         </li>
       )}
+      {matchingFiles.length > 0 && empty && (
+        <li className="dir-label sb-dirlabel dirlabel">
+          {compiledFilter.active ? "all matching files reviewed" : "all files reviewed"}
+        </li>
+      )}
       {treeView
         ? treeRows.map((row) => treeRow(row))
         : rows.map((row) =>
             row.kind === "dir" ? (
               // One section per directory now (see `withDirLabels`) — the dir path is
-              // a stable, unique key.
-              <Tooltip key={`dir:${row.dir}`} content={row.dir || "/"}>
+              // a stable, unique key. `(root)` disambiguates root-level files from the
+              // pinned `/` whole-repo row at the top of the list.
+              <Tooltip key={`dir:${row.dir}`} content={row.dir || "(root)"}>
                 <li className="dir-label sb-dirlabel dirlabel">
                   {row.dir
                     ? renderMarkedSlice(
@@ -729,7 +806,7 @@ export const FileList = (): ReactNode => {
                         row.dir.length,
                         highlights.spansByDir.get(row.dir) ?? EMPTY_MATCH_SPANS,
                       )
-                    : "/"}
+                    : "(root)"}
                 </li>
               </Tooltip>
             ) : (

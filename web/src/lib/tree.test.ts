@@ -5,6 +5,7 @@ import {
   ancestorDirKeys,
   buildTree,
   filePathsInDir,
+  summarizeFiles,
   visibleFilesInTree,
   visibleRows,
   type DirNode,
@@ -252,6 +253,24 @@ describe("buildTree", () => {
       "app/vendor/big.min.js",
       "app/dist/small.min.js",
     ]);
+  });
+});
+
+describe("summarizeFiles", () => {
+  it("aggregates counted files, touched state, churn, and reviewable paths over an arbitrary file set", () => {
+    const summary = summarizeFiles([
+      file("src/a.ts", true, { additions: 4, deletions: 1 }),
+      file("README.md", false, { additions: 2, deletions: 0, coverage: { covered: 1, total: 2 } }),
+      file("pnpm-lock.yaml", false, { additions: 50, deletions: 3, generated: true }),
+      file("src/ws.ts", false, { nothingToReview: true }),
+    ]);
+    expect(summary.fileCount).toBe(3);
+    expect(summary.reviewedCount).toBe(1);
+    expect(summary.touchedCount).toBe(2);
+    expect(summary.paths).toEqual(["src/a.ts", "README.md", "pnpm-lock.yaml"]);
+    expect(summary.churn.handwritten).toEqual({ additions: 6, deletions: 1 });
+    expect(summary.churn.generated.totalFiles).toBe(1);
+    expect(summary.churn.generated.additions).toBe(50);
   });
 });
 

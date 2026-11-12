@@ -5,15 +5,12 @@ import {
   emptyChurn,
   fixtureRef,
   makeFile,
-  makeLastReview,
-  makeRangeView,
   makeSession,
   renderWithData,
   resetUi,
   withTruncatedElements,
   seedSession,
 } from "../test/fixtures.tsx";
-import type { SessionWithRanges } from "../lib/scope.ts";
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import { useUi } from "../store.ts";
@@ -147,20 +144,10 @@ describe("JumpBar path tooltip", () => {
     });
   });
 
-  it("shows the full commit subject in a tooltip on the (ellipsis-shrinkable) commit segment", () => {
-    resetUi({ scope: "head", path: "src/very/deeply/nested/widget.ts" });
-    withTruncatedElements(() => {
-      renderWithData(<JumpBar />);
-      const label = screen.getByText("All changes");
-      expect(label.className).toContain("content-path");
-      expect(hoverTooltipTextOf(label)).toBe("All changes");
-    });
-  });
-
   it("renders no tooltip at all on a path segment that isn't actually truncated", () => {
     resetUi({ scope: "head", path: "src/widget.ts" });
     renderWithData(<JumpBar />);
-    const label = screen.getByText("All changes");
+    const label = screen.getByText("src");
     fireEvent.mouseEnter(label);
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
@@ -309,40 +296,6 @@ const rangeCommit = (oid: string) => ({
   churn: emptyChurn,
 });
 
-describe("JumpBar commit-range scope", () => {
-  const RANGE = "aaaa11..cccc33";
-  const rangeSession = (): SessionWithRanges => ({
-    ...makeSession({
-      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
-    }),
-    ranges: {
-      [RANGE]: makeRangeView({
-        from: "aaaa11",
-        to: "cccc33",
-        left: "fake-left",
-        baseline: "exact" as const,
-        resolution: "fixture-exact",
-        files: [makeFile("src/widget.ts")],
-        churn: {
-          handwritten: { additions: 5, deletions: 2 },
-          generated: { additions: 3, deletions: 1, totalFiles: 1, files: [] },
-          suffixes: [],
-        },
-      }),
-    },
-  });
-
-  beforeEach(() => resetUi({ scope: RANGE, path: "src/widget.ts" }));
-
-  it("labels the scope as N commits: short..short with the range's combined churn", () => {
-    renderWithData(<JumpBar />, { session: rangeSession() });
-    expect(screen.getByText("3 commits: aaaa11..cccc33")).toBeTruthy();
-    // The combined churn widget: hand-written + generated totals.
-    expect(screen.getByText("+8")).toBeTruthy();
-    expect(screen.getByText("−3")).toBeTruthy();
-  });
-});
-
 describe("JumpBar context segmented control", () => {
   beforeEach(() => resetUi({ scope: "head", path: "src/widget.ts", context: 3 }));
 
@@ -380,29 +333,12 @@ describe("JumpBar Base UI menus", () => {
 
   afterEach(() => queryClient.clear());
 
-  it("renders commit, folder, and file menu triggers", () => {
+  it("renders folder and file menu triggers without a commit scope picker or cumulative chip", () => {
     renderWithData(<JumpBar />, { session: testSession });
-    expect(screen.getByRole("button", { name: "Commit scope" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Commit scope" })).toBeNull();
+    expect(screen.queryByText("cumulative")).toBeNull();
     expect(screen.getByRole("button", { name: "Folder" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "File" })).toBeTruthy();
-  });
-
-  it("opens the commit menu and switches scope on commit selection", async () => {
-    renderWithData(<JumpBar />, { session: testSession });
-    const commitTrigger = screen.getByRole("button", { name: "Commit scope" });
-    fireEvent.click(commitTrigger);
-
-    const commitItem = await screen.findByText(/commit c1oid/);
-    fireEvent.click(commitItem);
-    expect(useUi.getState().scope).toBe("c1oid");
-  });
-
-  it("shows the range hint in the commit menu", async () => {
-    renderWithData(<JumpBar />, { session: testSession });
-    const commitTrigger = screen.getByRole("button", { name: "Commit scope" });
-    fireEvent.click(commitTrigger);
-
-    expect(await screen.findByText("⇧-click commits in the sidebar for a range")).toBeTruthy();
   });
 
   it("opens the folder menu and toggles folder view", async () => {
@@ -475,30 +411,6 @@ describe("JumpBar Base UI menus", () => {
     resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
     renderWithData(<JumpBar />, { session });
     expect(screen.queryByRole("button", { name: /changed since your review/ })).toBeNull();
-  });
-});
-
-describe("JumpBar's since-scope label", () => {
-  const session = makeSession({
-    commits: [
-      ...makeSession().commits,
-      { ...makeSession().commits[0]!, oid: "c2oid", short: "c2oid00", subject: "second" },
-    ],
-    lastReview: makeLastReview({ reviewedOid: "c1oid", reviewedShort: "c1oid00" }),
-  });
-
-  it("names the selected since scope's commit, not the viewer's last review", () => {
-    // "Compare with HEAD" on c2oid: a since scope that is not the last review's.
-    resetUi({ scope: "since:c2oid", path: "src/widget.ts" });
-    renderWithData(<JumpBar />, { session });
-    expect(screen.getByText("Since my review · c2oid00")).toBeTruthy();
-    expect(screen.queryByText("Since my review · c1oid00")).toBeNull();
-  });
-
-  it("uses the last review's abbreviation when the scope is that review's", () => {
-    resetUi({ scope: "since:c1oid", path: "src/widget.ts" });
-    renderWithData(<JumpBar />, { session });
-    expect(screen.getByText("Since my review · c1oid00")).toBeTruthy();
   });
 });
 
@@ -641,32 +553,6 @@ describe("JumpBar nothingToReview file", () => {
     // 2. In the ⋯ menu: CheckboxItem is omitted
     await openMore();
     expect(screen.queryByRole("menuitemcheckbox", { name: /Reviewed/ })).toBeNull();
-  });
-
-  it("reads All changes count from session.summary instead of headFiles.length", () => {
-    const session = makeSession({
-      headFiles: [
-        makeFile("src/ws.ts", { reviewed: false, nothingToReview: true }),
-        makeFile("src/a.ts", { reviewed: true }),
-      ],
-      summary: {
-        total: 1,
-        reviewed: 1,
-        remaining: 0,
-        size: { total: 0, reviewed: 0 },
-        sizeExcludingGenerated: { total: 0, reviewed: 0 },
-        changedSinceReview: [],
-        unplacedReviews: 0,
-        carryOver: null,
-        mode: "shown",
-      },
-    });
-    renderWithData(<JumpBar />, { session });
-
-    // Click scope button to open scope menu
-    fireEvent.click(screen.getByRole("button", { name: "Commit scope" }));
-    const count = document.querySelector(".jb-menu-count");
-    expect(count?.textContent).toBe("1/1");
   });
 
   it("when active path is not in session files, renders Reviewed toggle area and comment button and includes Reviewed in the ⋯ menu", async () => {

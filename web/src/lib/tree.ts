@@ -224,6 +224,29 @@ const buildChildren = (
   return [...orderedDirNodes, ...fileNodes];
 };
 
+export interface FileSetSummary {
+  fileCount: number;
+  reviewedCount: number;
+  touchedCount: number;
+  churn: ChurnPayload;
+  /** Counted file paths (`countsForReview`), in `files` order — what a bulk mark toggles. */
+  paths: string[];
+}
+
+/**
+ * Aggregates counts, churn, and reviewable paths over an arbitrary file set
+ * (such as the scope's current filter matches for the pinned `/` row) using
+ * the exact same rules `DirNode` uses for a directory subtree.
+ */
+export const summarizeFiles = (files: readonly FileView[]): FileSetSummary => {
+  const nodes: TreeNode[] = files.map((file) => ({ kind: "file", file }));
+  return {
+    ...aggregate(nodes),
+    churn: aggregateChurn(nodes),
+    paths: files.filter(countsForReview).map((file) => file.path),
+  };
+};
+
 /** Builds the collapsible-tree view of `files` — pass the same `sortMode`/`direction` used
  * to produce `files` (see `sortFiles`/`visibleFiles`) so per-directory file order and
  * sibling directory order agree with the flat view's ranking. */

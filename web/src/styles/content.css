@@ -53,7 +53,7 @@
   cursor: pointer;
 }
 
-.jumpbar .path button:first-child,
+/* Search revision crumb trigger width cap (see SearchCrumbMenu.tsx). */
 .jb-commit-btn {
   max-width: 220px;
 }

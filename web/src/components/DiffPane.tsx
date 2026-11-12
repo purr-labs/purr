@@ -168,6 +168,7 @@ import {
   type SuggestionAnchor,
 } from "./SuggestionDiff.tsx";
 import { ShallowNoteText, Tooltip, useShallowNote } from "./BaselineNote.tsx";
+import { ChurnWidget } from "./ChurnWidget.tsx";
 import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
@@ -6835,6 +6836,13 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
             baseRefName={baseRefName}
           />
         </span>
+        {rangeView?.churn && (
+          <ChurnWidget
+            additions={rangeView.churn.handwritten.additions + rangeView.churn.generated.additions}
+            deletions={rangeView.churn.handwritten.deletions + rangeView.churn.generated.deletions}
+            breakdown={rangeView.churn}
+          />
+        )}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
           Back to All changes
         </button>
@@ -6844,24 +6852,28 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const commit = session?.commits.find(
     (c) => c.oid === scope || (parsed?.kind === "commit" && c.oid === parsed.oid),
   );
-  if (commit && commit.oid !== session?.head) {
+  if (commit) {
+    const isHeadCommit = commit.oid === session?.head;
     return (
       <div className="scope-context-banner">
         <span>
-          Viewing historical commit <strong>{commit.short}</strong>: {commit.subject}
+          Viewing {isHeadCommit ? "commit" : "historical commit"} <strong>{commit.short}</strong>:{" "}
+          {commit.subject}
           <BaselineMarker
             baseline={commit.baseline}
             reason={commit.baselineReason}
             baseRefName={baseRefName}
           />
         </span>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={() => switchScope(formatScope({ kind: "since", oid: commit.oid }))}
-        >
-          Compare with HEAD
-        </button>
+        {!isHeadCommit && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => switchScope(formatScope({ kind: "since", oid: commit.oid }))}
+          >
+            Compare with HEAD
+          </button>
+        )}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
           Back to All changes
         </button>

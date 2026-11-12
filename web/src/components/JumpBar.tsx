@@ -9,7 +9,6 @@ import {
   closeBlame,
   openInSplit,
   setReviewed,
-  switchScope,
   toggleFileHistory,
   toggleFolderView,
   toggleWhitespace,
@@ -18,7 +17,6 @@ import {
 } from "../actions.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
-import { rangeViewOf, scopeChipLabel, scopeCrumbLabel, sinceScopeOf } from "../lib/scope.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { cachedSession, fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -31,7 +29,6 @@ import {
   useUi,
 } from "../store.ts";
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
-import { ChurnWidget } from "./ChurnWidget.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
@@ -77,24 +74,15 @@ export const JumpBar = (): ReactNode => {
 
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  const [commitMenuOpen, setCommitMenuOpen] = useState(false);
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
 
-  const [commitRef, commitTruncated] = useIsTruncated();
   const [folderRef, folderTruncated] = useIsTruncated();
 
   if ((dir === null && !path) || !session) return <div className="jumpbar" />;
 
   const files = filesInScope(session, scope);
   const file = files.find((entry) => entry.path === path) ?? null;
-  const spanLabel = scopeChipLabel(session.commits, scope);
-  const rangeChurn = rangeViewOf(session, scope)?.churn ?? null;
-  const scopeLabel =
-    scope === "head"
-      ? "cumulative"
-      : (spanLabel ??
-        `commit ${session.commits.find((commit) => commit.oid === scope)?.short ?? scope}`);
 
   // Folder label & sibling folders
   const currentFolder =
@@ -126,122 +114,11 @@ export const JumpBar = (): ReactNode => {
         ? (path.split("/").pop() ?? path)
         : "Select a file";
 
-  const commitLabelText = scopeCrumbLabel(session, scope);
   const folderLabelText = currentFolder;
-  const sinceScopeKey = sinceScopeOf(session);
 
   return (
     <div className={cx("jumpbar", styles["jumpbar"])}>
       <div className={cx("path", styles["jb-path"])}>
-        {/* Commit segment, and its separator: they give way as one */}
-        <span className={styles["jb-crumb"]}>
-          <Menu.Root open={commitMenuOpen} onOpenChange={setCommitMenuOpen}>
-            {commitTruncated ? (
-              <Tooltip content={commitLabelText}>
-                <Menu.Trigger
-                  className={cx(
-                    "btn btn-quiet jb-seg-btn jb-commit-btn",
-                    styles["jb-seg-btn"],
-                    styles["jb-commit-btn"],
-                  )}
-                  aria-label="Commit scope"
-                >
-                  <CommitIcon />
-                  <span
-                    ref={commitRef}
-                    className={cx("jb-seg-label content-path", styles["jb-seg-label"])}
-                  >
-                    {commitLabelText}
-                  </span>
-                  <span className={styles["jb-caret"]} />
-                </Menu.Trigger>
-              </Tooltip>
-            ) : (
-              <Menu.Trigger
-                className={cx(
-                  "btn btn-quiet jb-seg-btn jb-commit-btn",
-                  styles["jb-seg-btn"],
-                  styles["jb-commit-btn"],
-                )}
-                aria-label="Commit scope"
-              >
-                <CommitIcon />
-                <span
-                  ref={commitRef}
-                  className={cx("jb-seg-label content-path", styles["jb-seg-label"])}
-                >
-                  {commitLabelText}
-                </span>
-                <span className={styles["jb-caret"]} />
-              </Menu.Trigger>
-            )}
-            <Menu.Portal>
-              <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-                <Menu.Popup className={styles["jb-menu"]} role="menu">
-                  <div className={styles["jb-menu-lbl"]}>Scope</div>
-                  <Menu.Item
-                    className={cx(styles["jb-menu-item"], scope === "head" && styles["checked"])}
-                    onClick={() => switchScope("head")}
-                  >
-                    <span className={styles["jb-menu-check"]}>
-                      {scope === "head" ? CHECK_MARK : null}
-                    </span>
-                    <span>All changes</span>
-                    <span className={styles["jb-menu-count"]}>
-                      {session.summary.reviewed}/{session.summary.total}
-                    </span>
-                  </Menu.Item>
-                  {sinceScopeKey && (
-                    <Menu.Item
-                      className={cx(
-                        styles["jb-menu-item"],
-                        scope === sinceScopeKey && styles["checked"],
-                      )}
-                      onClick={() => switchScope(sinceScopeKey)}
-                    >
-                      <span className={styles["jb-menu-check"]}>
-                        {scope === sinceScopeKey ? CHECK_MARK : null}
-                      </span>
-                      <span>
-                        Since my review{" "}
-                        <span className="muted mono">{sinceScopeKey.slice(6, 13)}</span>
-                      </span>
-                    </Menu.Item>
-                  )}
-                  {session.commits.length > 0 && (
-                    <Menu.Separator className={styles["jb-menu-sep"]} />
-                  )}
-                  {session.commits.map((c, i) => (
-                    <Menu.Item
-                      key={c.oid}
-                      className={cx(styles["jb-menu-item"], scope === c.oid && styles["checked"])}
-                      onClick={() => switchScope(c.oid)}
-                    >
-                      <span className={styles["jb-menu-check"]}>
-                        {scope === c.oid ? CHECK_MARK : null}
-                      </span>
-                      <span className={styles["jb-menu-subject"]}>
-                        {i + 1} · {c.subject}
-                      </span>
-                      <span className="muted mono" style={{ marginLeft: "auto" }}>
-                        {c.short}
-                      </span>
-                    </Menu.Item>
-                  ))}
-                  <Menu.Separator className={styles["jb-menu-sep"]} />
-                  <div className={styles["jb-menu-hint"]}>
-                    ⇧-click commits in the sidebar for a range
-                  </div>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
-
-          <span className={cx("sepc", styles["jb-sepc"])} aria-hidden="true">
-            {CRUMB_SEPARATOR}
-          </span>
-        </span>
-
         {/* Folder segment, and its separator */}
         <span className={styles["jb-crumb"]}>
           <Menu.Root open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
@@ -379,17 +256,6 @@ export const JumpBar = (): ReactNode => {
           </Menu.Portal>
         </Menu.Root>
         {path && <CopyFileMenu file={file} path={path} />}
-
-        <span className={cx("chip", styles["jb-chip"])}>
-          <span className={styles["jb-chip-text"]}>{scopeLabel}</span>
-        </span>
-        {rangeChurn !== null && (
-          <ChurnWidget
-            additions={rangeChurn.handwritten.additions + rangeChurn.generated.additions}
-            deletions={rangeChurn.handwritten.deletions + rangeChurn.generated.deletions}
-            breakdown={rangeChurn}
-          />
-        )}
         {dir === null && file?.status === "renamed" && (
           <span className={cx("chip", styles["jb-chip"])}>
             <span className={styles["jb-chip-text"]}>from {file.oldPath}</span>
