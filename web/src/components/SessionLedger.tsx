@@ -26,6 +26,7 @@ import {
 import type {
   ChecksOverallState,
   PrActivityPayload,
+  PrChecksPayload,
   PrIdentity,
   PrRefPayload,
 } from "@purr/api-types";
@@ -96,6 +97,7 @@ const WARM_WINDOW_MS = 300;
 
 const ROW_MENU_ICON = <Ellipsis size={14} aria-hidden="true" />;
 const CLOSE_ICON = <X size={14} aria-hidden="true" />;
+const READY_MERGE_ICON = <GitMerge size={10} aria-hidden="true" />;
 const STATE_CHANGE_ICON = (
   <GitMerge size={12} className="inline-icon mark-icon" aria-hidden="true" />
 );
@@ -246,6 +248,14 @@ const GroupRulePills = ({ branch, title }: { branch?: string; title?: string }):
 
 const SessionStateBadge = ({ state }: { state: SessionRowState | null }): ReactNode => {
   if (!state) return null;
+  if (state === "ready") {
+    return (
+      <span className={styles["row-state"]} data-state="ready">
+        {READY_MERGE_ICON}
+        ready to merge
+      </span>
+    );
+  }
   return (
     <span className={styles["row-state"]} data-state={state}>
       {state}
@@ -430,6 +440,7 @@ interface SessionLedgerRowProps {
   active: boolean;
   selected: boolean;
   payload: PrActivityPayload | undefined;
+  tabChecks: PrChecksPayload | undefined;
   mark: LastSeenMark | undefined;
   viewerLogin: string | null | undefined;
   identity: PrIdentity | undefined;
@@ -462,6 +473,7 @@ const SessionLedgerRow = memo(
     active,
     selected,
     payload,
+    tabChecks,
     mark,
     viewerLogin,
     identity,
@@ -488,9 +500,9 @@ const SessionLedgerRow = memo(
     const since = sessionSince(payload, mark, viewerLogin);
     const checks = isTrackedActivity(payload) ? payload?.checksOverall : undefined;
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
-    const state = sessionRowState(identity, payload);
+    const state = sessionRowState(identity, payload, tabChecks);
     const fullRef = sessionTitle(tab);
-    const ariaLabel = sessionAriaLabel(tab, tabTitle, act);
+    const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state);
 
     const mainButton = (
       <button
@@ -1204,6 +1216,7 @@ export const SessionLedger = ({
                     active={samePrRef(tab, activePr)}
                     selected={Boolean(selection?.selectedKeys.has(key))}
                     payload={activity?.[key]}
+                    tabChecks={checksMap[key]}
                     mark={lastSeen[key]}
                     viewerLogin={viewerLogin}
                     identity={identities[key]}

@@ -1,4 +1,10 @@
-import type { PrActivityEvent, PrActivityPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
+import type {
+  PrActivityEvent,
+  PrActivityPayload,
+  PrChecksPayload,
+  PrIdentity,
+  PrRefPayload,
+} from "@purr/api-types";
 
 import { moveTabs, prTabKey } from "../store.ts";
 import {
@@ -20,10 +26,14 @@ export const sessionAriaLabel = (
   ref: PrRefPayload,
   title: string | undefined,
   activity: Pick<TabActivity, "showDot" | "unseenCount">,
+  state?: SessionRowState | null,
 ): string => {
   const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
-  if (!activity.showDot) return named;
-  return activity.unseenCount > 0 ? `${named} · ${activity.unseenCount} new` : `${named} · new`;
+  const withState = state === "ready" ? `${named} · ready to merge` : named;
+  if (!activity.showDot) return withState;
+  return activity.unseenCount > 0
+    ? `${withState} · ${activity.unseenCount} new`
+    : `${withState} · new`;
 };
 
 export const unseenSessionCount = (
@@ -118,19 +128,23 @@ export const sessionSince = (
   return { kind: act.kind, text: eventText(lead, sameKind), more: unseen.length - sameKind };
 };
 
-export type SessionRowState = "merged" | "closed" | "draft";
+export type SessionRowState = "merged" | "closed" | "draft" | "ready";
 
-/** "merged" / "closed" / "draft", or null for an open, ready PR. The live
- * poll wins over the saved identity, since it is the newer of the two. */
+/** "merged" / "closed" / "draft" / "ready", or null for an open PR not yet
+ * ready to merge. Reads only the server's `readyToMerge` verdict; never
+ * re-derives merge readiness on the client. */
 export const sessionRowState = (
   identity: PrIdentity | undefined,
   payload: PrActivityPayload | undefined,
+  checks?: Pick<PrChecksPayload, "headOid" | "readyToMerge">,
 ): SessionRowState | null => {
   const tracked = isTrackedActivity(payload) ? payload : undefined;
   const state = tracked?.prState ?? identity?.state;
   if (state === "MERGED") return "merged";
   if (state === "CLOSED") return "closed";
-  return (tracked?.isDraft ?? identity?.isDraft) ? "draft" : null;
+  if (tracked?.isDraft ?? identity?.isDraft) return "draft";
+  const ready = tracked ? tracked.readyToMerge === true : checks?.readyToMerge === true;
+  return ready ? "ready" : null;
 };
 
 /**

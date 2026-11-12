@@ -48,6 +48,13 @@ export {
 import type { GitHubBucket } from "./githubBudget.ts";
 import type { QueueObservation } from "./poller.ts";
 import { parsePrRef, splitRepoName } from "@purr/github-refs";
+import { asMergeStateStatus } from "./mergeBox.ts";
+import {
+  graphqlRollupToChecksOverall,
+  isSinglePrReadyToMerge,
+  resolveBrowseStackReadiness,
+  type StackLayerMergeFacts,
+} from "./readyToMerge.ts";
 import { defaultGitRunner } from "./git.ts";
 import {
   resolveBaseRepo,
@@ -284,6 +291,9 @@ export interface PullRequestStatus {
   mergeStateStatus: MergeStateStatus | null;
   mergeable: MergeableState | null;
   stack?: PrStackSummary | null;
+  inMergeQueue?: boolean;
+  autoMergeEnabled?: boolean;
+  stackLayers?: StackLayerMergeFacts[];
 }
 
 export interface PullRequestListItem {
@@ -630,6 +640,9 @@ interface WireSearchNode {
   headRefName?: string;
   reviewDecision?: string | null;
   mergeable?: string | null;
+  mergeStateStatus?: string | null;
+  mergeQueueEntry?: { id?: string } | null;
+  autoMergeRequest?: { enabledAt?: string | null } | null;
   /** `courtOf`'s lifecycle inputs — cheap scalars/single-relations, unlike
    * the full merge-attribution `PrLifecyclePayload` normally carries (no
    * `commitOid` here; the dashboard's adapter fills that in null). */
@@ -837,7 +850,7 @@ interface WireActor {
 }
 
 const PR_IDENTITY_FRAGMENT =
-  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefOid headRefName baseRefName author{login __typename} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName}}}} }";
+  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefOid headRefName baseRefName reviewDecision mergeStateStatus mergeable mergeQueueEntry{id} autoMergeRequest{enabledAt} author{login __typename} latestReviews(first:10){nodes{state}} commits(last:1){nodes{commit{statusCheckRollup{state}}}} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}} }";
 
 /**
  * The exact document one identity call sends. Exported so the route test can
@@ -863,7 +876,14 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
  * Outcome of one alias in a detailed batched identity fetch.
  */
 export type DetailedIdentityOutcome =
-  | { kind: "ok"; identity: PrIdentity & { headRefOid: string } }
+  | {
+      kind: "ok";
+      identity: PrIdentity & {
+        headRefOid: string;
+        selfReady?: boolean;
+        stackLayers?: StackLayerMergeFacts[];
+      };
+    }
   | { kind: "not-found" }
   | { kind: "error" };
 
@@ -927,7 +947,22 @@ interface WireIdentityNode {
   headRefOid?: string;
   headRefName?: string;
   baseRefName?: string;
+  reviewDecision?: string | null;
+  mergeStateStatus?: string | null;
+  mergeable?: string | null;
+  mergeQueueEntry?: { id?: string } | null;
+  autoMergeRequest?: { enabledAt?: string | null } | null;
   author?: WireActor | null;
+  latestReviews?: {
+    nodes?: ({
+      state?: string;
+    } | null)[];
+  } | null;
+  commits?: {
+    nodes?: ({
+      commit?: { statusCheckRollup?: { state?: string | null } | null } | null;
+    } | null)[];
+  } | null;
   stackEntry?: { position?: number } | null;
   stack?: WireStackNode | null;
 }
@@ -944,6 +979,9 @@ interface WireStackLayerNode {
     state?: string;
     isDraft?: boolean;
     headRefName?: string;
+    mergeStateStatus?: string | null;
+    mergeQueueEntry?: { id?: string } | null;
+    autoMergeRequest?: { enabledAt?: string | null } | null;
   } | null;
 }
 
@@ -1002,6 +1040,82 @@ export const stackFromAlias = (node: unknown): PrStack | null | undefined => {
   }
   layers.sort((a, b) => a.position - b.position);
   return { number, size, position, baseRefName, layers };
+};
+
+const stackMergeLayersFromNode = (node: unknown): StackLayerMergeFacts[] | undefined => {
+  if (!isRecord(node) || !isRecord(node.stack)) return undefined;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- guarded by isRecord checks above
+  const stackNode = node.stack as WireStackNode;
+  if (!isRecord(stackNode.entries) || !Array.isArray(stackNode.entries.nodes)) {
+    return undefined;
+  }
+  const layers: StackLayerMergeFacts[] = [];
+  for (const raw of stackNode.entries.nodes) {
+    if (!isRecord(raw)) continue;
+    const pr = raw.pullRequest;
+    if (!isRecord(pr)) continue;
+    const layerState = oneOf(PR_STATES, typeof pr.state === "string" ? pr.state : undefined);
+    if (
+      typeof raw.position !== "number" ||
+      typeof pr.number !== "number" ||
+      layerState === null ||
+      typeof pr.isDraft !== "boolean"
+    ) {
+      continue;
+    }
+    const mergeStateStatus =
+      pr.mergeStateStatus === undefined ? undefined : asMergeStateStatus(pr.mergeStateStatus);
+    layers.push({
+      number: pr.number,
+      position: raw.position,
+      state: layerState,
+      isDraft: pr.isDraft,
+      mergeStateStatus,
+      ...(pr.mergeQueueEntry !== null &&
+        pr.mergeQueueEntry !== undefined && { inMergeQueue: true }),
+      ...(pr.autoMergeRequest !== null &&
+        pr.autoMergeRequest !== undefined && { autoMergeEnabled: true }),
+    });
+  }
+  layers.sort((a, b) => a.position - b.position);
+  return layers;
+};
+
+const REVIEW_DECISIONS = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] as const;
+const CHECK_STATES = ["SUCCESS", "FAILURE", "PENDING", "ERROR", "EXPECTED"] as const;
+const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
+
+const identitySelfReadyFromNode = (
+  node: WireIdentityNode,
+  state: PrGithubState | null,
+): boolean => {
+  const hasChangesRequestedReview = (node.latestReviews?.nodes ?? []).some(
+    (rev) => rev?.state === "CHANGES_REQUESTED",
+  );
+  const headRollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state;
+  return isSinglePrReadyToMerge({
+    state: state ?? "OPEN",
+    isDraft: Boolean(node.isDraft),
+    inMergeQueue: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
+    autoMergeEnabled: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
+    mergeStateStatus:
+      node.mergeStateStatus === undefined ? undefined : asMergeStateStatus(node.mergeStateStatus),
+    mergeable: oneOf(MERGEABLE_STATES, node.mergeable),
+    reviewDecision: oneOf(REVIEW_DECISIONS, node.reviewDecision),
+    hasChangesRequestedReview,
+    checks: graphqlRollupToChecksOverall(headRollup),
+  });
+};
+
+const enrichStatusWithStack = (status: PullRequestStatus, pr: RawPullRequest): void => {
+  const stack = stackHeaderFromNode(pr);
+  if (stack !== undefined) {
+    status.stack = stack;
+  }
+  const stackLayers = stackMergeLayersFromNode(pr);
+  if (stackLayers !== undefined) {
+    status.stackLayers = stackLayers;
+  }
 };
 
 interface WireReactionGroup {
@@ -2230,19 +2344,13 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         }
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
         const retryStatus = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
-        const retryStack = stackHeaderFromNode(retryPr);
-        if (retryStack !== undefined) {
-          retryStatus.stack = retryStack;
-        }
+        enrichStatusWithStack(retryStatus, retryPr);
         return retryStatus;
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
       const status = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
-      const stack = stackHeaderFromNode(pr);
-      if (stack !== undefined) {
-        status.stack = stack;
-      }
+      enrichStatusWithStack(status, pr);
       return status;
     };
 
@@ -2373,7 +2481,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     nodes{
       __typename
       ... on PullRequest {
-        number title isDraft createdAt updatedAt headRefName reviewDecision mergeable
+        number title isDraft createdAt updatedAt headRefName reviewDecision mergeable mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}
         state closedAt mergedAt mergedBy{login} baseRefName
         author{login avatarUrl}
         repository{nameWithOwner}
@@ -2424,38 +2532,81 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       errors?: { message?: string; type?: string }[];
     }
 
-    const REVIEW_DECISIONS = ["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] as const;
-    const CHECK_STATES = ["SUCCESS", "FAILURE", "PENDING", "ERROR", "EXPECTED"] as const;
-    const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
-
     /**
-     * Maps one search node to a dashboard browse row, or null when purr could
-     * never open it.
+     * Maps one search node to a dashboard browse row plus its single-PR
+     * readiness input for `resolveBrowseStackReadiness`, or null when purr
+     * could never open it.
      */
-    const searchNodeToRow = (node: WireSearchNode | null): BrowsePrRow | null => {
+    const searchNodeToEntry = (
+      node: WireSearchNode | null,
+    ): { row: BrowsePrRow; singleReady: boolean } | null => {
       const base = finderNodeToRow(node);
       if (!base || !node) return null;
       const headCommit = node.commits?.nodes?.[0]?.commit;
       const stack = stackSummaryFromNode(node);
-      return {
+      const reviewDecision = oneOf<NonNullable<BrowsePrRow["reviewDecision"]>>(
+        REVIEW_DECISIONS,
+        node.reviewDecision,
+      );
+      const checks = oneOf<NonNullable<BrowsePrRow["checks"]>>(
+        CHECK_STATES,
+        headCommit?.statusCheckRollup?.state,
+      );
+      const mergeable = oneOf<BrowsePrRow["mergeable"]>(MERGEABLE_STATES, node.mergeable);
+      const state = oneOf<BrowsePrRow["state"]>(PR_STATES, node.state) ?? "OPEN";
+      const reviewRequests = (node.reviewRequests?.nodes ?? []).flatMap(
+        (request): BrowsePrRow["reviewRequests"] => {
+          const reviewer = request?.requestedReviewer;
+          if (!reviewer) return [];
+          const asCodeOwner = request?.asCodeOwner === true;
+          if (reviewer.login) return [{ login: reviewer.login, asCodeOwner }];
+          return reviewer.slug ? [{ team: reviewer.slug, asCodeOwner }] : [];
+        },
+      );
+      const latestReviews = (node.latestReviews?.nodes ?? []).flatMap((entry) =>
+        entry?.author?.login && entry.state
+          ? [
+              {
+                author: entry.author.login,
+                state: entry.state,
+                submittedAt: entry.submittedAt ?? "",
+              },
+            ]
+          : [],
+      );
+      const requestedUsers = new Set(
+        reviewRequests.flatMap((req) => ("login" in req ? [req.login] : [])),
+      );
+      const hasChangesRequestedReview = latestReviews.some(
+        (rev) => rev.state === "CHANGES_REQUESTED" && !requestedUsers.has(rev.author),
+      );
+      const singleReady = isSinglePrReadyToMerge({
+        state,
+        isDraft: base.isDraft,
+        inMergeQueue: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
+        autoMergeEnabled: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
+        mergeStateStatus:
+          node.mergeStateStatus === undefined
+            ? undefined
+            : asMergeStateStatus(node.mergeStateStatus),
+        mergeable,
+        reviewDecision,
+        hasChangesRequestedReview,
+        checks: graphqlRollupToChecksOverall(checks),
+      });
+      const row: BrowsePrRow = {
         ...base,
         source: "scope",
         createdAt: node.createdAt ?? "",
         authorAvatarUrl: node.author?.avatarUrl,
         headRefName: node.headRefName ?? "",
-        reviewDecision: oneOf<NonNullable<BrowsePrRow["reviewDecision"]>>(
-          REVIEW_DECISIONS,
-          node.reviewDecision,
-        ),
-        checks: oneOf<NonNullable<BrowsePrRow["checks"]>>(
-          CHECK_STATES,
-          headCommit?.statusCheckRollup?.state,
-        ),
-        mergeable: oneOf<BrowsePrRow["mergeable"]>(MERGEABLE_STATES, node.mergeable) ?? "UNKNOWN",
+        reviewDecision,
+        checks,
+        mergeable: mergeable ?? "UNKNOWN",
         // Defaults to "OPEN" on an unrecognized/absent value — the safe
         // assumption a state-filtered search's own qualifier almost always
         // already guarantees, and the prior behavior before this field existed.
-        state: oneOf<BrowsePrRow["state"]>(PR_STATES, node.state) ?? "OPEN",
+        state,
         closedAt: node.closedAt ?? null,
         mergedAt: node.mergedAt ?? null,
         baseRefName: node.baseRefName ?? "",
@@ -2464,26 +2615,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         labels: (node.labels?.nodes ?? []).flatMap((label) =>
           label?.name ? [{ name: label.name, color: label.color ?? "" }] : [],
         ),
-        reviewRequests: (node.reviewRequests?.nodes ?? []).flatMap(
-          (request): BrowsePrRow["reviewRequests"] => {
-            const reviewer = request?.requestedReviewer;
-            if (!reviewer) return [];
-            const asCodeOwner = request?.asCodeOwner === true;
-            if (reviewer.login) return [{ login: reviewer.login, asCodeOwner }];
-            return reviewer.slug ? [{ team: reviewer.slug, asCodeOwner }] : [];
-          },
-        ),
-        latestReviews: (node.latestReviews?.nodes ?? []).flatMap((entry) =>
-          entry?.author?.login && entry.state
-            ? [
-                {
-                  author: entry.author.login,
-                  state: entry.state,
-                  submittedAt: entry.submittedAt ?? "",
-                },
-              ]
-            : [],
-        ),
+        reviewRequests,
+        latestReviews,
         lastCommitAt: headCommit?.committedDate ?? null,
         ...(node.reviewThreads
           ? {
@@ -2494,6 +2627,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           : {}),
         ...(stack === undefined ? {} : { stack }),
       };
+      return { row, singleReady };
     };
 
     /** Search caps out at 100 per page (GitHub's own limit), 1000 total. */
@@ -2576,7 +2710,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         };
       }
       return {
-        rows: (search.nodes ?? []).flatMap((node) => searchNodeToRow(node) ?? []),
+        rows: resolveBrowseStackReadiness(
+          (search.nodes ?? []).flatMap((node) => searchNodeToEntry(node) ?? []),
+        ),
         ...tail,
       };
     };
@@ -2880,7 +3016,13 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     const identityFromAlias = (
       value: unknown,
       asOf: string,
-    ): (PrIdentity & { headRefOid: string }) | null => {
+    ):
+      | (PrIdentity & {
+          headRefOid: string;
+          selfReady?: boolean;
+          stackLayers?: StackLayerMergeFacts[];
+        })
+      | null => {
       if (typeof value !== "object" || value === null) return null;
       // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as JSON response: GitHub's own output, shaped by the fragment above
       const node = (value as WireIdentityAlias).pullRequest;
@@ -2895,7 +3037,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       const authorIsBot = authorIsBotOf(node.author);
       const state = oneOf(PR_STATES, node.state);
       const stack = stackFromAlias(node);
+      const stackLayers = stackMergeLayersFromNode(node);
       const { headRefOid } = node;
+      const selfReady = identitySelfReadyFromNode(node, state);
       return {
         title: node.title,
         headRefOid,
@@ -2909,6 +3053,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         ...(typeof node.headRefName === "string" ? { headRefName: node.headRefName } : {}),
         ...(typeof node.baseRefName === "string" ? { baseRefName: node.baseRefName } : {}),
         ...(stack === undefined ? {} : { stack }),
+        ...(stackLayers === undefined ? {} : { stackLayers }),
+        ...(selfReady ? { selfReady: true } : {}),
         asOf,
       };
     };

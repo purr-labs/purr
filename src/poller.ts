@@ -704,6 +704,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     checks: (ref) => {
       const rec = store.statusRecord(ref);
       const status = rec?.value;
+      const ready = store.readyToMerge(ref);
       return {
         checks: status?.checks ?? EMPTY_CHECKS,
         ...(rec && { stamp: { epoch: rec.epoch, revision: rec.seq } }),
@@ -717,6 +718,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           mergeStateStatus: status.mergeStateStatus,
         }),
         ...(status?.mergeable !== undefined && { mergeable: status.mergeable }),
+        ...(ready === true && { readyToMerge: true }),
       };
     },
 

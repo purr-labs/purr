@@ -2,6 +2,11 @@ import { nextChecksRevision, processEpoch } from "../processStamps.ts";
 import type { PrActivityEvent, PrActivityPayload, PrIdentity } from "@purr/api-types";
 import type { Account } from "../account/account.ts";
 import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
+import {
+  areLowerStackLayersReady,
+  isSinglePrReadyToMerge,
+  type LiveSiblingMergeFacts,
+} from "../readyToMerge.ts";
 import { refKey, type PrRef } from "../sessions.ts";
 import {
   comparableCommit,
@@ -17,6 +22,7 @@ import {
   HELD_MERGE_RELEASE_MS,
   type HeldTransition,
   type HeldTransitionEntry,
+  type IdentityObservationValue,
   type IdentityRecord,
   type ObservationHandle,
   type ObservationOutcome,
@@ -52,14 +58,14 @@ export interface ObservationStore {
     tier: "status" | "identity",
     ref: PrRef,
     seq: number,
-    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    value: PrStatus | IdentityObservationValue | { inaccessible: true },
     principal?: { host: string; login: string } | null,
   ) => boolean;
   observationCurrent: (handle: ObservationHandle, tier: "status" | "identity") => boolean;
   commit: (
     handle: ObservationHandle,
     tier: "status" | "identity",
-    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    value: PrStatus | IdentityObservationValue | { inaccessible: true },
     extras?: CommitExtras,
   ) => boolean;
   commitQueue: (
@@ -78,6 +84,7 @@ export interface ObservationStore {
   releaseMerged: (ref: PrRef, opId: string, mergeCommitOid: string | null) => void;
   statusRecord: (ref: PrRef) => StatusRecord | null;
   identityRecord: (ref: PrRef) => IdentityRecord | null;
+  readyToMerge: (ref: PrRef) => boolean | undefined;
   activity: (ref: PrRef) => PrActivityPayload;
   eventBaseline: (key: string) => EventBaseline | undefined;
   isReleasedAsOwn: (status: PrStatus) => boolean;
@@ -102,6 +109,8 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const heldTransitionsByPr = new Map<string, HeldTransitionEntry[]>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 settled merge operations
   const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 live queue/auto-merge snapshots
+  const queueRecords = new Map<string, { observedAt: number; value: QueueObservation }>();
 
   const beginObservation = (ref: PrRef): ObservationHandle => {
     const nextSeq = nextChecksRevision(ref);
@@ -469,6 +478,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     nextSnapshot: QueueObservation,
   ): boolean => {
     if (!currency.check()) return false;
+    queueRecords.set(key, { observedAt: now(), value: nextSnapshot });
     deps.onQueueSnapshot?.(key, nextSnapshot);
     if (queueEvents.length > 0) {
       const currentEvents = eventsByPr.get(key) ?? [];
@@ -514,6 +524,94 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     }
   };
 
+  const statusSelfReady = (key: string, rec: StatusRecord): boolean => {
+    const qRec = queueRecords.get(key);
+    const status = rec.value;
+    return isSinglePrReadyToMerge({
+      state: status.prState ?? "OPEN",
+      isDraft: Boolean(status.isDraft),
+      inMergeQueue: qRec !== undefined ? qRec.value.queue !== null : status.inMergeQueue,
+      autoMergeEnabled:
+        qRec !== undefined ? qRec.value.autoMerge !== null : status.autoMergeEnabled,
+      mergeStateStatus: status.mergeStateStatus,
+      mergeable: status.mergeable,
+      reviewDecision: status.review?.githubDecision ?? null,
+      hasChangesRequestedReview: (status.review?.changesRequestedBy.length ?? 0) > 0,
+      checks: status.checks?.overall ?? "none",
+    });
+  };
+
+  const identitySelfReady = (key: string, rec: IdentityRecord): boolean => {
+    if ("inaccessible" in rec.value || rec.value.selfReady !== true) return false;
+    const qRec = queueRecords.get(key);
+    if (qRec !== undefined && qRec.observedAt >= rec.observedAt) {
+      if (qRec.value.queue !== null || qRec.value.autoMerge !== null) return false;
+    }
+    return true;
+  };
+
+  const lookupLiveSiblings = function* (
+    ref: PrRef,
+    ownerSeq: number,
+    ownerObservedAt: number,
+  ): Iterable<LiveSiblingMergeFacts> {
+    const prefix = `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}#`;
+    const seen = new Set<string>();
+    for (const k of statusRecords.keys()) {
+      if (k.startsWith(prefix)) seen.add(k);
+    }
+    for (const k of identityRecords.keys()) {
+      if (k.startsWith(prefix)) seen.add(k);
+    }
+    for (const k of seen) {
+      const number = Number(k.slice(prefix.length));
+      if (!Number.isFinite(number) || number === ref.number) continue;
+      const sRec = statusRecords.get(k);
+      const iRec = identityRecords.get(k);
+      const sSeq = sRec?.seq ?? -1;
+      const iSeq = iRec?.seq ?? -1;
+      const qRec = queueRecords.get(k);
+
+      if (iSeq > sSeq && iRec) {
+        if ("inaccessible" in iRec.value) continue;
+        const newerThanOwner =
+          iRec.seq > ownerSeq || (qRec !== undefined && qRec.observedAt > ownerObservedAt);
+        yield {
+          number,
+          stackNumber: iRec.value.stack?.number,
+          position: iRec.value.stack?.position,
+          state: iRec.value.state ?? "OPEN",
+          selfReady: identitySelfReady(k, iRec),
+          newerThanOwner,
+        };
+      } else if (sRec) {
+        const newerThanOwner =
+          sRec.seq > ownerSeq || (qRec !== undefined && qRec.observedAt > ownerObservedAt);
+        yield {
+          number,
+          stackNumber: sRec.value.stack?.number,
+          position: sRec.value.stack?.position,
+          state: sRec.value.prState ?? "OPEN",
+          selfReady: statusSelfReady(k, sRec),
+          newerThanOwner,
+        };
+      }
+    }
+  };
+
+  const readyToMerge = (ref: PrRef): boolean | undefined => {
+    const key = refKey(ref);
+    const sRec = statusRecords.get(key);
+    if (!sRec) return undefined;
+    if (!statusSelfReady(key, sRec)) return false;
+    return areLowerStackLayersReady({
+      stack: sRec.value.stack,
+      stackLayers: sRec.value.stackLayers,
+      baseRefName: sRec.value.baseRefName,
+      siblings: lookupLiveSiblings(ref, sRec.seq, sRec.observedAt),
+    });
+  };
+
   const activity = (ref: PrRef): PrActivityPayload => {
     const key = refKey(ref);
     const currentEvents = eventsByPr.get(key) ?? [];
@@ -537,6 +635,14 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
         };
       }
       const id = iRec.value;
+      const idReady =
+        identitySelfReady(key, iRec) &&
+        areLowerStackLayersReady({
+          stack: id.stack,
+          stackLayers: id.stackLayers,
+          baseRefName: id.baseRefName,
+          siblings: lookupLiveSiblings(ref, iRec.seq, iRec.observedAt),
+        });
       return {
         headOid: id.headRefOid ?? "",
         updatedAt: id.updatedAt ?? "",
@@ -546,11 +652,13 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
         ...(id.isDraft !== undefined && { isDraft: id.isDraft }),
         ...(id.title !== undefined && { title: id.title }),
         ...(id.stack !== undefined && { stack: id.stack }),
+        ...(idReady && { readyToMerge: true }),
       };
     }
 
     if (sRec) {
       const s = sRec.value;
+      const ready = readyToMerge(ref);
       return {
         updatedAt: s.updatedAt,
         headOid: s.headOid,
@@ -560,6 +668,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
         ...(s.isDraft !== undefined && { isDraft: s.isDraft }),
         ...(s.title !== undefined && { title: s.title }),
         ...(s.stack !== undefined && { stack: s.stack }),
+        ...(ready === true && { readyToMerge: true }),
       };
     }
 
@@ -577,6 +686,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     releaseMerged,
     statusRecord: (ref) => statusRecords.get(refKey(ref)) ?? null,
     identityRecord: (ref) => identityRecords.get(refKey(ref)) ?? null,
+    readyToMerge,
     activity,
     eventBaseline: (key) => eventBaselines.get(key),
     isReleasedAsOwn: (status) => {
@@ -588,6 +698,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
     clearAccountState: () => {
       statusRecords.clear();
       identityRecords.clear();
+      queueRecords.clear();
       eventBaselines.clear();
       eventsByPr.clear();
       for (const entries of heldTransitionsByPr.values()) {

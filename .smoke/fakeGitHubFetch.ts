@@ -695,6 +695,7 @@ export const createFakeFetch = (dir: string): typeof fetch => {
             baseRefName: "main",
             reviewDecision: null,
             mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
             state: "OPEN",
             closedAt: null,
             mergedAt: null,

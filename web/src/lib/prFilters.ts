@@ -81,17 +81,11 @@ export interface RefinementContext {
 // unprotected repo too — it simply never appears there); `noReview`
 // degrades to "no actual reviews" via its OWN `latestReviews.length === 0`
 // check regardless of whatever `reviewDecision` says.
-const isReadyToMerge = (pr: BrowsePrRow): boolean =>
-  effectiveReviewDecision(pr) === "APPROVED" &&
-  pr.checks === "SUCCESS" &&
-  !pr.isDraft &&
-  pr.mergeable === "MERGEABLE";
-
 const PREDICATES: Record<RefinementId, (pr: BrowsePrRow, ctx: RefinementContext) => boolean> = {
   waitingOnYou: (pr, ctx) => deriveCourtForRow(pr, ctx.viewer).yours,
   draft: (pr) => pr.isDraft,
   stale: (pr, ctx) => ctx.now - Date.parse(pr.updatedAt) > ctx.staleDays * 86_400_000,
-  readyToMerge: isReadyToMerge,
+  readyToMerge: (pr) => pr.readyToMerge === true,
   unresolved: (pr) => (pr.unresolvedThreads ?? 0) > 0,
 };
 

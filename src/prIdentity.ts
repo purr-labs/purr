@@ -84,8 +84,9 @@ export const createPrIdentityProvider = ({
         if ("inaccessible" in rec.value) {
           inaccessible.push(key);
         } else {
+          const { selfReady: _selfReady, stackLayers: _stackLayers, ...identityFields } = rec.value;
           identities[key] = {
-            ...rec.value,
+            ...identityFields,
             observedAt: new Date(rec.observedAt).toISOString(),
           };
         }

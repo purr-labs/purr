@@ -45,13 +45,12 @@ const ctx = (overrides: Partial<RefinementContext> = {}): RefinementContext => (
   ...overrides,
 });
 
-// F2: "Approved"/"Changes requested"/"Ready to merge" derive from
-// `latestReviews` now (`effectiveReviewDecision`), NOT the raw
-// `reviewDecision` field — which is `""` -> `null` unconditionally on any
-// repo without required-reviewer branch protection, regardless of actual
-// review activity (verified live on purr's own repo). Every case below sets
-// `reviewDecision: null` explicitly, simulating exactly that repo, to prove
-// the refinements still work where the raw field cannot.
+// F2: "Approved"/"Changes requested" derive from `latestReviews`
+// (`effectiveReviewDecision`), NOT the raw `reviewDecision` field — which is
+// `""` -> `null` unconditionally on any repo without required-reviewer branch
+// protection, regardless of actual review activity (verified live on purr's
+// own repo). `readyToMerge` reads the server-derived `BrowsePrRow.readyToMerge`
+// answer (`src/readyToMerge.ts`), never re-computed on the client (§5.1).
 const approvedBy = (login: string): BrowsePrRow["latestReviews"] => [
   { author: login, state: "APPROVED", submittedAt: "2026-08-01T00:00:00Z" },
 ];
@@ -67,33 +66,9 @@ describe("matchesRefinements", () => {
   const cases: [RefinementId, Partial<BrowsePrRow>, boolean][] = [
     ["draft", { isDraft: true }, true],
     ["draft", { isDraft: false }, false],
-    [
-      "readyToMerge",
-      {
-        reviewDecision: null,
-        latestReviews: approvedBy("alice"),
-        checks: "SUCCESS",
-        mergeable: "MERGEABLE",
-        isDraft: false,
-      },
-      true,
-    ],
-    [
-      "readyToMerge",
-      {
-        reviewDecision: null,
-        latestReviews: approvedBy("alice"),
-        checks: "SUCCESS",
-        mergeable: "MERGEABLE",
-        isDraft: true,
-      },
-      false,
-    ],
-    [
-      "readyToMerge",
-      { reviewDecision: null, latestReviews: approvedBy("alice"), checks: "FAILURE" },
-      false,
-    ],
+    ["readyToMerge", { readyToMerge: true }, true],
+    ["readyToMerge", { readyToMerge: false }, false],
+    ["readyToMerge", {}, false],
     ["unresolved", { unresolvedThreads: 3 }, true],
     ["unresolved", { unresolvedThreads: 0 }, false],
     ["unresolved", {}, false],

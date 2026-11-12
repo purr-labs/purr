@@ -447,6 +447,14 @@
   background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
+.row-state[data-state="ready"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
 .row-since {
   display: inline-flex;
   align-items: center;

@@ -23,14 +23,21 @@ import type { CurrencyCheck } from "../cache.ts";
 import type { Connectivity } from "../connectivity.ts";
 import type { DetailedIdentitiesResult } from "../github.ts";
 import type { GitHubBudget } from "../githubBudget.ts";
+import type { StackLayerMergeFacts } from "../readyToMerge.ts";
 import type { PrRef } from "../sessions.ts";
 
 export type ObservationTier = "status" | "identity";
 
 export type StatusObservationOutcome = { kind: "ok"; value: PrStatus } | { kind: "failed" };
 
+export type IdentityObservationValue = PrIdentity & {
+  headRefOid: string;
+  selfReady?: boolean;
+  stackLayers?: StackLayerMergeFacts[];
+};
+
 export type IdentityObservationOutcome =
-  | { kind: "ok"; value: PrIdentity & { headRefOid: string } }
+  | { kind: "ok"; value: IdentityObservationValue }
   | { kind: "inaccessible" }
   | { kind: "failed" };
 
@@ -47,7 +54,7 @@ export interface StatusRecord {
 export interface IdentityRecord {
   seq: number;
   observedAt: number;
-  value: (PrIdentity & { headRefOid: string }) | { inaccessible: true };
+  value: IdentityObservationValue | { inaccessible: true };
   principal: { host: string; login: string } | null;
 }
 
@@ -127,6 +134,9 @@ export interface PrStatus {
    */
   baseRefName?: string;
   stack?: PrStackSummary | null;
+  inMergeQueue?: boolean;
+  autoMergeEnabled?: boolean;
+  stackLayers?: StackLayerMergeFacts[];
 }
 
 export const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };

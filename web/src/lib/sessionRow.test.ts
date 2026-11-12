@@ -207,5 +207,26 @@ describe("sessionSince", () => {
         ),
       ).toBe("merged");
     });
+
+    it("returns 'ready' from server readyToMerge verdict and ignores stale checks from an older head", () => {
+      const openId = { title: "PR", state: "OPEN" as const, isDraft: false, asOf: "t0" };
+      expect(sessionRowState(openId, { ...payload([]), prState: "OPEN", readyToMerge: true })).toBe(
+        "ready",
+      );
+      expect(sessionRowState(openId, undefined, { headOid: "aaa", readyToMerge: true })).toBe(
+        "ready",
+      );
+      // Tracked activity moved to head "bbb" without readyToMerge -> stale checks for "aaa" ignored
+      expect(
+        sessionRowState(
+          openId,
+          { ...payload([]), headOid: "bbb", prState: "OPEN" },
+          { headOid: "aaa", readyToMerge: true },
+        ),
+      ).toBeNull();
+      expect(sessionAriaLabel(prA, "Fix widget", { showDot: false, unseenCount: 0 }, "ready")).toBe(
+        "octo/purr#7 — Fix widget · ready to merge",
+      );
+    });
   });
 });

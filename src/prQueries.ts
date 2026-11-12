@@ -222,7 +222,24 @@ export interface RawPullRequest {
   mergeStateStatus?: string | null;
   mergeable?: string | null;
   stackEntry?: { position?: number } | null;
-  stack?: { number?: number; size?: number; baseRefName?: string } | null;
+  stack?: {
+    number?: number;
+    size?: number;
+    baseRefName?: string;
+    entries?: {
+      nodes?: ({
+        position?: number;
+        pullRequest?: {
+          number?: number;
+          title?: string;
+          state?: string;
+          isDraft?: boolean;
+          headRefName?: string;
+          mergeStateStatus?: string | null;
+        } | null;
+      } | null)[];
+    } | null;
+  } | null;
 }
 
 export interface RawPullRequestData {
@@ -544,6 +561,19 @@ query PurrPullRequestStatus($owner: String!, $repo: String!, $number: Int!) {
         number
         size
         baseRefName
+        entries(first: 50) {
+          nodes {
+            position
+            pullRequest {
+              number
+              title
+              state
+              isDraft
+              headRefName
+              mergeStateStatus
+            }
+          }
+        }
       }
     }
   }

@@ -2764,6 +2764,9 @@ export const pollObservationFrom = (status: PullRequestStatus): PrStatus => {
     // answer must read as "nothing to say", not as a base branch named "".
     ...(status.baseRefName ? { baseRefName: status.baseRefName } : {}),
     ...(status.stack !== undefined ? { stack: status.stack } : {}),
+    ...(status.inMergeQueue === true ? { inMergeQueue: true } : {}),
+    ...(status.autoMergeEnabled === true ? { autoMergeEnabled: true } : {}),
+    ...(status.stackLayers !== undefined ? { stackLayers: status.stackLayers } : {}),
   };
 };
 

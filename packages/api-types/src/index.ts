@@ -2149,6 +2149,13 @@ export interface BrowsePrRow extends SearchResultPr {
   checks: "SUCCESS" | "FAILURE" | "PENDING" | "ERROR" | "EXPECTED" | null;
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   /**
+   * Server-derived ready-to-merge verdict (`src/readyToMerge.ts`), accounting
+   * for branch rules (`mergeStateStatus` / `reviewDecision`), active
+   * `CHANGES_REQUESTED` reviews, CI rollup, merge queue / auto-merge, and
+   * stack base-layer readiness.
+   */
+  readyToMerge?: boolean;
+  /**
    * `deriveCourt`'s (lib/court.ts) lifecycle inputs, cheap to fetch (plain
    * scalars / a single relation, not a nested connection). `commitOid`
    * (the merge commit's SHA) is the one `PrLifecyclePayload` field NOT
@@ -2547,6 +2554,14 @@ export interface PrChecksPayload {
    */
   mergeStateStatus?: MergeStateStatus;
   mergeable?: MergeableState;
+  /**
+   * Server-derived verdict (`src/readyToMerge.ts`): true when this PR is open,
+   * non-draft, not already in the merge queue or armed for auto-merge, cleanly
+   * mergeable under GitHub's rules (`CLEAN` / `HAS_HOOKS`), has no active
+   * `CHANGES_REQUESTED` review or failing/running checks, and has every lower
+   * stack layer accounted for and ready.
+   */
+  readyToMerge?: boolean;
 }
 
 /**
@@ -2596,6 +2611,11 @@ export interface PrActivityPayload {
   events: PrActivityEvent[];
   inaccessible?: boolean;
   stack?: PrStackSummary | PrStack | null;
+  /**
+   * Server-derived ready-to-merge verdict (`src/readyToMerge.ts`), computed
+   * across both status and identity poller tiers.
+   */
+  readyToMerge?: boolean;
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

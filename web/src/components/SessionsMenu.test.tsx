@@ -2186,15 +2186,17 @@ describe("SessionsMenu", () => {
         "octo/widgets#3": emptyPayload({
           updatedAt: future,
           headOid: "bbb",
-          checksOverall: "failure",
+          checksOverall: "success",
+          readyToMerge: true,
           events: [{ type: "review", at: future, login: "alice", state: "APPROVED" }],
         }),
       });
 
       await screen.findByRole("dialog", { name: "Open pull requests" });
       expect(screen.getByText("merged")).toBeTruthy();
+      expect(screen.getByText("ready to merge")).toBeTruthy();
       expect(screen.getByText("alice approved")).toBeTruthy();
-      expect(screen.getByRole("img", { name: "Checks failing" })).toBeTruthy();
+      expect(screen.getByRole("img", { name: "Checks passing" })).toBeTruthy();
       view.unmount();
 
       // Empty browse menu renders empty state and focuses Find a pull request…
