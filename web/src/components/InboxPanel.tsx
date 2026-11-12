@@ -6,18 +6,18 @@
 
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { Check, X } from "lucide-react";
 import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
 import {
-  jumpToChangesSince,
-  jumpToOriginalCommit,
   jumpToThread,
   replyToThreadFromInbox,
   resolveThreadFromInbox,
@@ -32,15 +32,10 @@ import {
   INBOX_FILTERS,
   type InboxFilter,
 } from "../lib/inbox.ts";
-import { replyKey, resolveKey, useInflight } from "../lib/inflight.ts";
+import { replyKey, useInflight } from "../lib/inflight.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
-import {
-  commentSnippet,
-  isLocalThread,
-  threadAnchorLine,
-  threadLocationLabel,
-} from "../lib/threads.ts";
-import { lastTouchingCommit, type Placement } from "../lib/threadPlacement.ts";
+import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threads.ts";
+import { type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import {
   replyDraftKey,
@@ -49,13 +44,8 @@ import {
   setInboxReplyOpen,
   useUi,
 } from "../store.ts";
-import {
-  ThreadComment,
-  copyCommentLink,
-  threadAnchor,
-  useComposerDraft,
-  useThreadPlacements,
-} from "./DiffPane.tsx";
+import { ThreadActions, copyCommentLink, insertMarkdownQuote } from "./CommentControls.tsx";
+import { ThreadComment, threadAnchor, useComposerDraft, useThreadPlacements } from "./DiffPane.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -160,20 +150,24 @@ const ExcerptView = ({
 const InboxReplyBox = ({
   thread,
   onClose,
+  textareaOutRef,
 }: {
   thread: ReviewThreadPayload;
   onClose: () => void;
+  textareaOutRef?: { current: HTMLTextAreaElement | null };
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
-  // Both buttons are the same mutation (one reply per thread), so both go inert
-  // together — clicking "Reply" then "Reply & resolve" was another way to end up
-  // with two replies. An in-progress image upload blocks them too: sending now
-  // would post a body still holding the upload's placeholder text.
   const busy = useInflight(replyKey(thread.id)) || attach.uploading;
-  // The same draft as the diff view's reply box for this thread: one reply
-  // being written, whichever surface it is typed in.
   const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
+  const mentionRef = mention.ref;
+  const setTextareaNode = useCallback(
+    (node: HTMLTextAreaElement | null): void => {
+      mentionRef(node);
+      if (textareaOutRef) textareaOutRef.current = node;
+    },
+    [mentionRef, textareaOutRef],
+  );
   const cancel = (): void => {
     draft.discard();
     onClose();
@@ -185,11 +179,6 @@ const InboxReplyBox = ({
       return;
     }
     draft.submitting(body);
-    // Only success closes the box — a failure keeps the text in place (the
-    // same convention as the diff view's composer and reply box). Reply &
-    // resolve moves the cursor on at click, closing this box; a failure then
-    // keeps the text as the thread's draft, and the failure toast's Show
-    // reopens the box with it.
     if (await replyToThreadFromInbox(thread, body, { resolve })) {
       draft.sent();
       onClose();
@@ -202,7 +191,7 @@ const InboxReplyBox = ({
         autoFocus
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
-        mentionRef={mention.ref}
+        mentionRef={setTextareaNode}
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
@@ -248,17 +237,6 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   const replying = useUi((state) => state.inboxReplyTo === thread.id);
   const setReplying = (open: boolean): void => setInboxReplyOpen(thread.id, open);
   const local = isLocalThread(thread);
-  // "Done" is a reply (+resolve) — it shares the thread's reply key with the
-  // composer above, so the reply that a Done kicked off keeps every reply
-  // affordance for this thread inert until it lands. Resolve/Unresolve share
-  // the resolve key with the diff view's buttons and with `e`.
-  const sendingReply = useInflight(replyKey(thread.id));
-  const resolving = useInflight(resolveKey(thread.id));
-  // Resolve is OPTIMISTIC (the flag flips before the request lands), so while one
-  // is in flight the button on screen is the OPPOSITE direction's — its pending
-  // label has to name the operation actually running. Same rule as the diff
-  // view's thread card.
-  const resolvingLabel = thread.isResolved ? "Resolving…" : "Unresolving…";
   const [root, ...replies] = thread.comments;
   // The excerpt query the view below already renders from doubles as the
   // suggestion anchor's source (same query key — react-query serves one fetch
@@ -274,11 +252,6 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   // lives under its old path — which is the path GitHub gives its threads.
   const file = excerpt.data?.files.find((entry) => entry.displayPath === thread.path) ?? null;
   const session = useSession().data;
-  const commitShort =
-    session?.commits.find((c) => c.oid === thread.originalCommit)?.short ??
-    thread.originalCommit?.slice(0, 7);
-  const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
-  const viewCommitShort = touchingCommit?.short ?? commitShort;
   // The head-scope placement — the SAME rule the diff panes apply (see
   // `useThreadPlacements`), so the excerpt's row is the row the head diff
   // shows the thread under. A file with no head diff still needs a file
@@ -306,6 +279,15 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
     () => threadAnchor(file, thread, placement, revs),
     [file, thread, placement, revs],
   );
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const quoteReply = !local
+    ? (quotedBody: string): void => {
+        if (useUi.getState().inboxReplyTo !== thread.id) {
+          flushSync(() => setReplying(true));
+        }
+        insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
+      }
+    : undefined;
   return (
     <SuggestionAnchorProvider value={anchor}>
       <div className="inbox-detail">
@@ -316,9 +298,16 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
           loading={thread.subjectType !== "FILE" && !excerpt.data}
           error={excerpt.isError}
         />
-        {root && <ThreadComment comment={root} isReply={false} />}
+        {root && (
+          <ThreadComment
+            comment={root}
+            isReply={false}
+            onQuoteReply={quoteReply}
+            copyLinkShortcut="y"
+          />
+        )}
         {replies.map((comment) => (
-          <ThreadComment key={comment.id} comment={comment} isReply />
+          <ThreadComment key={comment.id} comment={comment} isReply onQuoteReply={quoteReply} />
         ))}
         {thread.commentsTruncated && (
           <div className="thread-truncated">
@@ -326,130 +315,22 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
           </div>
         )}
         {replying ? (
-          <InboxReplyBox thread={thread} onClose={() => setReplying(false)} />
+          <InboxReplyBox
+            thread={thread}
+            onClose={() => setReplying(false)}
+            textareaOutRef={replyTextareaRef}
+          />
         ) : (
-          <div className="btn-row btn-row-tight btn-row-start thread-actions">
-            {/* A local (unsynced) thread has no GitHub node id yet — no
-              GitHub-side actions until it syncs, same as the diff view. */}
-            {!local && (
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={sendingReply}
-                aria-busy={sendingReply || undefined}
-                onClick={() => setReplying(true)}
-              >
-                <ButtonProgress busy={sendingReply} idleLabel="Reply" busyLabel="Replying…" />
-              </button>
-            )}
-            {!local && !thread.isResolved && thread.viewerCanResolve && (
-              <>
-                <Tooltip content={'Reply "Done" and resolve'}>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    disabled={sendingReply}
-                    aria-busy={sendingReply || undefined}
-                    onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
-                  >
-                    <ButtonProgress busy={sendingReply} idleLabel="Done" busyLabel="Sending…" />
-                  </button>
-                </Tooltip>
-                <Tooltip content="Resolve and go to the next unresolved thread (e)">
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    disabled={resolving}
-                    aria-busy={resolving || undefined}
-                    onClick={() => void resolveThreadFromInbox(thread)}
-                  >
-                    <ButtonProgress
-                      busy={resolving}
-                      idleLabel="Resolve"
-                      busyLabel={resolvingLabel}
-                    />
-                  </button>
-                </Tooltip>
-              </>
-            )}
-            {!local && thread.isResolved && thread.viewerCanUnresolve && (
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={resolving}
-                aria-busy={resolving || undefined}
-                onClick={() => void setThreadResolved(thread.id, false)}
-              >
-                <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
-              </button>
-            )}
-            {!local && root?.url && !root.pending && (
-              <Tooltip content="Copy link to comment on GitHub (y)">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => copyCommentLink(root.url!)}
-                >
-                  Copy link
-                </button>
-              </Tooltip>
-            )}
-            {/* A FILE-level thread has no line to anchor to, but its file
-              still opens — so it gets the jump action too, worded for a file.
-              Same for an OUTDATED thread: no head line to flash (see
-              `jumpToThread`), but the file's "not in this view" block lists it. */}
-            {thread.isOutdated &&
-            thread.originalCommit &&
-            session?.commits.some((c) => c.oid === thread.originalCommit) ? (
-              <>
-                <Tooltip content={`Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`}>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={(event) =>
-                      jumpToChangesSince(thread, { split: event.metaKey || event.ctrlKey })
-                    }
-                  >
-                    Changes since {commitShort}
-                  </button>
-                </Tooltip>
-                <Tooltip
-                  content={
-                    touchingCommit && touchingCommit.oid !== thread.originalCommit
-                      ? `View the file as of commit ${touchingCommit.short} (last modified before ${commitShort}) — ⌘-click splits`
-                      : `View the file as of commit ${commitShort} — ⌘-click splits`
-                  }
-                >
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={(event) =>
-                      jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
-                    }
-                  >
-                    View commit {viewCommitShort}
-                  </button>
-                </Tooltip>
-              </>
-            ) : (
-              (threadAnchorLine(thread) !== null ||
-                thread.subjectType === "FILE" ||
-                thread.isOutdated) && (
-                <Tooltip
-                  content={
-                    thread.subjectType === "FILE"
-                      ? "Open this file in the diff (o) — ⌘-click splits"
-                      : thread.isOutdated
-                        ? "Open this file in the diff (o) — the thread is listed under “not in this view”"
-                        : "Open this line in the diff (o) — ⌘-click splits"
-                  }
-                >
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={(event) =>
-                      jumpToThread(thread, { split: event.metaKey || event.ctrlKey })
-                    }
-                  >
-                    Jump to diff
-                  </button>
-                </Tooltip>
-              )
-            )}
-          </div>
+          <ThreadActions
+            thread={thread}
+            session={session}
+            onOpenReply={() => setReplying(true)}
+            onDone={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
+            onResolve={() => void resolveThreadFromInbox(thread)}
+            onUnresolve={() => void setThreadResolved(thread.id, false)}
+            resolveTooltip="Resolve and go to the next unresolved thread (e)"
+            showJumpToDiff
+          />
         )}
       </div>
     </SuggestionAnchorProvider>
@@ -569,7 +450,12 @@ export const InboxPanel = ({
     // Enter activates buttons on keydown, and that activation must never be
     // hijacked into jump-to-diff (keyboard users couldn't Reply otherwise).
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target && (isTypingTarget(target) || target.closest("button"))) return;
+    if (
+      target &&
+      (isTypingTarget(target) || target.closest('button, [role="menuitem"], [role="menu"]'))
+    ) {
+      return;
+    }
     // ⌘/ctrl on the jump keys means split; other modified keys stay with
     // the browser (matching the global map's modifier rules).
     const split = event.metaKey || event.ctrlKey;
@@ -599,7 +485,7 @@ export const InboxPanel = ({
         case "y": {
           if (!cursorThread || isLocalThread(cursorThread)) return false;
           const root = cursorThread.comments[0];
-          if (!root?.url || root.pending) return false;
+          if (!root?.url) return false;
           copyCommentLink(root.url);
           return true;
         }

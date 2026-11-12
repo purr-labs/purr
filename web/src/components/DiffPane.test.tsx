@@ -1268,7 +1268,7 @@ describe("DiffPane comment editing", () => {
     queryClient.clear();
   });
 
-  it("offers Edit and Delete on a PUBLISHED review comment the viewer may update", () => {
+  it("offers Edit and Delete on a PUBLISHED review comment the viewer may update", async () => {
     const review = makeReview({
       threads: [
         makeThread({
@@ -1279,11 +1279,12 @@ describe("DiffPane comment editing", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.getByText("Edit")).toBeTruthy();
-    expect(screen.getByText("Delete")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
   });
 
-  it("offers neither on a comment the viewer may not touch", () => {
+  it("offers neither on a comment the viewer may not touch", async () => {
     const review = makeReview({
       threads: [
         makeThread({
@@ -1296,8 +1297,10 @@ describe("DiffPane comment editing", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.queryByText("Edit")).toBeNull();
-    expect(screen.queryByText("Delete")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    await screen.findByRole("menuitem", { name: "Copy markdown" });
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
   });
 
   it("saving an edited review comment PATCHes review/comments with the new body", async () => {
@@ -1527,16 +1530,16 @@ describe("DiffPane comment affordances", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    fireEvent.click(screen.getByText("Copy link"));
-    expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1");
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1"),
+    );
     await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
   });
 
-  it("offers no Copy link or permalink for a pending (unsubmitted) review comment", () => {
-    // GitHub returns a non-null `url` even for a PENDING review comment, but
-    // it resolves for no one until the review is submitted — so both the
-    // Copy-link action and the timestamp's permalink are withheld while
-    // pending, matching github.com's own behavior.
+  it("offers Copy link and permalink for a synced pending review comment, and withholds them when url is null", async () => {
+    const { writeText } = stubClipboard();
     const review = makeReview({
       threads: [
         makeThread({
@@ -1552,14 +1555,18 @@ describe("DiffPane comment affordances", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(screen.queryByText("Copy link")).toBeNull();
-    expect(screen.getByText(/ago$/).closest("a")).toBeNull();
+    expect(screen.getByText(/ago$/).closest("a")?.getAttribute("href")).toBe(
+      "https://github.com/octo/purr/pull/7#discussion_r1",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1"),
+    );
   });
 
   it("guards against an unavailable clipboard (insecure context) instead of throwing", async () => {
-    // jsdom has no `navigator.clipboard` by default — the same shape an
-    // insecure (non-HTTPS, non-localhost) context has in a real browser.
-    // No stub here on purpose: this exercises the guard, not a mock.
+    // jsdom has no `navigator.clipboard` or `document.execCommand` by default.
     const review = makeReview({
       threads: [
         makeThread({
@@ -1570,8 +1577,54 @@ describe("DiffPane comment affordances", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    expect(() => fireEvent.click(screen.getByText("Copy link"))).not.toThrow();
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    const copyLink = await screen.findByRole("menuitem", { name: "Copy link" });
+    expect(() => fireEvent.click(copyLink)).not.toThrow();
     await waitFor(() => expect(useUi.getState().toast?.message).toBe("Could not copy link"));
+  });
+
+  it("Quote reply opens the thread's reply box with the quoted markdown, and Done replies + resolves", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      threads: [
+        makeThread({
+          id: "PRRT_q",
+          line: 8,
+          originalLine: 8,
+          isResolved: false,
+          viewerCanResolve: true,
+          comments: [makeComment({ id: "PRRC_q", body: "rename `foo` to `bar`" })],
+        }),
+      ],
+    });
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
+    const replyInput = screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    expect(replyInput.value).toBe("> rename `foo` to `bar`\n\n");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/replies"),
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ threadId: "PRRT_q", body: "Done" }),
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/resolve"),
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ threadId: "PRRT_q" }),
+        }),
+      ),
+    );
   });
 
   it("renders the comment timestamp as a permalink with the exact time as its tooltip", () => {
@@ -1864,10 +1917,11 @@ describe("DiffPane delete confirmation", () => {
     queryClient.clear();
   });
 
-  it("one click only arms the button — nothing is deleted yet", () => {
+  it("selecting Delete in the menu only arms the confirmation — nothing is deleted yet", async () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
-    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
     expectNoMutations(fetchSpy);
@@ -1876,7 +1930,8 @@ describe("DiffPane delete confirmation", () => {
   it("confirming the armed button deletes", async () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
-    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -1889,20 +1944,22 @@ describe("DiffPane delete confirmation", () => {
     );
   });
 
-  it("Escape disarms the confirmation without deleting", () => {
+  it("Escape disarms the confirmation without deleting", async () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
-    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    expect(screen.getByText("Delete")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Comment actions" })).toBeTruthy();
     expectNoMutations(fetchSpy);
   });
 
-  it("Cancel disarms the confirmation without deleting", () => {
+  it("Cancel disarms the confirmation without deleting", async () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
-    fireEvent.click(screen.getByText("Delete"));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expectNoMutations(fetchSpy);
@@ -3269,13 +3326,15 @@ describe("DiffPane offline local comments", () => {
     }
   });
 
-  it("offers Edit and Delete on a local comment, but no Reply on its thread", () => {
+  it("offers Edit and Delete on a local comment, but no Reply on its thread", async () => {
     renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [localThread()] }));
     expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
     // No GitHub node id exists to reply to (or resolve) until the sync lands.
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Copy link" })).toBeNull();
   });
 
   it("keeps Reply available on a real (synced) thread", () => {

@@ -42,6 +42,7 @@ const MUST_WRAP: readonly string[] = [
   "POST review/conversation",
   "PATCH review/conversation",
   "DELETE review/conversation",
+  "PATCH review/reviews",
   "POST review/replies",
   "POST review/resolve",
   "POST review/unresolve",

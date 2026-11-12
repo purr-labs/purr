@@ -503,7 +503,7 @@ describe("InboxPanel file-level threads", () => {
     expect(useUi.getState().scope).toBe("c1oid");
   });
 
-  it("offers 'Copy link' action which copies the comment URL, and 'y' keyboard shortcut", async () => {
+  it("offers 'Copy link' in the comment menu (no duplicate footer button) and 'y' keyboard shortcut, including on pending comments", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     try {
@@ -514,6 +514,7 @@ describe("InboxPanel file-level threads", () => {
         comments: [
           makeComment({
             id: "C_link",
+            pending: true,
             url: "https://github.com/octo/purr/pull/7#discussion_r999",
           }),
         ],
@@ -521,16 +522,25 @@ describe("InboxPanel file-level threads", () => {
       const result = openInbox({ inboxCursor: "T_link" }, [thread]);
       const actions = result.container.querySelector<HTMLElement>(".thread-actions");
       expect(actions).toBeTruthy();
-      const actionCopy = within(actions!).getByRole("button", { name: "Copy link" });
+      expect(within(actions!).queryByRole("button", { name: "Copy link" })).toBeNull();
 
-      fireEvent.click(actionCopy);
-      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r999");
+      fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /Copy link/ }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          "https://github.com/octo/purr/pull/7#discussion_r999",
+        ),
+      );
       await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
 
-      // 'y' shortcut in panel
+      // 'y' shortcut in panel works for pending comments with a URL too
       writeText.mockClear();
       fireEvent.keyDown(panelOf(result), { key: "y" });
-      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r999");
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          "https://github.com/octo/purr/pull/7#discussion_r999",
+        ),
+      );
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }

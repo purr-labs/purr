@@ -171,6 +171,14 @@ export const applyPendingReviewEdits = (
       displayed = {
         ...displayed,
         conversation: change(displayed.conversation),
+        timeline:
+          edit.body === undefined
+            ? displayed.timeline
+            : displayed.timeline.map((event) =>
+                event.type === "review" && event.id === edit.id
+                  ? { ...event, body: edit.body! }
+                  : event,
+              ),
         threads: displayed.threads
           .map((thread) => ({ ...thread, comments: change(thread.comments) }))
           .filter(

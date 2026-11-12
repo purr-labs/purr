@@ -105,6 +105,7 @@ import {
   openPr,
   openPrBackground,
   renameNote,
+  replyAndResolveThread,
   replyToThread,
   retryThreadPlacement,
   setThreadResolved,
@@ -182,7 +183,6 @@ import {
   isSvgFilename,
   type OneSided,
 } from "../lib/diff.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { provenanceTitle } from "../lib/viewContext.ts";
 import {
@@ -237,7 +237,6 @@ import { publishReaderAnchor } from "../lib/readerAnchors.ts";
 import {
   commentKey,
   createNoteKey,
-  deleteCommentKey,
   editCommentKey,
   fileCommentKey,
   isInflight,
@@ -245,7 +244,6 @@ import {
   placementRetryKey,
   reactionKey,
   replyKey,
-  resolveKey,
   useInflight,
 } from "../lib/inflight.ts";
 import { inSelection, selectionAnchor } from "../lib/lineSelection.ts";
@@ -350,6 +348,14 @@ import { paneApi } from "../navRegistry.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
+import {
+  CommentControls,
+  ThreadActions,
+  copyCommentLink,
+  copyCommentMarkdown,
+  insertMarkdownQuote,
+} from "./CommentControls.tsx";
+export { CommentControls, ThreadActions, copyCommentLink, copyCommentMarkdown };
 export { PrefetchContext } from "../lib/prefetchContext.ts";
 import {
   beginLineSelection,
@@ -684,50 +690,22 @@ const closeReply = (): void => useUi.setState({ replyTo: null });
 const closeComposer = (): void => useUi.setState({ composer: null, lineSelection: null });
 
 /**
- * Copies a comment's canonical GitHub URL, like GitHub's own "Copy link"
- * affordance — toasts on success, or on failure. `navigator.clipboard` is
- * absent (and, per spec, may throw merely on *access*) in insecure contexts
- * (http on anything but localhost), so both the lookup and the write are
- * guarded rather than assumed.
- */
-export const copyCommentLink = (url: string): void => {
-  let clipboard: Clipboard | undefined;
-  try {
-    clipboard = navigator.clipboard;
-  } catch {
-    clipboard = undefined;
-  }
-  if (!clipboard) {
-    toast("Could not copy link");
-    return;
-  }
-  void clipboard
-    .writeText(url)
-    .then(() => toast("Link copied"))
-    .catch(() => toast("Could not copy link"));
-};
-
-/**
  * A comment's timestamp, GitHub-style: relative text ("2 days ago",
  * "yesterday") with the exact time as a title tooltip. Once the comment has
- * a canonical URL, the text doubles as its permalink (opens in a new tab,
- * same as github.com) — except while `pending`: GitHub's own pending-review
- * comments carry a `url` that resolves to nothing (the review isn't
- * submitted yet), so the permalink is withheld until it is.
+ * a canonical URL (including the viewer's own synced pending review comments),
+ * the text doubles as its permalink (opens in a new tab, same as github.com).
  */
 export const CommentTime = ({
   createdAt,
   url,
-  pending = false,
 }: {
   createdAt: string;
   url: string | null;
-  pending?: boolean;
 }): ReactNode => {
   const relative = relativeTimeLong(createdAt);
   const exact = exactTime(createdAt);
   if (!relative) return null;
-  return url && !pending ? (
+  return url ? (
     <Tooltip content={exact}>
       <a className="comment-time" href={url} target="_blank" rel="noreferrer">
         {relative}
@@ -820,138 +798,6 @@ export const Reactions = ({
 };
 
 /* --------------------------------------------------------------- threads */
-
-/**
- * Deleting a comment is irreversible, so the button asks twice: the first
- * click arms it ("Delete?"), the second fires. Escape (or the Cancel button)
- * disarms — same dismissal conventions as the note-chip popover.
- *
- * The confirming click is single-flight, but the guard is NOT local to this
- * button: `busyKey` names the delete in the shared in-flight registry
- * (`lib/inflight.ts`), and the underlying action refuses to issue a second
- * request for that key. This replaces the component-local `busyRef` this button
- * used to carry — the ref could only speak for one button instance, so the same
- * comment's Delete in another surface (the review bar's pending row and the
- * diff's own thread card render the same comment) had no idea a delete was
- * already running. `confirming` alone can't do the job either: a fast
- * double-click dispatches its second `click` before React has re-rendered the
- * button away. While busy every copy of the button is disabled and relabeled
- * "Deleting…", the same convention as the review bar's submit buttons.
- */
-export const DeleteButton = ({
-  onDelete,
-  busyKey,
-}: {
-  onDelete: () => void | Promise<void>;
-  /** The registry key of the delete this button issues (see `lib/inflight.ts`). */
-  busyKey: string;
-}): ReactNode => {
-  const [confirming, setConfirming] = useState(false);
-  const busy = useInflight(busyKey);
-  useEffect(() => {
-    if (!confirming) return undefined;
-    // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
-    // rather than its own independent capture listener: N independent
-    // `document` capture listeners for Escape all fire on a single
-    // keypress regardless of any one of them calling `stopPropagation`
-    // (that only stops propagation to OTHER nodes/phases, not sibling
-    // listeners already on this same node/phase) — an armed delete-confirm
-    // under an open tooltip used to disarm BOTH on one Escape instead of
-    // peeling off the topmost only.
-    return pushDismissible(() => setConfirming(false));
-  }, [confirming]);
-  if (!confirming) {
-    return (
-      <button
-        className="btn btn-ghost btn-sm"
-        disabled={busy}
-        aria-busy={busy || undefined}
-        onClick={() => setConfirming(true)}
-      >
-        <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Deleting…" />
-      </button>
-    );
-  }
-  return (
-    <>
-      <button className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)} disabled={busy}>
-        Cancel
-      </button>
-      <button
-        className="btn btn-danger btn-sm"
-        disabled={busy}
-        aria-busy={busy || undefined}
-        onClick={() => {
-          // `confirming` stays true while busy — flipping it off immediately
-          // would drop back to the plain "Delete" button mid-request instead
-          // of showing "Deleting…". If the request fails (the comment is
-          // still there), this resets to the unarmed state rather than
-          // leaving a stale "Deleting…" behind. A duplicate click rides the
-          // registry's existing promise, so this settles once per real request.
-          void Promise.resolve(onDelete()).finally(() => setConfirming(false));
-        }}
-      >
-        <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Deleting…" />
-      </button>
-    </>
-  );
-};
-
-/**
- * The Edit/Delete affordances shared by review and conversation comments —
- * shown wherever GitHub allows the action (`viewerCanUpdate`/`viewerCanDelete`
- * mirror github.com: own comments, plus whatever admin rights grant).
- */
-export const EditControls = ({
-  comment,
-  editing,
-  onEdit,
-  onDelete,
-}: {
-  comment: {
-    /** The comment's node id — what the in-flight registry keys edit/delete by. */
-    id: string;
-    viewerCanUpdate: boolean;
-    viewerCanDelete: boolean;
-    url: string | null;
-    /** Pending review comments' `url` resolves for no one until submitted — see `CommentTime`. */
-    pending?: boolean;
-  };
-  editing: boolean;
-  onEdit: () => void;
-  onDelete: () => void | Promise<void>;
-}): ReactNode => {
-  const url = comment.url;
-  // The editor itself (both `ThreadComment`'s and `PendingCommentRow`'s —
-  // they read the same key) shows its OWN "Saving…" state while ITS save is
-  // in flight; this one covers the other case: THIS row is showing the read
-  // view (not currently editing) while the SAME comment's edit is in flight
-  // from the OTHER surface. Edit stays inert either way, rather than
-  // offering a race against a body the server hasn't accepted yet.
-  const saving = useInflight(editCommentKey(comment.id));
-  return (
-    <span className="btn-row btn-row-tight">
-      {url && !comment.pending && !editing && (
-        <button className="btn btn-ghost btn-sm" onClick={() => copyCommentLink(url)}>
-          Copy link
-        </button>
-      )}
-      {comment.viewerCanUpdate && !editing && (
-        <button
-          className="btn btn-ghost btn-sm"
-          disabled={saving}
-          aria-busy={saving || undefined}
-          onClick={onEdit}
-        >
-          <ButtonProgress busy={saving} idleLabel="Edit" busyLabel="Saving…" />
-        </button>
-      )}
-      {comment.viewerCanDelete && (
-        <DeleteButton onDelete={onDelete} busyKey={deleteCommentKey(comment.id)} />
-      )}
-    </span>
-  );
-};
 
 /**
  * The dock panel ID this DiffPane is rendered in (if part of a dockview layout).
@@ -1192,9 +1038,13 @@ export const LocalCommentChip = ({
 export const ThreadComment = ({
   comment,
   isReply,
+  onQuoteReply,
+  copyLinkShortcut,
 }: {
   comment: ReviewCommentPayload;
   isReply: boolean;
+  onQuoteReply?: (body: string) => void;
+  copyLinkShortcut?: string;
 }): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
   // The SAME pending comment can be mid-edit from this row's own editor AND
@@ -1242,13 +1092,19 @@ export const ThreadComment = ({
           {isPrAuthor(comment.author, prAuthor) && <span className="chip author-chip">Author</span>}
           {comment.pending && !comment.local && <span className="chip pending-chip">pending</span>}
           <LocalCommentChip comment={comment} />
-          <CommentTime createdAt={comment.createdAt} url={comment.url} pending={comment.pending} />
+          <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
-        <EditControls
-          comment={comment}
+        <CommentControls
+          id={comment.id}
+          body={comment.body}
+          url={comment.url}
           editing={editing}
+          viewerCanUpdate={comment.viewerCanUpdate}
           onEdit={() => setEditing(true)}
+          viewerCanDelete={comment.viewerCanDelete}
           onDelete={() => deleteComment(comment.id)}
+          onQuoteReply={onQuoteReply ? () => onQuoteReply(comment.body) : undefined}
+          copyLinkShortcut={copyLinkShortcut}
         />
       </header>
       {editing ? (
@@ -1277,7 +1133,13 @@ export const ThreadComment = ({
   );
 };
 
-const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
+const ReplyBox = ({
+  threadId,
+  textareaOutRef,
+}: {
+  threadId: string;
+  textareaOutRef?: { current: HTMLTextAreaElement | null };
+}): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   // The box stays open until the reply succeeds (a failure keeps the text), so
@@ -1286,6 +1148,14 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
   // `![Uploading …]()` placeholder until the upload settles.
   const busy = useInflight(replyKey(threadId)) || attach.uploading;
   const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef);
+  const mentionRef = mention.ref;
+  const setTextareaNode = useCallback(
+    (node: HTMLTextAreaElement | null): void => {
+      mentionRef(node);
+      if (textareaOutRef) textareaOutRef.current = node;
+    },
+    [mentionRef, textareaOutRef],
+  );
   const cancel = (): void => {
     draft.discard();
     closeReply();
@@ -1307,7 +1177,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
         readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
-        mentionRef={mention.ref}
+        mentionRef={setTextareaNode}
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
@@ -1363,7 +1233,13 @@ const cardLocationLabel = (
  * One review thread: root comment plus nested replies, resolve control, and
  * outdated marker. Resolved threads collapse to an expandable summary row.
  */
-const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
+const ThreadCard = ({
+  thread,
+  inUnplacedBlock = false,
+}: {
+  thread: ReviewThreadPayload;
+  inUnplacedBlock?: boolean;
+}): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const cardRef = useRef<HTMLDivElement>(null);
   // Outside a table (the file's threads), each card is a block of its own:
@@ -1375,23 +1251,32 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
     isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
   );
   const replyTo = useUi((state) => state.replyTo);
-  // Resolve and unresolve share one key (two directions of one toggle), so both
-  // buttons — only one is ever rendered — read the same pending state.
-  const resolving = useInflight(resolveKey(thread.id));
-  // Resolve is OPTIMISTIC: the flag has already flipped while the request is in
-  // flight, so the button on screen is the opposite direction's. Its pending
-  // label must name the operation actually running, not the one it would start.
-  const resolvingLabel = thread.isResolved ? "Resolving…" : "Unresolving…";
+  const session = useSession().data;
   const [root, ...replies] = thread.comments;
   // Every comment, editor, and reply box below renders suggestion blocks
   // against — and prefills them from — this thread's own anchored range.
   const anchor = useThreadAnchor(thread);
   const location = cardLocationLabel(thread, useContext(PlacementsContext).byId.get(thread.id));
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const openReply = (): void => {
+    if (panelId && useUi.getState().panels.active !== panelId) {
+      setActivePanel(panelId);
+    }
+    useUi.setState({ replyTo: thread.id });
+  };
+  const quoteReply = !isLocalThread(thread)
+    ? (quotedBody: string): void => {
+        if (useUi.getState().replyTo !== thread.id) {
+          flushSync(openReply);
+        }
+        insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
+      }
+    : undefined;
   const body = (
     <SuggestionAnchorProvider value={anchor}>
-      {root && <ThreadComment comment={root} isReply={false} />}
+      {root && <ThreadComment comment={root} isReply={false} onQuoteReply={quoteReply} />}
       {replies.map((comment) => (
-        <ThreadComment key={comment.id} comment={comment} isReply />
+        <ThreadComment key={comment.id} comment={comment} isReply onQuoteReply={quoteReply} />
       ))}
       {thread.commentsTruncated && (
         <div className="thread-truncated">
@@ -1399,44 +1284,17 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
         </div>
       )}
       {replyTo === thread.id ? (
-        <ReplyBox threadId={thread.id} />
+        <ReplyBox threadId={thread.id} textareaOutRef={replyTextareaRef} />
       ) : (
-        <div className="btn-row btn-row-tight btn-row-start thread-actions">
-          {/* A local (unsynced) thread has no GitHub node id to reply to yet. */}
-          {!isLocalThread(thread) && (
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={() => {
-                if (panelId && useUi.getState().panels.active !== panelId) {
-                  setActivePanel(panelId);
-                }
-                useUi.setState({ replyTo: thread.id });
-              }}
-            >
-              Reply
-            </button>
-          )}
-          {thread.isResolved && thread.viewerCanUnresolve && (
-            <button
-              className="btn btn-ghost btn-sm"
-              disabled={resolving}
-              aria-busy={resolving || undefined}
-              onClick={() => void setThreadResolved(thread.id, false)}
-            >
-              <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
-            </button>
-          )}
-          {!thread.isResolved && thread.viewerCanResolve && (
-            <button
-              className="btn btn-ghost btn-sm"
-              disabled={resolving}
-              aria-busy={resolving || undefined}
-              onClick={() => void setThreadResolved(thread.id, true)}
-            >
-              <ButtonProgress busy={resolving} idleLabel="Resolve" busyLabel={resolvingLabel} />
-            </button>
-          )}
-        </div>
+        <ThreadActions
+          thread={thread}
+          session={session}
+          onOpenReply={openReply}
+          onDone={() => void replyAndResolveThread(thread, "Done")}
+          onResolve={() => void setThreadResolved(thread.id, true)}
+          onUnresolve={() => void setThreadResolved(thread.id, false)}
+          showOutdatedNavigation={!inUnplacedBlock}
+        />
       )}
     </SuggestionAnchorProvider>
   );
@@ -2685,7 +2543,7 @@ const UnplacedThreadsBlock = ({
                   </button>
                 </div>
               )}
-              <ThreadCard thread={thread} />
+              <ThreadCard thread={thread} inUnplacedBlock />
             </PlaceItem>
           );
         })}

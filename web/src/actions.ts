@@ -2667,20 +2667,79 @@ const replyToThreadOn = async (
  * at a time — which is exactly the duplicate the user hit ("I clicked Done,
  * nothing happened, I clicked again, I got two Done comments").
  */
+const threadFallbackLocation = (
+  thread: ReviewThreadPayload | undefined,
+): { path: string; side: Side; line: number } | undefined => {
+  const line = thread ? (thread.line ?? thread.originalLine) : undefined;
+  return thread && line !== null && line !== undefined
+    ? { path: thread.path, side: thread.side, line }
+    : undefined;
+};
+
+/**
+ * Shared reply(+optional resolve) sequence for both the diff view and the
+ * inbox: posts the reply first, skips the resolve with one honest toast when
+ * the reply landed in the offline outbox (resolving requires GitHub), and
+ * otherwise runs `resolveStep`.
+ */
+const replyWithOptionalResolveOn = async (
+  pr: PrRefPayload,
+  thread: ReviewThreadPayload,
+  body: string,
+  options: {
+    resolve?: boolean;
+    onBeforeReply?: () => void;
+    showFailedReply: () => void;
+    offlineAction?: ToastAction;
+    resolveStep: () => Promise<void>;
+  },
+): Promise<boolean> => {
+  if (options.resolve) options.onBeforeReply?.();
+  const review = await replyToThreadOn(pr, thread.id, body, options.showFailedReply);
+  if (!review) return false;
+  if (!options.resolve) return true;
+  if (review.offline) {
+    toast("Reply saved locally — resolve skipped, it needs GitHub", options.offlineAction);
+    return true;
+  }
+  await options.resolveStep();
+  return true;
+};
+
+/**
+ * The diff view's thread reply. One key per thread, shared with the inbox's
+ * reply gestures below: whichever surface issued it, a thread takes one reply
+ * at a time — which is exactly the duplicate the user hit ("I clicked Done,
+ * nothing happened, I clicked again, I got two Done comments").
+ */
 export const replyToThread = (threadId: string, body: string): Promise<ReviewPayload | null> => {
   const pr = activePr();
-  const thread = getReviewFor(pr)?.threads.find((t) => t.id === threadId);
-  const line = thread ? (thread.line ?? thread.originalLine) : undefined;
-  const fallback =
-    thread && line !== null && line !== undefined
-      ? {
-          path: thread.path,
-          side: thread.side,
-          line,
-        }
-      : undefined;
+  const fallback = threadFallbackLocation(getReviewFor(pr)?.threads.find((t) => t.id === threadId));
   return runExclusive(replyKey(threadId), () =>
     replyToThreadOn(pr, threadId, body, () => void jumpToFailedReply(pr, threadId, fallback)),
+  );
+};
+
+/**
+ * Replies to `thread` and resolves it in one single-flight gesture from a diff
+ * thread card (such as the canned `"Done"` button), sharing `replyWithOptionalResolveOn`
+ * with `replyToThreadFromInbox` without advancing the inbox cursor.
+ */
+export const replyAndResolveThread = (
+  thread: ReviewThreadPayload,
+  body = "Done",
+): Promise<boolean> => {
+  const pr = activePr();
+  const fallback = threadFallbackLocation(thread);
+  return runExclusive(replyKey(thread.id), () =>
+    replyWithOptionalResolveOn(pr, thread, body, {
+      resolve: true,
+      showFailedReply: () => void jumpToFailedReply(pr, thread.id, fallback),
+      resolveStep: () =>
+        runExclusive(resolveKey(thread.id), async () => {
+          await setThreadResolvedFor(pr, thread.id, true);
+        }),
+    }),
   );
 };
 
@@ -3292,6 +3351,26 @@ export const updateConversationComment = (id: string, body: string): Promise<boo
         () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/conversation"), { id, body }),
         undefined,
         `comment:${id}`,
+        { kind: "comment-change", id, body },
+      );
+      return true;
+    } catch (error) {
+      failureToast("Edit failed", error);
+      return false;
+    }
+  });
+};
+
+/** Edits a submitted PullRequestReview's body — offered only when `viewerCanUpdate` and `body` is non-empty. */
+export const updateSubmittedReview = (id: string, body: string): Promise<boolean> => {
+  const pr = activePr();
+  return runExclusive(editCommentKey(id), async () => {
+    try {
+      await mutateReview(
+        pr,
+        () => send<ReviewPayload>("PATCH", prUrl(pr, "/review/reviews"), { id, body }),
+        undefined,
+        `review:${id}`,
         { kind: "comment-change", id, body },
       );
       return true;
@@ -4529,28 +4608,19 @@ const showFailedReplyInInbox = (pr: PrRefPayload, threadId: string): void => {
  * which would read as the reply having failed. Returns whether the REPLY
  * succeeded.
  */
-const replyFromInboxOn = async (
+const replyFromInboxOn = (
   pr: PrRefPayload,
   thread: ReviewThreadPayload,
   body: string,
   options: { resolve?: boolean },
-): Promise<boolean> => {
-  if (options.resolve) advanceInboxPast(pr, thread);
-  const review = await replyToThreadOn(pr, thread.id, body, () =>
-    showFailedReplyInInbox(pr, thread.id),
-  );
-  if (!review) return false;
-  if (!options.resolve) return true;
-  if (review.offline) {
-    toast(
-      "Reply saved locally — resolve skipped, it needs GitHub",
-      showInInboxAction(pr, thread.id),
-    );
-    return true;
-  }
-  await sendInboxResolve(pr, thread);
-  return true;
-};
+): Promise<boolean> =>
+  replyWithOptionalResolveOn(pr, thread, body, {
+    resolve: options.resolve,
+    onBeforeReply: () => advanceInboxPast(pr, thread),
+    showFailedReply: () => showFailedReplyInInbox(pr, thread.id),
+    offlineAction: showInInboxAction(pr, thread.id),
+    resolveStep: () => sendInboxResolve(pr, thread),
+  });
 
 /**
  * Single-flighted per thread as ONE gesture — this is the exact bug the user

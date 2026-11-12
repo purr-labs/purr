@@ -2373,6 +2373,7 @@ const MUTATION_ROUTES = new Set([
   "POST review/conversation",
   "PATCH review/conversation",
   "DELETE review/conversation",
+  "PATCH review/reviews",
   "POST outbox/adopt",
   "POST outbox/discard",
   "PATCH review/description",
@@ -6415,6 +6416,16 @@ export const startServer = async ({
       requireOnline();
       await withOwnMutation(ref, async () => {
         await gh!.deleteIssueComment(id);
+        await acknowledgeOwnUpdate(ref);
+      });
+      return acknowledgeAndReadReview(entry, ref, lease!);
+    },
+
+    "PATCH review/reviews": async (entry, ref, _url, body, _scopes, _op, _req, gh, lease) => {
+      const { id, body: text } = asCommentEditBody(body);
+      requireOnline();
+      await withOwnMutation(ref, async () => {
+        await gh!.updatePendingReviewBody(id, text);
         await acknowledgeOwnUpdate(ref);
       });
       return acknowledgeAndReadReview(entry, ref, lease!);

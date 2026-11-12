@@ -25,7 +25,7 @@
   outline: none;
 }
 
-.inbox-panel header {
+.inbox-panel > header {
   display: flex;
   align-items: center;
   justify-content: space-between;

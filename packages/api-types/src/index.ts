@@ -1494,6 +1494,8 @@ export interface TimelineReviewEvent extends TimelineEventBase {
   body: string;
   url: string | null;
   commentCount: number;
+  /** Whether the viewer may update this review's body on GitHub (`PullRequestReview.viewerCanUpdate`). */
+  viewerCanUpdate?: boolean;
 }
 
 /** A previously-submitted review dismissed by a maintainer. */

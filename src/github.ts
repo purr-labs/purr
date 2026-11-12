@@ -3310,6 +3310,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       body?: string;
       url?: string;
       submittedAt?: string;
+      viewerCanUpdate?: boolean;
       author?: WireActor | null;
       comments?: { totalCount: number };
       // *Event (createdAt-bearing)
@@ -3376,7 +3377,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         nodes{
           __typename
           ... on PullRequestReview{
-            id state body url submittedAt author{login __typename url} comments{totalCount}
+            id state body url submittedAt viewerCanUpdate author{login __typename url} comments{totalCount}
           }
           ... on ReviewDismissedEvent{
             id createdAt actor{login __typename url} dismissalMessage
@@ -3438,6 +3439,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             body: node.body ?? "",
             url: sanitizeCommentUrl(node.url ?? null),
             commentCount: node.comments?.totalCount ?? 0,
+            ...(node.viewerCanUpdate !== undefined
+              ? { viewerCanUpdate: node.viewerCanUpdate }
+              : {}),
           };
         }
         case "ReviewDismissedEvent":

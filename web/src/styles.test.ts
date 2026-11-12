@@ -2424,4 +2424,27 @@ describe("button styling and action row fixes", () => {
       expect(diff).not.toContain("::highlight(purr-occurrence)");
     });
   });
+
+  describe("inspector inbox comment header controls", () => {
+    it("scopes inspector panel header button hiding to direct > header so comment-card header controls stay visible", () => {
+      const inspector = read("styles/inspector.css");
+      expect(inspector).not.toMatch(/\.insp\s+\.inbox-panel\s+header\s+button/);
+      expect(inspector).not.toMatch(/\.insp\s+\.notes-panel\s+header\s+button/);
+      expect(
+        ruleBody(
+          ".insp .inbox-panel > header button,\n.insp .notes-panel > header button",
+          inspector,
+        ),
+      ).toMatch(/display:\s*none/);
+
+      const inbox = read("styles/inbox.css");
+      expect(inbox).not.toMatch(/^\.inbox-panel\s+header\s*\{/m);
+      expect(ruleBody(".inbox-panel > header", inbox)).toMatch(/justify-content:\s*space-between/);
+    });
+
+    it("lifts comment-controls menu positioner to --z-popover-layer so menus open above Sheet and InboxPanel", () => {
+      const controlsCss = read("components/CommentControls.module.css");
+      expect(ruleBody(".menu-layer", controlsCss)).toMatch(/z-index:\s*var\(--z-popover-layer\)/);
+    });
+  });
 });

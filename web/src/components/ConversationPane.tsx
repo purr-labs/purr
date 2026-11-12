@@ -30,7 +30,7 @@ import {
 // `EditControls`, `CommentEditor`, `LocalCommentChip`, `Reactions`), which the
 // thread views use too, so those are imported rather than duplicated.
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
   ConversationCommentPayload,
   ReviewEventState,
@@ -44,13 +44,14 @@ import {
   selectCommit,
   updateConversationComment,
   updatePrDescription,
+  updateSubmittedReview,
 } from "../actions.ts";
 import { isPrAuthor } from "../lib/author.ts";
+import { CommentControls, insertMarkdownQuote } from "./CommentControls.tsx";
 import {
   CommentBody,
   CommentEditor,
   CommentTime,
-  EditControls,
   LocalCommentChip,
   Reactions,
   useComposerDraft,
@@ -63,12 +64,23 @@ import { CommentDiscussionIcon } from "./icons.tsx";
 import { MergeBox } from "./MergeBox.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
+import {
+  conversationCommentKey,
+  editCommentKey,
+  runExclusive,
+  useInflight,
+} from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
 import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
 
-const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
+const ConversationComment = ({
+  comment,
+  onQuoteReply,
+}: {
+  comment: ConversationCommentPayload;
+  onQuoteReply: (body: string) => void;
+}): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
   const saving = useInflight(editCommentKey(comment.id));
   const prAuthor = useSession().data?.pr.author;
@@ -105,11 +117,16 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
           <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
-        <EditControls
-          comment={comment}
+        <CommentControls
+          id={comment.id}
+          body={comment.body}
+          url={comment.url}
           editing={editing}
+          viewerCanUpdate={comment.viewerCanUpdate}
           onEdit={() => setEditing(true)}
+          viewerCanDelete={comment.viewerCanDelete}
           onDelete={() => deleteConversationComment(comment.id)}
+          onQuoteReply={() => onQuoteReply(comment.body)}
         />
       </header>
       {editing ? (
@@ -250,10 +267,24 @@ const TimelineRow = ({
 
 const TimelineReview = ({
   event,
+  onQuoteReply,
 }: {
   event: TimelineEventPayload & { type: "review" };
+  onQuoteReply: (body: string) => void;
 }): ReactNode => {
+  const [editing, setEditing] = useEditing(event.id);
+  const saving = useInflight(editCommentKey(event.id));
   const prAuthor = useSession().data?.pr.author;
+  const canEdit = Boolean(event.body) && event.viewerCanUpdate === true;
+  const save = async (body: string): Promise<boolean> => {
+    if (!body || body === event.body) {
+      setEditing(false);
+      return true;
+    }
+    const saved = await updateSubmittedReview(event.id, body);
+    if (saved) setEditing(false);
+    return saved;
+  };
   return (
     <TimelineRow
       glyph={
@@ -279,10 +310,29 @@ const TimelineReview = ({
             {REVIEW_STATE_LABEL[event.state]}
           </span>
           <CommentTime createdAt={event.at} url={event.url} />
+          <CommentControls
+            id={event.id}
+            body={event.body}
+            url={event.url}
+            editing={editing}
+            viewerCanUpdate={canEdit}
+            onEdit={() => setEditing(true)}
+            onQuoteReply={event.body ? () => onQuoteReply(event.body) : undefined}
+          />
         </>
       }
     >
-      {event.body && <CommentBody text={event.body} />}
+      {editing ? (
+        <CommentEditor
+          commentId={event.id}
+          initial={event.body}
+          busy={saving}
+          onCancel={() => setEditing(false)}
+          onSave={save}
+        />
+      ) : (
+        event.body && <CommentBody text={event.body} />
+      )}
       {event.commentCount > 0 && (
         <p className="timeline-event-detail">
           {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
@@ -582,10 +632,16 @@ const TimelineSimple = ({
   />
 );
 
-const TimelineEvent = ({ event }: { event: TimelineEventPayload }): ReactNode => {
+const TimelineEvent = ({
+  event,
+  onQuoteReply,
+}: {
+  event: TimelineEventPayload;
+  onQuoteReply: (body: string) => void;
+}): ReactNode => {
   switch (event.type) {
     case "review":
-      return <TimelineReview event={event} />;
+      return <TimelineReview event={event} onQuoteReply={onQuoteReply} />;
     case "review_dismissed":
       return <TimelineReviewDismissed event={event} />;
     case "review_requested":
@@ -669,7 +725,11 @@ const overviewRows = (
     ...timeline.map((event) => ({ kind: "event" as const, at: Date.parse(event.at), event })),
   ].toSorted((a, b) => a.at - b.at);
 
-const ConversationReply = (): ReactNode => {
+const ConversationReply = ({
+  textareaOutRef,
+}: {
+  textareaOutRef: { current: HTMLTextAreaElement | null };
+}): ReactNode => {
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const pr = useUi((state) => state.pr);
@@ -677,6 +737,14 @@ const ConversationReply = (): ReactNode => {
   const draft = useComposerDraft(conversationDraftKey(), mention.textareaRef);
   const focusRequested = useUi((state) => state.conversationReplyFocusRequest);
   const textareaNode = mention.textareaRef.current;
+  const mentionRef = mention.ref;
+  const setTextareaNode = useCallback(
+    (node: HTMLTextAreaElement | null): void => {
+      mentionRef(node);
+      textareaOutRef.current = node;
+    },
+    [mentionRef, textareaOutRef],
+  );
 
   useEffect(() => {
     if (focusRequested && textareaNode) {
@@ -699,7 +767,7 @@ const ConversationReply = (): ReactNode => {
         defaultValue={draft.initial}
         readOnly={busy}
         onBlur={draft.onBlur}
-        mentionRef={mention.ref}
+        mentionRef={setTextareaNode}
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
@@ -733,10 +801,10 @@ const ConversationReply = (): ReactNode => {
   );
 };
 
-const PrDescription = (): ReactNode => {
+const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void }): ReactNode => {
   const session = useSession().data;
+  const pr = useUi((state) => state.pr);
   const [editing, setEditing] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [baseBody, setBaseBody] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
@@ -745,20 +813,20 @@ const PrDescription = (): ReactNode => {
 
   if (!session) return null;
 
-  const startEditing = async (): Promise<void> => {
-    setLoading(true);
-    let body = session.pr.body ?? "";
-    try {
-      body = await getPrDescription();
-    } catch {
-      // If the read fails (offline, error), open with session.pr.body as today
-    } finally {
-      setLoading(false);
+  const descId = `pr-description:${pr ? prTabKey(pr) : session.pr.number}`;
+
+  const startEditing = (): Promise<void> =>
+    runExclusive(editCommentKey(descId), async () => {
+      let body = session.pr.body ?? "";
+      try {
+        body = await getPrDescription();
+      } catch {
+        // If the read fails (offline, error), open with session.pr.body as today
+      }
       setBaseBody(body);
       setConflict(null);
       setEditing(true);
-    }
-  };
+    });
 
   const save = async (overrideBase?: string): Promise<void> => {
     const text = mention.textareaRef.current?.value ?? "";
@@ -794,18 +862,17 @@ const PrDescription = (): ReactNode => {
             </UserHoverTrigger>
           )}
         </span>
-        {!editing && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm overview-description-edit"
-            onClick={() => void startEditing()}
-            disabled={loading}
-            aria-busy={loading || undefined}
-            aria-label="Edit description"
-          >
-            <ButtonProgress busy={loading} idleLabel="Edit description" busyLabel="Loading…" />
-          </button>
-        )}
+        <CommentControls
+          id={descId}
+          body={session.pr.body ?? ""}
+          url={session.pr.url || null}
+          editing={editing}
+          viewerCanUpdate
+          editAriaLabel="Edit description"
+          onEdit={() => void startEditing()}
+          onQuoteReply={session.pr.body ? () => onQuoteReply(session.pr.body ?? "") : undefined}
+          className="overview-description-edit"
+        />
       </div>
       {editing ? (
         <div className="overview-description-editor">
@@ -906,10 +973,14 @@ const PrDescription = (): ReactNode => {
 const Overview = (): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
+  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   if (!session) return null;
+  const quoteReply = (body: string): void => {
+    insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
+  };
   return (
     <div className="overview">
-      <PrDescription />
+      <PrDescription onQuoteReply={quoteReply} />
       <hr />
       {review?.timelineError && (
         <div className="review-error" role="alert">
@@ -918,12 +989,16 @@ const Overview = (): ReactNode => {
       )}
       {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
         row.kind === "comment" ? (
-          <ConversationComment key={row.comment.id} comment={row.comment} />
+          <ConversationComment
+            key={row.comment.id}
+            comment={row.comment}
+            onQuoteReply={quoteReply}
+          />
         ) : (
-          <TimelineEvent key={row.event.id} event={row.event} />
+          <TimelineEvent key={row.event.id} event={row.event} onQuoteReply={quoteReply} />
         ),
       )}
-      <ConversationReply />
+      <ConversationReply textareaOutRef={replyTextareaRef} />
     </div>
   );
 };

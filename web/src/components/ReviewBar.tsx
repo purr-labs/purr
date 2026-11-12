@@ -17,7 +17,6 @@ import {
 } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
 import {
-  deleteCommentKey,
   discardKey,
   editCommentKey,
   reviewBodyKey,
@@ -31,7 +30,8 @@ import { toast, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
-import { CommentEditor, DeleteButton, useEditing } from "./DiffPane.tsx";
+import { CommentControls } from "./CommentControls.tsx";
+import { CommentEditor, useEditing } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
@@ -101,7 +101,6 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
     if (saved) setEditing(false);
     return saved;
   };
-  const hasActions = comment.viewerCanUpdate || comment.viewerCanDelete;
   return (
     <li>
       <div
@@ -125,10 +124,30 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
               }
         }
       >
-        <span className={styles["review-bar-pending-loc"]}>
-          {line === null ? `${comment.path} (no line anchor)` : `${comment.path}:${line}`}
-          {comment.local && <LocalChip />}
-        </span>
+        <div className={styles["review-bar-pending-head"]}>
+          <span className={styles["review-bar-pending-loc"]}>
+            {line === null ? `${comment.path} (no line anchor)` : `${comment.path}:${line}`}
+            {comment.local && <LocalChip />}
+          </span>
+          {!editing && (
+            <span
+              className={styles["review-bar-pending-actions"]}
+              onClick={(event) => event.stopPropagation()}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              <CommentControls
+                id={comment.id}
+                body={comment.body}
+                url={comment.url}
+                editing={editing}
+                viewerCanUpdate={comment.viewerCanUpdate}
+                onEdit={() => setEditing(true)}
+                viewerCanDelete={comment.viewerCanDelete}
+                onDelete={() => deleteComment(comment.id)}
+              />
+            </span>
+          )}
+        </div>
         {editing ? (
           <CommentEditor
             commentId={comment.id}
@@ -140,25 +159,6 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
         ) : (
           <span className={styles["review-bar-pending-snippet"]}>
             {commentSnippet(comment.body)}
-          </span>
-        )}
-        {!editing && hasActions && (
-          <span
-            className={cx("btn-row btn-row-tight", styles["review-bar-pending-actions"])}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            {comment.viewerCanUpdate && (
-              <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
-                Edit
-              </Button>
-            )}
-            {comment.viewerCanDelete && (
-              <DeleteButton
-                onDelete={() => deleteComment(comment.id)}
-                busyKey={deleteCommentKey(comment.id)}
-              />
-            )}
           </span>
         )}
       </div>

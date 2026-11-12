@@ -1,0 +1,18 @@
+.controls {
+  margin-left: auto;
+  flex: none;
+  flex-wrap: nowrap;
+}
+
+.menu-layer {
+  z-index: var(--z-popover-layer);
+}
+
+.menu {
+  min-width: 168px;
+  font-size: var(--fs-caption);
+}
+
+.danger-item {
+  color: var(--red);
+}

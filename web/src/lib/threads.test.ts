@@ -156,7 +156,11 @@ describe("thread anchor and location lines", () => {
         comments: [makeComment({ id: "c5", pending: true })],
       }),
     ];
-    const flags = { viewerCanUpdate: false, viewerCanDelete: false };
+    const flags = {
+      url: "https://github.com/octo/purr/pull/7#discussion_r1",
+      viewerCanUpdate: false,
+      viewerCanDelete: false,
+    };
     expect(pendingComments(threads)).toEqual([
       {
         id: "c4",

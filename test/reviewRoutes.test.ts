@@ -773,3 +773,81 @@ void test("asDescriptionBody rejects non-object or non-string body", () => {
   assert.throws(() => asDescriptionBody({ body: 123 }), /expected string property 'body'/);
   assert.throws(() => asDescriptionBody({}), /expected string property 'body'/);
 });
+
+void test("PATCH review/reviews updates a submitted PullRequestReview body via updatePullRequestReview", async (t) => {
+  const { pr, gh } = await openOwnPrSession(t);
+  gh.respondWhen(
+    "updatePullRequestReview",
+    JSON.stringify({
+      data: { updatePullRequestReview: { pullRequestReview: { id: "PRR_sub" } } },
+    }),
+  );
+  gh.respondWhen(
+    "states:[PENDING]",
+    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+  );
+  gh.respondWhen(
+    "reviewThreads(first:50",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "comments(first:100",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "timelineItems(first:100",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            timelineItems: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  __typename: "PullRequestReview",
+                  id: "PRR_sub",
+                  state: "COMMENTED",
+                  body: "updated review summary",
+                  url: "https://github.com/octo/purr/pull/1#pullrequestreview-1",
+                  submittedAt: "2026-01-01T00:00:00Z",
+                  viewerCanUpdate: true,
+                  author: { login: "octo", __typename: "User", url: "https://github.com/octo" },
+                  comments: { totalCount: 0 },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const res = await fetch(`${pr}/review/reviews`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ id: "PRR_sub", body: "updated review summary" }),
+  });
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const payload = (await res.json()) as {
+    timeline: Array<{ type: string; id: string; body?: string; viewerCanUpdate?: boolean }>;
+  };
+  assert.equal(payload.timeline[0]?.body, "updated review summary");
+  assert.equal(payload.timeline[0]?.viewerCanUpdate, true);
+});

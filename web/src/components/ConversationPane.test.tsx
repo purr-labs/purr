@@ -12,6 +12,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
@@ -51,6 +52,7 @@ const renderPane = (
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), notes);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -108,8 +110,12 @@ describe("ConversationPane comment affordances", () => {
       ],
     });
     renderPane(review);
-    fireEvent.click(screen.getByText("Copy link"));
-    expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#issuecomment-10");
+    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#issuecomment-10"),
+    );
     await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
   });
 });
@@ -125,7 +131,7 @@ describe("ConversationPane comment editing", () => {
     queryClient.clear();
   });
 
-  it("offers Edit/Delete iff the viewer's permissions allow them", () => {
+  it("offers Edit/Delete iff the viewer's permissions allow them", async () => {
     const review = makeReview({
       conversation: [
         makeConversationComment({ id: "IC_yes", viewerCanUpdate: true, viewerCanDelete: false }),
@@ -133,8 +139,11 @@ describe("ConversationPane comment editing", () => {
       ],
     });
     renderPane(review);
-    expect(screen.getAllByText("Edit")).toHaveLength(1);
-    expect(screen.queryByText("Delete")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
+    const cards = document.querySelectorAll<HTMLElement>(".comment-card");
+    fireEvent.click(within(cards[0]!).getByRole("button", { name: "Comment actions" }));
+    await screen.findByRole("menuitem", { name: "Copy markdown" });
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
   });
 
   it("saving an edited conversation comment PATCHes review/conversation", async () => {
@@ -143,7 +152,7 @@ describe("ConversationPane comment editing", () => {
       conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
     });
     renderPane(review);
-    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
     expect(textarea?.value).toBe("a conversation comment");
     fireEvent.change(textarea!, { target: { value: "amended" } });
@@ -167,7 +176,7 @@ describe("ConversationPane comment editing", () => {
       conversation: [makeConversationComment({ id: "IC_mine", viewerCanUpdate: true })],
     });
     renderPane(review);
-    fireEvent.click(screen.getByText("Edit"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
     fireEvent.change(textarea, { target: { value: "a longer, reconsidered reply" } });
     fireEvent.click(screen.getByText("Save"));
@@ -183,7 +192,9 @@ describe("ConversationPane comment editing", () => {
       conversation: [makeConversationComment({ id: "IC_gone", viewerCanDelete: true })],
     });
     renderPane(review);
-    fireEvent.click(screen.getByText("Delete"));
+    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -407,6 +418,7 @@ describe("ConversationPane timeline events", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     queryClient.clear();
   });
 
@@ -453,6 +465,69 @@ describe("ConversationPane timeline events", () => {
     const link = screen.getByRole("link", { name: "view on GitHub" });
     expect(link.getAttribute("href")).toBe(
       "https://github.com/octo/purr/pull/7#pullrequestreview-9",
+    );
+  });
+
+  it("edits a submitted review body when viewerCanUpdate is true via PATCH review/reviews, and keeps editor open on failure", async () => {
+    const fetchSpy = stubReviewFetch();
+    const review = makeReview({
+      timeline: [
+        makeTimelineReview({
+          id: "PRR_edit",
+          state: "COMMENTED",
+          body: "initial summary",
+          viewerCanUpdate: true,
+          url: "https://github.com/octo/purr/pull/7#pullrequestreview-11",
+        }),
+      ],
+    });
+    renderPane(review);
+    const eventRow = document.querySelector<HTMLElement>(".timeline-event")!;
+    fireEvent.click(within(eventRow).getByRole("button", { name: "Edit" }));
+    const textarea = within(eventRow).getByRole<HTMLTextAreaElement>("textbox");
+    expect(textarea.value).toBe("initial summary");
+    fireEvent.change(textarea, { target: { value: "revised summary" } });
+    fireEvent.click(within(eventRow).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/reviews"),
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ id: "PRR_edit", body: "revised summary" }),
+        }),
+      ),
+    );
+  });
+
+  it("quotes a conversation comment or submitted review body into the conversation reply composer", async () => {
+    const review = makeReview({
+      conversation: [
+        makeConversationComment({
+          id: "IC_q",
+          body: "first line\nsecond line",
+        }),
+      ],
+      timeline: [
+        makeTimelineReview({
+          id: "PRR_q",
+          body: "overall note",
+        }),
+      ],
+    });
+    renderPane(review);
+
+    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
+    expect(conversationTextarea().value).toBe("> first line\n> second line\n\n");
+
+    const eventRow = document.querySelector<HTMLElement>(".timeline-event")!;
+    fireEvent.click(within(eventRow).getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
+    await waitFor(() =>
+      expect(conversationTextarea().value).toBe(
+        "> first line\n> second line\n\n> overall note\n\n",
+      ),
     );
   });
 

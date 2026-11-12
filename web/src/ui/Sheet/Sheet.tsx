@@ -10,6 +10,7 @@ import { X } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
 import { pushDismissible } from "../../lib/dismissStack.ts";
 import { focusableIn, useFocusTrap } from "../../lib/focusTrap.ts";
+import { shouldCancelNestedClose } from "../surface.ts";
 import styles from "./Sheet.module.css";
 
 export type SheetVariant = "drop" | "help" | "settings" | "review";
@@ -92,7 +93,17 @@ export function Sheet({
     <Dialog.Root
       open={open}
       modal={false}
-      onOpenChange={(nextOpen) => {
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (
+          !nextOpen &&
+          shouldCancelNestedClose(eventDetails, popupRef.current, {
+            delegateEscape: dismiss === "stack",
+            ignoreFocusOut: true,
+          })
+        ) {
+          eventDetails.cancel();
+          return;
+        }
         onOpenChange(nextOpen);
       }}
     >

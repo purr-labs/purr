@@ -12,7 +12,7 @@ import {
 import { Popover as BasePopover } from "@base-ui/react";
 
 import { cx } from "../../lib/cx.ts";
-import { isInsideSurface, hasOtherOpenSurface } from "../surface.ts";
+import { shouldCancelNestedClose } from "../surface.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 import styles from "./Popover.module.css";
 
@@ -45,28 +45,9 @@ export function PopoverRoot({
     nextOpen,
     eventDetails,
   ) => {
-    if (guardNested && !nextOpen && eventDetails) {
-      if (eventDetails.reason === "outside-press") {
-        const target = eventDetails.event.target;
-        if (target instanceof Node && isInsideSurface(target)) {
-          eventDetails.cancel();
-          return;
-        }
-      }
-      if (eventDetails.reason === "escape-key") {
-        if (hasOtherOpenSurface(popupRef.current)) {
-          eventDetails.cancel();
-          return;
-        }
-      }
-      if (eventDetails.reason === "focus-out") {
-        const event = eventDetails.event;
-        const related = event instanceof FocusEvent ? event.relatedTarget : null;
-        if (related instanceof Node && isInsideSurface(related)) {
-          eventDetails.cancel();
-          return;
-        }
-      }
+    if (guardNested && !nextOpen && shouldCancelNestedClose(eventDetails, popupRef.current)) {
+      eventDetails.cancel();
+      return;
     }
     onOpenChange?.(nextOpen, eventDetails);
   };

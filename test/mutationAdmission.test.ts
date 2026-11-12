@@ -180,6 +180,7 @@ void test("source-scan discipline: mutation handlers in server.ts do not referen
     "POST review/conversation",
     "PATCH review/conversation",
     "DELETE review/conversation",
+    "PATCH review/reviews",
     "POST outbox/adopt",
     "POST outbox/discard",
     "PATCH review/description",

@@ -53,8 +53,8 @@
   z-index: auto;
 }
 
-.insp .inbox-panel header button,
-.insp .notes-panel header button {
+.insp .inbox-panel > header button,
+.insp .notes-panel > header button {
   display: none;
 }
 

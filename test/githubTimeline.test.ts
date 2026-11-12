@@ -666,3 +666,28 @@ void test("listTimeline paginates 2 pages in order over HTTP", async (t) => {
   assert.equal(req1.variables.endCursor, undefined);
   assert.equal(req2.variables.endCursor, "time_cur1");
 });
+
+void test("listTimeline requests and maps viewerCanUpdate on PullRequestReview", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond(
+    ...timelinePages([
+      {
+        __typename: "PullRequestReview",
+        id: "PRR_own",
+        state: "COMMENTED",
+        body: "my summary",
+        url: "https://github.com/octo/widgets/pull/7#pullrequestreview-99",
+        submittedAt: "2026-01-01T00:00:00Z",
+        viewerCanUpdate: true,
+        author: { login: "octo", __typename: "User", url: "https://github.com/octo" },
+        comments: { totalCount: 0 },
+      },
+    ]),
+  );
+  const [event] = await gh.github.listTimeline("octo/widgets", 7);
+  if (event?.type !== "review") throw new Error("expected a review event");
+  assert.equal(event.viewerCanUpdate, true);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const req = gh.requests()[0]!.body as { query: string };
+  assert.match(req.query, /\.\.\. on PullRequestReview\{[^}]*\bviewerCanUpdate\b/);
+});

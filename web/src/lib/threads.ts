@@ -93,6 +93,8 @@ export interface PendingComment {
   /** Null when the thread has no resolvable anchor (see `threadAnchorLine`) — unjumpable. */
   line: number | null;
   body: string;
+  /** Canonical GitHub URL (including synced pending comments); null when unsynced. */
+  url: string | null;
   /** True for an offline-outbox comment awaiting sync (rendered with a chip). */
   local: boolean;
   /** Mirrors the comment's own flags — see `ReviewCommentPayload` — so the
@@ -125,6 +127,7 @@ export const pendingComments = (
         side: thread.side,
         line,
         body: comment.body,
+        url: comment.url ?? null,
         local: comment.local === true,
         viewerCanUpdate: comment.viewerCanUpdate,
         viewerCanDelete: comment.viewerCanDelete,

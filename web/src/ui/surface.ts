@@ -19,6 +19,47 @@ export function hasOtherOpenSurface(self?: Element | null): boolean {
   return false;
 }
 
+export interface SurfaceCloseEventDetails {
+  reason: string;
+  event: Event;
+  cancel: () => void;
+}
+
+/**
+ * Shared nested-surface close guard for `Popover` and `Sheet` (`modal={false}`):
+ * prevents clicks inside a portaled child surface (such as a `Menu` or
+ * `Hovercard` — including an item whose click handler just unmounted its own
+ * portal) or Escape keys owned by an inner surface / `dismissStack` from
+ * dismissing the outer surface.
+ */
+export function shouldCancelNestedClose(
+  eventDetails: SurfaceCloseEventDetails | undefined,
+  self: Element | null,
+  options: { delegateEscape?: boolean; ignoreFocusOut?: boolean } = {},
+): boolean {
+  if (!eventDetails) return false;
+  if (eventDetails.reason === "outside-press") {
+    const target = eventDetails.event.target;
+    if (target instanceof Node && (!target.isConnected || isInsideSurface(target))) {
+      return true;
+    }
+  }
+  if (eventDetails.reason === "escape-key") {
+    if (options.delegateEscape || hasOtherOpenSurface(self)) {
+      return true;
+    }
+  }
+  if (eventDetails.reason === "focus-out") {
+    if (options.ignoreFocusOut) return true;
+    const event = eventDetails.event;
+    const related = event instanceof FocusEvent ? event.relatedTarget : null;
+    if (related instanceof Node && isInsideSurface(related)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function positionStyle(
   position: { top: number; left: number } | null | undefined,
 ): CSSProperties {

@@ -466,7 +466,7 @@ describe("ReviewBar", () => {
     expectNoMutations(fetchSpy);
   });
 
-  it("Delete asks twice — the second (confirming) click DELETEs review/comments", async () => {
+  it("Delete asks twice — the menu item arms, the confirming click DELETEs review/comments", async () => {
     const fetchSpy = stubReviewFetch();
     renderOnSharedClient(
       makeReview({
@@ -479,7 +479,8 @@ describe("ReviewBar", () => {
         ],
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     expectNoMutations(fetchSpy);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
@@ -505,7 +506,8 @@ describe("ReviewBar", () => {
       }),
     );
     expect(document.querySelector(".pill")!.textContent).toBe("1");
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(screen.getByText(/No pending review/)).toBeTruthy());
     expect(document.querySelector(".pill")).toBeNull();
@@ -570,7 +572,8 @@ describe("ReviewBar", () => {
     );
     await waitFor(() => expect(screen.getByText("amended offline")).toBeTruthy());
     fetchSpy.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -583,7 +586,7 @@ describe("ReviewBar", () => {
     );
   });
 
-  it("clicking Edit or an armed Delete does not also jump the row (stopPropagation)", () => {
+  it("clicking Edit or an armed Delete does not also jump the row (stopPropagation)", async () => {
     const review = makeReview({
       threads: [
         makeThread({
@@ -607,7 +610,8 @@ describe("ReviewBar", () => {
     expect(useUi.getState().drawerOpen).toBe(true);
     expect(useUi.getState().path).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     expect(useUi.getState().drawerOpen).toBe(true);
     expect(useUi.getState().path).toBeNull();
   });
@@ -652,7 +656,8 @@ describe("ReviewBar", () => {
         ],
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     const confirm = screen.getByRole("button", { name: "Delete" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
@@ -701,6 +706,49 @@ describe("ReviewBar", () => {
     const deleting = await screen.findByRole("button", { name: "Deleting…" });
     expect(deleting.hasAttribute("disabled")).toBe(true);
     expect(spy.mock.calls.filter(([url]) => url.includes("/review/comments"))).toHaveLength(1);
+  });
+
+  it("offers Copy link and Copy markdown on synced pending comments in the drawer, and shows Saving… when an edit is in flight elsewhere", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const spy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
+    vi.stubGlobal("fetch", spy);
+    try {
+      const review = makeReview({
+        threads: [
+          makeThread({
+            comments: [
+              makeComment({
+                id: "c_pend",
+                pending: true,
+                body: "nit: `const` here",
+                url: "https://github.com/octo/purr/pull/7#discussion_r42",
+                viewerCanUpdate: true,
+              }),
+            ],
+          }),
+        ],
+      });
+      renderOnSharedClient(review);
+
+      fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith(
+          "https://github.com/octo/purr/pull/7#discussion_r42",
+        ),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Copy markdown" }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("nit: `const` here"));
+
+      void actions.updateComment("c_pend", "updated from diff pane");
+      const savingBtn = await screen.findByRole("button", { name: "Saving…" });
+      expect(savingBtn.hasAttribute("disabled")).toBe(true);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   /**
