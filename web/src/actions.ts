@@ -70,7 +70,13 @@ import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
 import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
-import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
+import {
+  compilePathFilter,
+  directoryOf,
+  filesInScope,
+  flatFileOrder,
+  visibleFiles,
+} from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { inboxItems, matchesFilter, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
@@ -542,14 +548,21 @@ const currentVisible = (): FileView[] => {
  * with it too.
  */
 const orderedVisible = (): FileView[] => {
-  const { treeView, collapsedDirs, filter, fileSort, fileSortDirection, groupByDirectory } =
-    useUi.getState();
-  const files = currentVisible();
+  const state = useUi.getState();
+  const { treeView, collapsedDirs, fileSort, fileSortDirection, groupByDirectory } = state;
+  const compiled = compilePathFilter(state.filter);
+  const files = visibleFiles(
+    scopeFiles(),
+    compiled,
+    state.hideReviewed,
+    fileSort,
+    fileSortDirection,
+  );
   if (!treeView) return flatFileOrder(files, groupByDirectory);
   return visibleFilesInTree(
     buildTree(files, fileSort, fileSortDirection),
     collapsedDirs,
-    filter !== "",
+    compiled.active,
   );
 };
 
@@ -561,10 +574,12 @@ const orderedVisible = (): FileView[] => {
  * the open folder's root.
  */
 export const navOrderFiles = (): FileView[] => {
-  const { treeView, filter, fileSort, fileSortDirection, groupByDirectory, dir } = useUi.getState();
-  const files = visibleFiles(scopeFiles(), filter, false, fileSort, fileSortDirection);
+  const state = useUi.getState();
+  const { treeView, fileSort, fileSortDirection, groupByDirectory, dir } = state;
+  const compiled = compilePathFilter(state.filter);
+  const files = visibleFiles(scopeFiles(), compiled, false, fileSort, fileSortDirection);
   const ordered = treeView
-    ? visibleFilesInTree(buildTree(files, fileSort, fileSortDirection), new Set(), filter !== "")
+    ? visibleFilesInTree(buildTree(files, fileSort, fileSortDirection), new Set(), compiled.active)
     : flatFileOrder(files, groupByDirectory);
   return dir === null ? ordered : filesUnderDir(ordered, dir);
 };

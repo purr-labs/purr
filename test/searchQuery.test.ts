@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 
 import {
   InvalidRegexError,
+  compileSearchRegex,
   foldCase,
   matchSpans,
   parseSearchQuery,
@@ -57,6 +58,7 @@ void test("matchSpans stops at the limit", () => {
 
 void test("an invalid /regex/ throws InvalidRegexError", () => {
   assert.throws(() => parseSearchQuery("/(/"), InvalidRegexError);
+  assert.throws(() => compileSearchRegex("(", "i"), InvalidRegexError);
 });
 
 void test("queryProblem names an invalid regex with its reason", () => {

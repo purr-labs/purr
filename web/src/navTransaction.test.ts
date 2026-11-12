@@ -14,6 +14,7 @@ import {
   resetNav,
   takeQueued,
 } from "./navTransaction.ts";
+import { fileFilter } from "./lib/files.ts";
 import { useUi } from "./store.ts";
 
 const begin = (kind: "step" | "history" | "jump" = "step") =>
@@ -183,7 +184,7 @@ describe("the reader's own view changes", () => {
     for (const patch of [
       { scope: "abc" },
       { path: "other.ts" },
-      { filter: "x" },
+      { filter: fileFilter("x") },
       { view: "split" as const },
       { hideWhitespace: true },
       { context: 12 },

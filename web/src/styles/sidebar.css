@@ -800,3 +800,20 @@
   flex: 0 1 auto;
   min-width: 0;
 }
+
+.srclist mark.filter-match {
+  background: color-mix(in srgb, var(--yellow) 36%, transparent);
+  color: var(--text);
+  border-radius: 2px;
+  font-weight: var(--w-semibold);
+}
+
+.sidebar:focus-within .sb-row.sb-sel mark.filter-match,
+.sidebar:focus-within .sb-row.active mark.filter-match,
+.sidebar:focus-within .srclist .row.sel mark.filter-match,
+.sidebar:focus-within .file.active mark.filter-match {
+  background: var(--pill-bg);
+  color: var(--accent-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

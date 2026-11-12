@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
 
+import { fileFilter } from "./lib/files.ts";
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, sessionKey } from "./queries.ts";
@@ -439,7 +440,7 @@ describe("Back / Forward", () => {
     useUi.setState({ visits });
     const back = goBack();
     await vi.waitFor(() => expect(useUi.getState().restoreIntent).not.toBeNull());
-    useUi.setState({ filter: "something" }); // the reader moves on
+    useUi.setState({ filter: fileFilter("something") }); // the reader moves on
     await back;
     expect(useUi.getState().visits).toEqual(visits);
     expect(useUi.getState().restoreIntent).toBeNull();

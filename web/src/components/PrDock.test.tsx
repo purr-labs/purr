@@ -22,6 +22,7 @@ import {
   resetUi,
   seedSession,
 } from "../test/fixtures.tsx";
+import { EMPTY_FILE_FILTER, fileFilter } from "../lib/files.ts";
 import { queryClient } from "../queryClient.ts";
 import { openFolderView, switchScope } from "../actions.ts";
 import {
@@ -449,7 +450,7 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
     const api = await mount(titleSession());
     // A filter nothing matches is the one honest way to a path-less panel.
     act(() => {
-      useUi.setState({ filter: "no-such-file" });
+      useUi.setState({ filter: fileFilter("no-such-file") });
       switchScope("c2oid");
     });
     expect(useUi.getState().path).toBeNull();
@@ -457,7 +458,7 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
 
     // …and it recovers the moment a file is visible again.
     act(() => {
-      useUi.setState({ filter: "" });
+      useUi.setState({ filter: EMPTY_FILE_FILTER });
       switchScope("head");
     });
     expect(titles(api)).toEqual(["widget.ts"]);

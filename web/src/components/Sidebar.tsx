@@ -1,11 +1,18 @@
-import { useEffect, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, type CSSProperties, type ReactNode, type RefObject } from "react";
 
-import { useUi } from "../store.ts";
+import {
+  setFileFilterQuery,
+  toggleFileFilterCase,
+  toggleFileFilterRegex,
+  useUi,
+} from "../store.ts";
 import { cx } from "../lib/cx.ts";
+import { pathFilterError } from "../lib/files.ts";
 import type { UsePaneResizeResult } from "../lib/usePaneResize.ts";
 import { CommitRail } from "./CommitRail.tsx";
 import { FileList, FileToolsRow } from "./FilePane.tsx";
 import { SearchIcon } from "./icons.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import styles from "./Sidebar.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
@@ -21,8 +28,12 @@ export interface SidebarProps {
   splitHandleProps?: UsePaneResizeResult["handleProps"];
 }
 
+const FILTER_SYNTAX_HELP =
+  "Fuzzy by default: spaces and / split into path segments matched in order (s/c/a matches src/common/Actions.tsx), and a single term matches anywhere in the path. Toggle .* (⌥R) for a JavaScript regex (slashes unescaped, e.g. ^web/src/.*\\.tsx$) and Aa (⌥C) to match case.";
+
 export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): ReactNode => {
   const filter = useUi((state) => state.filter);
+  const filterError = useMemo(() => pathFilterError(filter), [filter]);
 
   useEffect(() => {
     try {
@@ -46,17 +57,80 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
       <FileToolsRow />
       <FileList />
       <div className={cx("sb-foot", styles["sb-foot"])}>
-        <span className={cx("sb-search", styles["sb-search"])}>
+        <span
+          className={cx("sb-search", styles["sb-search"])}
+          data-invalid={filterError !== null ? "true" : undefined}
+        >
           <SearchIcon />
           <input
             {...NO_AUTOCORRECT}
             id="file-filter"
             type="search"
-            placeholder="Filter files (s/c/a)"
-            value={filter}
-            onChange={(event) => useUi.setState({ filter: event.target.value })}
+            placeholder={filter.regex ? "Filter files (regex)" : "Filter files (s/c/a)"}
+            aria-label="Filter files"
+            aria-invalid={filterError !== null}
+            title={filterError ? `Invalid regex: ${filterError}` : undefined}
+            value={filter.query}
+            onChange={(event) => setFileFilterQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+                if (event.code === "KeyC" || event.key.toLowerCase() === "c") {
+                  event.preventDefault();
+                  toggleFileFilterCase();
+                } else if (event.code === "KeyR" || event.key.toLowerCase() === "r") {
+                  event.preventDefault();
+                  toggleFileFilterRegex();
+                }
+              }
+            }}
           />
+          <span className={styles["sb-search-toggles"]} role="group" aria-label="Filter options">
+            <Tooltip content={filter.caseSensitive ? "Match case (on) — ⌥C" : "Match case (⌥C)"}>
+              <button
+                type="button"
+                className={cx(
+                  styles["sb-search-toggle"],
+                  filter.caseSensitive && styles["sb-search-toggle-active"],
+                )}
+                aria-label="Match case"
+                aria-pressed={filter.caseSensitive}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={toggleFileFilterCase}
+              >
+                Aa
+              </button>
+            </Tooltip>
+            <Tooltip
+              content={
+                filter.regex ? "Use regular expression (on) — ⌥R" : "Use regular expression (⌥R)"
+              }
+            >
+              <button
+                type="button"
+                className={cx(
+                  styles["sb-search-toggle"],
+                  styles["sb-search-toggle-mono"],
+                  filter.regex && styles["sb-search-toggle-active"],
+                )}
+                aria-label="Use regular expression"
+                aria-pressed={filter.regex}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={toggleFileFilterRegex}
+              >
+                .*
+              </button>
+            </Tooltip>
+          </span>
         </span>
+        <Tooltip content={FILTER_SYNTAX_HELP}>
+          <button
+            type="button"
+            className={styles["sb-filter-help"]}
+            aria-label="Filter syntax help"
+          >
+            ?
+          </button>
+        </Tooltip>
       </div>
     </aside>
   );

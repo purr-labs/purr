@@ -18,12 +18,16 @@ import {
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import {
-  directoryOf,
+  compilePathFilter,
+  EMPTY_MATCH_SPANS,
   filesInScope,
-  matchesPathQuery,
+  mergeMatchSpans,
+  sliceMatchSpans,
   statusLetter,
   visibleFiles,
   withDirLabels,
+  type CompiledPathFilter,
+  type MatchSpan,
   type SortDirection,
 } from "../lib/files.ts";
 import { isFetchedScope, rangeViewOf, scopeChipLabel } from "../lib/scope.ts";
@@ -285,6 +289,110 @@ export const FileToolsRow = (): ReactNode => {
   );
 };
 
+interface FileListHighlights {
+  readonly spansByPath: ReadonlyMap<string, readonly MatchSpan[]>;
+  readonly spansByDir: ReadonlyMap<string, readonly MatchSpan[]>;
+}
+
+const EMPTY_HIGHLIGHTS: FileListHighlights = {
+  spansByPath: new Map(),
+  spansByDir: new Map(),
+};
+
+const buildFileHighlights = (
+  files: readonly { readonly path: string }[],
+  compiled: CompiledPathFilter,
+): FileListHighlights => {
+  if (!compiled.active) return EMPTY_HIGHLIGHTS;
+  const spansByPath = new Map<string, readonly MatchSpan[]>();
+  const rawByDir = new Map<string, MatchSpan[]>();
+
+  for (const file of files) {
+    const spans = compiled.spans(file.path);
+    if (spans.length === 0) continue;
+    spansByPath.set(file.path, spans);
+    const firstStart = spans[0]!.start;
+    for (
+      let slash = file.path.indexOf("/");
+      slash !== -1;
+      slash = file.path.indexOf("/", slash + 1)
+    ) {
+      if (slash > 0 && firstStart < slash) {
+        const dirKey = file.path.slice(0, slash);
+        const bucket = rawByDir.get(dirKey);
+        const sliced = sliceMatchSpans(spans, 0, slash);
+        if (bucket) bucket.push(...sliced);
+        else rawByDir.set(dirKey, sliced);
+      }
+    }
+  }
+
+  const spansByDir = new Map<string, readonly MatchSpan[]>();
+  for (const [dirKey, spans] of rawByDir) {
+    spansByDir.set(dirKey, mergeMatchSpans(spans));
+  }
+  return { spansByPath, spansByDir };
+};
+
+const renderMarkedSlice = (
+  fullText: string,
+  sliceStart: number,
+  sliceEnd: number,
+  spans: readonly MatchSpan[],
+): ReactNode => {
+  const text = fullText.slice(sliceStart, sliceEnd);
+  const local = sliceMatchSpans(spans, sliceStart, sliceEnd);
+  if (local.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const span of local) {
+    if (span.start > cursor) parts.push(text.slice(cursor, span.start));
+    parts.push(
+      <mark key={span.start} className="filter-match">
+        {text.slice(span.start, span.end)}
+      </mark>,
+    );
+    cursor = span.end;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+};
+
+const renderFileName = (
+  file: { readonly path: string; readonly oldPath: string },
+  isRenamed: boolean,
+  showFullPath: boolean,
+  fileSpans: readonly MatchSpan[],
+): ReactNode => {
+  const lastSlash = file.path.lastIndexOf("/");
+  const nameStart = lastSlash + 1;
+  if (isRenamed) {
+    return showFullPath ? (
+      <>
+        <span className="file-old-path muted">{file.oldPath}</span>
+        <span className="rename-arrow muted">{RENAME_ARROW}</span>
+        <span>{renderMarkedSlice(file.path, 0, file.path.length, fileSpans)}</span>
+      </>
+    ) : (
+      <>
+        <span className="file-old-path muted">{file.oldPath.split("/").pop()}</span>
+        <span className="rename-arrow muted">{RENAME_ARROW}</span>
+        <span>{renderMarkedSlice(file.path, nameStart, file.path.length, fileSpans)}</span>
+      </>
+    );
+  }
+  return (
+    <>
+      {showFullPath && lastSlash > 0 ? (
+        <span className="file-dir-prefix muted">
+          {renderMarkedSlice(file.path, 0, nameStart, fileSpans)}
+        </span>
+      ) : null}
+      {renderMarkedSlice(file.path, nameStart, file.path.length, fileSpans)}
+    </>
+  );
+};
+
 /** The files list on its own, so the sidebar can mount it as an independent
     scroller with the file tools row fixed above it. */
 export const FileList = (): ReactNode => {
@@ -301,17 +409,34 @@ export const FileList = (): ReactNode => {
   const collapsedDirs = useUi((state) => state.collapsedDirs);
   const [rowMenu, setRowMenu] = useState<RowMenuTarget | null>(null);
 
-  const files = session
-    ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection)
-    : [];
+  const compiledFilter = useMemo(() => compilePathFilter(filter), [filter]);
+  const filterError = compiledFilter.error;
+
+  const files = useMemo(
+    () =>
+      session
+        ? visibleFiles(
+            filesInScope(session, scope),
+            compiledFilter,
+            hideReviewed,
+            fileSort,
+            fileSortDirection,
+          )
+        : [],
+    [session, scope, compiledFilter, hideReviewed, fileSort, fileSortDirection],
+  );
+  const highlights = useMemo(
+    () => buildFileHighlights(files, compiledFilter),
+    [files, compiledFilter],
+  );
   const rows = withDirLabels(files, groupByDirectory);
   const tree = useMemo(
     () => buildTree(files, fileSort, fileSortDirection),
     [files, fileSort, fileSortDirection],
   );
   const treeRows = useMemo(
-    () => visibleRows(tree, collapsedDirs, filter !== ""),
-    [tree, collapsedDirs, filter],
+    () => visibleRows(tree, collapsedDirs, compiledFilter.active),
+    [tree, collapsedDirs, compiledFilter.active],
   );
   const commentCount = (filePath: string): number =>
     review ? commentCountFor(review.threads, filePath) : 0;
@@ -418,27 +543,11 @@ export const FileList = (): ReactNode => {
               {statusLetter[file.status] ?? "M"}
             </span>
             <span className="file-name">
-              {isRenamed ? (
-                !treeView && !groupByDirectory ? (
-                  <>
-                    <span className="file-old-path muted">{file.oldPath}</span>
-                    <span className="rename-arrow muted">{RENAME_ARROW}</span>
-                    <span>{file.path}</span>
-                  </>
-                ) : (
-                  <>
-                    <span className="file-old-path muted">{file.oldPath.split("/").pop()}</span>
-                    <span className="rename-arrow muted">{RENAME_ARROW}</span>
-                    <span>{file.path.split("/").pop()}</span>
-                  </>
-                )
-              ) : (
-                <>
-                  {!treeView && !groupByDirectory && directoryOf(file.path) ? (
-                    <span className="file-dir-prefix muted">{directoryOf(file.path)}/</span>
-                  ) : null}
-                  {file.path.split("/").pop()}
-                </>
+              {renderFileName(
+                file,
+                isRenamed,
+                !treeView && !groupByDirectory,
+                highlights.spansByPath.get(file.path) ?? EMPTY_MATCH_SPANS,
               )}
               {isReverted && (
                 <span
@@ -475,7 +584,7 @@ export const FileList = (): ReactNode => {
       return fileRow(node.file, 8 + row.depth * 14);
     }
     const dir = row.node;
-    const collapsed = collapsedDirs.has(dir.key) && filter === "";
+    const collapsed = collapsedDirs.has(dir.key) && !compiledFilter.active;
     return (
       <li
         key={`dir:${dir.key}`}
@@ -520,7 +629,14 @@ export const FileList = (): ReactNode => {
             className="dir-open sb-dir-open"
             onClick={() => openFolderView(dir.key)}
           >
-            <span className="dir-name sb-dir-name">{dir.label}</span>
+            <span className="dir-name sb-dir-name">
+              {renderMarkedSlice(
+                dir.key,
+                dir.key.length - dir.label.length,
+                dir.key.length,
+                highlights.spansByDir.get(dir.key) ?? EMPTY_MATCH_SPANS,
+              )}
+            </span>
           </button>
         </Tooltip>
         <ChurnWidget
@@ -563,7 +679,7 @@ export const FileList = (): ReactNode => {
     // reset is for (changed-since-noise spec §5).
     const prefix = `${rowMenu.path}/`;
     const under = allFilesInScope.filter(
-      (file) => file.path.startsWith(prefix) && matchesPathQuery(file.path, filter),
+      (file) => file.path.startsWith(prefix) && compiledFilter.test(file.path),
     );
     return {
       label: rowMenu.path,
@@ -590,7 +706,14 @@ export const FileList = (): ReactNode => {
           <LoadingLine text="Loading…" size="sm" className="loading-line-inline" />
         </li>
       )}
-      {empty && !scopeLoading && <li className="dir-label sb-dirlabel dirlabel">no files match</li>}
+      {empty && !scopeLoading && (
+        <li
+          className="dir-label sb-dirlabel dirlabel"
+          title={filterError ? `Invalid regex: ${filterError}` : undefined}
+        >
+          {filterError ? "invalid regex" : "no files match"}
+        </li>
+      )}
       {treeView
         ? treeRows.map((row) => treeRow(row))
         : rows.map((row) =>
@@ -598,7 +721,16 @@ export const FileList = (): ReactNode => {
               // One section per directory now (see `withDirLabels`) — the dir path is
               // a stable, unique key.
               <Tooltip key={`dir:${row.dir}`} content={row.dir || "/"}>
-                <li className="dir-label sb-dirlabel dirlabel">{row.dir || "/"}</li>
+                <li className="dir-label sb-dirlabel dirlabel">
+                  {row.dir
+                    ? renderMarkedSlice(
+                        row.dir,
+                        0,
+                        row.dir.length,
+                        highlights.spansByDir.get(row.dir) ?? EMPTY_MATCH_SPANS,
+                      )
+                    : "/"}
+                </li>
               </Tooltip>
             ) : (
               fileRow(row.file)

@@ -12,6 +12,7 @@ import {
   notesKey,
   reviewKey,
 } from "../queries.ts";
+import { fileFilter } from "../lib/files.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyAnnotations,
@@ -210,7 +211,7 @@ describe("whole-branch adversarial regressions", () => {
     render(<FindBar panelId="main" />);
     expect(status()).toBe("1 of 2");
     act(() => {
-      useUi.setState({ filter: "b.ts" });
+      useUi.setState({ filter: fileFilter("b.ts") });
     });
     await flushFrame();
     expect(findController("main").getSnapshot().index.matches).toHaveLength(1);

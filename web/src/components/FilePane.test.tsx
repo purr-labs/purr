@@ -13,6 +13,7 @@ import {
   seedSession,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
+import { fileFilter } from "../lib/files.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { prTabKey, useUi } from "../store.ts";
@@ -98,19 +99,23 @@ describe("FilePane", () => {
   });
 
   it("filters files and hides reviewed ones from store state", () => {
-    resetUi({ filter: "widget" });
-    renderWithData(<FilePane />);
-    expect(screen.getByText("widget.ts")).toBeTruthy();
+    resetUi({ filter: fileFilter("widget") });
+    const { container } = renderWithData(<FilePane />);
+    const fileNames = [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+    expect(fileNames).toEqual(["widget.ts"]);
+    expect(
+      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["widget"]);
     expect(screen.queryByText("README.md")).toBeNull();
   });
 
   it("shows the empty message when nothing matches", () => {
-    resetUi({ filter: "nope" });
+    resetUi({ filter: fileFilter("nope") });
     renderWithData(<FilePane />);
     expect(screen.getByText("no files match")).toBeTruthy();
   });
 
-  it("fuzzy-matches path shards in flat mode", () => {
+  it("fuzzy-matches path shards in flat mode and highlights matched characters", () => {
     const session = makeSession({
       headFiles: [
         makeFile("src/common/Actions.tsx"),
@@ -118,9 +123,16 @@ describe("FilePane", () => {
         makeFile("README.md"),
       ],
     });
-    resetUi({ filter: "s/c/a" });
-    renderWithData(<FilePane />, { session });
-    expect(screen.getByText("Actions.tsx")).toBeTruthy();
+    resetUi({ filter: fileFilter("s/c/a") });
+    const { container } = renderWithData(<FilePane />, { session });
+    expect(container.querySelector(".dir-label")?.textContent).toBe("src/common");
+    expect(
+      [...container.querySelectorAll(".dir-label mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["s", "c"]);
+    expect(container.querySelector(".file-name")?.textContent).toBe("Actions.tsx");
+    expect(
+      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["A"]);
     expect(screen.queryByText("Reducer.ts")).toBeNull();
     expect(screen.queryByText("README.md")).toBeNull();
   });
@@ -133,10 +145,16 @@ describe("FilePane", () => {
         makeFile("README.md"),
       ],
     });
-    resetUi({ treeView: true, filter: "s/comm/ac" });
-    renderWithData(<FilePane />, { session });
-    expect(screen.getByText("src/common")).toBeTruthy();
-    expect(screen.getByText("Actions.tsx")).toBeTruthy();
+    resetUi({ treeView: true, filter: fileFilter("s/comm/ac") });
+    const { container } = renderWithData(<FilePane />, { session });
+    expect(container.querySelector(".dir-name")?.textContent).toBe("src/common");
+    expect(
+      [...container.querySelectorAll(".dir-name mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["s", "comm"]);
+    expect(container.querySelector(".file-name")?.textContent).toBe("Actions.tsx");
+    expect(
+      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["Ac"]);
     expect(screen.queryByText("Reducer.ts")).toBeNull();
   });
 
@@ -859,7 +877,7 @@ describe("FilePane range-scope loading", () => {
   });
 
   it("still shows the plain empty message for a genuinely empty (loaded) scope", () => {
-    resetUi({ scope: "head", filter: "no-such-file-anywhere" });
+    resetUi({ scope: "head", filter: fileFilter("no-such-file-anywhere") });
     renderWithData(<FilePane />);
     expect(screen.getByText("no files match")).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();

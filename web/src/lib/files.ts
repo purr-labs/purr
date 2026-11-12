@@ -1,7 +1,17 @@
 import type { FileStatus, FileView } from "@purr/api-types";
+import {
+  compileSearchRegex,
+  foldCase,
+  InvalidRegexError,
+  matchSpans,
+  type MatchSpan,
+  type SearchQuery,
+} from "@purr/search-query";
 
 import { isSubsequence } from "./fuzzy.ts";
 import { isFetchedScope, rangeFilesOf, type SessionWithRanges } from "./scope.ts";
+
+export type { MatchSpan };
 
 export const statusLetter: Record<FileStatus, string> = {
   added: "A",
@@ -61,56 +71,316 @@ export const fileInScope = (
   path: string,
 ): FileView | null => fileMapInScope(session, scope).get(path) ?? null;
 
-/**
- * Fuzzy path-shard matching: `query` splits on whitespace and `/` into shards, which
- * must match the path's `/`-segments IN ORDER (each shard substring-matches a segment
- * at the same-or-later depth than the previous shard) — like GitHub/VS Code, order is
- * required, not just presence. The last shard gets one extra leniency: against the
- * filename (the final segment) only, a subsequence match is also accepted, so partial
- * abbreviations like "Actions.tsx" → "ac" or "a" keep working.
- *
- * A query with no `/` or space (a single shard) skips segment-alignment entirely and
- * subsequence-matches the whole lowercased path — this covers plain substrings
- * ("common", "actions") as well as loose scatter queries, and is also what a trailing
- * "/" collapses to once the empty trailing shard is dropped.
- *
- * Examples for "src/common/Actions.tsx": "s c a", "s/c/a", and "s/comm/ac" all match;
- * "actions common" (reversed order) does not.
- */
-export const matchesPathQuery = (path: string, query: string): boolean => {
-  const trimmed = query.trim();
-  if (!trimmed) return true;
-  const lowerPath = path.toLowerCase();
-  const shards = trimmed
-    .toLowerCase()
-    .split(/[\s/]+/)
-    .filter(Boolean);
-  if (shards.length === 0) return true;
-  const firstShard = shards[0];
-  if (shards.length === 1 && firstShard !== undefined) return isSubsequence(firstShard, lowerPath);
+export interface FileFilter {
+  readonly query: string;
+  readonly regex: boolean;
+  readonly caseSensitive: boolean;
+}
 
-  const segments = lowerPath.split("/");
-  let segIndex = 0;
-  for (let i = 0; i < shards.length; i++) {
-    const shard = shards[i];
-    if (shard === undefined) continue;
-    const isLastShard = i === shards.length - 1;
-    let matched = false;
-    for (; segIndex < segments.length; segIndex++) {
-      const segment = segments[segIndex];
-      if (segment === undefined) continue;
-      const isFilename = segIndex === segments.length - 1;
-      if (segment.includes(shard) || (isLastShard && isFilename && isSubsequence(shard, segment))) {
-        matched = true;
-        break;
+export const EMPTY_FILE_FILTER: FileFilter = Object.freeze({
+  query: "",
+  regex: false,
+  caseSensitive: false,
+});
+
+export const fileFilter = (
+  query: string,
+  opts: { readonly regex?: boolean; readonly caseSensitive?: boolean } = {},
+): FileFilter => {
+  const regex = opts.regex ?? false;
+  const caseSensitive = opts.caseSensitive ?? false;
+  if (query === "" && !regex && !caseSensitive) return EMPTY_FILE_FILTER;
+  return { query, regex, caseSensitive };
+};
+
+export interface PathFilterSpec {
+  readonly query: string;
+  readonly regex?: boolean;
+  readonly caseSensitive?: boolean;
+}
+
+export interface CompiledPathFilter {
+  readonly active: boolean;
+  readonly error: string | null;
+  readonly test: (path: string) => boolean;
+  readonly spans: (path: string) => readonly MatchSpan[];
+}
+
+/** Input accepted by unit-level path helpers (`matchesPathQuery`, `matchPathSpans`, `compilePathFilter`). */
+export type PathFilterInput = string | PathFilterSpec | CompiledPathFilter;
+
+/**
+ * Input required by list/document filtering (`visibleFiles`, `sectionOrder`):
+ * disallows bare strings so callers cannot accidentally drop `regex` or `caseSensitive`.
+ */
+export type ActiveFileFilter = FileFilter | CompiledPathFilter;
+
+const isCompiledPathFilter = (input: PathFilterInput): input is CompiledPathFilter =>
+  typeof input === "object" && "test" in input && "spans" in input;
+
+const normalizePathFilter = (input: string | PathFilterSpec): FileFilter =>
+  typeof input === "string" ? fileFilter(input) : fileFilter(input.query, input);
+
+export const EMPTY_MATCH_SPANS: readonly MatchSpan[] = Object.freeze([]);
+
+const INACTIVE_PATH_FILTER: CompiledPathFilter = Object.freeze({
+  active: false,
+  error: null,
+  test: () => true,
+  spans: () => EMPTY_MATCH_SPANS,
+});
+
+/** Sorts and coalesces overlapping or adjacent `[start, end)` spans. */
+export const mergeMatchSpans = (spans: readonly MatchSpan[]): MatchSpan[] => {
+  if (spans.length === 0) return [];
+  const sorted = spans
+    .filter((s) => s.end > s.start)
+    .toSorted((a, b) => a.start - b.start || a.end - b.end);
+  if (sorted.length === 0) return [];
+  const merged: MatchSpan[] = [{ ...sorted[0]! }];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    const prev = merged[merged.length - 1]!;
+    if (cur.start <= prev.end) {
+      if (cur.end > prev.end) prev.end = cur.end;
+    } else {
+      merged.push({ start: cur.start, end: cur.end });
+    }
+  }
+  return merged;
+};
+
+/** Clips path-level `[start, end)` spans to `[sliceStart, sliceEnd)` in local slice coordinates. */
+export const sliceMatchSpans = (
+  spans: readonly MatchSpan[],
+  sliceStart: number,
+  sliceEnd: number,
+): MatchSpan[] => {
+  if (spans.length === 0 || sliceStart >= sliceEnd) return [];
+  const out: MatchSpan[] = [];
+  for (const span of spans) {
+    if (span.end <= sliceStart) continue;
+    if (span.start >= sliceEnd) break;
+    out.push({
+      start: Math.max(span.start, sliceStart) - sliceStart,
+      end: Math.min(span.end, sliceEnd) - sliceStart,
+    });
+  }
+  return out;
+};
+
+const subsequenceSpans = (needle: string, hay: string, offset = 0): MatchSpan[] | null => {
+  if (needle.length === 0) return [];
+  const spans: MatchSpan[] = [];
+  let ni = 0;
+  for (let hi = 0; hi < hay.length && ni < needle.length; hi++) {
+    if (hay[hi] === needle[ni]) {
+      const start = offset + hi;
+      const prev = spans[spans.length - 1];
+      if (prev && prev.end === start) prev.end = start + 1;
+      else spans.push({ start, end: start + 1 });
+      ni++;
+    }
+  }
+  return ni === needle.length ? spans : null;
+};
+
+const isBoundaryChar = (ch: string | undefined): boolean => ch === "." || ch === "-" || ch === "_";
+
+interface ScoredAlignment {
+  readonly score: number;
+  readonly spans: readonly MatchSpan[];
+}
+
+/**
+ * Single scored DP aligner over non-decreasing `(shardIdx, segIdx)` pairs:
+ * explores every valid ordered segment alignment and picks the globally
+ * highest-scoring one (distinct segments > segment prefixes > word/dot
+ * boundaries > contiguous runs > earlier segments), returning `null` iff no
+ * valid ordered alignment exists.
+ */
+const alignShardsToSegments = (
+  shards: readonly string[],
+  segments: readonly string[],
+  segStarts: readonly number[],
+): readonly MatchSpan[] | null => {
+  const matchSeg = (
+    shard: string,
+    segIdx: number,
+    isLast: boolean,
+    from: number,
+  ): { spans: MatchSpan[]; nextFrom: number } | null => {
+    const seg = segments[segIdx];
+    const base = segStarts[segIdx];
+    if (seg === undefined || base === undefined) return null;
+    let idx = seg.indexOf(shard, from);
+    if (idx === -1 && from > 0) idx = seg.indexOf(shard, 0);
+    if (idx !== -1) {
+      return {
+        spans: [{ start: base + idx, end: base + idx + shard.length }],
+        nextFrom: idx + shard.length,
+      };
+    }
+    if (isLast && segIdx === segments.length - 1) {
+      const sub =
+        subsequenceSpans(shard, seg.slice(from), base + from) ??
+        (from > 0 ? subsequenceSpans(shard, seg, base) : null);
+      if (sub !== null) {
+        const lastEnd = sub[sub.length - 1]?.end ?? base;
+        return { spans: sub, nextFrom: lastEnd - base };
       }
     }
-    if (!matched) return false;
-    // Don't advance segIndex past the matched segment: the next shard may match the
-    // same segment too (same-depth alignment is allowed, only backward isn't).
-  }
-  return true;
+    return null;
+  };
+
+  const memo = new Map<string, ScoredAlignment | null>();
+
+  const solve = (
+    shardIdx: number,
+    prevSeg: number,
+    sameSegFrom: number,
+  ): ScoredAlignment | null => {
+    if (shardIdx >= shards.length) return { score: 0, spans: EMPTY_MATCH_SPANS };
+    const key = `${shardIdx}:${prevSeg}:${sameSegFrom}`;
+    if (memo.has(key)) return memo.get(key) ?? null;
+
+    const shard = shards[shardIdx]!;
+    const isLast = shardIdx === shards.length - 1;
+    const minSeg = Math.max(0, prevSeg);
+    let best: ScoredAlignment | null = null;
+
+    for (let s = minSeg; s < segments.length; s++) {
+      const from = s === prevSeg ? sameSegFrom : 0;
+      const hit = matchSeg(shard, s, isLast, from);
+      if (!hit) continue;
+      const rest = solve(shardIdx + 1, s, hit.nextFrom);
+      if (!rest) continue;
+
+      const localStart = hit.spans[0]!.start - segStarts[s]!;
+      const distinctBonus = s > prevSeg ? 1000 : 0;
+      const boundaryBonus =
+        localStart === 0 ? 100 : isBoundaryChar(segments[s]?.[localStart - 1]) ? 30 : 0;
+      const contiguityScore = -hit.spans.length * 5;
+      const score = distinctBonus + boundaryBonus + contiguityScore - s + rest.score;
+
+      if (best === null || score > best.score) {
+        best = { score, spans: [...hit.spans, ...rest.spans] };
+      }
+    }
+
+    memo.set(key, best);
+    return best;
+  };
+
+  const aligned = solve(0, -1, 0);
+  return aligned ? mergeMatchSpans(aligned.spans) : null;
 };
+
+/**
+ * The single owner of file-filter parsing, matching, error reporting, and
+ * highlight spans:
+ * - `regex: false` (default): fuzzy path-shard matching (`query` splits on
+ *   whitespace and `/` into ordered segment shards; a single shard matches the
+ *   whole path, and a multi-shard query aligns across segments via
+ *   `alignShardsToSegments`). Both `test` and `spans` read from one alignment
+ *   pass so whether a path matches and which characters matched never disagree.
+ * - `regex: true`: a single JS `RegExp` (via `@purr/search-query`'s
+ *   `compileSearchRegex`, same engine as Search/Find) serves both `test` and
+ *   `spans`. Slashes stay unescaped; zero-width assertions (`^(?!test/)`) match
+ *   via `test` with empty highlight spans; invalid syntax populates `error`.
+ * - `caseSensitive`: honored in both modes (case-insensitive by default).
+ */
+export const compilePathFilter = (input: PathFilterInput): CompiledPathFilter => {
+  if (isCompiledPathFilter(input)) return input;
+  const { query, regex, caseSensitive } = normalizePathFilter(input);
+
+  if (regex) {
+    if (query === "") return INACTIVE_PATH_FILTER;
+    try {
+      const compiled = compileSearchRegex(query, caseSensitive ? "g" : "gi");
+      const spanQuery: SearchQuery = {
+        kind: "regex",
+        pattern: query,
+        ignoreCase: !caseSensitive,
+        regex: compiled,
+      };
+      return {
+        active: true,
+        error: null,
+        test: (path: string) => {
+          compiled.lastIndex = 0;
+          return compiled.test(path);
+        },
+        spans: (path: string) => matchSpans(spanQuery, path),
+      };
+    } catch (error) {
+      if (error instanceof InvalidRegexError) {
+        return {
+          active: true,
+          error: error.message,
+          test: () => false,
+          spans: () => EMPTY_MATCH_SPANS,
+        };
+      }
+      throw error;
+    }
+  }
+
+  const trimmed = query.trim();
+  if (!trimmed) return INACTIVE_PATH_FILTER;
+  const normalizedQuery = caseSensitive ? trimmed : foldCase(trimmed);
+  const shards = normalizedQuery.split(/[\s/]+/).filter(Boolean);
+  if (shards.length === 0) return INACTIVE_PATH_FILTER;
+  const firstShard = shards[0]!;
+
+  const matchFuzzy =
+    shards.length === 1
+      ? (path: string): readonly MatchSpan[] | null => {
+          const norm = caseSensitive ? path : foldCase(path);
+          if (!isSubsequence(firstShard, norm)) return null;
+          const fileStart = norm.lastIndexOf("/") + 1;
+          const filename = norm.slice(fileStart);
+          const inFile = filename.indexOf(firstShard);
+          if (inFile !== -1) {
+            return [{ start: fileStart + inFile, end: fileStart + inFile + firstShard.length }];
+          }
+          const inPath = norm.indexOf(firstShard);
+          if (inPath !== -1) {
+            return [{ start: inPath, end: inPath + firstShard.length }];
+          }
+          return (
+            subsequenceSpans(firstShard, filename, fileStart) ??
+            subsequenceSpans(firstShard, norm, 0)
+          );
+        }
+      : (path: string): readonly MatchSpan[] | null => {
+          const norm = caseSensitive ? path : foldCase(path);
+          const segments = norm.split("/");
+          const segStarts: number[] = [];
+          let pos = 0;
+          for (const seg of segments) {
+            segStarts.push(pos);
+            pos += seg.length + 1;
+          }
+          return alignShardsToSegments(shards, segments, segStarts);
+        };
+
+  return {
+    active: true,
+    error: null,
+    test: (path: string) => matchFuzzy(path) !== null,
+    spans: (path: string) => matchFuzzy(path) ?? EMPTY_MATCH_SPANS,
+  };
+};
+
+export const pathFilterError = (input: PathFilterInput): string | null =>
+  compilePathFilter(input).error;
+
+export const matchesPathQuery = (path: string, query: PathFilterInput): boolean =>
+  compilePathFilter(query).test(path);
+
+export const matchPathSpans = (path: string, query: PathFilterInput): readonly MatchSpan[] =>
+  compilePathFilter(query).spans(path);
 
 /** Path order (server/session order, the default) vs diff size (additions+deletions).
  * Persisted — see `setFileSort` in store.ts. */
@@ -151,19 +421,21 @@ export const sortFiles = (
 
 export const visibleFiles = (
   files: FileView[],
-  filter: string,
+  filter: ActiveFileFilter,
   hideReviewed: boolean,
   sortMode: FileSortMode = "path",
   direction: SortDirection = defaultSortDirection(sortMode),
-): FileView[] =>
-  sortFiles(
+): FileView[] => {
+  const compiled = compilePathFilter(filter);
+  return sortFiles(
     files.filter((file) => {
       if (hideReviewed && file.reviewed) return false;
-      return matchesPathQuery(file.path, filter);
+      return compiled.test(file.path);
     }),
     sortMode,
     direction,
   );
+};
 
 export const directoryOf = (path: string): string => {
   const parts = path.split("/");

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import type { FileSortMode, SortDirection } from "./files.ts";
-import { filesInScope, flatFileOrder, visibleFiles } from "./files.ts";
+import type { FileFilter, FileSortMode, SortDirection } from "./files.ts";
+import {
+  EMPTY_FILE_FILTER,
+  fileFilter,
+  filesInScope,
+  flatFileOrder,
+  visibleFiles,
+} from "./files.ts";
 import { filesUnderDir } from "./folderView.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 import { makeCommit, makeFile, makeSession } from "../test/fixtures.tsx";
@@ -34,7 +40,12 @@ describe("sectionOrder", () => {
   const groupByDirs: boolean[] = [true, false];
   const dirs: string[] = ["", "src", "docs"];
   const hideReviewedFlags: boolean[] = [false, true];
-  const filters: string[] = ["", "alpha", "doc"];
+  const filters: FileFilter[] = [
+    EMPTY_FILE_FILTER,
+    fileFilter("alpha"),
+    fileFilter("doc"),
+    fileFilter("\\.md$", { regex: true }),
+  ];
   const scopes: string[] = ["head", session.commits[0]!.oid];
 
   it("matches the legacy inline expression across all sort, group, and filter combinations", () => {
@@ -82,7 +93,7 @@ describe("sectionOrder", () => {
   it("groups by directory under size-sort so section order agrees with flat view and keyboard navigation", () => {
     const grouped = sectionOrder(session, {
       scope: "head",
-      filter: "",
+      filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "size",
       fileSortDirection: "desc",
@@ -92,7 +103,7 @@ describe("sectionOrder", () => {
 
     const ungrouped = sectionOrder(session, {
       scope: "head",
-      filter: "",
+      filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "size",
       fileSortDirection: "desc",
@@ -108,7 +119,7 @@ describe("sectionOrder", () => {
   it("filters files under a specified subfolder", () => {
     const srcFilesGrouped = sectionOrder(session, {
       scope: "head",
-      filter: "",
+      filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "path",
       fileSortDirection: "asc",
@@ -124,7 +135,7 @@ describe("sectionOrder", () => {
 
     const srcFilesUngrouped = sectionOrder(session, {
       scope: "head",
-      filter: "",
+      filter: EMPTY_FILE_FILTER,
       hideReviewed: false,
       fileSort: "path",
       fileSortDirection: "asc",

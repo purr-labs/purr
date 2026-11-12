@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
+import { EMPTY_FILE_FILTER, fileFilter } from "./lib/files.ts";
 import { EMPTY_VISITS } from "./lib/visitList.ts";
 
 import { resetUi } from "./test/fixtures.tsx";
@@ -79,20 +80,27 @@ describe("PR tabs", () => {
 
   it("preserves each tab's UI state across switches", () => {
     openTab(prA);
-    useUi.setState({ scope: "c1oid", filter: "widget" });
+    useUi.setState({
+      scope: "c1oid",
+      filter: fileFilter("^src/.*\\.ts$", { regex: true, caseSensitive: true }),
+    });
     setActivePanelPath("src/widget.ts");
 
     openTab(prB);
     // B starts fresh.
     expect(useUi.getState().scope).toBe("head");
     expect(useUi.getState().path).toBeNull();
-    expect(useUi.getState().filter).toBe("");
+    expect(useUi.getState().filter).toEqual(EMPTY_FILE_FILTER);
     setActivePanelPath("README.md");
 
     openTab(prA);
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().path).toBe("src/widget.ts");
-    expect(useUi.getState().filter).toBe("widget");
+    expect(useUi.getState().filter).toEqual({
+      query: "^src/.*\\.ts$",
+      regex: true,
+      caseSensitive: true,
+    });
 
     openTab(prB);
     expect(useUi.getState().path).toBe("README.md");
@@ -158,7 +166,7 @@ describe("PR tabs", () => {
 
   it("closing a tab drops its live state but keeps its persisted place", () => {
     openTab(prA);
-    useUi.setState({ scope: "c1oid", filter: "widget" });
+    useUi.setState({ scope: "c1oid", filter: fileFilter("widget") });
     setActivePanelPath("src/widget.ts");
     openTab(prB);
     closeTab(prA);
@@ -168,7 +176,7 @@ describe("PR tabs", () => {
     // its default — but the persisted place (scope, file) comes back. That is
     // the point of the durable store, and it is what reopening a PR already
     // did for its split layout before the store existed.
-    expect(useUi.getState().filter).toBe("");
+    expect(useUi.getState().filter).toEqual(EMPTY_FILE_FILTER);
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().scope).toBe("c1oid");
   });
@@ -881,7 +889,7 @@ describe("lastReviewRef — transient Return to review target", () => {
 
   it("navigating to Browse via showLanding keeps lastReviewRef and restores stash on return", () => {
     openTab(prA);
-    useUi.setState({ scope: "c1oid", filter: "test-filter" });
+    useUi.setState({ scope: "c1oid", filter: fileFilter("test-filter") });
     showLanding();
     expect(useUi.getState().pr).toBeNull();
     expect(useUi.getState().lastReviewRef).toEqual(prA);
@@ -891,7 +899,7 @@ describe("lastReviewRef — transient Return to review target", () => {
     openTab(prA);
     expect(useUi.getState().pr).toEqual(prA);
     expect(useUi.getState().lastReviewRef).toEqual(prA);
-    expect(useUi.getState().filter).toBe("test-filter");
+    expect(useUi.getState().filter).toEqual(fileFilter("test-filter"));
   });
 
   it("closing active tab updates lastReviewRef to active neighbor, or null if last tab", () => {

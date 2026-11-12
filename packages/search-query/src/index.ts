@@ -49,22 +49,30 @@ export const foldCase = (text: string): string => {
   return out.join("");
 };
 
+/**
+ * Compiles a JS regex with search's error contract (`InvalidRegexError`).
+ * Shared by `/…/` search/find queries and the sidebar's regex file filter.
+ */
+export const compileSearchRegex = (pattern: string, flags: string): RegExp => {
+  try {
+    return new RegExp(pattern, flags);
+  } catch (error) {
+    throw new InvalidRegexError(error instanceof Error ? error.message : String(error));
+  }
+};
+
 /** Reads a typed query; throws `InvalidRegexError` for a `/…/` that doesn't compile. */
 export const parseSearchQuery = (raw: string): SearchQuery => {
   const wrapped = REGEX_WRAP.exec(raw);
   if (!wrapped) return { kind: "substring", text: raw, folded: foldCase(raw) };
   const pattern = wrapped[1] ?? "";
   const ignoreCase = wrapped[2] === "i";
-  try {
-    return {
-      kind: "regex",
-      pattern,
-      ignoreCase,
-      regex: new RegExp(pattern, ignoreCase ? "gi" : "g"),
-    };
-  } catch (error) {
-    throw new InvalidRegexError(error instanceof Error ? error.message : String(error));
-  }
+  return {
+    kind: "regex",
+    pattern,
+    ignoreCase,
+    regex: compileSearchRegex(pattern, ignoreCase ? "gi" : "g"),
+  };
 };
 
 /**

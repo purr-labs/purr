@@ -1,3 +1,4 @@
+import { fileFilter } from "./lib/files.ts";
 import { projectReview } from "./queries/reviewMutations.ts";
 import { projectChecks } from "./queries/checksMutations.ts";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -253,7 +254,7 @@ describe("moveFile in tree mode", () => {
   });
 
   it("ignores collapse state while filtering", () => {
-    useUi.setState({ collapsedDirs: new Set(["src"]), filter: "src" });
+    useUi.setState({ collapsedDirs: new Set(["src"]), filter: fileFilter("src") });
     moveFile(1);
     expect(useUi.getState().path).toBe("src/b.ts");
   });
@@ -505,7 +506,26 @@ describe("switchScope preserves the active file", () => {
   it("respects an active filter: a filtered-out current path doesn't win", () => {
     // src/c.ts matches the scope's files but not the "b" filter, so it's not
     // among the new scope's VISIBLE files and can't be kept.
-    resetUi({ scope: "head", path: "src/c.ts", filter: "b" });
+    resetUi({ scope: "head", path: "src/c.ts", filter: fileFilter("b") });
+    switchScope("hasBC");
+    expect(useUi.getState().path).toBe("src/b.ts");
+  });
+
+  it("respects regex and case-sensitive filter flags when picking visible files", () => {
+    resetUi({
+      scope: "head",
+      path: "src/c.ts",
+      filter: fileFilter("^src/B\\.ts$", { regex: true, caseSensitive: true }),
+    });
+    // Case-sensitive "^src/B\.ts$" excludes lowercase "src/b.ts" and "src/c.ts".
+    switchScope("hasBC");
+    expect(useUi.getState().path).toBeNull();
+
+    resetUi({
+      scope: "head",
+      path: "src/c.ts",
+      filter: fileFilter("^src/B\\.ts$", { regex: true, caseSensitive: false }),
+    });
     switchScope("hasBC");
     expect(useUi.getState().path).toBe("src/b.ts");
   });

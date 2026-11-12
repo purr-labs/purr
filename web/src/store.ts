@@ -28,8 +28,11 @@ import { FOCUSABLE } from "./lib/focusTrap.ts";
 import { mergeIdentity } from "./lib/tabIdentity.ts";
 import {
   defaultSortDirection,
+  EMPTY_FILE_FILTER,
+  fileFilter,
   isFileSortMode,
   isSortDirection,
+  type FileFilter,
   type FileSortMode,
   type SortDirection,
 } from "./lib/files.ts";
@@ -161,7 +164,7 @@ export interface PrSnapshot {
    * must match `panels` — `closePanelById` and the refresh path prune.
    */
   locations: Readonly<Record<string, ScopeLocation>>;
-  filter: string;
+  filter: FileFilter;
   hideReviewed: boolean;
   focusLine: string | null; // "SIDE:number"
   context: number;
@@ -344,7 +347,7 @@ export const freshSnapshot = (): PrSnapshot => {
     dir: null,
     panels: initialLayout(),
     locations: {},
-    filter: "",
+    filter: EMPTY_FILE_FILTER,
     hideReviewed: false,
     focusLine: null,
     context: 3,
@@ -2765,6 +2768,30 @@ export const setWrap = (wrap: boolean): void => {
 export const setTreeView = (treeView: boolean): void => {
   useUi.setState({ treeView });
   persistGlobal({ treeView });
+};
+
+export const setFileFilterQuery = (query: string): void => {
+  useUi.setState((state) => ({
+    filter: fileFilter(query, state.filter),
+  }));
+};
+
+export const toggleFileFilterRegex = (): void => {
+  useUi.setState((state) => ({
+    filter: fileFilter(state.filter.query, {
+      regex: !state.filter.regex,
+      caseSensitive: state.filter.caseSensitive,
+    }),
+  }));
+};
+
+export const toggleFileFilterCase = (): void => {
+  useUi.setState((state) => ({
+    filter: fileFilter(state.filter.query, {
+      regex: state.filter.regex,
+      caseSensitive: !state.filter.caseSensitive,
+    }),
+  }));
 };
 
 export const setSidebarOpen = (sidebarOpen: boolean): void => {

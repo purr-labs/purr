@@ -74,14 +74,18 @@ describe("Sidebar structure with two independent scrollers", () => {
   });
 
   it("filter field in the foot updates the filter in store and filters files", () => {
-    renderWithData(<Sidebar />);
+    const { container } = renderWithData(<Sidebar />);
     const filterInput = screen.getByPlaceholderText("Filter files (s/c/a)");
     expect(filterInput).toBeTruthy();
     expect(filterInput.id).toBe("file-filter");
 
     fireEvent.change(filterInput, { target: { value: "widget" } });
-    expect(useUi.getState().filter).toBe("widget");
-    expect(screen.getByText("widget.ts")).toBeTruthy();
+    expect(useUi.getState().filter.query).toBe("widget");
+    const names = [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+    expect(names).toEqual(["widget.ts"]);
+    expect(
+      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+    ).toEqual(["widget"]);
     expect(screen.queryByText("README.md")).toBeNull();
   });
 });
@@ -267,5 +271,94 @@ describe("Sidebar purr.railHeight deletion on load", () => {
 
     renderWithData(<Sidebar />);
     expect(localStorage.getItem("purr.railHeight")).toBeNull();
+  });
+});
+
+describe("Sidebar file filter regex and case toggles", () => {
+  beforeEach(() => resetUi());
+
+  it("filters files with unescaped slashes in regex mode and honors case-sensitivity toggle", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("web/src/components/Sidebar.tsx"),
+        makeFile("web/src/lib/files.ts"),
+        makeFile("src/server.ts"),
+      ],
+    });
+    const { container } = renderWithData(<Sidebar />, { session });
+
+    const regexBtn = screen.getByRole("button", { name: "Use regular expression" });
+    const caseBtn = screen.getByRole("button", { name: "Match case" });
+    expect(regexBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(caseBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(regexBtn);
+    expect(useUi.getState().filter.regex).toBe(true);
+    expect(regexBtn.getAttribute("aria-pressed")).toBe("true");
+
+    const fileNames = () =>
+      [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+    const markedTexts = () =>
+      [...container.querySelectorAll(".file-list mark.filter-match")].map((el) => el.textContent);
+
+    const filterInput = screen.getByPlaceholderText("Filter files (regex)");
+    // Unescaped slashes filter live without /.../ delimiters:
+    fireEvent.change(filterInput, { target: { value: "^web/src/.*\\.tsx?$" } });
+    expect(fileNames()).toEqual(["Sidebar.tsx", "files.ts"]);
+    expect(markedTexts()).toEqual(["web/src/components", "Sidebar.tsx", "web/src/lib", "files.ts"]);
+
+    // Case-insensitive by default ("/[A-Z]" matches lowercase filenames too):
+    fireEvent.change(filterInput, { target: { value: "/[A-Z][^/]*\\.tsx?$" } });
+    expect(fileNames()).toEqual(["Sidebar.tsx", "files.ts", "server.ts"]);
+
+    // Turning on Match case restricts `/[A-Z]` to PascalCase filenames:
+    fireEvent.click(caseBtn);
+    expect(useUi.getState().filter.caseSensitive).toBe(true);
+    expect(caseBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(fileNames()).toEqual(["Sidebar.tsx"]);
+    expect(markedTexts()).toEqual(["Sidebar.tsx"]);
+  });
+
+  it("supports Alt+R and Alt+C keyboard shortcuts inside #file-filter", () => {
+    renderWithData(<Sidebar />);
+    const filterInput = document.getElementById("file-filter")!;
+
+    fireEvent.keyDown(filterInput, { key: "r", code: "KeyR", altKey: true });
+    expect(useUi.getState().filter.regex).toBe(true);
+
+    fireEvent.keyDown(filterInput, { key: "c", code: "KeyC", altKey: true });
+    expect(useUi.getState().filter.caseSensitive).toBe(true);
+
+    fireEvent.keyDown(filterInput, { key: "®", code: "KeyR", altKey: true });
+    expect(useUi.getState().filter.regex).toBe(false);
+  });
+
+  it("exposes a Filter syntax help button explaining fuzzy path segments and regex/case toggles", () => {
+    renderWithData(<Sidebar />);
+    const helpBtn = screen.getByRole("button", { name: "Filter syntax help" });
+    expect(helpBtn).toBeTruthy();
+    fireEvent.focus(helpBtn);
+    const tip = screen.getByRole("tooltip");
+    expect(tip.textContent).toContain("Fuzzy by default");
+    expect(tip.textContent).toContain("s/c/a");
+    expect(tip.textContent).toContain(".*");
+  });
+
+  it("marks #file-filter invalid and shows 'invalid regex' when regex syntax is incomplete", () => {
+    renderWithData(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: "Use regular expression" }));
+
+    const filterInput = document.getElementById("file-filter")!;
+    fireEvent.change(filterInput, { target: { value: "^src/(" } });
+
+    expect(filterInput.getAttribute("aria-invalid")).toBe("true");
+    expect(filterInput.getAttribute("title")).toContain("Invalid regex:");
+    expect(screen.getByText("invalid regex")).toBeTruthy();
+    expect(screen.queryByText("no files match")).toBeNull();
+
+    // Turning off regex mode clears the invalid state and treats the text as fuzzy:
+    fireEvent.click(screen.getByRole("button", { name: "Use regular expression" }));
+    expect(filterInput.getAttribute("aria-invalid")).toBe("false");
+    expect(screen.getByText("no files match")).toBeTruthy();
   });
 });

@@ -4,8 +4,13 @@ import type { FileView } from "@purr/api-types";
 import {
   defaultSortDirection,
   directoryOf,
+  EMPTY_FILE_FILTER,
+  fileFilter,
   flatFileOrder,
   matchesPathQuery,
+  matchPathSpans,
+  pathFilterError,
+  sliceMatchSpans,
   sortFiles,
   visibleFiles,
   withDirLabels,
@@ -102,27 +107,147 @@ describe("matchesPathQuery", () => {
     expect(matchesPathQuery(path, "s/z")).toBe(false);
     expect(matchesPathQuery(path, "nope")).toBe(false);
   });
+
+  it("respects caseSensitive in fuzzy mode", () => {
+    expect(matchesPathQuery(path, { query: "actions", caseSensitive: true })).toBe(false);
+    expect(matchesPathQuery(path, { query: "Actions", caseSensitive: true })).toBe(true);
+    expect(matchesPathQuery(path, { query: "s/c/a", caseSensitive: true })).toBe(false);
+    expect(matchesPathQuery(path, { query: "s/c/A", caseSensitive: true })).toBe(true);
+  });
+
+  describe("regex mode", () => {
+    it("matches unescaped path slashes and anchors case-insensitively by default", () => {
+      expect(matchesPathQuery(path, { query: "^src/common/.*\\.tsx$", regex: true })).toBe(true);
+      expect(matchesPathQuery(path, { query: "actions\\.tsx$", regex: true })).toBe(true);
+      expect(matchesPathQuery(path, { query: "^web/src/", regex: true })).toBe(false);
+    });
+
+    it("supports zero-width negative lookaheads for excluding paths", () => {
+      expect(
+        matchesPathQuery("src/common/Actions.tsx", {
+          query: "^(?!test/)(?!.*\\.test\\.tsx?$)",
+          regex: true,
+        }),
+      ).toBe(true);
+      expect(
+        matchesPathQuery("src/common/Actions.test.tsx", {
+          query: "^(?!test/)(?!.*\\.test\\.tsx?$)",
+          regex: true,
+        }),
+      ).toBe(false);
+      expect(
+        matchesPathQuery("test/files.test.ts", {
+          query: "^(?!test/)(?!.*\\.test\\.tsx?$)",
+          regex: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("respects caseSensitive when matching regex patterns", () => {
+      const pascalComponent = { query: "/[A-Z][^/]*\\.tsx$", regex: true, caseSensitive: true };
+      expect(matchesPathQuery("src/common/Actions.tsx", pascalComponent)).toBe(true);
+      expect(matchesPathQuery("src/common/actions.tsx", pascalComponent)).toBe(false);
+      expect(
+        matchesPathQuery("src/common/actions.tsx", {
+          query: "/[A-Z][^/]*\\.tsx$",
+          regex: true,
+          caseSensitive: false,
+        }),
+      ).toBe(true);
+    });
+
+    it("treats an empty regex query as unfiltered, without trimming literal space patterns", () => {
+      expect(matchesPathQuery(path, { query: "", regex: true })).toBe(true);
+      expect(matchesPathQuery(path, { query: " ", regex: true })).toBe(false);
+      expect(matchesPathQuery("docs/My Notes.md", { query: " ", regex: true })).toBe(true);
+    });
+
+    it("returns false and reports a syntax error for invalid regex patterns", () => {
+      expect(matchesPathQuery(path, { query: "src/(", regex: true })).toBe(false);
+      expect(pathFilterError({ query: "src/(", regex: true })).toBeTruthy();
+      expect(pathFilterError({ query: "src/(", regex: false })).toBeNull();
+      expect(pathFilterError({ query: "", regex: true })).toBeNull();
+      expect(pathFilterError({ query: "^src/", regex: true })).toBeNull();
+    });
+  });
+});
+
+const markedPathSpans = (path: string, query: Parameters<typeof matchPathSpans>[1]): string[] =>
+  matchPathSpans(path, query).map((s) => `${s.start}:${path.slice(s.start, s.end)}`);
+
+describe("matchPathSpans", () => {
+  it("returns empty spans when unfiltered or invalid", () => {
+    expect(matchPathSpans("src/common/Actions.tsx", "")).toEqual([]);
+    expect(matchPathSpans("src/common/Actions.tsx", "   ")).toEqual([]);
+    expect(matchPathSpans("src/common/Actions.tsx", { query: "", regex: true })).toEqual([]);
+    expect(matchPathSpans("src/common/Actions.tsx", { query: "(", regex: true })).toEqual([]);
+  });
+
+  it("prefers filename substring, then path substring, then filename subsequence, then path subsequence", () => {
+    // Filename contiguous substring wins over earlier directory letters:
+    expect(markedPathSpans("src/board/foobar.ts", "bar")).toEqual(["13:bar"]);
+    expect(markedPathSpans("src/components/Button.ts", "ts")).toEqual(["22:ts"]);
+    // Path contiguous substring when filename doesn't contain it:
+    expect(markedPathSpans("src/common/Actions.tsx", "common")).toEqual(["4:common"]);
+    // Filename subsequence wins over scattering across directory + filename:
+    expect(markedPathSpans("src/ab/Button.ts", "btn")).toEqual(["7:B", "9:t", "12:n"]);
+    // Full-path subsequence coalesces adjacent characters:
+    expect(markedPathSpans("src/common/Actions.tsx", "scact")).toEqual(["0:s", "2:c", "11:Act"]);
+  });
+
+  it("aligns multi-shard queries across path segments in order", () => {
+    expect(markedPathSpans("src/common/Actions.tsx", "s/c/a")).toEqual(["0:s", "4:c", "11:A"]);
+    expect(markedPathSpans("src/common/Actions.tsx", "s/comm/ac")).toEqual([
+      "0:s",
+      "4:comm",
+      "11:Ac",
+    ]);
+    // Same-segment multi-shard fallback:
+    expect(markedPathSpans("src/common/Actions.tsx", "actions tsx")).toEqual([
+      "11:Actions",
+      "19:tsx",
+    ]);
+    expect(markedPathSpans("src/common/Actions.tsx", "src src")).toEqual(["0:src"]);
+  });
+
+  it("highlights all non-empty regex matches and skips zero-width lookahead matches", () => {
+    expect(
+      markedPathSpans("web/src/components/Sidebar.tsx", { query: "Sidebar|tsx", regex: true }),
+    ).toEqual(["19:Sidebar", "27:tsx"]);
+    expect(
+      markedPathSpans("web/src/components/Sidebar.tsx", {
+        query: "^(?!test/)",
+        regex: true,
+      }),
+    ).toEqual([]);
+  });
+
+  it("slices path spans cleanly into directory and basename coordinates", () => {
+    const spans = matchPathSpans("src/widget.ts", { query: "src/wid", regex: true });
+    expect(sliceMatchSpans(spans, 0, 4)).toEqual([{ start: 0, end: 4 }]);
+    expect(sliceMatchSpans(spans, 4, 13)).toEqual([{ start: 0, end: 3 }]);
+  });
 });
 
 describe("visibleFiles", () => {
   const files = [file("src/a.ts", true), file("src/b.ts"), file("web/c.ts")];
 
   it("filters case-insensitively on the whole path", () => {
-    expect(visibleFiles(files, "SRC", false).map((entry) => entry.path)).toEqual([
+    expect(visibleFiles(files, fileFilter("SRC"), false).map((entry) => entry.path)).toEqual([
       "src/a.ts",
       "src/b.ts",
     ]);
   });
 
   it("hides reviewed files when asked", () => {
-    expect(visibleFiles(files, "", true).map((entry) => entry.path)).toEqual([
+    expect(visibleFiles(files, EMPTY_FILE_FILTER, true).map((entry) => entry.path)).toEqual([
       "src/b.ts",
       "web/c.ts",
     ]);
   });
 
   it("defaults to path order (the incoming order), unaffected by sort mode omission", () => {
-    expect(visibleFiles(files, "", false).map((entry) => entry.path)).toEqual([
+    expect(visibleFiles(files, EMPTY_FILE_FILTER, false).map((entry) => entry.path)).toEqual([
       "src/a.ts",
       "src/b.ts",
       "web/c.ts",
@@ -135,16 +260,13 @@ describe("visibleFiles", () => {
       file("b.ts", true, { additions: 10, deletions: 0 }),
       file("c.ts", false, { additions: 5, deletions: 2 }),
     ];
-    expect(visibleFiles(sized, "", false, "size").map((entry) => entry.path)).toEqual([
-      "b.ts",
-      "c.ts",
-      "a.ts",
-    ]);
+    expect(
+      visibleFiles(sized, EMPTY_FILE_FILTER, false, "size").map((entry) => entry.path),
+    ).toEqual(["b.ts", "c.ts", "a.ts"]);
     // hide-reviewed drops b.ts before the sort runs, so c.ts leads.
-    expect(visibleFiles(sized, "", true, "size").map((entry) => entry.path)).toEqual([
-      "c.ts",
-      "a.ts",
-    ]);
+    expect(visibleFiles(sized, EMPTY_FILE_FILTER, true, "size").map((entry) => entry.path)).toEqual(
+      ["c.ts", "a.ts"],
+    );
   });
 });
 

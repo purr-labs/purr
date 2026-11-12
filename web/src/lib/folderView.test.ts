@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { makeFile, makeSession } from "../test/fixtures.tsx";
-import { filesInScope, visibleFiles } from "./files.ts";
+import { EMPTY_FILE_FILTER, fileFilter, filesInScope, visibleFiles } from "./files.ts";
 import { filesUnderDir, folderViewLabel, underDir } from "./folderView.ts";
 
 describe("underDir", () => {
@@ -45,7 +45,7 @@ describe("filesUnderDir", () => {
         makeFile("web/match.ts"),
       ],
     });
-    const visible = visibleFiles(filesInScope(session, "head"), "match", true);
+    const visible = visibleFiles(filesInScope(session, "head"), fileFilter("match"), true);
     // Filter kept only the two "match" files; hide-reviewed dropped a.ts;
     // the folder narrows to src/**.
     expect(filesUnderDir(visible, "src").map((file) => file.path)).toEqual(["src/lib/match.ts"]);
@@ -53,7 +53,7 @@ describe("filesUnderDir", () => {
 
   it("respects a commit scope's own file list", () => {
     const session = makeSession(); // commit c1oid carries only src/widget.ts
-    const visible = visibleFiles(filesInScope(session, "c1oid"), "", false);
+    const visible = visibleFiles(filesInScope(session, "c1oid"), EMPTY_FILE_FILTER, false);
     expect(filesUnderDir(visible, "src").map((file) => file.path)).toEqual(["src/widget.ts"]);
     expect(filesUnderDir(visible, "web")).toEqual([]);
   });

@@ -40,7 +40,7 @@ import type {
   DependencyChangesPayload,
 } from "@purr/api-types";
 
-import { defaultSortDirection } from "../lib/files.ts";
+import { defaultSortDirection, EMPTY_FILE_FILTER } from "../lib/files.ts";
 import { scopeRevs, sinceScopeOf } from "../lib/scope.ts";
 import { markPrefetchedRangeScope } from "../lib/reviewDemand.ts";
 import { resetActionLatches } from "../actions.ts";
@@ -724,7 +724,7 @@ const initialUi = (): Partial<UiState> => ({
   panels: initialLayout(),
   locations: {},
   view: "unified",
-  filter: "",
+  filter: EMPTY_FILE_FILTER,
   hideReviewed: false,
   focusLine: null,
   // Cleared per test, or a recorded fetched-scope failure would leak into the

@@ -3,6 +3,7 @@ import {
   filesInScope,
   flatFileOrder,
   visibleFiles,
+  type ActiveFileFilter,
   type FileSortMode,
   type SortDirection,
 } from "./files.ts";
@@ -11,7 +12,7 @@ import type { SessionWithRanges } from "./scope.ts";
 
 export interface SectionOrderOptions {
   scope: string;
-  filter: string;
+  filter: ActiveFileFilter;
   hideReviewed: boolean;
   fileSort: FileSortMode;
   fileSortDirection: SortDirection;
