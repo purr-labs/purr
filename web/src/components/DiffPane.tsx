@@ -260,7 +260,9 @@ import { docIdOf } from "../lib/findEnv.ts";
 const noteSplitStripRef = (): void => noteSplitStrip();
 import { isThreadCollapsed } from "../lib/threadCollapse.ts";
 import {
+  canCompareSinceOriginalCommit,
   commentSnippet,
+  hasOriginalCommitInPr,
   isLocalThread,
   sideLineLabel,
   threadLocationLabel,
@@ -2510,6 +2512,10 @@ const UnplacedThreadsBlock = ({
           const short = commit?.short ?? thread.originalCommit?.slice(0, 7);
           const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
           const viewCommitShort = touchingCommit?.short ?? short;
+          const canCompareSince =
+            canCompareSinceOriginalCommit(thread, session) &&
+            scope !== formatScope({ kind: "since", oid: thread.originalCommit });
+          const canViewCommit = hasOriginalCommitInPr(thread, session);
           return (
             <PlaceItem key={thread.id} className="unplaced-thread">
               <div className="unplaced-reason">
@@ -2525,22 +2531,26 @@ const UnplacedThreadsBlock = ({
                   <ExcerptTable excerpt={original} />
                 </div>
               )}
-              {thread.originalCommit && commit && (
+              {(canCompareSince || canViewCommit) && (
                 <div className="unplaced-actions btn-row btn-row-tight btn-row-start">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => jumpToChangesSince(thread)}
-                  >
-                    Changes since {short}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => jumpToOriginalCommit(thread)}
-                  >
-                    View commit {viewCommitShort}
-                  </button>
+                  {canCompareSince && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => jumpToChangesSince(thread)}
+                    >
+                      Changes since {short}
+                    </button>
+                  )}
+                  {canViewCommit && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => jumpToOriginalCommit(thread)}
+                    >
+                      View commit {viewCommitShort}
+                    </button>
+                  )}
                 </div>
               )}
               <ThreadCard thread={thread} inUnplacedBlock />

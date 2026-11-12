@@ -6998,6 +6998,23 @@ describe("review inbox actions", () => {
     expect(useUi.getState().focusLine).toBe("LEFT:12");
   });
 
+  it("jumpToThread opens since:<originalCommit> even when originalCommit was force-pushed out of session.commits", () => {
+    const rewritten = "f00dbabe00000000000000000000000000000000";
+    const thread = makeThread({
+      id: "T_rewritten",
+      path: "src/widget.ts",
+      isOutdated: true,
+      line: null,
+      originalLine: 9,
+      originalCommit: rewritten,
+    });
+    jumpToThread(thread);
+    expect(useUi.getState().scope).toBe(`since:${rewritten}`);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:9");
+    expect(useUi.getState().toast).toBeNull();
+  });
+
   it("jumpToThread on an anchor-less thread toasts and touches nothing", () => {
     const thread = makeThread({ id: "T_n", line: null, originalLine: null });
     jumpToThread(thread);

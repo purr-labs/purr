@@ -1,7 +1,7 @@
 // Pure grouping helpers for GitHub review threads: which threads anchor to
 // which diff line, and how many comments are pending in the viewer's review.
 
-import type { ReviewThreadPayload, Side } from "@purr/api-types";
+import type { ReviewThreadPayload, SessionPayload, Side } from "@purr/api-types";
 
 /**
  * The HEAD-diff line a thread renders under — GitHub's `line` (the END of a
@@ -25,6 +25,34 @@ import type { ReviewThreadPayload, Side } from "@purr/api-types";
  */
 export const threadAnchorLine = (thread: ReviewThreadPayload): number | null =>
   thread.subjectType === "FILE" || thread.isOutdated ? null : thread.line;
+
+/**
+ * True when an outdated thread has a non-HEAD `originalCommit` that Purr can
+ * compare against HEAD via `since:<originalCommit>` — including commits that a
+ * rebase, amend, or force-push rewrote out of `session.commits`.
+ */
+export const canCompareSinceOriginalCommit = (
+  thread: Pick<ReviewThreadPayload, "isOutdated" | "originalCommit">,
+  session: Pick<SessionPayload, "head"> | undefined,
+): thread is Pick<ReviewThreadPayload, "isOutdated"> & { originalCommit: string } =>
+  Boolean(
+    session && thread.isOutdated && thread.originalCommit && thread.originalCommit !== session.head,
+  );
+
+/**
+ * True when an outdated thread's `originalCommit` is still in the PR's current
+ * `base..head` commit rail (`session.commits`), so `View commit <sha>` can open
+ * that commit directly.
+ */
+export const hasOriginalCommitInPr = (
+  thread: Pick<ReviewThreadPayload, "isOutdated" | "originalCommit">,
+  session: Pick<SessionPayload, "commits"> | undefined,
+): boolean =>
+  Boolean(
+    thread.isOutdated &&
+    thread.originalCommit &&
+    session?.commits.some((c) => c.oid === thread.originalCommit),
+  );
 
 /**
  * The line number a thread is LABELLED and SORTED by — the head line for a

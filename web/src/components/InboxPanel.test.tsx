@@ -447,6 +447,28 @@ describe("InboxPanel file-level threads", () => {
     expect(useUi.getState().scope).toBe("since:c1oid");
   });
 
+  it("an outdated thread whose originalCommit was force-pushed off the PR still offers 'Changes since' without 'View commit'", () => {
+    const rewrittenOid = "deadbeef00000000000000000000000000000000";
+    const outdated = makeThread({
+      id: "T_force_pushed",
+      path: "src/widget.ts",
+      originalCommit: rewrittenOid,
+      isOutdated: true,
+      line: null,
+      originalLine: 7,
+    });
+    const result = openInbox({ inboxCursor: "T_force_pushed" }, [outdated]);
+    expect(screen.getByRole("button", { name: "Changes since deadbee" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /View commit/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Jump to diff" })).toBeNull();
+
+    // Pressing 'o' in the inbox jumps straight to `since:<rewrittenOid>` on LEFT:7
+    fireEvent.keyDown(panelOf(result), { key: "o" });
+    expect(useUi.getState().scope).toBe(`since:${rewrittenOid}`);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("LEFT:7");
+  });
+
   it("an outdated thread whose originalCommit did not touch the file offers 'View commit' for the last touching commit", () => {
     const session = makeSession({
       commits: [

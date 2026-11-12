@@ -1978,6 +1978,42 @@ export const offlineReviewPayload = (
   return { ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal), offline: true };
 };
 
+const THREAD_COMMIT_OID = /^[0-9a-f]{40}$/;
+
+/**
+ * Merges every review thread's `originalCommit` into `session.reviewCommits` so
+ * `since:<originalCommit>` ("Changes since <sha>") validates even when a
+ * comment's commit was force-pushed off `session.pr.commits` and was not a
+ * top-level `PullRequestReview.commit` (e.g. a commit-scoped comment, or a
+ * thread older than the paged `reviews` window).
+ */
+const mergeThreadOriginalCommits = async (
+  session: Session,
+  threads: ReviewPayload["threads"],
+): Promise<void> => {
+  const seen = new Set<string>(session.reviewCommits ?? []);
+  const discovered: string[] = [];
+  for (const thread of threads) {
+    const oid = thread.originalCommit;
+    if (oid && THREAD_COMMIT_OID.test(oid) && !seen.has(oid)) {
+      seen.add(oid);
+      discovered.push(oid);
+    }
+  }
+  if (discovered.length === 0) return;
+  await publishOn(session, () => {
+    const current = new Set<string>(session.reviewCommits ?? []);
+    const next = [...(session.reviewCommits ?? [])];
+    for (const oid of discovered) {
+      if (!current.has(oid)) {
+        current.add(oid);
+        next.push(oid);
+      }
+    }
+    session.reviewCommits = next;
+  });
+};
+
 export const reviewPayload = async (
   session: Session,
   reconcile = false,
@@ -2000,6 +2036,8 @@ export const reviewPayload = async (
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
   if (!conn.isOnline()) return offlineReviewPayload(session, lastReviews);
+  const accountRef = session.account ?? gh.account;
+  const genAtStart = accountRef.generation();
   let payload: ReviewPayload;
   let timelineError: string | undefined;
   try {
@@ -2041,12 +2079,15 @@ export const reviewPayload = async (
     if (isNetworkError(error)) return offlineReviewPayload(session, lastReviews);
     throw error;
   }
+  if (accountRef.generation() === genAtStart) {
+    await mergeThreadOriginalCommits(session, payload.threads);
+  }
   const reconciled = reconcile
     ? reconcilePendingComments(payload, prKey(session), undefined, discards)
     : payload;
   // Outbox entries still waiting (a replay in flight, or kept with a
   // syncError) stay visible as local comments even in a fresh online read.
-  const curState = (session.account ?? gh.account).state();
+  const curState = accountRef.state();
   const currentPrincipal = curState.kind === "signed-in" ? curState.principal : null;
   return deps?.mergeOutbox === false
     ? reconciled

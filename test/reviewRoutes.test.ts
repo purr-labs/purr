@@ -579,7 +579,9 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 /** A live server with octo/smoke#1's session open — authored by the viewer, "smoke". */
-const openOwnPrSession = async (t: TestContext): Promise<{ pr: string; gh: FakeGitHub }> => {
+const openOwnPrSession = async (
+  t: TestContext,
+): Promise<{ pr: string; gh: FakeGitHub; cloneDir: string }> => {
   const root = tmpDir(t, "purr-submit-own-pr-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -679,7 +681,7 @@ const openOwnPrSession = async (t: TestContext): Promise<{ pr: string; gh: FakeG
 
   const sessionRes = await fetch(`${pr}/session`);
   assert.equal(sessionRes.status, 200, await sessionRes.text());
-  return { pr, gh };
+  return { pr, gh, cloneDir };
 };
 
 void test("POST review/submit rejects self-approval with 400 before creating pending review", async (t) => {
@@ -850,4 +852,116 @@ void test("PATCH review/reviews updates a submitted PullRequestReview body via u
   };
   assert.equal(payload.timeline[0]?.body, "updated review summary");
   assert.equal(payload.timeline[0]?.viewerCanUpdate, true);
+});
+
+void test("GET range?since=<oid> resolves a force-pushed thread originalCommit not in PullRequestReview.commit", async (t) => {
+  const { pr, gh, cloneDir } = await openOwnPrSession(t);
+
+  // Create a detached commit in the repo representing a pre-rebase version that
+  // was force-pushed off the PR and wasn't recorded in `reviews(last:100)`.
+  execFileSync("git", ["-C", cloneDir, "checkout", "-q", "--detach", "main"]);
+  writeFileSync(join(cloneDir, "file.txt"), "draft before rebase\n");
+  execFileSync("git", ["-C", cloneDir, "commit", "-aqm", "pre-rebase commit"]);
+  const rewrittenOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", ["-C", cloneDir, "checkout", "-q", "main"]);
+
+  gh.respondWhen(
+    "reviewThreads(first:50",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "PRRT_rewritten",
+                  isResolved: false,
+                  isOutdated: true,
+                  path: "file.txt",
+                  line: null,
+                  startLine: null,
+                  originalLine: 1,
+                  diffSide: "RIGHT",
+                  startDiffSide: null,
+                  viewerCanResolve: true,
+                  viewerCanUnresolve: true,
+                  comments: {
+                    nodes: [
+                      {
+                        id: "PRRC_rewritten",
+                        databaseId: 101,
+                        body: "nit before rebase",
+                        createdAt: "2026-01-01T00:00:00Z",
+                        url: "https://github.com/octo/smoke/pull/1#discussion_r101",
+                        state: "COMMENTED",
+                        viewerCanUpdate: true,
+                        viewerCanDelete: true,
+                        author: {
+                          login: "smoke",
+                          __typename: "User",
+                          url: "https://github.com/smoke",
+                        },
+                        originalCommit: { oid: rewrittenOid },
+                        commit: null,
+                        diffHunk: "@@ -1 +1 @@\n+draft before rebase",
+                        reactionGroups: [],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  gh.respondWhen(
+    "states:[PENDING]",
+    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+  );
+  gh.respondWhen(
+    "comments(first:100",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "timelineItems(first:100",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+
+  const reviewRes = await fetch(`${pr}/review`);
+  assert.equal(reviewRes.status, 200);
+
+  const rangeRes = await fetch(`${pr}/range?since=${rewrittenOid}`);
+  assert.equal(rangeRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const rangePayload = (await rangeRes.json()) as {
+    sinceRevs?: string[];
+    files: Array<{ path: string }>;
+  };
+  assert.ok(rangePayload.sinceRevs?.includes(rewrittenOid));
+  assert.deepEqual(
+    rangePayload.files.map((f) => f.path),
+    ["file.txt"],
+  );
 });

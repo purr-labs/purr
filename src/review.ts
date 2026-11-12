@@ -314,7 +314,7 @@ export interface Session {
   accountGeneration?: number;
   baseIsMergeBase?: boolean;
   sideReadsDeferred?: boolean;
-  /** Every submitted review's commit on this PR (any author) — `since:` link candidates. */
+  /** Every submitted review's commit (plus thread originalCommits) on this PR — `since:` link candidates. */
   reviewCommits?: string[];
   /**
    * The cursor to page older reviews with when a `since:` oid misses

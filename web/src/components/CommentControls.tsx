@@ -14,7 +14,12 @@ import {
   useInflight,
 } from "../lib/inflight.ts";
 import { lastTouchingCommit } from "../lib/threadPlacement.ts";
-import { isLocalThread, threadAnchorLine } from "../lib/threads.ts";
+import {
+  canCompareSinceOriginalCommit,
+  hasOriginalCommitInPr,
+  isLocalThread,
+  threadAnchorLine,
+} from "../lib/threads.ts";
 import { saveDraft, toast } from "../store.ts";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
@@ -321,11 +326,8 @@ export const ThreadActions = ({
     thread.originalCommit?.slice(0, 7);
   const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
   const viewCommitShort = touchingCommit?.short ?? commitShort;
-  const hasKnownOriginalCommit = Boolean(
-    thread.isOutdated &&
-    thread.originalCommit &&
-    session?.commits.some((c) => c.oid === thread.originalCommit),
-  );
+  const canCompareSince = canCompareSinceOriginalCommit(thread, session);
+  const canViewCommit = hasOriginalCommitInPr(thread, session);
 
   const resolveBtn = (
     <button
@@ -379,9 +381,15 @@ export const ThreadActions = ({
           <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
         </button>
       )}
-      {showOutdatedNavigation && hasKnownOriginalCommit ? (
+      {showOutdatedNavigation && canCompareSince ? (
         <>
-          <Tooltip content={`Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`}>
+          <Tooltip
+            content={
+              canViewCommit
+                ? `Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`
+                : `Show changes since ${commitShort} (rewritten) to HEAD (o) — ⌘-click splits`
+            }
+          >
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -392,23 +400,25 @@ export const ThreadActions = ({
               Changes since {commitShort}
             </button>
           </Tooltip>
-          <Tooltip
-            content={
-              touchingCommit && touchingCommit.oid !== thread.originalCommit
-                ? `View the file as of commit ${touchingCommit.short} (last modified before ${commitShort}) — ⌘-click splits`
-                : `View the file as of commit ${commitShort} — ⌘-click splits`
-            }
-          >
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={(event) =>
-                jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
+          {canViewCommit && (
+            <Tooltip
+              content={
+                touchingCommit && touchingCommit.oid !== thread.originalCommit
+                  ? `View the file as of commit ${touchingCommit.short} (last modified before ${commitShort}) — ⌘-click splits`
+                  : `View the file as of commit ${commitShort} — ⌘-click splits`
               }
             >
-              View commit {viewCommitShort}
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={(event) =>
+                  jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
+                }
+              >
+                View commit {viewCommitShort}
+              </button>
+            </Tooltip>
+          )}
         </>
       ) : (
         showJumpToDiff &&

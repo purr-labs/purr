@@ -115,7 +115,7 @@ import {
   updateBranchPendingToast,
   updateBranchSuccessToast,
 } from "./lib/mergeCopy.ts";
-import { threadAnchorLine } from "./lib/threads.ts";
+import { canCompareSinceOriginalCommit, threadAnchorLine } from "./lib/threads.ts";
 import { headPathOf, lastTouchingCommit, pathAtScope } from "./lib/threadPlacement.ts";
 import { viewerHasReaction } from "./lib/reactions.ts";
 import {
@@ -4419,13 +4419,10 @@ export const jumpToThread = recordedJump(
       thread.originalCommit !== null &&
       thread.originalCommit !== session?.head &&
       session?.commits.some((c) => c.oid === thread.originalCommit);
-    const isOutdatedOnKnownCommit =
-      thread.isOutdated &&
-      thread.originalCommit !== null &&
-      session?.commits.some((c) => c.oid === thread.originalCommit);
+    const isOutdatedWithSince = canCompareSinceOriginalCommit(thread, session);
 
-    const defaultScope = isOutdatedOnKnownCommit
-      ? formatScope({ kind: "since", oid: thread.originalCommit! })
+    const defaultScope = isOutdatedWithSince
+      ? formatScope({ kind: "since", oid: thread.originalCommit })
       : isEarlierCommit
         ? thread.originalCommit!
         : "head";
