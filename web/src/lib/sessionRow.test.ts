@@ -4,6 +4,7 @@ import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 import {
   sessionAriaLabel,
   sessionLabel,
+  sessionRowState,
   sessionSince,
   sessionTitle,
   unseenSessionCount,
@@ -183,5 +184,28 @@ describe("sessionSince", () => {
   it("says only 'updated' when the PR moved but no event was logged", () => {
     const moved = { ...payload([]), updatedAt: "2026-11-02T00:00:00Z" };
     expect(sessionSince(moved, mark, "me")).toEqual({ kind: "activity", text: "updated", more: 0 });
+  });
+
+  describe("sessionRowState", () => {
+    it("prefers live activity payload over saved identity and returns null for open ready PRs", () => {
+      expect(
+        sessionRowState({ title: "PR", state: "OPEN", isDraft: false, asOf: "t0" }, undefined),
+      ).toBeNull();
+      expect(
+        sessionRowState({ title: "PR", state: "OPEN", isDraft: true, asOf: "t0" }, undefined),
+      ).toBe("draft");
+      expect(sessionRowState({ title: "PR", state: "MERGED", asOf: "t0" }, undefined)).toBe(
+        "merged",
+      );
+      expect(sessionRowState({ title: "PR", state: "CLOSED", asOf: "t0" }, undefined)).toBe(
+        "closed",
+      );
+      expect(
+        sessionRowState(
+          { title: "PR", state: "OPEN", isDraft: true, asOf: "t0" },
+          { ...payload([]), prState: "MERGED", isDraft: false },
+        ),
+      ).toBe("merged");
+    });
   });
 });

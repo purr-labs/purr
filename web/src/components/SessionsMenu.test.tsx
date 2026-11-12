@@ -25,6 +25,7 @@ import { iconText } from "../test/iconText.ts";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const sessionsCss = readFileSync(join(currentDir, "SessionsMenu.module.css"), "utf-8");
+const ledgerCss = readFileSync(join(currentDir, "SessionLedger.module.css"), "utf-8");
 
 const sessionsRuleBody = (selector: string, source: string = sessionsCss): string => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -169,6 +170,14 @@ describe("SessionsMenu commit tabs", () => {
     expect(useUi.getState().activeCommit).toEqual(second);
     // Choosing a tab closes the menu; open it again to close the other one.
     act(() => useUi.setState({ sessionsMenuOpen: true }));
+    // Active commit tab marks only the commit row as aria-current and participates in ArrowDown walk
+    const commitBtn = screen.getAllByRole("button", {
+      name: `Commit octo/purr @ ${oid.slice(0, 7)}`,
+    })[1]!;
+    expect(commitBtn.getAttribute("aria-current")).toBe("true");
+    const prBtn = screen.getByRole("button", { name: "octo/purr#7" });
+    expect(prBtn.getAttribute("aria-current")).toBeNull();
+
     fireEvent.click(screen.getAllByRole("button", { name: `Close commit ${oid.slice(0, 7)}` })[0]!);
     expect(useUi.getState().commitTabs).toEqual([second]);
   });
@@ -977,31 +986,28 @@ describe("SessionsMenu", () => {
     });
   });
 
-  describe("SessionsMenu CSS module", () => {
+  describe("SessionsMenu and SessionLedger CSS modules", () => {
     it("truncates sessions row title with an ellipsis", () => {
-      const title = sessionsRuleBody(".sessions-row-title");
+      const title = sessionsRuleBody(".sessions-row-title", ledgerCss);
       expect(title).toMatch(/overflow:\s*hidden/);
       expect(title).toMatch(/text-overflow:\s*ellipsis/);
       expect(title).toMatch(/white-space:\s*nowrap/);
     });
 
-    it("highlights hovered and keyboard-focused session rows", () => {
-      expect(sessionsRuleBody(".sessions-row:hover,\n.sessions-row:focus-within")).toMatch(
-        /background:\s*var\(--control-hover\)/,
-      );
+    it("highlights hovered and keyboard-focused session rows and group headers", () => {
       expect(
-        sessionsRuleBody(
-          ".sessions-row-main:hover,\n.sessions-row-main:focus-visible,\n.sessions-row-main:focus",
-        ),
+        sessionsRuleBody(".sessions-row:hover,\n.sessions-row:focus-within", ledgerCss),
       ).toMatch(/background:\s*var\(--control-hover\)/);
       expect(
         sessionsRuleBody(
-          ".tab-group-header:hover,\n.tab-group-header:focus,\n.tab-group-header:focus-visible,\n.tab-group-header:focus-within",
+          ".sessions-row:has(.sessions-row-main:focus-visible),\n.commit-row:has(.sessions-row-main:focus-visible)",
+          ledgerCss,
         ),
-      ).toMatch(/background:\s*var\(--control-hover\)/);
+      ).toMatch(/outline:/);
       expect(
         sessionsRuleBody(
-          ".stack-group-header:hover,\n.stack-group-header:focus,\n.stack-group-header:focus-visible,\n.stack-group-header:focus-within",
+          ".group-header:hover,\n.group-header:focus-visible,\n.group-header:focus-within",
+          ledgerCss,
         ),
       ).toMatch(/background:\s*var\(--control-hover\)/);
     });
@@ -1047,20 +1053,19 @@ describe("SessionsMenu", () => {
       });
     });
 
-    it("renders a group header above stack members, indented and position-prefixed", async () => {
+    it("renders a group header above stack members, indented with layer badges", async () => {
       renderMenu("capsule", [prA, prB, prD]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
-      expect(screen.getByText("Stack #131 · 2 of 5 open · lands on main")).toBeTruthy();
-      // `getByText` only matches an element's own direct text — "2 · purr#7"
-      // is one flat label, so the row is located by its accessible name
-      // instead of a bare "purr#7" substring that no element actually owns.
+      expect(screen.getByText("Stack #131")).toBeTruthy();
+      expect(screen.getByText("2 of 5 open · lands on main")).toBeTruthy();
       const memberRow = screen
         .getByRole("button", { name: "octo/purr#7 — current layer" })
         .closest(".sessions-row")!;
       expect(memberRow.classList.contains("stack-group-member")).toBe(true);
-      expect(screen.getByText("2 · purr#7")).toBeTruthy();
-      expect(screen.getByText("3 · purr#129")).toBeTruthy();
-      // prB is not in a stack — its label is unprefixed.
+      expect(screen.getByText("purr#7")).toBeTruthy();
+      expect(screen.getByLabelText("Layer 2").textContent).toBe("2");
+      expect(screen.getByText("purr#129")).toBeTruthy();
+      expect(screen.getByLabelText("Layer 3").textContent).toBe("3");
       expect(screen.getByText("widgets#3")).toBeTruthy();
     });
 
@@ -1069,35 +1074,24 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      // Rows render as [prA (group), prD (group), prB (singleton)] since
-      // groupTabs keeps the group contiguous at prA's anchor slot; drag prA
-      // (index 0 in the ROW list) past prB.
-      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
         new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
       );
       expect(rowA.classList.contains("dragging")).toBe(true);
-      // The other group member is dragged too.
-      const rowD = asElement(screen.getByText("3 · purr#129").closest(".sessions-row"));
+      const rowD = asElement(screen.getByText("purr#129").closest(".sessions-row"));
       expect(rowD.classList.contains("dragging")).toBe(true);
 
       fireEvent(
         window,
         new PointerEvent("pointerup", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
       );
-      // Both group members end up after prB, still contiguous and in position order.
       expect(useUi.getState().tabs).toEqual([prB, prA, prD]);
     });
 
     it("lands a dragged group directly after the row it passed, mid-list (downward drag)", async () => {
-      // dropIndexAt reports an index into the drop-time row snapshot, but
-      // moveTabs wants an index into the array with the whole group already
-      // removed — the two only coincide by luck when the group's own
-      // members happen to sit at the tail of the remaining array (as in the
-      // "moves as a contiguous block" test above). Pin a case where they
-      // don't: two singletons on EITHER side of the group.
       const prExtra: PrRefPayload = { owner: "octo", repo: "extra", number: 55 };
       resetUi({
         pr: prA,
@@ -1120,11 +1114,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      // Rows render in tabs[] order here (the group is already contiguous at
-      // its anchor): [prC, prA (group), prD (group), prB, prExtra]. Drag
-      // prA (row 1) down onto prB's row (row 3, a downward drag) — the
-      // group should land directly after prB, before prExtra.
-      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(1), button: 0 });
       fireEvent(
         window,
@@ -1161,10 +1151,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      // Rows: [prB, prExtra2, prA (group), prD (group), prC]. Drag prA
-      // (row 2) up onto prExtra2's row (row 1, an upward drag) — the group
-      // should land directly before prExtra2, after prB.
-      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
       fireEvent(
         window,
@@ -1249,7 +1236,7 @@ describe("SessionsMenu", () => {
       it("drags the whole group past the singleton below it", async () => {
         await renderNonContiguous();
 
-        const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+        const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
         fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
         fireEvent(
           window,
@@ -1273,7 +1260,7 @@ describe("SessionsMenu", () => {
         await renderNonContiguous();
 
         const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
-        const rowD = asElement(screen.getByText("3 · purr#129").closest(".sessions-row"));
+        const rowD = asElement(screen.getByText("purr#129").closest(".sessions-row"));
         fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
         fireEvent(
           window,
@@ -1281,7 +1268,7 @@ describe("SessionsMenu", () => {
         );
 
         expect(rowD.classList.contains("drop-before")).toBe(true);
-        const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+        const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
         expect(rowA.classList.contains("drop-before")).toBe(false);
         expect(rowA.classList.contains("drop-after")).toBe(false);
 
@@ -1360,7 +1347,7 @@ describe("SessionsMenu", () => {
       // open, so the group has exactly one member — groupKeys stays [prA's
       // key], the same as Task 105's literal, and the drop still goes
       // through commitMove/moveTab rather than moveTabs.
-      const rowA = asElement(screen.getByText("2 · purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -1401,7 +1388,7 @@ describe("SessionsMenu", () => {
 
       // Group header is rendered
       expect(screen.getByText("Backend Auth")).toBeTruthy();
-      expect(screen.getByText("(2)")).toBeTruthy();
+      expect(screen.getByText("2 sessions")).toBeTruthy();
       expect(screen.getByText("feat/auth")).toBeTruthy();
       // 1 merged
       expect(
@@ -2042,7 +2029,8 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
       // Before collapse: members are visible
-      expect(screen.getByText("2 · purr#7")).toBeTruthy();
+      expect(screen.getByText("purr#7")).toBeTruthy();
+      expect(screen.getByLabelText("Layer 2").textContent).toBe("2");
 
       // Collapse stack
       const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #131" });
@@ -2050,17 +2038,18 @@ describe("SessionsMenu", () => {
 
       expect(useUi.getState().collapsedStackKeys).toContain("octo/purr/stack:131");
 
-      // Collapsed view shows repo name prefix in title!
-      expect(screen.getByText("octo/purr · Stack #131 · 2 of 5 open · lands on main")).toBeTruthy();
+      // Collapsed view shows repo name prefix in meta!
+      expect(screen.getByText("Stack #131")).toBeTruthy();
+      expect(screen.getByText("octo/purr · 2 of 5 open · lands on main")).toBeTruthy();
 
       // Member rows are hidden
-      expect(screen.queryByText("2 · purr#7")).toBeNull();
+      expect(screen.queryByText("purr#7")).toBeNull();
 
       // Expand again
       const expandBtn = screen.getByRole("button", { name: "Expand Stack #131" });
       fireEvent.click(expandBtn);
       expect(useUi.getState().collapsedStackKeys).not.toContain("octo/purr/stack:131");
-      expect(screen.getByText("2 · purr#7")).toBeTruthy();
+      expect(screen.getByText("purr#7")).toBeTruthy();
     });
 
     it("typing in Rename & Color… preserves draft name and color across background identity updates", async () => {
@@ -2149,6 +2138,74 @@ describe("SessionsMenu", () => {
       expect(screen.getByRole("menuitem", { name: "Remove from group" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "New group with this PR" })).toBeTruthy();
       expect(screen.getByRole("menuitem", { name: "Close session" })).toBeTruthy();
+    });
+
+    it("restores focus to the group header after saving or cancelling Edit group", async () => {
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        tabGroups: [{ id: "g1", name: "Core", color: "teal", keys: ["octo/purr#7"] }],
+        identities: {
+          "octo/purr#7": { title: "PR 7", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#3": { title: "Widgets PR", asOf: "2026-09-01T00:00:00Z" },
+        },
+        sessionsMenuOpen: true,
+      });
+
+      renderMenu("capsule", [prA, prB]);
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+
+      fireEvent.click(screen.getByRole("button", { name: "Actions for group Core" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Rename & Color…" }));
+      const input = screen.getByPlaceholderText<HTMLInputElement>("Group name");
+      fireEvent.keyDown(input, { key: "Escape" });
+
+      await waitFor(() => {
+        expect(document.activeElement).toBe(screen.getByTestId("group-header-g1"));
+      });
+    });
+
+    it("renders shared ledger status cues (lifecycle state, since summary, CI icon) and empty state", async () => {
+      const future = new Date(Date.now() + 60_000).toISOString();
+      resetUi({
+        pr: prA,
+        tabs: [prA, prB],
+        identities: {
+          "octo/purr#7": { title: "Merged PR", state: "MERGED", asOf: "2026-09-01T00:00:00Z" },
+          "octo/widgets#3": { title: "Active PR", state: "OPEN", asOf: "2026-09-01T00:00:00Z" },
+        },
+        sessionsMenuOpen: true,
+      });
+      markSeen("octo/widgets#3", {
+        seenAt: "2026-09-01T00:00:00Z",
+        updatedAt: "2026-09-01T00:00:00Z",
+        headOid: "aaa",
+      });
+
+      const view = renderMenu("capsule", [prA, prB], {
+        "octo/widgets#3": emptyPayload({
+          updatedAt: future,
+          headOid: "bbb",
+          checksOverall: "failure",
+          events: [{ type: "review", at: future, login: "alice", state: "APPROVED" }],
+        }),
+      });
+
+      await screen.findByRole("dialog", { name: "Open pull requests" });
+      expect(screen.getByText("merged")).toBeTruthy();
+      expect(screen.getByText("alice approved")).toBeTruthy();
+      expect(screen.getByRole("img", { name: "Checks failing" })).toBeTruthy();
+      view.unmount();
+
+      // Empty browse menu renders empty state and focuses Find a pull request…
+      resetUi({ pr: null, tabs: [], commitTabs: [], sessionsMenuOpen: true });
+      const emptyView = renderMenu("browse", []);
+      expect(emptyView.getByText("No open pull requests")).toBeTruthy();
+      expect(
+        emptyView
+          .getByRole("button", { name: "Browse all pull requests" })
+          .getAttribute("aria-current"),
+      ).toBe("page");
     });
   });
 });

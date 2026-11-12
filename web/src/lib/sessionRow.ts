@@ -1,6 +1,6 @@
-import type { PrActivityEvent, PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { PrActivityEvent, PrActivityPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
 
-import { prTabKey } from "../store.ts";
+import { moveTabs, prTabKey } from "../store.ts";
 import {
   dotKind,
   tabActivity,
@@ -9,6 +9,7 @@ import {
   type LastSeenMark,
   type TabActivity,
 } from "./activity.ts";
+import { isTrackedActivity } from "./tabCard.ts";
 
 export const sessionLabel = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
 
@@ -115,4 +116,61 @@ export const sessionSince = (
   const sameKind =
     lead.type === "commits" ? unseen.filter((event) => event.type === "commits").length : 1;
   return { kind: act.kind, text: eventText(lead, sameKind), more: unseen.length - sameKind };
+};
+
+export type SessionRowState = "merged" | "closed" | "draft";
+
+/** "merged" / "closed" / "draft", or null for an open, ready PR. The live
+ * poll wins over the saved identity, since it is the newer of the two. */
+export const sessionRowState = (
+  identity: PrIdentity | undefined,
+  payload: PrActivityPayload | undefined,
+): SessionRowState | null => {
+  const tracked = isTrackedActivity(payload) ? payload : undefined;
+  const state = tracked?.prState ?? identity?.state;
+  if (state === "MERGED") return "merged";
+  if (state === "CLOSED") return "closed";
+  return (tracked?.isDraft ?? identity?.isDraft) ? "draft" : null;
+};
+
+/**
+ * Display-space → store-space reorder for grouped session lists (`SessionLedger`).
+ * `keys` is the contiguous display block being moved (one tab, or every member
+ * of a custom/stack group) and `at` is where its first row lands in `displayTabs`
+ * once `keys` itself is removed.
+ *
+ * Because `groupTabs` anchors each group at the FIRST `tabs[]` slot occupied by
+ * any of its members, splicing `keys` just before the first store slot held by
+ * any trailing display tab guarantees the rendered group order matches `at`
+ * even when stack members were previously scattered across `tabs[]`.
+ *
+ * Returns the new 0-based display index of `moved` when a move occurred, or
+ * `null` if the block was already at `at`.
+ */
+export const commitSessionDisplayMove = ({
+  keys,
+  at,
+  moved,
+  displayTabs,
+  tabs,
+}: {
+  keys: readonly string[];
+  at: number;
+  moved?: PrRefPayload;
+  displayTabs: readonly PrRefPayload[];
+  tabs: readonly PrRefPayload[];
+}): number | null => {
+  const keySet = new Set(keys);
+  const blockAt = displayTabs.findIndex((tab) => keySet.has(prTabKey(tab)));
+  if (blockAt === -1) return null;
+  const remainingDisplay = displayTabs.filter((tab) => !keySet.has(prTabKey(tab)));
+  const clamped = Math.max(0, Math.min(at, remainingDisplay.length));
+  if (clamped === blockAt) return null;
+  const trailing = new Set(remainingDisplay.slice(clamped).map(prTabKey));
+  const remainingStore = tabs.filter((tab) => !keySet.has(prTabKey(tab)));
+  const firstTrailing = remainingStore.findIndex((tab) => trailing.has(prTabKey(tab)));
+  moveTabs(keys, firstTrailing === -1 ? remainingStore.length : firstTrailing);
+  if (!moved) return clamped;
+  const offset = Math.max(0, keys.indexOf(prTabKey(moved)));
+  return clamped + offset;
 };

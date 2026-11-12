@@ -41,11 +41,11 @@ describe("SessionList", () => {
     const { container } = render(<SessionList />);
     expect(container.querySelector(".session-list")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Open sessions 2" })).toBeDefined();
-    // The row shows "repo #N"; the full owner/repo#N is its accessible name.
-    expect(screen.getByText("purr #7")).toBeDefined();
+    // The row shows "repo#N"; the full owner/repo#N is its accessible name.
+    expect(screen.getByText("purr#7")).toBeDefined();
     expect(screen.getByText("Add widgets")).toBeDefined();
     expect(screen.getByRole("button", { name: "octo/purr#7 — Add widgets" })).toBeDefined();
-    expect(screen.getByText("widgets #42")).toBeDefined();
+    expect(screen.getByText("widgets#42")).toBeDefined();
     expect(
       screen.getByRole("button", { name: "octo/widgets#42 — Teach widget to purr" }),
     ).toBeDefined();
@@ -63,7 +63,7 @@ describe("SessionList", () => {
     render(<SessionList />);
     expect(useUi.getState().pr).toBeNull();
 
-    const row = screen.getByRole("button", { name: /octo\/purr#7/i });
+    const row = screen.getByRole("button", { name: /^octo\/purr#7/i });
     fireEvent.click(row);
 
     expect(useUi.getState().pr).toEqual(prA);
@@ -112,8 +112,8 @@ describe("SessionList", () => {
     });
 
     render(<SessionList />);
-    expect(screen.getByText("purr #7")).toBeDefined();
-    expect(screen.getByText("widgets #7")).toBeDefined();
+    expect(screen.getByText("purr#7")).toBeDefined();
+    expect(screen.getByText("widgets#7")).toBeDefined();
   });
 
   it("multi-select allows selecting rows and grouping them", () => {
@@ -196,7 +196,7 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    const menuBtn = screen.getByRole("button", { name: "Actions for Feature Team" });
+    const menuBtn = screen.getByRole("button", { name: "Actions for group Feature Team" });
     fireEvent.click(menuBtn);
 
     const moveDownItem = screen.getByText("Move group down");
@@ -209,7 +209,7 @@ describe("SessionList", () => {
     expect(useUi.getState().tabs).toEqual([prB, prA]);
 
     // Move group back up
-    fireEvent.click(screen.getByRole("button", { name: "Actions for Feature Team" }));
+    fireEvent.click(screen.getByRole("button", { name: "Actions for group Feature Team" }));
     fireEvent.click(screen.getByText("Move group up"));
     expect(useUi.getState().tabs).toEqual([prA, prB]);
   });
@@ -234,7 +234,7 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    const groupHeader = screen.getByTestId("sessionlist-group-g1");
+    const groupHeader = screen.getByTestId("group-header-g1");
     fireEvent.keyDown(groupHeader, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([prB, prA]);
 
@@ -262,10 +262,10 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    const groupHeader = screen.getByTestId("sessionlist-group-g1");
+    const groupHeader = screen.getByTestId("group-header-g1");
     groupHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
 
-    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    const rowB = screen.getByRole("button", { name: /^octo\/widgets#42/i });
     rowB.getBoundingClientRect = () => new DOMRect(0, 50, 360, 40);
 
     fireEvent.pointerDown(groupHeader, { pointerId: 1, clientY: 10, button: 0 });
@@ -312,12 +312,12 @@ describe("SessionList", () => {
 
     const { container } = render(<SessionList />);
 
-    const rowA = screen.getByRole("button", { name: /octo\/purr#7/i });
-    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    const rowA = screen.getByRole("button", { name: /^octo\/purr#7/i });
+    const rowB = screen.getByRole("button", { name: /^octo\/widgets#42/i });
     rowA.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
     rowB.getBoundingClientRect = () => new DOMRect(0, 50, 360, 40);
 
-    const wrappers = container.querySelectorAll('[class*="row-wrapper"]');
+    const wrappers = container.querySelectorAll("[data-session-key]");
     expect(wrappers).toHaveLength(2);
 
     fireEvent.pointerDown(rowA, { pointerId: 1, clientY: 10, button: 0 });
@@ -363,7 +363,7 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    expect(screen.getByTestId(`sessionlist-stack-${sKey}`)).toBeDefined();
+    expect(screen.getByTestId(`stack-group-header-${sKey}`)).toBeDefined();
     const menuBtn = screen.getByRole("button", { name: "Actions for Stack #100" });
     expect(menuBtn).toBeDefined();
     fireEvent.click(menuBtn);
@@ -415,7 +415,7 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    const stackHeader = screen.getByTestId("sessionlist-stack-octo/purr/stack:100");
+    const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:100");
     fireEvent.keyDown(stackHeader, { key: "ArrowDown", altKey: true, shiftKey: true });
     expect(useUi.getState().tabs).toEqual([prB, prA, prA2]);
 
@@ -445,10 +445,10 @@ describe("SessionList", () => {
 
     render(<SessionList />);
 
-    const stackHeader = screen.getByTestId("sessionlist-stack-octo/purr/stack:100");
+    const stackHeader = screen.getByTestId("stack-group-header-octo/purr/stack:100");
     stackHeader.getBoundingClientRect = () => new DOMRect(0, 0, 360, 40);
 
-    const rowB = screen.getByRole("button", { name: /octo\/widgets#42/i });
+    const rowB = screen.getByRole("button", { name: /^octo\/widgets#42/i });
     rowB.getBoundingClientRect = () => new DOMRect(0, 100, 360, 40);
 
     fireEvent.pointerDown(stackHeader, { pointerId: 1, clientY: 10, button: 0 });
@@ -486,7 +486,7 @@ describe("SessionList", () => {
 
     // Initially expanded
     expect(screen.getByText("PR 7")).toBeDefined();
-    expect(screen.getByText("purr #7")).toBeDefined();
+    expect(screen.getByText("purr#7")).toBeDefined();
 
     // Click collapse button
     const collapseBtn = screen.getByRole("button", { name: "Collapse Stack #100" });
@@ -535,7 +535,7 @@ describe("SessionList", () => {
     render(<SessionList />);
 
     // Options menu button for prA
-    const menuBtnA = screen.getByRole("button", { name: "Actions for #7" });
+    const menuBtnA = screen.getByRole("button", { name: "Actions for octo/purr#7" });
     fireEvent.click(menuBtnA);
 
     // Shows "Add to group" with Group 2 and its color dot
@@ -555,7 +555,7 @@ describe("SessionList", () => {
     expect(useUi.getState().tabGroups.find((g) => g.id === "g1")).toBeUndefined();
 
     // Open options menu again on prA and create a new group with this PR
-    fireEvent.click(screen.getByRole("button", { name: "Actions for #7" }));
+    fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#7" }));
     expect(screen.queryByText("Remove from group")).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "New group with this PR" }));
     const createdGroup = useUi.getState().tabGroups.find((g) => g.keys.includes("octo/purr#7"));
@@ -572,8 +572,42 @@ describe("SessionList", () => {
     ).toBe(TAB_GROUP_COLOR_CONFIG.amber.dot);
 
     // Open options menu again on prA and close session
-    fireEvent.click(screen.getByRole("button", { name: "Actions for #7" }));
+    fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#7" }));
     fireEvent.click(screen.getByText("Close session"));
     expect(useUi.getState().tabs).toEqual([prB]);
+  });
+
+  it("⌥⇧↓ / ⌥⇧↑ in SessionList reorders non-contiguous stack members in display space", () => {
+    // tabs[] = [prA2 (pos 2), prB (singleton), prA (pos 1)] — non-contiguous in store,
+    // rendered in display order as [prA, prA2, prB].
+    resetUi({
+      pr: null,
+      tabs: [prA2, prB, prA],
+      identities: {
+        "octo/purr#7": {
+          title: "Layer 1",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 1, baseRefName: "main", layers: [] },
+        },
+        "octo/purr#8": {
+          title: "Layer 2",
+          asOf: "2026-09-01T00:00:00Z",
+          stack: { number: 100, size: 2, position: 2, baseRefName: "main", layers: [] },
+        },
+        "octo/widgets#42": { title: "Singleton", asOf: "2026-09-01T00:00:00Z" },
+      },
+    });
+
+    const { container } = render(<SessionList />);
+    const rowA = screen.getByRole("button", { name: "octo/purr#7 — Layer 1" });
+    rowA.focus();
+    fireEvent.keyDown(rowA, { key: "ArrowDown", altKey: true, shiftKey: true });
+    expect(useUi.getState().tabs).toEqual([prB, prA2, prA]);
+    const rowsAfter = [...container.querySelectorAll<HTMLElement>("[data-session-key]")];
+    expect(rowsAfter.map((r) => r.dataset.sessionKey)).toEqual([
+      "octo/widgets#42",
+      "octo/purr#7",
+      "octo/purr#8",
+    ]);
   });
 });
