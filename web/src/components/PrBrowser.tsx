@@ -3,14 +3,9 @@
 // surface lists what purr already knows; this is the "show me a table with
 // filters" half of that story.
 //
-// DEVIATIONS from the design doc, concrete and listed here (see also the
-// task report):
-//
-//  1. Author avatars are not fetched/rendered — the author column is a plain
-//     login string. Avatars are a per-row image request the table's rows would
-//     multiply; the existing hovercard remains a follow-up.
-//
 // RESOLVED, formerly deviations:
+//  - Author avatars now render inline via `<Avatar>` (`loading="lazy"`,
+//    `referrerPolicy="no-referrer"`, initials fallback).
 //  - The filter box filters the loaded rows locally via `rankPrs` and, when
 //    the current scope is not fully loaded (`rows.length < total`), queries
 //    GitHub (`?q=`, `first: 25`) after the 300 ms debounce and merges those
@@ -38,6 +33,7 @@
 
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -49,6 +45,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
   DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
@@ -56,6 +53,7 @@ import {
   type BrowsePayload,
   type BrowsePrRow,
   type FinderScope,
+  type PrActivityPayload,
   type PrInvolvement,
   type RemoteSearchState,
 } from "@purr/api-types";
@@ -64,6 +62,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   Ellipsis,
   GitBranch,
   Layers2,
@@ -75,14 +74,25 @@ import {
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
+import { Avatar } from "./Avatar.tsx";
 import { SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
+import {
+  BatchSelectionBar,
+  GroupEditor,
+  GroupStatusPills,
+  selectionBtnClass,
+  SessionSinceView,
+  SessionStateBadge,
+} from "./SessionLedger.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
-import { STATUS_MARK_ICON } from "./statusIcons.tsx";
+import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { Kbd } from "../ui/Kbd/Kbd.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
+import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { cx } from "../lib/cx.ts";
 import {
   BROWSE_COMPACT_QUERY,
@@ -99,6 +109,7 @@ import {
 import { deriveCourtForRow, effectiveReviewDecision } from "../lib/browseCourt.ts";
 import type { CourtVerdict } from "../lib/court.ts";
 import { isSortDirection, type SortDirection } from "../lib/files.ts";
+import { computeBrowseGroupStatusCounts } from "../lib/groupStatus.ts";
 import {
   initialScope,
   loadRememberedScope,
@@ -128,15 +139,17 @@ import {
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
+import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
 import { groupByStack, type StackGroupKey } from "../lib/stackGrouping.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
-import { stackGroupKey } from "../lib/tabGroups.ts";
-import { identityFromBrowseRow } from "../lib/tabIdentity.ts";
+import { stackGroupKey, type TabGroupColor } from "../lib/tabGroups.ts";
+import { identityFromBrowseRow, overlayLiveActivityOnBrowseRow } from "../lib/tabIdentity.ts";
 import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { persistGlobal, readGlobal } from "../lib/uiState.ts";
 import { browseRefetchInterval, useVisibleAndFocused } from "../lib/useBrowseRefresh.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useMediaQuery } from "../lib/useMediaQuery.ts";
+import { useRangeSelection } from "../lib/useRangeSelection.ts";
 import {
   browseUrl,
   useBoot,
@@ -146,15 +159,24 @@ import {
   useRecentPrs,
   type BrowseParams,
 } from "../queries.ts";
-import { addTabsToGroup, createTabGroup, toast, upsertTabIdentity, useUi } from "../store.ts";
-import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
+import { activityQuery } from "../queries/activity.ts";
+import {
+  addTabsToGroup,
+  closeTab,
+  createTabGroup,
+  toast,
+  upsertTabIdentity,
+  useUi,
+} from "../store.ts";
+import { AddToGroupItems, SessionRowMenuItems } from "./SessionMenuItems.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+import styles from "./PrBrowser.module.css";
 
 const prUrl = (pr: BrowsePrRow): string =>
   `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
 
 /** Same guarded-clipboard shape as `DiffPane.tsx`'s `copyCommentLink`. */
-const copyPrUrl = (pr: BrowsePrRow): void => {
+const copyText = (value: string, successToast: string, failureToast = "Could not copy"): void => {
   let clipboard: Clipboard | undefined;
   try {
     clipboard = navigator.clipboard;
@@ -162,14 +184,17 @@ const copyPrUrl = (pr: BrowsePrRow): void => {
     clipboard = undefined;
   }
   if (!clipboard) {
-    toast("Could not copy link");
+    toast(failureToast);
     return;
   }
   void clipboard
-    .writeText(prUrl(pr))
-    .then(() => toast("Link copied"))
-    .catch(() => toast("Could not copy link"));
+    .writeText(value)
+    .then(() => toast(successToast))
+    .catch(() => toast(failureToast));
 };
+
+const copyPrUrl = (pr: BrowsePrRow): void =>
+  copyText(prUrl(pr), "Link copied", "Could not copy link");
 
 const openOnGithub = (pr: BrowsePrRow): void => {
   window.open(prUrl(pr), "_blank", "noopener");
@@ -470,8 +495,73 @@ const COLUMN_HEADERS: Record<BrowseColumnId, { children?: ReactNode; "aria-label
  */
 const KeyHintTip = ({ label, hint }: { label: string; hint: string }): ReactNode => (
   <>
-    {label} <kbd>{hint}</kbd>
+    {label} <Kbd variant="tooltip">{hint}</Kbd>
   </>
+);
+
+const DEFAULT_BASE_BRANCHES = new Set(["main", "master"]);
+
+const nonDefaultBaseOf = (pr: BrowsePrRow): string | null => {
+  const effectiveBase = pr.stack ? pr.stack.baseRefName : pr.baseRefName;
+  if (!effectiveBase || DEFAULT_BASE_BRANCHES.has(effectiveBase)) return null;
+  return effectiveBase;
+};
+
+const openRowsAsNamedGroup = (
+  groupRows: readonly BrowsePrRow[],
+  groupName: string,
+  color: TabGroupColor,
+  rowsAt: number,
+): void => {
+  const keys: string[] = [];
+  for (const pr of groupRows) {
+    const ref = refOf(pr);
+    keys.push(prRefKey(ref));
+    openPrBackground(ref, identityFromBrowseRow(pr, rowsAt));
+  }
+  if (keys.length === 0) return;
+  const existing = useUi.getState().tabGroups.find((g) => g.name === groupName);
+  if (existing) {
+    addTabsToGroup(existing.id, keys);
+    toast(`Updated ${groupName}`);
+  } else {
+    createTabGroup(keys, groupName, color);
+    toast(`Opened ${keys.length} in ${groupName}`);
+  }
+};
+
+const PrRowTitleTip = ({
+  refText,
+  pr,
+  act,
+}: {
+  refText: string;
+  pr: BrowsePrRow;
+  act: ReturnType<typeof tabActivity> | null;
+}): ReactNode => (
+  <div className={styles["title-tip"]}>
+    <div className={styles["title-tip-head"]}>
+      <span className={styles["title-tip-ref"]}>{refText}</span>
+      {(pr.baseRefName || pr.headRefName) && (
+        <span className={styles["title-tip-branches"]}>
+          {pr.baseRefName || "base"} ← {pr.headRefName || "head"}
+        </span>
+      )}
+    </div>
+    <span className={styles["title-tip-text"]}>{pr.title}</span>
+    {act && act.tooltipLines.length > 0 && (
+      <div className={styles["title-tip-events"]}>
+        {act.tooltipLines.map((line, idx) => (
+          // Unseen events, newest first, rebuilt on render: position is identity.
+          // oxlint-disable-next-line no-array-index-key -- see above
+          <span key={idx}>
+            <StatusLineView line={line} />
+          </span>
+        ))}
+        {act.tooltipMore > 0 && <span>+{act.tooltipMore} more</span>}
+      </div>
+    )}
+  </div>
 );
 
 /**
@@ -759,13 +849,19 @@ const Row = ({
   viewer,
   filter,
   columns,
+  compact,
   chipLimit,
   layoutWidth,
   isOpenTab,
+  selected,
+  hasSelection,
+  liveActivity,
+  mark,
   fullFidelityVerdict,
   member,
   rowsAt,
   onSelect,
+  onToggleSelect,
 }: {
   pr: BrowsePrRow;
   index: number;
@@ -776,6 +872,7 @@ const Row = ({
    * the `<thead>` are built from, so a row can never hand a cell to the
    * wrong `<col>`'s width. See `lib/browseColumns.ts`. */
   columns: readonly BrowseColumn[];
+  compact: boolean;
   /** The UPPER BOUND on labels that get their own chip at this width
    * (`browseLabelChipLimit`); the count actually drawn is measured per row. */
   chipLimit: number;
@@ -786,6 +883,10 @@ const Row = ({
    * perfectly good constant 0. */
   layoutWidth: number;
   isOpenTab: boolean;
+  selected: boolean;
+  hasSelection: boolean;
+  liveActivity: PrActivityPayload | undefined;
+  mark: LastSeenMark | undefined;
   /** When the page these rows came from was fetched — the `asOf` any identity
    * snapshot taken from this row is stamped with. */
   rowsAt: number;
@@ -800,11 +901,29 @@ const Row = ({
    * title's layer badge in place of the per-row stack chip. */
   member?: { position: number };
   onSelect: (key: string) => void;
+  onToggleSelect: (key: string, shiftKey: boolean) => void;
 }): ReactNode => {
   const verdict = fullFidelityVerdict ?? deriveCourtForRow(pr, viewer);
   const role = yourRole(pr, viewer, filter);
   const tabGroups = useUi((state) => state.tabGroups);
+  const key = keyOf(pr);
   const ref = `${pr.owner}/${pr.repo}#${pr.number}`;
+  const isInCustomGroup = useMemo(
+    () => tabGroups.some((g) => g.keys.includes(key)),
+    [tabGroups, key],
+  );
+
+  const rowState = browseRowState(pr);
+  const targetBase = !member && !compact ? nonDefaultBaseOf(pr) : null;
+  const act = useMemo(
+    () => (isOpenTab && liveActivity ? tabActivity(liveActivity, mark, viewer) : null),
+    [isOpenTab, liveActivity, mark, viewer],
+  );
+  const rowSince = useMemo(
+    () => (isOpenTab && liveActivity ? sessionSince(liveActivity, mark, viewer) : null),
+    [isOpenTab, liveActivity, mark, viewer],
+  );
+
   // Everything OUTSIDE the label cluster that changes the width available to
   // it, so `LabelChips` re-measures when any of it moves. Two entries are easy
   // to miss and both were, each with its own measured symptom: the COLUMN SET
@@ -816,8 +935,9 @@ const Row = ({
     layoutWidth,
     columns.map((column) => column.id).join(","),
     isOpenTab,
-    pr.state,
-    pr.isDraft,
+    rowState ?? "",
+    targetBase ?? "",
+    rowSince?.text ?? "",
     // The stack chip is another sibling on the same line — a row that
     // gains/loses one (a stack membership answer landing after the row's
     // first paint) moves the space left for label chips exactly like the
@@ -862,6 +982,18 @@ const Row = ({
          * `.pr-browser-title-inner`/`.pr-browser-row-actions` in styles.css
          * for what `display: flex` on a table cell costs. */}
         <span className="pr-browser-title-inner">
+          <input
+            type="checkbox"
+            className={styles["row-checkbox"]}
+            aria-label={`Select ${ref}`}
+            checked={selected}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => {
+              const shiftKey =
+                "shiftKey" in event.nativeEvent && Boolean(event.nativeEvent.shiftKey);
+              onToggleSelect(key, shiftKey);
+            }}
+          />
           {isOpenTab && (
             <Tooltip content="Open in a review session">
               <span className="chip pr-browser-open-session-chip">
@@ -882,35 +1014,47 @@ const Row = ({
           {/* F15: the title text alone gets the ellipsis treatment — the
            * glyph/chips beside it stay full-size regardless of how long the
            * title is, rather than the whole cell (and everything in it)
-           * getting clipped together. The repo convention is the rich
-           * `Tooltip`, not a native `title`; unlike `Header.tsx`'s own
-           * truncation-aware title, this always shows on hover rather than
-           * measuring actual overflow per row — a deliberate simplification
-           * for a column repeated up to 100 times per page. No `tabIndex`
-           * either, for the same reason `CourtDot` skips it — see its own
-           * comment. */}
-          <Tooltip content={pr.title}>
+           * getting clipped together. */}
+          <Tooltip content={<PrRowTitleTip refText={ref} pr={pr} act={act} />}>
             <span className="pr-browser-title-text">{pr.title}</span>
           </Tooltip>
-          {pr.state !== "OPEN" && (
-            <span className="chip pr-browser-state-badge">
-              {pr.state === "MERGED" ? "merged" : "closed"}
-            </span>
-          )}
           {/* Inside a stack card the card's header already names the stack and
            * the badge gives the layer, so the chip only shows on a stack row
            * that stands alone. */}
           {pr.stack && !member && (
             <span className="chip stack-chip">{stackChipLabel(pr.stack)}</span>
           )}
-          {pr.isDraft && <span className="chip">draft</span>}
+          <SessionStateBadge
+            state={rowState}
+            className={
+              rowState === "merged" || rowState === "closed" ? "pr-browser-state-badge" : undefined
+            }
+          />
+          {targetBase && (
+            <Tooltip content={`Targets branch ${targetBase}`}>
+              <span className={styles["target-branch"]}>
+                <GitBranch size={10} aria-hidden="true" />
+                <span className={styles["target-branch-text"]}>{targetBase}</span>
+              </span>
+            </Tooltip>
+          )}
+          <SessionSinceView since={rowSince} />
           <LabelChips labels={pr.labels} chipLimit={chipLimit} lineKey={lineKey} />
         </span>
       </td>
     ),
     author: (
       <td key="author" className="pr-browser-author">
-        {pr.author ?? ""}
+        {pr.author ? (
+          <Tooltip content={pr.author}>
+            <span className={styles["author-cell"]}>
+              <Avatar login={pr.author} size={16} className={styles["author-avatar"]} />
+              <span className={styles["author-login"]}>{pr.author}</span>
+            </span>
+          </Tooltip>
+        ) : (
+          ""
+        )}
       </td>
     ),
     role: role ? (
@@ -950,14 +1094,6 @@ const Row = ({
         {relativeTime(pr.updatedAt)}
       </td>
     ),
-    // Item 4: a plain table cell with an inline-flex wrapper INSIDE it — this
-    // used to be `display: flex` on the `<td>` itself, which takes the cell
-    // out of the table's own layout: it stopped stretching to the row's
-    // height (30px inside a 33px row, 30px inside a 52px one), lost the
-    // `vertical-align: middle` every other cell has, and left its
-    // border-bottom floating short of the row's. The buttons' `y`/`o` are
-    // KEY HINTS, not names — the name is the `aria-label`, the tooltip
-    // spells the action out and renders the key as a `<kbd>`.
     actions: (
       <td key="actions" className="pr-browser-row-actions">
         <span className="pr-browser-row-actions-inner">
@@ -997,34 +1133,18 @@ const Row = ({
             <Menu.Portal>
               <Menu.Positioner align="end" side="bottom" sideOffset={4}>
                 <Menu.Popup tone="pop">
-                  {tabGroups && tabGroups.length > 0 && (
-                    <>
-                      <AddToGroupMenuSection
-                        groups={tabGroups}
-                        onSelect={(g, event) => {
-                          event.stopPropagation();
-                          const r = refOf(pr);
-                          const id = identityFromBrowseRow(pr, rowsAt);
-                          openPrBackground(r, id);
-                          addTabsToGroup(g.id, [prRefKey(r)]);
-                          toast(`Added to ${g.name}`);
-                        }}
-                      />
-                      <Menu.Separator />
-                    </>
-                  )}
-                  <Menu.Item
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      const r = refOf(pr);
-                      const id = identityFromBrowseRow(pr, rowsAt);
-                      openPrBackground(r, id);
-                      createTabGroup([prRefKey(r)], pr.title ?? ref);
-                      toast("Created group");
-                    }}
-                  >
-                    New group with this PR
-                  </Menu.Item>
+                  <SessionRowMenuItems
+                    tab={refOf(pr)}
+                    tabTitle={pr.title ?? ref}
+                    headRefName={pr.headRefName || undefined}
+                    tabGroups={tabGroups}
+                    isInCustomGroup={isInCustomGroup}
+                    isOpenSession={isOpenTab}
+                    onEnsureOpen={() =>
+                      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt))
+                    }
+                    onClose={() => closeTab(refOf(pr))}
+                  />
                 </Menu.Popup>
               </Menu.Positioner>
             </Menu.Portal>
@@ -1035,23 +1155,19 @@ const Row = ({
   };
   return (
     <tr
-      className={[
+      className={cx(
         "pr-browser-row",
+        styles["row-hover-reveal"],
         index === activeIndex && "active",
         isOpenTab && "pr-browser-row-open",
+        selected && styles["row-selected"],
+        hasSelection && styles["has-selection"],
         member && "pr-browser-stack-member",
-      ]
-        .filter(Boolean)
-        .join(" ")}
+      )}
+      {...(selected ? { "data-selected": "" } : {})}
       aria-selected={index === activeIndex}
-      // F17: `onMouseEnter` used to move the KEYBOARD cursor to whatever row
-      // the mouse happened to pass over — casually moving the mouse (no
-      // click) silently redirected what Enter/y/o would act on next. Pure
-      // hover styling already exists in CSS (`.pr-browser-row:hover`), so
-      // there is nothing left needing this handler; `onSelect` now fires
-      // only from an explicit click.
       onClick={(event) => {
-        onSelect(keyOf(pr));
+        onSelect(key);
         onRowClick(pr, rowsAt, event);
       }}
     >
@@ -1125,6 +1241,10 @@ export const PrBrowser = (): ReactNode => {
   const viewer = boot?.viewer ?? null;
   const recents = useRecentPrs();
   const tabs = useUi((state) => state.tabs);
+  const tabGroups = useUi((state) => state.tabGroups);
+  const lastSeen = useUi((state) => state.lastSeen);
+  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
+  const activity = useQuery(activityQueryOpts).data;
 
   const [prefs, setPrefs] = useState(initialPrefs);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1132,6 +1252,8 @@ export const PrBrowser = (): ReactNode => {
   const [searchText, setSearchText] = useState("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [lastGoodRows, setLastGoodRows] = useState<BrowsePrRow[]>([]);
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
+  const [groupingOpen, setGroupingOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const authorTriggerRef = useRef<HTMLButtonElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1417,13 +1539,26 @@ export const PrBrowser = (): ReactNode => {
   const remoteSearch = useBrowsePrsSearch(browseParams, debouncedSearch, remoteSearchEnabled);
 
   const candidateRows = useMemo(() => {
-    if (!remoteSearchEnabled || !remoteSearch.data?.rows.length) return rows;
-    const remoteRows =
-      trimmedSearch !== debouncedSearch
-        ? remoteSearch.data.rows.map(({ searchRank: _dropped, ...rest }) => rest)
-        : remoteSearch.data.rows;
-    return mergeSearchPrs(rows, remoteRows);
-  }, [rows, remoteSearchEnabled, remoteSearch.data, trimmedSearch, debouncedSearch]);
+    const merged =
+      !remoteSearchEnabled || !remoteSearch.data?.rows.length
+        ? rows
+        : mergeSearchPrs(
+            rows,
+            trimmedSearch !== debouncedSearch
+              ? remoteSearch.data.rows.map(({ searchRank: _dropped, ...rest }) => rest)
+              : remoteSearch.data.rows,
+          );
+    if (!activity) return merged;
+    return merged.map((row) => overlayLiveActivityOnBrowseRow(row, activity[keyOf(row)], rowsAt));
+  }, [
+    rows,
+    remoteSearchEnabled,
+    remoteSearch.data,
+    trimmedSearch,
+    debouncedSearch,
+    activity,
+    rowsAt,
+  ]);
 
   const textSearching =
     scopeIncomplete &&
@@ -1519,6 +1654,15 @@ export const PrBrowser = (): ReactNode => {
   // strip). One `useMemo`, one O(rows) pass total (`groupByRepo` partitions
   // once, `groupByStack` partitions each bucket once) — never a
   // per-row/per-stack scan.
+  const toggleGroupCollapsed = useCallback((groupKey: string): void => {
+    setCollapsedGroupKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }, []);
+
   const displayGroups = useMemo(() => {
     const buckets: { repoKey: string | null; rows: BrowsePrRow[] }[] =
       prefs.groupByRepoOn && scope.kind !== "repo"
@@ -1529,6 +1673,7 @@ export const PrBrowser = (): ReactNode => {
     // keyboard order (`displayRows` below) and paint order stay one list.
     return buckets.map((bucket) => ({
       repoKey: bucket.repoKey,
+      allRows: bucket.rows,
       stackGroups: groupByStack(bucket.rows, rowStackKeyOf).map((group) =>
         group.stack && group.items.length > 1
           ? { ...group, items: group.items.toReversed() }
@@ -1537,17 +1682,53 @@ export const PrBrowser = (): ReactNode => {
     }));
   }, [sorted, prefs.groupByRepoOn, scope.kind]);
 
-  // The flat DISPLAY order — what keyboard nav walks and what `activeIndex`
-  // indexes into. This can differ from `sorted`'s own order the moment a
-  // stack group's anchor member isn't already adjacent to its other
-  // members (see the brief); rendering must never derive its row list from
-  // `sorted` directly once grouping is in play.
+  // The flat DISPLAY order — what keyboard nav walks, what Shift-click range
+  // selection spans, and what `activeIndex` indexes into. Collapsed repo
+  // groups and collapsed multi-layer stack cards are omitted so `j`/`k` never
+  // step onto hidden rows.
   const displayRows = useMemo(
-    () => displayGroups.flatMap((bucket) => bucket.stackGroups.flatMap((group) => group.items)),
-    [displayGroups],
+    () =>
+      displayGroups.flatMap((bucket) => {
+        if (bucket.repoKey !== null && collapsedGroupKeys.has(`repo:${bucket.repoKey}`)) {
+          return [];
+        }
+        return bucket.stackGroups.flatMap((group) => {
+          if (
+            group.stack &&
+            group.items.length > 1 &&
+            collapsedGroupKeys.has(`stack:${group.key}`)
+          ) {
+            return [];
+          }
+          return group.items;
+        });
+      }),
+    [displayGroups, collapsedGroupKeys],
   );
 
   const rowKeys = useMemo(() => displayRows.map(keyOf), [displayRows]);
+  const rowByKey = useMemo(() => new Map(sorted.map((r) => [keyOf(r), r])), [sorted]);
+  const sortedKeySet = useMemo(() => new Set(rowByKey.keys()), [rowByKey]);
+
+  const {
+    selectedKeys: activeSelectedKeys,
+    allVisibleSelected,
+    someVisibleSelected,
+    toggleSelect,
+    toggleSelectAllVisible,
+    clearSelection,
+  } = useRangeSelection(rowKeys, sortedKeySet);
+
+  const openSelectedInBackground = useCallback((): string[] => {
+    const keys: string[] = [];
+    for (const key of activeSelectedKeys) {
+      const pr = rowByKey.get(key);
+      if (!pr) continue;
+      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt));
+      keys.push(key);
+    }
+    return keys;
+  }, [activeSelectedKeys, rowByKey, rowsAt]);
   // F17: a refetch that drops the previously active row (merged out of an
   // "open" filter, say) used to clamp the missing index to 0 — snapping
   // the keyboard cursor to the TOP row as if the user had pressed Home, not
@@ -1585,6 +1766,10 @@ export const PrBrowser = (): ReactNode => {
 
   const moveActive = (delta: 1 | -1): void => {
     if (rowKeys.length === 0) return;
+    if (activeIndex < 0) {
+      setActiveKey(rowKeys[delta > 0 ? 0 : rowKeys.length - 1] ?? null);
+      return;
+    }
     const next = (activeIndex + delta + rowKeys.length) % rowKeys.length;
     setActiveKey(rowKeys[next] ?? null);
   };
@@ -1594,11 +1779,13 @@ export const PrBrowser = (): ReactNode => {
     // modifier check, a held Ctrl/Alt/Meta turned an unrelated OS/browser
     // chord into a purr action instead (Ctrl+O opened GitHub, Ctrl+1 both
     // switched the filter AND spent a fetch, ⌘K moved the row cursor).
-    // `Enter`'s own Shift-to-open-background is the one deliberate
-    // exception, handled inside its own branch below.
+    // `Enter`'s Shift-to-open-background and `x`'s Shift-range-select are the
+    // two deliberate exceptions.
     if (
-      (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) &&
-      event.key !== "Enter"
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      (event.shiftKey && event.key !== "Enter" && event.key.toLowerCase() !== "x")
     ) {
       return;
     }
@@ -1614,6 +1801,17 @@ export const PrBrowser = (): ReactNode => {
     const wasPendingG = pendingG.current;
     pendingG.current = false;
 
+    if (event.key === "Escape" && !typingInSearch && activeSelectedKeys.size > 0) {
+      event.preventDefault();
+      clearSelection();
+      setGroupingOpen(false);
+      return;
+    }
+    if (!typingInSearch && event.key.toLowerCase() === "x" && activeRow) {
+      event.preventDefault();
+      toggleSelect(keyOf(activeRow), event.shiftKey);
+      return;
+    }
     if (event.key === "/" && !typingInSearch) {
       event.preventDefault();
       inputRef.current?.focus();
@@ -1693,135 +1891,197 @@ export const PrBrowser = (): ReactNode => {
     narrow: narrowLabels,
   });
 
-  const renderRow = (pr: BrowsePrRow, index: number, member?: { position: number }): ReactNode => (
-    <Row
-      key={keyOf(pr)}
-      pr={pr}
-      index={index}
-      activeIndex={activeIndex}
-      viewer={viewer}
-      filter={prefs.filter}
-      member={member}
-      columns={columns}
-      chipLimit={chipLimit}
-      layoutWidth={layoutWidth}
-      isOpenTab={openTabKeys.has(keyOf(pr))}
-      fullFidelityVerdict={fullFidelityVerdicts.get(keyOf(pr))}
-      rowsAt={rowsAt}
-      onSelect={setActiveKey}
-    />
-  );
+  const renderRow = (pr: BrowsePrRow, index: number, member?: { position: number }): ReactNode => {
+    const key = keyOf(pr);
+    return (
+      <Row
+        key={key}
+        pr={pr}
+        index={index}
+        activeIndex={activeIndex}
+        viewer={viewer}
+        filter={prefs.filter}
+        member={member}
+        columns={columns}
+        compact={compact}
+        chipLimit={chipLimit}
+        layoutWidth={layoutWidth}
+        isOpenTab={openTabKeys.has(key)}
+        selected={activeSelectedKeys.has(key)}
+        hasSelection={activeSelectedKeys.size > 0}
+        liveActivity={activity?.[key]}
+        mark={lastSeen[key]}
+        fullFidelityVerdict={fullFidelityVerdicts.get(key)}
+        rowsAt={rowsAt}
+        onSelect={setActiveKey}
+        onToggleSelect={toggleSelect}
+      />
+    );
+  };
 
   const tableBody = ((): ReactNode => {
     // Runs across every bucket/group below, so a row's `index` prop (what
     // `Row` compares against `activeIndex`) lands on its DISPLAY position —
     // the same order `displayRows`/`rowKeys` above were built from.
     let index = 0;
-    return displayGroups.map((bucket, bucketIndex) => (
-      // F16: was a bare `<>` — unkeyed, so React had no stable identity
-      // for a whole group across a re-order (a sort-field flip moving a
-      // repo's position), only for the `tr`s inside it.
-      <Fragment key={bucket.repoKey ?? `__all-${bucketIndex}`}>
-        {bucket.repoKey !== null && (
-          <tr key={`${bucket.repoKey}-header`} className="pr-browser-group-header">
-            <td colSpan={columns.length}>
-              <div
-                style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}
-              >
-                <span>{bucket.repoKey}</span>
-                <button
-                  type="button"
-                  className="pr-browser-open-all-group-btn"
-                  aria-label="Open all as group"
-                  onClick={() => {
-                    const keys: string[] = [];
-                    const allRows = bucket.stackGroups.flatMap((sg) => sg.items);
-                    for (const pr of allRows) {
-                      const ref = refOf(pr);
-                      keys.push(prRefKey(ref));
-                      const identity = identityFromBrowseRow(pr, rowsAt);
-                      openPrBackground(ref, identity);
-                    }
-                    createTabGroup(keys, bucket.repoKey ?? "Repo PRs", "blue");
-                  }}
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: "var(--w-medium)",
-                    padding: "2px 8px",
-                    borderRadius: "var(--r-sm)",
-                    background: "var(--control-bg)",
-                    border: "1px solid var(--hairline)",
-                    color: "var(--text-muted)",
-                    cursor: "pointer",
-                  }}
-                />
-              </div>
-            </td>
-          </tr>
-        )}
-        {bucket.stackGroups.map((group) => (
-          <Fragment key={group.key}>
-            {/* A stack group with only ONE visible member shows the row's
-             * own chip (see `Row`) but no header — the header exists to say
-             * "these rows are one stack", which a single row doesn't need
-             * saying about itself. */}
-            {group.stack && group.items.length > 1 && (
-              <tr key={`${group.key}-header`} className="pr-browser-stack-header">
-                {/* Court's slot stays its own cell so the card's left edge
-                 * lines up with every row's first cell. */}
-                <td></td>
-                <td colSpan={columns.length - 1}>
-                  <div className="pr-browser-stack-label">
-                    <Layers2 size={14} aria-hidden="true" />
-                    <span className="pr-browser-stack-name">{`Stack #${group.stack.number}`}</span>
-                    <span className="pr-browser-stack-count">
-                      {group.items.length === 1 ? "1 layer" : `${group.items.length} layers`}
+    return displayGroups.map((bucket, bucketIndex) => {
+      const repoCollapseKey = bucket.repoKey !== null ? `repo:${bucket.repoKey}` : null;
+      const repoCollapsed = repoCollapseKey !== null && collapsedGroupKeys.has(repoCollapseKey);
+      const repoCounts =
+        bucket.repoKey !== null ? computeBrowseGroupStatusCounts(bucket.allRows) : null;
+
+      return (
+        <Fragment key={bucket.repoKey ?? `__all-${bucketIndex}`}>
+          {bucket.repoKey !== null && repoCollapseKey !== null && (
+            <tr key={`${bucket.repoKey}-header`} className="pr-browser-group-header">
+              <td colSpan={columns.length}>
+                <div className={styles["group-bar"]}>
+                  <button
+                    type="button"
+                    className={styles["group-toggle"]}
+                    aria-expanded={!repoCollapsed}
+                    aria-label={`${bucket.repoKey} (${bucket.allRows.length})`}
+                    onClick={() => toggleGroupCollapsed(repoCollapseKey)}
+                  >
+                    {repoCollapsed ? (
+                      <ChevronRight
+                        size={14}
+                        className={styles["group-chevron"]}
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronDown
+                        size={14}
+                        className={styles["group-chevron"]}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className={styles["group-repo-name"]} data-browse-part="repo-group-name">
+                      {bucket.repoKey}
                     </span>
-                    <button
-                      type="button"
-                      className="pr-browser-open-all-group-btn"
-                      onClick={() => {
-                        const keys: string[] = [];
-                        for (const pr of group.items) {
-                          const ref = refOf(pr);
-                          keys.push(prRefKey(ref));
-                          const identity = identityFromBrowseRow(pr, rowsAt);
-                          openPrBackground(ref, identity);
-                        }
-                        createTabGroup(keys, `Stack #${group.stack?.number}`, "purple");
-                      }}
-                    >
-                      <SquareStack size={13} aria-hidden="true" />
-                      Open all as group
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            )}
-            {group.items.map((pr) => {
-              const rowIndex = index;
-              index += 1;
-              const member =
-                group.stack && group.items.length > 1 && pr.stack
-                  ? { position: pr.stack.position }
-                  : undefined;
-              return renderRow(pr, rowIndex, member);
+                    <span className={styles["group-count"]}>{bucket.allRows.length}</span>
+                  </button>
+                  {repoCounts && <GroupStatusPills counts={repoCounts} />}
+                  <button
+                    type="button"
+                    className="pr-browser-open-all-group-btn"
+                    onClick={() =>
+                      openRowsAsNamedGroup(
+                        bucket.allRows,
+                        bucket.repoKey ?? "Repo PRs",
+                        "blue",
+                        rowsAt,
+                      )
+                    }
+                  >
+                    <SquareStack size={13} aria-hidden="true" />
+                    Open all as group
+                  </button>
+                </div>
+              </td>
+            </tr>
+          )}
+          {!repoCollapsed &&
+            bucket.stackGroups.map((group) => {
+              const isMultiStack = Boolean(group.stack && group.items.length > 1);
+              const stackCollapseKey = `stack:${group.key}`;
+              const stackCollapsed = isMultiStack && collapsedGroupKeys.has(stackCollapseKey);
+              const stackCounts = isMultiStack ? computeBrowseGroupStatusCounts(group.items) : null;
+
+              return (
+                <Fragment key={group.key}>
+                  {/* A stack group with only ONE visible member shows the row's
+                   * own chip (see `Row`) but no header — the header exists to say
+                   * "these rows are one stack", which a single row doesn't need
+                   * saying about itself. */}
+                  {group.stack && group.items.length > 1 && (
+                    <tr key={`${group.key}-header`} className="pr-browser-stack-header">
+                      {/* Court's slot stays its own cell so the card's left edge
+                       * lines up with every row's first cell. */}
+                      <td className={cx(stackCollapsed && styles["stack-header-collapsed"])}></td>
+                      <td
+                        colSpan={columns.length - 1}
+                        className={cx(stackCollapsed && styles["stack-header-collapsed-end"])}
+                      >
+                        <div className="pr-browser-stack-label">
+                          <button
+                            type="button"
+                            className={styles["group-toggle"]}
+                            aria-expanded={!stackCollapsed}
+                            onClick={() => toggleGroupCollapsed(stackCollapseKey)}
+                          >
+                            {stackCollapsed ? (
+                              <ChevronRight
+                                size={13}
+                                className={styles["group-chevron"]}
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={13}
+                                className={styles["group-chevron"]}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <Layers2
+                              size={14}
+                              className={styles["group-stack-icon"]}
+                              aria-hidden="true"
+                            />
+                            <span className="pr-browser-stack-name">{`Stack #${group.stack.number}`}</span>
+                            <span className="pr-browser-stack-count">
+                              {group.items.length === 1
+                                ? "1 layer"
+                                : `${group.items.length} layers`}
+                            </span>
+                          </button>
+                          {stackCounts && <GroupStatusPills counts={stackCounts} />}
+                          <button
+                            type="button"
+                            className="pr-browser-open-all-group-btn"
+                            onClick={() =>
+                              openRowsAsNamedGroup(
+                                group.items,
+                                `Stack #${group.stack?.number}`,
+                                "purple",
+                                rowsAt,
+                              )
+                            }
+                          >
+                            <SquareStack size={13} aria-hidden="true" />
+                            Open all as group
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {!stackCollapsed &&
+                    group.items.map((pr) => {
+                      const rowIndex = index;
+                      index += 1;
+                      const member =
+                        group.stack && group.items.length > 1 && pr.stack
+                          ? { position: pr.stack.position }
+                          : undefined;
+                      return renderRow(pr, rowIndex, member);
+                    })}
+                  {group.stack && group.items.length > 1 && !stackCollapsed && (
+                    <tr key={`${group.key}-footer`} className="pr-browser-stack-footer">
+                      <td></td>
+                      <td colSpan={columns.length - 1}>
+                        <span className="pr-browser-stack-base">
+                          <GitBranch size={12} aria-hidden="true" />
+                          lands on <code>{group.stack.baseRefName}</code>
+                        </span>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
             })}
-            {group.stack && group.items.length > 1 && (
-              <tr key={`${group.key}-footer`} className="pr-browser-stack-footer">
-                <td></td>
-                <td colSpan={columns.length - 1}>
-                  <span className="pr-browser-stack-base">
-                    <GitBranch size={12} aria-hidden="true" />
-                    lands on <code>{group.stack.baseRefName}</code>
-                  </span>
-                </td>
-              </tr>
-            )}
-          </Fragment>
-        ))}
-      </Fragment>
-    ));
+        </Fragment>
+      );
+    });
   })();
 
   const emptyMessage = (): string => {
@@ -2411,33 +2671,140 @@ export const PrBrowser = (): ReactNode => {
           })()}
         </p>
       ) : (
-        // F15: no overflow container at all meant a narrow viewport (e.g.
-        // 1024px, 12 nowrap columns) just pushed the row-actions column off
-        // the right edge, unreachable — not merely requiring a scroll, but
-        // invisible outright, since nothing here scrolled.
-        <div className="pr-browser-table-scroll">
-          <table className="pr-browser-table">
-            {/* F15: `table-layout: fixed` (below) sizes columns off the
-             * FIRST row of cells, which for a table with no per-`<th>`
-             * width would just split evenly — a `<colgroup>` gives every
-             * column a reserved width and lets Title (the one column with
-             * no width set) absorb whatever's left. Both this and the
-             * `<thead>` come off `columns`, the same list the rows do. */}
-            <colgroup>
-              {columns.map((column) => (
-                <col key={column.id} className={column.colClass ?? undefined} />
-              ))}
-            </colgroup>
-            <thead>
-              <tr>
+        <>
+          {activeSelectedKeys.size > 0 && (
+            <BatchSelectionBar
+              count={activeSelectedKeys.size}
+              variant="card"
+              ariaLabel="Selected pull requests"
+            >
+              <button
+                type="button"
+                className={selectionBtnClass()}
+                onClick={() => {
+                  const opened = openSelectedInBackground();
+                  clearSelection();
+                  setGroupingOpen(false);
+                  if (opened.length > 0) {
+                    toast(`Opened ${opened.length} in background`);
+                  }
+                }}
+              >
+                Open in background
+              </button>
+              <button
+                type="button"
+                className={selectionBtnClass()}
+                onClick={() => setGroupingOpen((prev) => !prev)}
+              >
+                Group selected
+              </button>
+              {tabGroups.length > 0 && (
+                <Menu.Root>
+                  <Menu.Trigger type="button" className={selectionBtnClass()}>
+                    Add to group
+                    <ChevronDown size={12} aria-hidden="true" />
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                      <Menu.Popup tone="pop">
+                        <AddToGroupItems
+                          groups={tabGroups}
+                          onSelect={(g) => {
+                            const keys = openSelectedInBackground();
+                            if (keys.length > 0) {
+                              addTabsToGroup(g.id, keys);
+                              toast(`Added ${keys.length} to ${g.name}`);
+                            }
+                            clearSelection();
+                            setGroupingOpen(false);
+                          }}
+                        />
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              )}
+              <button
+                type="button"
+                className={selectionBtnClass(true)}
+                onClick={() => {
+                  clearSelection();
+                  setGroupingOpen(false);
+                }}
+              >
+                Cancel
+              </button>
+            </BatchSelectionBar>
+          )}
+
+          {groupingOpen && activeSelectedKeys.size > 0 && (
+            <div className={styles["editor-shell"]}>
+              <GroupEditor
+                ariaLabel="Group selected pull requests"
+                initialName=""
+                initialColor="blue"
+                saveLabel="Create group"
+                onCancel={() => setGroupingOpen(false)}
+                onSave={(name, color) => {
+                  const keys = openSelectedInBackground();
+                  if (keys.length > 0) {
+                    createTabGroup(keys, name.trim() || "New group", color ?? "blue");
+                    toast(`Created ${name.trim() || "New group"}`);
+                  }
+                  clearSelection();
+                  setGroupingOpen(false);
+                }}
+              />
+            </div>
+          )}
+
+          <div className="pr-browser-table-scroll">
+            <table className="pr-browser-table">
+              {/* F15: `table-layout: fixed` (below) sizes columns off the
+               * FIRST row of cells, which for a table with no per-`<th>`
+               * width would just split evenly — a `<colgroup>` gives every
+               * column a reserved width and lets Title (the one column with
+               * no width set) absorb whatever's left. Both this and the
+               * `<thead>` come off `columns`, the same list the rows do. */}
+              <colgroup>
                 {columns.map((column) => (
-                  <th key={column.id} {...COLUMN_HEADERS[column.id]} />
+                  <col key={column.id} className={column.colClass ?? undefined} />
                 ))}
-              </tr>
-            </thead>
-            <tbody>{tableBody}</tbody>
-          </table>
-        </div>
+              </colgroup>
+              <thead>
+                <tr>
+                  {columns.map((column) =>
+                    column.id === "title" ? (
+                      <th key="title">
+                        <span className={styles["th-title-inner"]}>
+                          <input
+                            type="checkbox"
+                            className={cx(
+                              styles["row-checkbox"],
+                              activeSelectedKeys.size > 0 && styles["has-selection"],
+                            )}
+                            {...(someVisibleSelected ? { "data-indeterminate": "" } : {})}
+                            aria-label="Select all visible pull requests"
+                            checked={allVisibleSelected}
+                            ref={(el) => {
+                              if (el) el.indeterminate = someVisibleSelected;
+                            }}
+                            onChange={toggleSelectAllVisible}
+                          />
+                          <span>Title</span>
+                        </span>
+                      </th>
+                    ) : (
+                      <th key={column.id} {...COLUMN_HEADERS[column.id]} />
+                    ),
+                  )}
+                </tr>
+              </thead>
+              <tbody>{tableBody}</tbody>
+            </table>
+          </div>
+        </>
       )}
     </div>
   );

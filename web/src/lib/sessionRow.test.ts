@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import type { BrowsePrRow, PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
 import {
+  browseRowState,
   sessionAriaLabel,
   sessionLabel,
   sessionRowState,
@@ -227,6 +228,74 @@ describe("sessionSince", () => {
       expect(sessionAriaLabel(prA, "Fix widget", { showDot: false, unseenCount: 0 }, "ready")).toBe(
         "octo/purr#7 — Fix widget · ready to merge",
       );
+    });
+
+    it("surfaces 'conflicts' on current head checks and formats aria suffixes for all badge states", () => {
+      const openId = { title: "PR", state: "OPEN" as const, isDraft: false, asOf: "t0" };
+      expect(
+        sessionRowState(
+          openId,
+          { ...payload([]), headOid: "aaa", prState: "OPEN" },
+          { headOid: "aaa", mergeable: "CONFLICTING" },
+        ),
+      ).toBe("conflicts");
+      // Stale conflict from an older head is ignored once activity moved to "bbb"
+      expect(
+        sessionRowState(
+          openId,
+          { ...payload([]), headOid: "bbb", prState: "OPEN" },
+          { headOid: "aaa", mergeable: "CONFLICTING" },
+        ),
+      ).toBeNull();
+      expect(
+        sessionAriaLabel(prA, "Fix widget", { showDot: false, unseenCount: 0 }, "conflicts"),
+      ).toBe("octo/purr#7 — Fix widget · merge conflicts");
+      expect(
+        sessionAriaLabel(prA, "Fix widget", { showDot: false, unseenCount: 0 }, "queued"),
+      ).toBe("octo/purr#7 — Fix widget · queued");
+      expect(
+        sessionAriaLabel(prA, "Fix widget", { showDot: false, unseenCount: 0 }, "auto-merge"),
+      ).toBe("octo/purr#7 — Fix widget · auto-merge");
+    });
+
+    it("maps BrowsePrRow states with identical badge precedence in browseRowState", () => {
+      const baseRow: BrowsePrRow = {
+        owner: "octo",
+        repo: "purr",
+        number: 7,
+        title: "PR",
+        branch: "feat/x",
+        author: "alice",
+        state: "OPEN",
+        isDraft: false,
+        source: "search",
+        createdAt: "2026-09-01T00:00:00Z",
+        updatedAt: "2026-09-01T00:00:00Z",
+        closedAt: null,
+        mergedAt: null,
+        headRefName: "feat/x",
+        baseRefName: "main",
+        reviewDecision: null,
+        checks: "SUCCESS",
+        mergeable: "MERGEABLE",
+        commentsCount: 0,
+        labels: [],
+        reviewRequests: [],
+        latestReviews: [],
+        lastCommitAt: null,
+      };
+      expect(browseRowState(baseRow)).toBeNull();
+      expect(browseRowState({ ...baseRow, mergeable: "CONFLICTING" })).toBe("conflicts");
+      expect(browseRowState({ ...baseRow, autoMergeEnabled: true, mergeable: "CONFLICTING" })).toBe(
+        "auto-merge",
+      );
+      expect(browseRowState({ ...baseRow, inMergeQueue: true, autoMergeEnabled: true })).toBe(
+        "queued",
+      );
+      expect(browseRowState({ ...baseRow, readyToMerge: true, inMergeQueue: true })).toBe("ready");
+      expect(browseRowState({ ...baseRow, isDraft: true, readyToMerge: true })).toBe("draft");
+      expect(browseRowState({ ...baseRow, state: "CLOSED", isDraft: true })).toBe("closed");
+      expect(browseRowState({ ...baseRow, state: "MERGED", isDraft: true })).toBe("merged");
     });
   });
 });

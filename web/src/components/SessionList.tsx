@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ArchiveX, ArrowUpDown, ChevronDown, Layers } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 
@@ -6,6 +6,7 @@ import { openPr } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
 import { unseenSessionCount } from "../lib/sessionRow.ts";
 import { groupTabs } from "../lib/tabGroups.ts";
+import { useRangeSelection } from "../lib/useRangeSelection.ts";
 import { useStripViewerLogin } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
 import {
@@ -19,7 +20,12 @@ import {
   useUi,
 } from "../store.ts";
 import { Menu } from "../ui/Menu/Menu.tsx";
-import { GroupEditor, SessionLedger } from "./SessionLedger.tsx";
+import {
+  BatchSelectionBar,
+  GroupEditor,
+  selectionBtnClass,
+  SessionLedger,
+} from "./SessionLedger.tsx";
 import { AddToGroupItems } from "./SessionMenuItems.tsx";
 import styles from "./SessionList.module.css";
 
@@ -34,64 +40,31 @@ export const SessionList = (): ReactNode => {
   const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
   const activity = useQuery(activityQueryOpts).data;
 
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const [lastSelectedKey, setLastSelectedKey] = useState<string | null>(null);
   const [groupingOpen, setGroupingOpen] = useState(false);
 
-  const displayTabs = useMemo(
+  const displayKeys = useMemo(
     () =>
-      groupTabs(tabs, identities, tabGroups, collapsedStackKeys).flatMap((group) =>
-        group.collapsed ? [] : group.tabs,
-      ),
+      groupTabs(tabs, identities, tabGroups, collapsedStackKeys)
+        .flatMap((group) => (group.collapsed ? [] : group.tabs))
+        .map(prTabKey),
     [tabs, identities, tabGroups, collapsedStackKeys],
   );
-
-  const handleToggleSelect = useCallback(
-    (key: string, shiftKey: boolean): void => {
-      setSelectedKeys((prev) => {
-        const next = new Set(prev);
-        if (shiftKey && lastSelectedKey) {
-          const allKeys = displayTabs.map(prTabKey);
-          const fromIdx = allKeys.indexOf(lastSelectedKey);
-          const toIdx = allKeys.indexOf(key);
-          if (fromIdx !== -1 && toIdx !== -1) {
-            const start = Math.min(fromIdx, toIdx);
-            const end = Math.max(fromIdx, toIdx);
-            for (let i = start; i <= end; i++) {
-              const k = allKeys[i];
-              if (k) next.add(k);
-            }
-            return next;
-          }
-        }
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return next;
-      });
-      setLastSelectedKey(key);
-    },
-    [displayTabs, lastSelectedKey],
-  );
-
-  const activeSelectedKeys = useMemo(() => {
-    if (selectedKeys.size === 0) return selectedKeys;
-    const open = new Set(tabs.map(prTabKey));
-    const filtered = new Set<string>();
-    for (const key of selectedKeys) {
-      if (open.has(key)) filtered.add(key);
-    }
-    return filtered.size === selectedKeys.size ? selectedKeys : filtered;
-  }, [selectedKeys, tabs]);
+  const openKeys = useMemo(() => new Set(tabs.map(prTabKey)), [tabs]);
+  const {
+    selectedKeys: activeSelectedKeys,
+    toggleSelect,
+    clearSelection,
+  } = useRangeSelection(displayKeys, openKeys);
 
   const selection = useMemo(
-    () => ({ selectedKeys: activeSelectedKeys, onToggleSelect: handleToggleSelect }),
-    [activeSelectedKeys, handleToggleSelect],
+    () => ({ selectedKeys: activeSelectedKeys, onToggleSelect: toggleSelect }),
+    [activeSelectedKeys, toggleSelect],
   );
 
   const handleAddToGroup = (groupId: string): void => {
     if (activeSelectedKeys.size === 0) return;
     addTabsToGroup(groupId, Array.from(activeSelectedKeys));
-    setSelectedKeys(new Set());
+    clearSelection();
   };
 
   const handleCloseSelected = (): void => {
@@ -99,7 +72,7 @@ export const SessionList = (): ReactNode => {
     for (const tab of tabs.filter((t) => activeSelectedKeys.has(prTabKey(t)))) {
       closeTab(tab);
     }
-    setSelectedKeys(new Set());
+    clearSelection();
   };
 
   if (tabs.length === 0) {
@@ -152,46 +125,43 @@ export const SessionList = (): ReactNode => {
       </div>
 
       {activeSelectedKeys.size > 0 && (
-        <div className={styles["selection-bar"]}>
-          <span>{activeSelectedKeys.size} selected</span>
-          <div className={styles["selection-actions"]}>
-            <button
-              type="button"
-              className={styles["action-btn"]}
-              onClick={() => setGroupingOpen(true)}
-            >
-              Group selected
-            </button>
-            {tabGroups.length > 0 && (
-              <Menu.Root>
-                <Menu.Trigger type="button" className={styles["action-btn"]}>
-                  Add to group
-                  <ChevronDown size={12} aria-hidden="true" />
-                </Menu.Trigger>
-                <Menu.Portal>
-                  <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                    <Menu.Popup tone="pop">
-                      <AddToGroupItems
-                        groups={tabGroups}
-                        onSelect={(g) => handleAddToGroup(g.id)}
-                      />
-                    </Menu.Popup>
-                  </Menu.Positioner>
-                </Menu.Portal>
-              </Menu.Root>
-            )}
-            <button type="button" className={styles["action-btn"]} onClick={handleCloseSelected}>
-              Close selected
-            </button>
-            <button
-              type="button"
-              className={styles["action-btn"]}
-              onClick={() => setSelectedKeys(new Set())}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+        <BatchSelectionBar count={activeSelectedKeys.size} variant="flush">
+          <button
+            type="button"
+            className={selectionBtnClass()}
+            onClick={() => setGroupingOpen(true)}
+          >
+            Group selected
+          </button>
+          {tabGroups.length > 0 && (
+            <Menu.Root>
+              <Menu.Trigger type="button" className={selectionBtnClass()}>
+                Add to group
+                <ChevronDown size={12} aria-hidden="true" />
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                  <Menu.Popup tone="pop">
+                    <AddToGroupItems groups={tabGroups} onSelect={(g) => handleAddToGroup(g.id)} />
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+          )}
+          <button type="button" className={selectionBtnClass()} onClick={handleCloseSelected}>
+            Close selected
+          </button>
+          <button
+            type="button"
+            className={selectionBtnClass(true)}
+            onClick={() => {
+              clearSelection();
+              setGroupingOpen(false);
+            }}
+          >
+            Cancel
+          </button>
+        </BatchSelectionBar>
       )}
 
       {groupingOpen && (
@@ -208,7 +178,7 @@ export const SessionList = (): ReactNode => {
               name.trim() || "New group",
               color ?? "blue",
             );
-            setSelectedKeys(new Set());
+            clearSelection();
             setGroupingOpen(false);
           }}
         />

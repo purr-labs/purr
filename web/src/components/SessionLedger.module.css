@@ -447,12 +447,33 @@
   background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
-.row-state[data-state="ready"] {
+.row-state[data-state="ready"],
+.row-state[data-state="queued"],
+.row-state[data-state="auto-merge"],
+.row-state[data-state="conflicts"] {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+}
+
+.row-state[data-state="ready"] {
   color: var(--green);
   background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.row-state[data-state="queued"] {
+  color: var(--yellow);
+  background: color-mix(in srgb, var(--yellow) 14%, transparent);
+}
+
+.row-state[data-state="auto-merge"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.row-state[data-state="conflicts"] {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
 }
 
 .row-since {
@@ -755,4 +776,73 @@
 .editor-btn-primary:hover {
   color: var(--accent-fg);
   background: var(--tb-primary-hover-bg);
+}
+
+/* ------------------------------------------- shared batch selection bar */
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-5);
+  font-size: var(--fs-caption);
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-raised));
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.selection-bar-card {
+  margin-bottom: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--hairline));
+  border-radius: var(--r-control);
+}
+
+.selection-count {
+  font-weight: var(--w-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.selection-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 24px;
+  padding: 0 var(--space-4);
+  font: inherit;
+  font-size: var(--fs-caption);
+  font-weight: var(--w-medium);
+  color: var(--text);
+  background: var(--control-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+
+.selection-btn:hover,
+.selection-btn:focus-visible,
+.selection-btn[data-popup-open] {
+  color: var(--text);
+  background: var(--control-hover);
+  border-color: var(--border);
+}
+
+.selection-btn-ghost {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: transparent;
+}
+
+.selection-btn-ghost:hover,
+.selection-btn-ghost:focus-visible {
+  color: var(--text);
+  background: var(--control-bg);
+  border-color: var(--hairline);
 }

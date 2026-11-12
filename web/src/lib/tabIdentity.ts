@@ -265,3 +265,78 @@ export const mergedIntoLabel = (
   if (!lifecycle?.merged) return null;
   return stack ? stack.baseRefName : lifecycle.merged.into;
 };
+
+/**
+ * Overlays a fresher `PrActivityPayload` observation onto a `BrowsePrRow` once,
+ * upstream of filtering, sorting, group rollups, and row rendering — so
+ * `Ready to merge` / `Draft` filter chips, `ChecksGlyph`, `GroupRollupPills`,
+ * and `SessionStateBadge` never disagree when an open tab updates ahead of
+ * Browse's 60s `staleTime`.
+ */
+export const overlayLiveActivityOnBrowseRow = (
+  row: BrowsePrRow,
+  live: PrActivityPayload | undefined,
+  rowsAt: number,
+): BrowsePrRow => {
+  if (!live || !live.updatedAt) return row;
+  const actAt = Date.parse(live.updatedAt);
+  if (!Number.isFinite(actAt) || actAt < rowsAt) return row;
+
+  const state = live.prState ?? row.state;
+  const isDraft = live.isDraft ?? row.isDraft;
+  const title = live.title ?? row.title;
+  const readyToMerge = state === "OPEN" && !isDraft && live.readyToMerge === true;
+  const headPushedSinceFetch = live.events.some(
+    (event) => event.type === "commits" && Date.parse(event.at) > rowsAt,
+  );
+
+  let checks: BrowsePrRow["checks"] = row.checks;
+  switch (live.checksOverall) {
+    case "success":
+      checks = "SUCCESS";
+      break;
+    case "failure":
+      checks = "FAILURE";
+      break;
+    case "running":
+      checks = "PENDING";
+      break;
+    default:
+      if (
+        readyToMerge &&
+        (row.checks === "PENDING" ||
+          row.checks === "EXPECTED" ||
+          row.checks === "FAILURE" ||
+          row.checks === "ERROR")
+      ) {
+        checks = "SUCCESS";
+      } else if (headPushedSinceFetch) {
+        checks = null;
+      }
+      break;
+  }
+
+  let mergeable = row.mergeable;
+  let inMergeQueue = row.inMergeQueue;
+  let autoMergeEnabled = row.autoMergeEnabled;
+  if (state !== "OPEN" || isDraft || readyToMerge) {
+    inMergeQueue = undefined;
+    autoMergeEnabled = undefined;
+    if (readyToMerge) mergeable = "MERGEABLE";
+  } else if (headPushedSinceFetch) {
+    inMergeQueue = undefined;
+    if (mergeable === "CONFLICTING") mergeable = "UNKNOWN";
+  }
+
+  return {
+    ...row,
+    state,
+    isDraft,
+    title,
+    checks,
+    mergeable,
+    readyToMerge: readyToMerge ? true : undefined,
+    inMergeQueue,
+    autoMergeEnabled,
+  };
+};

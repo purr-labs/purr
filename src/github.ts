@@ -2580,11 +2580,14 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       const hasChangesRequestedReview = latestReviews.some(
         (rev) => rev.state === "CHANGES_REQUESTED" && !requestedUsers.has(rev.author),
       );
+      const inMergeQueue = node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined;
+      const autoMergeEnabled =
+        node.autoMergeRequest !== null && node.autoMergeRequest !== undefined;
       const singleReady = isSinglePrReadyToMerge({
         state,
         isDraft: base.isDraft,
-        inMergeQueue: node.mergeQueueEntry !== null && node.mergeQueueEntry !== undefined,
-        autoMergeEnabled: node.autoMergeRequest !== null && node.autoMergeRequest !== undefined,
+        inMergeQueue,
+        autoMergeEnabled,
         mergeStateStatus:
           node.mergeStateStatus === undefined
             ? undefined
@@ -2603,6 +2606,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         reviewDecision,
         checks,
         mergeable: mergeable ?? "UNKNOWN",
+        ...(inMergeQueue ? { inMergeQueue: true } : {}),
+        ...(autoMergeEnabled ? { autoMergeEnabled: true } : {}),
         // Defaults to "OPEN" on an unrecognized/absent value — the safe
         // assumption a state-filtered search's own qualifier almost always
         // already guarantees, and the prior behavior before this field existed.

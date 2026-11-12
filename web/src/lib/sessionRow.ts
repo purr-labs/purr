@@ -1,4 +1,5 @@
 import type {
+  BrowsePrRow,
   PrActivityEvent,
   PrActivityPayload,
   PrChecksPayload,
@@ -22,6 +23,13 @@ export const sessionLabel = ({ repo, number }: PrRefPayload): string => `${repo}
 export const sessionTitle = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner}/${repo}#${number}`;
 
+const STATE_ARIA_SUFFIX: Partial<Record<SessionRowState, string>> = {
+  ready: "ready to merge",
+  queued: "queued",
+  "auto-merge": "auto-merge",
+  conflicts: "merge conflicts",
+};
+
 export const sessionAriaLabel = (
   ref: PrRefPayload,
   title: string | undefined,
@@ -29,7 +37,8 @@ export const sessionAriaLabel = (
   state?: SessionRowState | null,
 ): string => {
   const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
-  const withState = state === "ready" ? `${named} · ready to merge` : named;
+  const stateLabel = state ? STATE_ARIA_SUFFIX[state] : undefined;
+  const withState = stateLabel ? `${named} · ${stateLabel}` : named;
   if (!activity.showDot) return withState;
   return activity.unseenCount > 0
     ? `${withState} · ${activity.unseenCount} new`
@@ -128,23 +137,50 @@ export const sessionSince = (
   return { kind: act.kind, text: eventText(lead, sameKind), more: unseen.length - sameKind };
 };
 
-export type SessionRowState = "merged" | "closed" | "draft" | "ready";
+export type SessionRowState =
+  | "merged"
+  | "closed"
+  | "draft"
+  | "ready"
+  | "queued"
+  | "auto-merge"
+  | "conflicts";
 
-/** "merged" / "closed" / "draft" / "ready", or null for an open PR not yet
- * ready to merge. Reads only the server's `readyToMerge` verdict; never
- * re-derives merge readiness on the client. */
+/**
+ * Mutually-exclusive row state badge across `<SessionLedger>` and `PrBrowser`.
+ * Reads only server-derived answers; never re-computes mergeability on the client.
+ */
 export const sessionRowState = (
   identity: PrIdentity | undefined,
   payload: PrActivityPayload | undefined,
-  checks?: Pick<PrChecksPayload, "headOid" | "readyToMerge">,
+  checks?: Pick<PrChecksPayload, "headOid" | "readyToMerge" | "mergeable">,
 ): SessionRowState | null => {
   const tracked = isTrackedActivity(payload) ? payload : undefined;
   const state = tracked?.prState ?? identity?.state;
   if (state === "MERGED") return "merged";
   if (state === "CLOSED") return "closed";
   if (tracked?.isDraft ?? identity?.isDraft) return "draft";
-  const ready = tracked ? tracked.readyToMerge === true : checks?.readyToMerge === true;
-  return ready ? "ready" : null;
+  const checksCurrent =
+    !tracked || !checks?.headOid || !tracked.headOid || checks.headOid === tracked.headOid;
+  const ready = tracked
+    ? tracked.readyToMerge === true
+    : checksCurrent && checks?.readyToMerge === true;
+  if (ready) return "ready";
+  if (checksCurrent && checks?.mergeable === "CONFLICTING") return "conflicts";
+  return null;
+};
+
+/** Maps a `BrowsePrRow` (already overlaid with any fresher live activity) to the
+ * shared `SessionRowState` badge precedence. */
+export const browseRowState = (pr: BrowsePrRow): SessionRowState | null => {
+  if (pr.state === "MERGED") return "merged";
+  if (pr.state === "CLOSED") return "closed";
+  if (pr.isDraft) return "draft";
+  if (pr.readyToMerge === true) return "ready";
+  if (pr.inMergeQueue === true) return "queued";
+  if (pr.autoMergeEnabled === true) return "auto-merge";
+  if (pr.mergeable === "CONFLICTING") return "conflicts";
+  return null;
 };
 
 /**

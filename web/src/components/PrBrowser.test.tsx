@@ -30,6 +30,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
+import { activityQuery } from "../queries/activity.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 
@@ -335,7 +336,9 @@ describe("PrBrowser", () => {
     });
     const headerCell = headerRow.querySelector("td");
     expect(headerCell).not.toBeNull();
-    expect(["octo/one", "octo/two"]).toContain(headerCell?.textContent);
+    expect(["octo/one", "octo/two"]).toContain(
+      headerCell?.querySelector('[data-browse-part="repo-group-name"]')?.textContent,
+    );
     // The real header row: Court, Repo, #, Title, Author, role, Rev, CI,
     // 💬, Created, Updated, Actions — 12 in this (non-repo) scope.
     expect(headerCell).toHaveProperty("colSpan", 12);
@@ -1928,5 +1931,284 @@ describe("PrBrowser author filter and remote typed search", () => {
       expect(screen.getByText(/GitHub search paused — filtering loaded PRs only/)).toBeDefined(),
     );
     expect(screen.getByText(/retry in \d+s/)).toBeDefined();
+  });
+});
+
+describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live bridge, multi-select)", () => {
+  beforeEach(() => {
+    persistGlobal({ browseGroupByRepo: false, browseRefinements: [], browseReview: "any" });
+    resetUi({ pr: null, tabs: [], tabGroups: [], lastSeen: {} });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("renders unified state badges (ready to merge, queued, auto-merge, conflicts), non-default target branches, and author avatars", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Ready PR",
+          author: "alice",
+          readyToMerge: true,
+          baseRefName: "release/2.x",
+        }),
+        row({ number: 2, title: "Queued PR", inMergeQueue: true }),
+        row({ number: 3, title: "Auto PR", autoMergeEnabled: true }),
+        row({ number: 4, title: "Conflicting PR", mergeable: "CONFLICTING" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Ready PR")).toBeDefined());
+
+    const r1 = screen.getByText("Ready PR").closest("tr")!;
+    expect(r1.querySelector('[data-state="ready"]')?.textContent).toContain("ready to merge");
+    expect(r1.textContent).toContain("release/2.x");
+    expect(r1.querySelector('img[src*="github.com/alice.png"]')).not.toBeNull();
+
+    const r2 = screen.getByText("Queued PR").closest("tr")!;
+    expect(r2.querySelector('[data-state="queued"]')?.textContent).toContain("queued");
+
+    const r3 = screen.getByText("Auto PR").closest("tr")!;
+    expect(r3.querySelector('[data-state="auto-merge"]')?.textContent).toContain("auto-merge");
+
+    const r4 = screen.getByText("Conflicting PR").closest("tr")!;
+    expect(r4.querySelector('[data-state="conflicts"]')?.textContent).toContain("conflicts");
+  });
+
+  it("collapses repo and stack headers, surfaces group rollup pills, and skips collapsed rows during keyboard navigation", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          repo: "alpha",
+          number: 10,
+          title: "Alpha ready",
+          readyToMerge: true,
+          updatedAt: "2026-09-02T10:00:00Z",
+        }),
+        row({
+          repo: "alpha",
+          number: 11,
+          title: "Alpha failing",
+          checks: "FAILURE",
+          updatedAt: "2026-09-02T09:00:00Z",
+        }),
+        row({
+          repo: "beta",
+          number: 20,
+          title: "Beta stack L1",
+          updatedAt: "2026-09-02T08:00:00Z",
+          stack: { number: 7, size: 2, position: 1, baseRefName: "main" },
+        }),
+        row({
+          repo: "beta",
+          number: 21,
+          title: "Beta stack L2",
+          readyToMerge: true,
+          updatedAt: "2026-09-02T08:30:00Z",
+          stack: { number: 7, size: 2, position: 2, baseRefName: "main" },
+        }),
+      ]),
+    );
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Alpha ready")).toBeDefined());
+
+    fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));
+    const alphaToggle = await waitFor(() =>
+      screen.getByRole("button", { name: /^octo\/alpha\b/i }),
+    );
+    expect(alphaToggle.getAttribute("aria-expanded")).toBe("true");
+    // Repo header shows "Open all as group" button text and rollup counts (1 ready, 1 failing)
+    const alphaHeader = alphaToggle.closest("tr")!;
+    expect(alphaHeader.textContent).toContain("Open all as group");
+    expect(alphaHeader.textContent).toContain("ready to merge");
+    expect(alphaHeader.textContent).toContain("failing");
+
+    // Collapse octo/alpha -> its rows unmount and j/k walks only octo/beta's stack rows
+    fireEvent.click(alphaToggle);
+    expect(alphaToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Alpha ready")).toBeNull();
+    expect(screen.getByText("Beta stack L2")).toBeDefined();
+
+    // Pressing 'j' advances active row among visible octo/beta stack rows
+    const browserRoot = container.querySelector('[tabindex="-1"]')!;
+    fireEvent.keyDown(browserRoot, { key: "j" });
+    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Beta stack");
+
+    // Collapse Stack #7 inside octo/beta
+    const stackToggle = screen.getByRole("button", { name: /Stack #7/i });
+    expect(stackToggle.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(stackToggle);
+    expect(stackToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Beta stack L2")).toBeNull();
+    // Only the 2 repo headers + 1 collapsed stack header remain; 0 PR data rows!
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(container.querySelectorAll("tr.pr-browser-row")).toHaveLength(0);
+  });
+
+  it("bridges live open-session unseen activity, live state updates, and context-aware row menu actions", async () => {
+    const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+    resetUi({
+      pr: null,
+      tabs: [openRef],
+      tabGroups: [{ id: "g1", name: "Already In", color: "blue", keys: ["octo/purr#1"] }],
+      lastSeen: {
+        "octo/purr#1": {
+          seenAt: "2026-08-30T00:00:00Z",
+          updatedAt: "2026-08-30T00:00:00Z",
+          headOid: "old-head",
+        },
+      },
+    });
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Tracked PR",
+          updatedAt: "2026-08-30T00:00:00Z",
+          readyToMerge: false,
+        }),
+      ]),
+    );
+    const { client } = renderBrowser();
+    act(() => {
+      client.setQueryData(activityQuery([openRef]).queryKey, {
+        "octo/purr#1": {
+          headOid: "new-head",
+          updatedAt: "2099-01-01T00:00:00Z",
+          prState: "OPEN",
+          isDraft: false,
+          checksOverall: "success",
+          readyToMerge: true,
+          events: [
+            { type: "commits", at: "2099-01-01T00:00:00Z", from: "old-head", to: "new-head" },
+          ],
+        },
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText("Tracked PR")).toBeDefined());
+    const trackedTr = screen.getByText("Tracked PR").closest("tr")!;
+    // Live activity promoted row to ready to merge AND surfaced unseen commits pill!
+    expect(trackedTr.querySelector('[data-state="ready"]')).not.toBeNull();
+    expect(trackedTr.querySelector('[data-kind="commits"]')?.textContent).toContain("new commits");
+
+    // Context-aware ⋯ menu omits "Already In", offers "Remove from group" and "Close session"
+    fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#1" }));
+    expect(await screen.findByRole("menuitem", { name: "Remove from group" })).toBeDefined();
+    expect(screen.queryByRole("menuitem", { name: "Already In" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close session" }));
+    expect(useUi.getState().tabs).toHaveLength(0);
+  });
+
+  it("supports Shift+click range multi-select, batch Open in background, and inline GroupEditor creation", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({ number: 1, title: "PR One", updatedAt: "2026-09-03T00:00:00Z" }),
+        row({ number: 2, title: "PR Two", updatedAt: "2026-09-02T00:00:00Z" }),
+        row({ number: 3, title: "PR Three", updatedAt: "2026-09-01T00:00:00Z" }),
+      ]),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("PR One")).toBeDefined());
+
+    // Click #1, then Shift+click #3 -> selects all 3 rows!
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#1" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }), {
+      shiftKey: true,
+    });
+    expect(screen.getByText("3 selected")).toBeDefined();
+
+    // Open inline GroupEditor, name the group, and create it
+    fireEvent.click(screen.getByRole("button", { name: "Group selected" }));
+    const groupInput = screen.getByPlaceholderText("Group name");
+    fireEvent.change(groupInput, { target: { value: "Triage Batch" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create group" }));
+
+    const state = useUi.getState();
+    expect(state.pr).toBeNull();
+    expect(state.tabs.map((t) => t.number)).toEqual([1, 2, 3]);
+    expect(state.tabGroups).toHaveLength(1);
+    expect(state.tabGroups[0]?.name).toBe("Triage Batch");
+    expect(state.tabGroups[0]?.keys).toEqual(["octo/purr#1", "octo/purr#2", "octo/purr#3"]);
+    expect(screen.queryByText(/selected/)).toBeNull();
+  });
+
+  it("reconciles fresher open-session activity upstream so Ready to merge chip, ChecksGlyph, and conflict badge agree", async () => {
+    const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
+    resetUi({ pr: null, tabs: [openRef] });
+    stubBrowseFetch(() =>
+      okPayload([
+        row({
+          number: 1,
+          title: "Freshly Ready PR",
+          updatedAt: "2026-08-30T00:00:00Z",
+          checks: "FAILURE",
+          mergeable: "CONFLICTING",
+          readyToMerge: false,
+        }),
+      ]),
+    );
+    const { client } = renderBrowser();
+    act(() => {
+      client.setQueryData(activityQuery([openRef]).queryKey, {
+        "octo/purr#1": {
+          headOid: "new-head",
+          updatedAt: "2099-01-01T00:00:00Z",
+          prState: "OPEN",
+          isDraft: false,
+          checksOverall: "success",
+          readyToMerge: true,
+          events: [],
+        },
+      });
+    });
+
+    await waitFor(() => expect(screen.getByText("Freshly Ready PR")).toBeDefined());
+    const tr = screen.getByText("Freshly Ready PR").closest("tr")!;
+    expect(tr.querySelector('[data-state="ready"]')).not.toBeNull();
+    expect(tr.querySelector('[data-state="conflicts"]')).toBeNull();
+    expect(tr.querySelector('[aria-label="Checks passing"]')).not.toBeNull();
+
+    // Upstream overlay means clicking the "Ready to merge" filter chip keeps the row visible!
+    fireEvent.click(screen.getByRole("button", { name: "Ready to merge" }));
+    expect(screen.getByText("Freshly Ready PR")).toBeDefined();
+  });
+
+  it("supports keyboard k-from-unfocused, x / Shift+x selection, and idempotent Open all as group", async () => {
+    stubBrowseFetch(() =>
+      okPayload([
+        row({ repo: "alpha", number: 1, title: "Alpha One", updatedAt: "2026-09-03T00:00:00Z" }),
+        row({ repo: "alpha", number: 2, title: "Alpha Two", updatedAt: "2026-09-02T00:00:00Z" }),
+        row({ repo: "alpha", number: 3, title: "Alpha Three", updatedAt: "2026-09-01T00:00:00Z" }),
+      ]),
+    );
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("Alpha One")).toBeDefined());
+
+    const browserRoot = container.querySelector('[tabindex="-1"]')!;
+    // Pressing 'k' before any row is active wraps cleanly to the last row (#3)
+    fireEvent.keyDown(browserRoot, { key: "k" });
+    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Alpha Three");
+
+    // 'x' selects active row (#3), 'k' -> 'k' moves to #1, 'Shift+X' range-selects #1..#3
+    fireEvent.keyDown(browserRoot, { key: "x" });
+    expect(screen.getByText("1 selected")).toBeDefined();
+    fireEvent.keyDown(browserRoot, { key: "k" });
+    fireEvent.keyDown(browserRoot, { key: "k" });
+    expect(container.querySelector('[aria-selected="true"]')?.textContent).toContain("Alpha One");
+    fireEvent.keyDown(browserRoot, { key: "X", shiftKey: true });
+    expect(screen.getByText("3 selected")).toBeDefined();
+
+    fireEvent.keyDown(browserRoot, { key: "Escape" });
+    expect(screen.queryByText(/selected/)).toBeNull();
+
+    // Group by repo and click "Open all as group" twice -> updates existing group rather than duplicating
+    fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));
+    const openAllBtn = await waitFor(() =>
+      screen.getByRole("button", { name: "Open all as group" }),
+    );
+    fireEvent.click(openAllBtn);
+    fireEvent.click(openAllBtn);
+    expect(useUi.getState().tabGroups).toHaveLength(1);
+    expect(useUi.getState().tabGroups[0]?.name).toBe("octo/alpha");
   });
 });

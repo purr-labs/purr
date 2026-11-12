@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import type {
+  BrowsePrRow,
   PrActivityPayload,
   PrChecksPayload,
   PrIdentity,
@@ -7,8 +8,10 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { effectiveReviewDecision } from "./browseCourt.ts";
 import { prRefKey } from "./prRef.ts";
 import { isFailingCheck, isRunningCheck } from "./checks.ts";
+import { sessionRowState } from "./sessionRow.ts";
 import { sessionQuery } from "../queries/session.ts";
 import { checksQuery } from "../queries/checks.ts";
 import { projectChecks, useChecksMutationUpdates } from "../queries/checksMutations.ts";
@@ -86,14 +89,17 @@ export interface GroupStatusItem {
   title?: string;
   failingChecks: string[];
   reviewDecision?: "approved" | "changes_requested";
+  failureDetail?: string;
 }
 
 export interface GroupStatusCounts {
+  ready: number;
   approved: number;
   changesRequested: number;
   merged: number;
   checksFailed: number;
   checksRunning: number;
+  readyItems: GroupStatusItem[];
   failingItems: GroupStatusItem[];
   approvedItems: GroupStatusItem[];
   mergedItems: GroupStatusItem[];
@@ -106,11 +112,13 @@ export const computeGroupStatusCounts = (
   sessions?: Readonly<Record<string, SessionPayload>> | null,
   activity?: Readonly<Record<string, PrActivityPayload>> | null,
 ): GroupStatusCounts => {
+  let ready = 0;
   let approved = 0;
   let changesRequested = 0;
   let merged = 0;
   let checksFailed = 0;
   let checksRunning = 0;
+  const readyItems: GroupStatusItem[] = [];
   const failingItems: GroupStatusItem[] = [];
   const approvedItems: GroupStatusItem[] = [];
   const mergedItems: GroupStatusItem[] = [];
@@ -123,6 +131,7 @@ export const computeGroupStatusCounts = (
     const repo = `${tab.owner}/${tab.repo}#${tab.number}`;
 
     let isMerged = identity?.state === "MERGED" || act?.prState === "MERGED";
+    let isClosed = identity?.state === "CLOSED" || act?.prState === "CLOSED";
     let reviewDecision: "approved" | "changes_requested" | undefined;
     const failingChecks: string[] = [];
 
@@ -130,12 +139,17 @@ export const computeGroupStatusCounts = (
     const session = sessions?.[key];
     if (tabChecks?.prState === "MERGED") {
       isMerged = true;
+    } else if (tabChecks?.prState === "CLOSED") {
+      isClosed = true;
     }
+
+    const rowState = sessionRowState(identity, act, tabChecks);
+    const isReady = rowState === "ready";
+    const hasConflict = rowState === "conflicts";
 
     const review = tabChecks?.review ?? session?.pr?.review;
     if (review) {
       if (review.decision === "approved" || review.githubDecision === "APPROVED") {
-        approved++;
         reviewDecision = "approved";
       } else if (
         review.decision === "changes_requested" ||
@@ -160,38 +174,149 @@ export const computeGroupStatusCounts = (
       }
     }
 
+    const isFailing =
+      failingChecks.length > 0 || reviewDecision === "changes_requested" || hasConflict;
+
     if (isMerged) {
       merged++;
       mergedItems.push({ tab, repo, branch, title: identity?.title, failingChecks: [] });
+    } else if (!isClosed) {
+      if (isReady) {
+        ready++;
+        readyItems.push({
+          tab,
+          repo,
+          branch,
+          title: identity?.title,
+          failingChecks: [],
+          ...(reviewDecision ? { reviewDecision } : {}),
+        });
+      } else if (isFailing) {
+        failingItems.push({
+          tab,
+          repo,
+          branch,
+          title: identity?.title,
+          failingChecks,
+          reviewDecision,
+          ...(hasConflict ? { failureDetail: "Merge conflicts" } : {}),
+        });
+      } else if (reviewDecision === "approved") {
+        approved++;
+        approvedItems.push({
+          tab,
+          repo,
+          branch,
+          title: identity?.title,
+          failingChecks: [],
+          reviewDecision,
+        });
+      }
     }
-    if (reviewDecision === "approved") {
-      approvedItems.push({
+  }
+
+  return {
+    ready,
+    approved,
+    changesRequested,
+    merged,
+    checksFailed,
+    checksRunning,
+    readyItems,
+    failingItems,
+    approvedItems,
+    mergedItems,
+  };
+};
+
+export const computeBrowseGroupStatusCounts = (rows: readonly BrowsePrRow[]): GroupStatusCounts => {
+  let ready = 0;
+  let approved = 0;
+  let changesRequested = 0;
+  let merged = 0;
+  let checksFailed = 0;
+  let checksRunning = 0;
+  const readyItems: GroupStatusItem[] = [];
+  const failingItems: GroupStatusItem[] = [];
+  const approvedItems: GroupStatusItem[] = [];
+  const mergedItems: GroupStatusItem[] = [];
+
+  for (const pr of rows) {
+    const tab: PrRefPayload = { owner: pr.owner, repo: pr.repo, number: pr.number };
+    const repo = `${pr.owner}/${pr.repo}#${pr.number}`;
+    const branch = pr.headRefName || undefined;
+    const rev = effectiveReviewDecision(pr);
+    const reviewDecision: "approved" | "changes_requested" | undefined =
+      rev === "APPROVED"
+        ? "approved"
+        : rev === "CHANGES_REQUESTED"
+          ? "changes_requested"
+          : undefined;
+
+    if (reviewDecision === "changes_requested") changesRequested++;
+    if (pr.checks === "FAILURE" || pr.checks === "ERROR") checksFailed++;
+    else if (pr.checks === "PENDING" || pr.checks === "EXPECTED") checksRunning++;
+
+    if (pr.state === "MERGED") {
+      merged++;
+      mergedItems.push({ tab, repo, branch, title: pr.title, failingChecks: [] });
+      continue;
+    }
+    if (pr.state !== "OPEN") continue;
+
+    if (pr.readyToMerge === true) {
+      ready++;
+      readyItems.push({
         tab,
         repo,
         branch,
-        title: identity?.title,
+        title: pr.title,
         failingChecks: [],
-        reviewDecision,
+        ...(reviewDecision ? { reviewDecision } : {}),
       });
+      continue;
     }
-    if (failingChecks.length > 0 || reviewDecision === "changes_requested") {
+
+    const hasConflict = pr.mergeable === "CONFLICTING";
+    const checksFailing = pr.checks === "FAILURE" || pr.checks === "ERROR";
+    if (hasConflict || reviewDecision === "changes_requested" || checksFailing) {
       failingItems.push({
         tab,
         repo,
         branch,
-        title: identity?.title,
-        failingChecks,
+        title: pr.title,
+        failingChecks: [],
+        reviewDecision,
+        failureDetail: hasConflict
+          ? "Merge conflicts"
+          : reviewDecision === "changes_requested"
+            ? "Changes requested"
+            : "Checks failing",
+      });
+      continue;
+    }
+
+    if (reviewDecision === "approved") {
+      approved++;
+      approvedItems.push({
+        tab,
+        repo,
+        branch,
+        title: pr.title,
+        failingChecks: [],
         reviewDecision,
       });
     }
   }
 
   return {
+    ready,
     approved,
     changesRequested,
     merged,
     checksFailed,
     checksRunning,
+    readyItems,
     failingItems,
     approvedItems,
     mergedItems,

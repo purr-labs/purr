@@ -14,6 +14,7 @@ import {
   identityFromSession,
   mergedIntoLabel,
   mergeIdentity,
+  overlayLiveActivityOnBrowseRow,
 } from "./tabIdentity.ts";
 
 const NOW = Date.parse("2026-09-02T12:00:00Z");
@@ -376,5 +377,68 @@ describe("mergedIntoLabel", () => {
   it("an unmerged/undefined lifecycle reports null regardless of stack", () => {
     expect(mergedIntoLabel(undefined, stack)).toBeNull();
     expect(mergedIntoLabel({ merged: null, closedAt: null }, stack)).toBeNull();
+  });
+});
+
+describe("overlayLiveActivityOnBrowseRow", () => {
+  it("returns the original row reference when live activity is absent or older than rowsAt", () => {
+    const row = browseRow({ checks: "FAILURE", mergeable: "CONFLICTING" });
+    expect(overlayLiveActivityOnBrowseRow(row, undefined, NOW)).toBe(row);
+    expect(
+      overlayLiveActivityOnBrowseRow(
+        row,
+        activityPayload({ updatedAt: new Date(NOW - 5_000).toISOString(), readyToMerge: true }),
+        NOW,
+      ),
+    ).toBe(row);
+  });
+
+  it("promotes fresher readyToMerge activity onto checks and clears stale conflict/queue flags", () => {
+    const row = browseRow({
+      checks: "FAILURE",
+      mergeable: "CONFLICTING",
+      inMergeQueue: true,
+      autoMergeEnabled: true,
+    });
+    const next = overlayLiveActivityOnBrowseRow(
+      row,
+      activityPayload({
+        updatedAt: new Date(NOW + 5_000).toISOString(),
+        prState: "OPEN",
+        isDraft: false,
+        checksOverall: "success",
+        readyToMerge: true,
+      }),
+      NOW,
+    );
+    expect(next.readyToMerge).toBe(true);
+    expect(next.checks).toBe("SUCCESS");
+    expect(next.mergeable).toBe("MERGEABLE");
+    expect(next.inMergeQueue).toBeUndefined();
+    expect(next.autoMergeEnabled).toBeUndefined();
+  });
+
+  it("resets stale CONFLICTING mergeable and checks when a commit was pushed after rowsAt", () => {
+    const row = browseRow({
+      checks: "FAILURE",
+      mergeable: "CONFLICTING",
+      inMergeQueue: true,
+    });
+    const pushedAt = new Date(NOW + 10_000).toISOString();
+    const next = overlayLiveActivityOnBrowseRow(
+      row,
+      activityPayload({
+        updatedAt: pushedAt,
+        prState: "OPEN",
+        isDraft: false,
+        checksOverall: "none",
+        events: [{ type: "commits", at: pushedAt, from: "aaa", to: "bbb" }],
+      }),
+      NOW,
+    );
+    expect(next.readyToMerge).toBeUndefined();
+    expect(next.checks).toBeNull();
+    expect(next.mergeable).toBe("UNKNOWN");
+    expect(next.inMergeQueue).toBeUndefined();
   });
 });

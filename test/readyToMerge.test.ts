@@ -677,6 +677,8 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
               stackEntry: { position: 2 },
               stack: { number: 70, size: 2, baseRefName: "main" },
             }),
+            // #8: Auto-merge enabled -> readyToMerge absent, autoMergeEnabled: true
+            makeSearchNode(8, { autoMergeRequest: { enabledAt: "2026-11-01T00:00:00Z" } }),
           ],
         },
         rateLimit: { cost: 1, remaining: 4989, resetAt: "2026-11-01T01:00:00Z" },
@@ -685,12 +687,16 @@ void test("wire mappers (pullRequestIdentitiesDetailed, pullRequestStatusFor, an
   );
 
   const searchRes = await gh.github.searchPrs({ scope: { kind: "global" } });
+  const rowMap = new Map(searchRes.rows.map((r) => [r.number, r]));
   const byNumber = new Map(searchRes.rows.map((r) => [r.number, r.readyToMerge]));
   assert.equal(byNumber.get(1), true);
   assert.equal(byNumber.get(2), undefined);
+  assert.equal(rowMap.get(2)?.inMergeQueue, true);
   assert.equal(byNumber.get(3), undefined);
   assert.equal(byNumber.get(4), undefined);
   assert.equal(byNumber.get(5), true);
   assert.equal(byNumber.get(6), true);
   assert.equal(byNumber.get(7), true);
+  assert.equal(byNumber.get(8), undefined);
+  assert.equal(rowMap.get(8)?.autoMergeEnabled, true);
 });

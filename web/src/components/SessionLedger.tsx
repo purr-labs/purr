@@ -12,10 +12,12 @@ import {
   type RefObject,
 } from "react";
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
   CircleX,
+  Clock,
   Ellipsis,
   GitBranch,
   GitCommit,
@@ -146,8 +148,31 @@ const useWarmHoverDelay = (): {
 
 /* ------------------------------------------- shared group & row indicators */
 
-const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): ReactNode => (
+export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): ReactNode => (
   <>
+    {counts.ready > 0 && (
+      <Tooltip
+        content={
+          <div className={styles["group-status-popover"]}>
+            <div className={styles["group-status-title"]}>Ready to Merge</div>
+            <ul className={styles["group-status-list"]}>
+              {counts.readyItems.map((item) => (
+                <li key={prTabKey(item.tab)}>
+                  <strong>{item.repo}</strong>
+                  {item.branch ? ` (${item.branch})` : ""}
+                </li>
+              ))}
+            </ul>
+          </div>
+        }
+      >
+        <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
+          {READY_MERGE_ICON}
+          {counts.ready}
+          <span className="visually-hidden"> ready to merge</span>
+        </span>
+      </Tooltip>
+    )}
     {counts.approved > 0 && (
       <Tooltip
         content={
@@ -191,6 +216,11 @@ const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): ReactNode 
                   {item.reviewDecision === "changes_requested" && (
                     <div className={styles["group-status-detail"]}>Changes requested</div>
                   )}
+                  {item.failureDetail &&
+                    item.failingChecks.length === 0 &&
+                    item.reviewDecision !== "changes_requested" && (
+                      <div className={styles["group-status-detail"]}>{item.failureDetail}</div>
+                    )}
                 </li>
               ))}
             </ul>
@@ -246,18 +276,72 @@ const GroupRulePills = ({ branch, title }: { branch?: string; title?: string }):
   </>
 );
 
-const SessionStateBadge = ({ state }: { state: SessionRowState | null }): ReactNode => {
+export const selectionBtnClass = (ghost = false): string =>
+  cx(styles["selection-btn"], ghost && styles["selection-btn-ghost"]);
+
+export const BatchSelectionBar = ({
+  count,
+  variant = "flush",
+  ariaLabel,
+  children,
+}: {
+  count: number;
+  variant?: "flush" | "card";
+  ariaLabel?: string;
+  children: ReactNode;
+}): ReactNode => (
+  <div
+    className={cx(styles["selection-bar"], variant === "card" && styles["selection-bar-card"])}
+    {...(ariaLabel ? { role: "region", "aria-label": ariaLabel } : {})}
+  >
+    <span className={styles["selection-count"]}>{count} selected</span>
+    <div className={styles["selection-actions"]}>{children}</div>
+  </div>
+);
+
+export const SessionStateBadge = ({
+  state,
+  className,
+}: {
+  state: SessionRowState | null;
+  className?: string;
+}): ReactNode => {
   if (!state) return null;
+  const cls = cx(styles["row-state"], className);
   if (state === "ready") {
     return (
-      <span className={styles["row-state"]} data-state="ready">
+      <span className={cls} data-state="ready">
         {READY_MERGE_ICON}
         ready to merge
       </span>
     );
   }
+  if (state === "queued") {
+    return (
+      <span className={cls} data-state="queued">
+        <Clock size={10} aria-hidden="true" />
+        queued
+      </span>
+    );
+  }
+  if (state === "auto-merge") {
+    return (
+      <span className={cls} data-state="auto-merge">
+        <GitMerge size={10} aria-hidden="true" />
+        auto-merge
+      </span>
+    );
+  }
+  if (state === "conflicts") {
+    return (
+      <span className={cls} data-state="conflicts">
+        <AlertTriangle size={10} aria-hidden="true" />
+        conflicts
+      </span>
+    );
+  }
   return (
-    <span className={styles["row-state"]} data-state={state}>
+    <span className={cls} data-state={state}>
       {state}
     </span>
   );
@@ -276,7 +360,7 @@ const SINCE_MARK: Record<Exclude<DotKind, "state">, StatusMark> = {
 const SinceIcon = ({ kind }: { kind: DotKind }): ReactNode =>
   kind === "state" ? STATE_CHANGE_ICON : STATUS_MARK_ICON[SINCE_MARK[kind]];
 
-const SessionSinceView = ({ since }: { since: SessionSince | null }): ReactNode => {
+export const SessionSinceView = ({ since }: { since: SessionSince | null }): ReactNode => {
   if (!since) return null;
   return (
     <span className={styles["row-since"]} data-kind={since.kind}>
@@ -629,6 +713,7 @@ const SessionLedgerRow = memo(
           <SessionRowMenuItems
             tab={tab}
             tabTitle={tabTitle}
+            headRefName={identity?.headRefName}
             tabGroups={tabGroups}
             isInCustomGroup={isInCustomGroup}
             onClose={() => onClose(tab, false, index)}

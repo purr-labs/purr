@@ -2155,6 +2155,10 @@ export interface BrowsePrRow extends SearchResultPr {
    * stack base-layer readiness.
    */
   readyToMerge?: boolean;
+  /** True when the PR currently has an active GitHub merge-queue entry. */
+  inMergeQueue?: boolean;
+  /** True when GitHub auto-merge (or merge-when-ready) is enabled on the PR. */
+  autoMergeEnabled?: boolean;
   /**
    * `deriveCourt`'s (lib/court.ts) lifecycle inputs, cheap to fetch (plain
    * scalars / a single relation, not a nested connection). `commitOid`

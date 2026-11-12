@@ -17,6 +17,7 @@ import {
   removeTabFromGroup,
   stopFollowingBranch,
   stopFollowingTitle,
+  toast,
 } from "../store.ts";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import styles from "./SessionMenuItems.module.css";
@@ -61,43 +62,133 @@ export const AddToGroupMenuSection = ({ groups, onSelect }: AddToGroupItemsProps
   </Menu.Group>
 );
 
+const copyMenuText = (value: string, successMessage: string): void => {
+  let clipboard: Clipboard | undefined;
+  try {
+    clipboard = navigator.clipboard;
+  } catch {
+    clipboard = undefined;
+  }
+  if (!clipboard) {
+    toast("Could not copy");
+    return;
+  }
+  void clipboard
+    .writeText(value)
+    .then(() => toast(successMessage))
+    .catch(() => toast("Could not copy"));
+};
+
 export interface SessionRowMenuItemsProps {
   tab: PrRefPayload;
   tabTitle: string | undefined;
+  headRefName?: string;
   tabGroups: readonly TabGroupRecord[];
   isInCustomGroup: boolean;
-  onClose: () => void;
+  /** True when `tab` is already open in `tabs` (default `true`). When `false`
+   * (e.g. an unopened Browse row), offers `Open in background`, calls
+   * `onEnsureOpen` before group mutations, and omits `Close session`. */
+  isOpenSession?: boolean;
+  onEnsureOpen?: () => void;
+  onClose?: () => void;
 }
 
 export const SessionRowMenuItems = ({
   tab,
   tabTitle,
+  headRefName,
   tabGroups,
   isInCustomGroup,
+  isOpenSession = true,
+  onEnsureOpen,
   onClose,
 }: SessionRowMenuItemsProps): ReactNode => {
   const key = prTabKey(tab);
+  const fullRef = sessionTitle(tab);
   const availableGroups = tabGroups.filter((g) => !g.keys.includes(key));
 
   return (
     <>
+      {!isOpenSession && onEnsureOpen && (
+        <>
+          <Menu.Item
+            onClick={(event) => {
+              event.stopPropagation();
+              onEnsureOpen();
+              toast(`Opened ${fullRef} in background`);
+            }}
+          >
+            Open in background
+          </Menu.Item>
+          <Menu.Separator />
+        </>
+      )}
       {availableGroups.length > 0 && (
         <>
           <AddToGroupMenuSection
             groups={availableGroups}
-            onSelect={(group) => addTabsToGroup(group.id, [key])}
+            onSelect={(group, event) => {
+              event.stopPropagation();
+              onEnsureOpen?.();
+              addTabsToGroup(group.id, [key]);
+              if (!isOpenSession) toast(`Added to ${group.name}`);
+            }}
           />
           <Menu.Separator />
         </>
       )}
       {isInCustomGroup && (
-        <Menu.Item onClick={() => removeTabFromGroup(key)}>Remove from group</Menu.Item>
+        <Menu.Item
+          onClick={(event) => {
+            event.stopPropagation();
+            removeTabFromGroup(key);
+          }}
+        >
+          Remove from group
+        </Menu.Item>
       )}
-      <Menu.Item onClick={() => createTabGroup([key], tabTitle ?? sessionTitle(tab))}>
+      <Menu.Item
+        onClick={(event) => {
+          event.stopPropagation();
+          onEnsureOpen?.();
+          createTabGroup([key], tabTitle ?? fullRef);
+          if (!isOpenSession) toast("Created group");
+        }}
+      >
         New group with this PR
       </Menu.Item>
       <Menu.Separator />
-      <Menu.Item onClick={onClose}>Close session</Menu.Item>
+      {headRefName && (
+        <Menu.Item
+          onClick={(event) => {
+            event.stopPropagation();
+            copyMenuText(headRefName, "Copied branch name");
+          }}
+        >
+          Copy branch name
+        </Menu.Item>
+      )}
+      <Menu.Item
+        onClick={(event) => {
+          event.stopPropagation();
+          copyMenuText(fullRef, `Copied ${fullRef}`);
+        }}
+      >
+        Copy PR reference
+      </Menu.Item>
+      {isOpenSession && onClose && (
+        <>
+          <Menu.Separator />
+          <Menu.Item
+            onClick={(event) => {
+              event.stopPropagation();
+              onClose();
+            }}
+          >
+            Close session
+          </Menu.Item>
+        </>
+      )}
     </>
   );
 };

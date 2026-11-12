@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import type { PrChecksPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
-import { computeGroupStatusCounts } from "./groupStatus.ts";
+import type { BrowsePrRow, PrChecksPayload, PrIdentity, PrRefPayload } from "@purr/api-types";
+import { computeBrowseGroupStatusCounts, computeGroupStatusCounts } from "./groupStatus.ts";
 import { checksKey } from "../queries.ts";
 import { prRefKey } from "./prRef.ts";
 import {
@@ -14,6 +14,33 @@ import {
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 2 };
+
+const baseBrowseRow = (overrides: Partial<BrowsePrRow>): BrowsePrRow => ({
+  owner: "octo",
+  repo: "purr",
+  number: 1,
+  title: "PR",
+  branch: "feat/x",
+  author: "alice",
+  state: "OPEN",
+  isDraft: false,
+  source: "search",
+  createdAt: "2026-09-01T00:00:00Z",
+  updatedAt: "2026-09-01T00:00:00Z",
+  closedAt: null,
+  mergedAt: null,
+  headRefName: "feat/x",
+  baseRefName: "main",
+  reviewDecision: null,
+  checks: "SUCCESS",
+  mergeable: "MERGEABLE",
+  commentsCount: 0,
+  labels: [],
+  reviewRequests: [],
+  latestReviews: [],
+  lastCommitAt: null,
+  ...overrides,
+});
 
 describe("computeGroupStatusCounts", () => {
   it("detects CI check failures and review changes requested with repo, branch, and check names", () => {
@@ -133,5 +160,60 @@ describe("computeGroupStatusCounts", () => {
     expect(computeGroupStatusCounts([prA], {}, null, { [prRefKey(prA)]: session }).approved).toBe(
       1,
     );
+  });
+
+  it("buckets ready PRs separately from approved and surfaces merge conflicts in failingItems", () => {
+    const identities: Record<string, PrIdentity> = {
+      [prRefKey(prA)]: {
+        title: "Ready PR",
+        headRefName: "feat/ready",
+        state: "OPEN",
+        isDraft: false,
+        asOf: new Date().toISOString(),
+      },
+      [prRefKey(prB)]: {
+        title: "Conflict PR",
+        headRefName: "feat/conflict",
+        state: "OPEN",
+        isDraft: false,
+        asOf: new Date().toISOString(),
+      },
+    };
+    const checksA: PrChecksPayload = {
+      ...makeChecksPayload({ review: makeReviewState({ decision: "approved" }) }),
+      readyToMerge: true,
+    };
+    const checksB: PrChecksPayload = {
+      ...makeChecksPayload(),
+      mergeable: "CONFLICTING",
+    };
+
+    const counts = computeGroupStatusCounts([prA, prB], identities, {
+      [prRefKey(prA)]: checksA,
+      [prRefKey(prB)]: checksB,
+    });
+    expect(counts.ready).toBe(1);
+    expect(counts.approved).toBe(0);
+    expect(counts.readyItems[0]?.repo).toBe("octo/purr#1");
+    expect(counts.failingItems).toHaveLength(1);
+    expect(counts.failingItems[0]?.failureDetail).toBe("Merge conflicts");
+  });
+
+  it("computes identical GroupStatusCounts buckets for BrowsePrRow groups", () => {
+    const approvedReview = [
+      { author: "bob", state: "APPROVED", submittedAt: "2026-09-01T01:00:00Z" },
+    ];
+    const counts = computeBrowseGroupStatusCounts([
+      baseBrowseRow({ number: 1, readyToMerge: true, latestReviews: approvedReview }),
+      baseBrowseRow({ number: 2, checks: "PENDING", latestReviews: approvedReview }),
+      baseBrowseRow({ number: 3, mergeable: "CONFLICTING" }),
+      baseBrowseRow({ number: 4, state: "MERGED" }),
+    ]);
+
+    expect(counts.ready).toBe(1);
+    expect(counts.approved).toBe(1);
+    expect(counts.failingItems).toHaveLength(1);
+    expect(counts.failingItems[0]?.failureDetail).toBe("Merge conflicts");
+    expect(counts.merged).toBe(1);
   });
 });
