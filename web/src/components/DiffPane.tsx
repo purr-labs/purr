@@ -6118,8 +6118,17 @@ export const FileDiffBody = memo(function FileDiffBody({
         file?.oldPath,
         file?.displayPath,
         file?.status,
+        file?.hunks,
       ),
-    [appliedMoves?.moves, file?.path, file?.oldPath, file?.displayPath, file?.status, path],
+    [
+      appliedMoves?.moves,
+      file?.path,
+      file?.oldPath,
+      file?.displayPath,
+      file?.status,
+      file?.hunks,
+      path,
+    ],
   );
 
   const marksOptions = useMemo(

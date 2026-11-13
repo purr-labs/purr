@@ -13,9 +13,13 @@ import { parseDiff } from "../src/git.ts";
 export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   const movedCodePath = join(root, "src", "movedCode.ts");
   const moveWorkerPath = join(root, "src", "moveWorker.ts");
+  const symbolMovesPath = join(root, "src", "symbolMoves.ts");
+  const outlinesForMovesPath = join(root, "src", "outlinesForMoves.ts");
 
   const movedCodeRaw = readFileSync(movedCodePath, "utf8").replace(/\r\n/g, "\n");
   const moveWorkerRaw = readFileSync(moveWorkerPath, "utf8").replace(/\r\n/g, "\n");
+  const symbolMovesRaw = readFileSync(symbolMovesPath, "utf8").replace(/\r\n/g, "\n");
+  const outlinesForMovesRaw = readFileSync(outlinesForMovesPath, "utf8").replace(/\r\n/g, "\n");
 
   const normalizedMovedCode = movedCodeRaw.replace(
     /export const DETECTOR_SOURCE_HASH\s*=\s*(?:\r?\n\s*)?"[^"]*";\r?\n?/,
@@ -27,6 +31,10 @@ export function computeCurrentDetectorSourceHash(root = process.cwd()): string {
   hasher.update(normalizedMovedCode);
   hasher.update("\nsrc/moveWorker.ts:\n");
   hasher.update(moveWorkerRaw);
+  hasher.update("\nsrc/symbolMoves.ts:\n");
+  hasher.update(symbolMovesRaw);
+  hasher.update("\nsrc/outlinesForMoves.ts:\n");
+  hasher.update(outlinesForMovesRaw);
   return hasher.digest("hex");
 }
 
@@ -38,7 +46,8 @@ void test("detector source hash matches DETECTOR_SOURCE_HASH (version bump guard
 ======================================================================
 DETECTOR SOURCE CODE HAS CHANGED WITHOUT UPDATING VERSION / HASH
 ======================================================================
-The cryptographic hash of src/movedCode.ts and/or src/moveWorker.ts
+The cryptographic hash of src/movedCode.ts, src/moveWorker.ts,
+src/symbolMoves.ts, and/or src/outlinesForMoves.ts
 does not match DETECTOR_SOURCE_HASH in src/movedCode.ts.
 
 Expected: "${DETECTOR_SOURCE_HASH}"

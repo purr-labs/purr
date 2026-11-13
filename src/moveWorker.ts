@@ -1,9 +1,17 @@
 import { parentPort } from "node:worker_threads";
+import { correspond } from "@purr/symbols";
 import * as git from "./git.ts";
 import { matchesBuiltinPattern } from "./generated.ts";
+import { MAX_HIGHLIGHT_CHARS } from "./highlight/policy.ts";
 import { detectMoves, MAX_SKIPPED_PATHS, PHASE_A_OPTIONS, PHASE_B_OPTIONS } from "./movedCode.ts";
 import type { MoveDetectionOptions, MoveProgressCallback } from "./movedCode.ts";
-import type { CodeMove, DiffFile } from "@purr/api-types";
+import {
+  isEligibleSymbolMoveCandidate,
+  resolveFileOutlines,
+  type FileOutlinePair,
+  type MoveOutlinesMap,
+} from "./symbolMoves.ts";
+import type { BlobOutline, CodeMove, DiffFile } from "@purr/api-types";
 
 export {
   DETECTOR_VERSION,
@@ -25,6 +33,7 @@ export interface MoveWorkerDetectRequest {
     maxFiles?: number;
     cpuBurnMs?: number;
   };
+  outlines?: MoveOutlinesMap;
 }
 
 export interface MoveWorkerSuccessResponse {
@@ -56,6 +65,187 @@ export type MoveWorkerResponse =
   | MoveWorkerSuccessResponse
   | MoveWorkerErrorResponse
   | MoveWorkerProgressMessage;
+
+export const MAX_CANDIDATE_BLOB_TOTAL_BYTES = 16 * 1024 * 1024;
+const CAT_FILE_BATCH_OBJECT_HEADER = /^[0-9a-f]{40,} (\S+) (\d+)$/;
+
+/**
+ * Parses `git cat-file --batch` stdout buffer into per-query line arrays.
+ * Skips blobs exceeding `maxBlobBytes` or the cumulative `maxTotalBytes` cap,
+ * and handles single-line status headers (`"missing"`, `"ambiguous"`, `"excluded"`)
+ * per entry without dropping subsequent entries.
+ */
+export const parseCatFileBatchOutput = (
+  stdout: Buffer,
+  queries: ReadonlyArray<{ key: string }>,
+  options?: { maxBlobBytes?: number; maxTotalBytes?: number },
+): Map<string, string[]> => {
+  const maxBlobBytes = options?.maxBlobBytes ?? MAX_HIGHLIGHT_CHARS;
+  const maxTotalBytes = options?.maxTotalBytes ?? MAX_CANDIDATE_BLOB_TOTAL_BYTES;
+  const loadedLines = new Map<string, string[]>();
+  let offset = 0;
+  let totalBytes = 0;
+
+  for (const q of queries) {
+    const headerEnd = stdout.indexOf(10, offset);
+    if (headerEnd === -1) break;
+    const header = stdout.toString("utf8", offset, headerEnd).replace(/\r$/, "");
+    offset = headerEnd + 1;
+
+    const match = CAT_FILE_BATCH_OBJECT_HEADER.exec(header);
+    if (!match) {
+      continue;
+    }
+
+    const objType = match[1]!;
+    const byteLen = Number.parseInt(match[2]!, 10);
+    if (!Number.isFinite(byteLen) || byteLen < 0 || offset + byteLen > stdout.length) {
+      break;
+    }
+
+    const nextOffset = offset + byteLen + 1;
+    if (objType === "blob" && byteLen <= maxBlobBytes && totalBytes + byteLen <= maxTotalBytes) {
+      const content = stdout.toString("utf8", offset, offset + byteLen);
+      loadedLines.set(q.key, git.blobLineArray(content));
+      totalBytes += byteLen;
+    }
+    offset = nextOffset;
+  }
+
+  return loadedLines;
+};
+
+/**
+ * Loads full blob line arrays in a single `git cat-file --batch` call for
+ * changed files that have unmatched LEFT or RIGHT candidate symbols.
+ */
+export const loadCandidateBlobLines = async (
+  repoDir: string,
+  baseRev: string,
+  headRev: string,
+  files: readonly DiffFile[],
+  outlines: MoveOutlinesMap | undefined,
+  options?: {
+    timeoutMs?: number;
+    maxBlobBytes?: number;
+    maxTotalBytes?: number;
+    gitRaw?: typeof git.gitRaw;
+  },
+): Promise<MoveOutlinesMap | undefined> => {
+  if (!outlines) return undefined;
+
+  const queries: Array<{ key: string; spec: string }> = [];
+  const seenKeys = new Set<string>();
+  const fileEntries: Array<{
+    pathKey: string;
+    oldOutline: BlobOutline | null;
+    newOutline: BlobOutline | null;
+    oldLines: readonly string[] | null;
+    newLines: readonly string[] | null;
+    oldQueryKey?: string;
+    newQueryKey?: string;
+  }> = [];
+
+  for (const file of files) {
+    const { oldOutline, newOutline, oldLines, newLines } = resolveFileOutlines(file, outlines);
+    if (!oldOutline && !newOutline) continue;
+
+    const corr = correspond(oldOutline, newOutline);
+    const oldPath = file.oldPath ?? file.path;
+    const newPath = file.path ?? file.oldPath;
+    const pathKey = newPath ?? oldPath;
+    if (!pathKey) continue;
+
+    let oldQueryKey: string | undefined;
+    if (
+      !oldLines &&
+      corr.removed.some((item) => isEligibleSymbolMoveCandidate(item.symbol)) &&
+      oldPath
+    ) {
+      const spec = `${baseRev}:${oldPath}`;
+      if (!spec.includes("\n") && !spec.includes("\r")) {
+        oldQueryKey = `old:${oldPath}`;
+        if (!seenKeys.has(oldQueryKey)) {
+          seenKeys.add(oldQueryKey);
+          queries.push({ key: oldQueryKey, spec });
+        }
+      }
+    }
+
+    let newQueryKey: string | undefined;
+    if (
+      !newLines &&
+      corr.added.some((item) => isEligibleSymbolMoveCandidate(item.symbol)) &&
+      newPath
+    ) {
+      const spec = `${headRev}:${newPath}`;
+      if (!spec.includes("\n") && !spec.includes("\r")) {
+        newQueryKey = `new:${newPath}`;
+        if (!seenKeys.has(newQueryKey)) {
+          seenKeys.add(newQueryKey);
+          queries.push({ key: newQueryKey, spec });
+        }
+      }
+    }
+
+    fileEntries.push({
+      pathKey,
+      oldOutline,
+      newOutline,
+      oldLines,
+      newLines,
+      oldQueryKey,
+      newQueryKey,
+    });
+  }
+
+  if (queries.length === 0) return outlines;
+
+  let loadedLines = new Map<string, string[]>();
+  const input = `${queries.map((q) => q.spec).join("\n")}\n`;
+  const timeoutMs = Math.max(1, options?.timeoutMs ?? 10_000);
+  const runGitRaw = options?.gitRaw ?? git.gitRaw;
+  const signal = AbortSignal.timeout(timeoutMs);
+
+  try {
+    const { status, stdout, stderr } = await runGitRaw(["-C", repoDir, "cat-file", "--batch"], {
+      input,
+      signal,
+    });
+    // A timed-out read or process failure cannot be distinguished from a complete one
+    // by the moves it produces, so it must reject: the worker reports the failure and
+    // MoveService caches nothing rather than storing an incomplete result as complete.
+    if (signal.aborted) {
+      throw new Error(`git cat-file timed out after ${timeoutMs}ms`);
+    }
+    if (status !== 0) {
+      const errDetail = stderr?.trim() ? `: ${stderr.trim()}` : "";
+      throw new Error(`git cat-file failed with status ${status}${errDetail}`);
+    }
+    loadedLines = parseCatFileBatchOutput(stdout, queries, {
+      maxBlobBytes: options?.maxBlobBytes,
+      maxTotalBytes: options?.maxTotalBytes,
+    });
+  } catch (error) {
+    if (signal.aborted) {
+      throw new Error(`git cat-file timed out after ${timeoutMs}ms`, { cause: error });
+    }
+    throw error;
+  }
+
+  const enriched = new Map<string, FileOutlinePair>();
+  for (const entry of fileEntries) {
+    enriched.set(entry.pathKey, {
+      oldOutline: entry.oldOutline,
+      newOutline: entry.newOutline,
+      oldLines:
+        entry.oldLines ?? (entry.oldQueryKey ? (loadedLines.get(entry.oldQueryKey) ?? null) : null),
+      newLines:
+        entry.newLines ?? (entry.newQueryKey ? (loadedLines.get(entry.newQueryKey) ?? null) : null),
+    });
+  }
+  return enriched;
+};
 
 /**
  * Worker thread execution for moved code detection.
@@ -174,7 +364,16 @@ const handleDetect = async (req: MoveWorkerDetectRequest): Promise<void> => {
         }
       : undefined;
 
-    const detection = detectMoves(eligibleFiles, req.options, onProgress);
+    const outlinesWithBlobs = await loadCandidateBlobLines(
+      req.repoDir,
+      req.baseRev,
+      req.headRev,
+      eligibleFiles,
+      req.outlines,
+      { timeoutMs },
+    );
+
+    const detection = detectMoves(eligibleFiles, req.options, onProgress, outlinesWithBlobs);
 
     for (const p of detection.skippedPaths) {
       if (skippedPaths.length < MAX_SKIPPED_PATHS && !skippedPaths.includes(p)) {

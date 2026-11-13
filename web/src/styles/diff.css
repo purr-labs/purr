@@ -1137,6 +1137,12 @@ table.diff-table td.num.range-selected + td.code {
   font-weight: var(--w-medium, 500);
 }
 
+.move-marker-text code,
+.move-marker-symbol {
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+}
+
 .move-badge {
   display: inline-flex;
   flex: none;

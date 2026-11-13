@@ -37,7 +37,7 @@ export const normalizeRepoKey = (repo: string): string => {
 
 /**
  * Resolves the cache file path:
- * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>.json
+ * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>].json
  */
 export const getMoveCacheFilePath = (
   repo: string,
@@ -45,13 +45,15 @@ export const getMoveCacheFilePath = (
   headRev: string,
   detectorVersion: string = DETECTOR_VERSION,
   deps: MoveCacheDeps = defaultMoveCacheDeps,
+  outlineVersion?: string,
 ): string => {
   const repoSegments = normalizeRepoKey(repo).split(/[/\\]+/);
+  const versionKey = outlineVersion ? `${detectorVersion}-${outlineVersion}` : detectorVersion;
   return join(
     deps.cacheDir(),
     "moves",
     ...repoSegments,
-    `${baseRev}-${headRev}-${detectorVersion}.json`,
+    `${baseRev}-${headRev}-${versionKey}.json`,
   );
 };
 
@@ -76,10 +78,17 @@ export type MoveCacheSweepResult = CacheSweepResult;
 export class MoveCache {
   private deps: MoveCacheDeps;
   private maxBytes: number;
+  private outlineVersion?: string;
 
-  constructor(options?: { deps?: MoveCacheDeps; maxBytes?: number; skipStartupSweep?: boolean }) {
+  constructor(options?: {
+    deps?: MoveCacheDeps;
+    maxBytes?: number;
+    skipStartupSweep?: boolean;
+    outlineVersion?: string;
+  }) {
     this.deps = options?.deps ?? defaultMoveCacheDeps;
     this.maxBytes = options?.maxBytes ?? DEFAULT_MAX_CACHE_BYTES;
+    this.outlineVersion = options?.outlineVersion;
 
     if (!options?.skipStartupSweep && process.env.PURR_GC !== "0") {
       // Deferred, unref'd startup sweep matching storage janitor pattern
@@ -100,7 +109,14 @@ export class MoveCache {
     detectorVersion: string = DETECTOR_VERSION,
   ): MovesResponse | null {
     try {
-      const filePath = getMoveCacheFilePath(repo, baseRev, headRev, detectorVersion, this.deps);
+      const filePath = getMoveCacheFilePath(
+        repo,
+        baseRev,
+        headRev,
+        detectorVersion,
+        this.deps,
+        this.outlineVersion,
+      );
       if (!this.deps.existsSync(filePath)) {
         return null;
       }
@@ -138,7 +154,14 @@ export class MoveCache {
     entry: MovesResponse & { seq?: number },
   ): boolean {
     try {
-      const filePath = getMoveCacheFilePath(repo, baseRev, headRev, detectorVersion, this.deps);
+      const filePath = getMoveCacheFilePath(
+        repo,
+        baseRev,
+        headRev,
+        detectorVersion,
+        this.deps,
+        this.outlineVersion,
+      );
 
       // Monotonic sequence check against existing on-disk entry
       if (this.deps.existsSync(filePath)) {

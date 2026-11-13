@@ -203,6 +203,8 @@ import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
 import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
+import { createOutlinesForMoves } from "./outlinesForMoves.ts";
+import { OUTLINE_VERSION } from "./symbols/extract.ts";
 import { withWriteLease } from "./writeLease.ts";
 import {
   HighlightService,
@@ -3781,17 +3783,24 @@ export const startServer = async ({
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
-  const moveService =
-    explicitMoveService ??
-    new MoveService({
-      publish: (event) => eventBroker.publishMoveIndexUpdated(event),
-      scope: serverDisposerScope,
-    });
   const highlightService =
     explicitHighlightService ?? new HighlightService({ scope: serverDisposerScope });
   const highlightSides = createHighlightSides(highlightService, undefined, {
     scope: serverDisposerScope,
   });
+  // Move detection's symbol pre-pass reads outlines through the same
+  // highlight service, at background priority, with bounded concurrency.
+  const outlinesForMoves = createOutlinesForMoves({
+    outline: highlightSides.outline,
+  });
+  const moveService =
+    explicitMoveService ??
+    new MoveService({
+      publish: (event) => eventBroker.publishMoveIndexUpdated(event),
+      outlinesFor: outlinesForMoves,
+      outlineVersion: OUTLINE_VERSION,
+      scope: serverDisposerScope,
+    });
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: shape results already seeded into highlightSides
   const seededHighlightShapes = new WeakSet<object>();
   const rememberSessionShapes = (session: Session): void => {

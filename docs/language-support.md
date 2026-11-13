@@ -149,3 +149,19 @@ Effort, roughly:
 | Java, Kotlin, C#, PHP | about two days | Classes, overloading, packages                                                                |
 | C, C++                | low value      | Preprocessor, headers, overloading and templates leave little that can be proven              |
 | Ruby                  | low value      | Too dynamic                                                                                   |
+
+## Tier 3: symbol moves
+
+Moves need no per-language work. They read the outline. A grammar
+takes part when its outline query captures any kind listed in
+`SYMBOL_MOVE_CANDIDATE_KINDS` (`src/symbolMoves.ts`); the eligible
+grammars are derived from `OUTLINE_QUERIES` and never listed by hand.
+
+Moves depend on the outline being right in three places:
+`@modifier` (only meaning-neutral keywords), `@module_scope` and
+`@partial`. Small symbols move only when they are whole, top-level
+declarations.
+
+Tests: add one move case for the language to
+`test/symbolMoves.test.ts`: a small function moved unchanged between
+two files is a move, and the same function edited is not.

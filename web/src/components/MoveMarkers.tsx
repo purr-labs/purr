@@ -1,5 +1,5 @@
 import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
-import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
+import type { CodeMove, CodeMoveSymbolChange, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
 import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
@@ -216,10 +216,23 @@ interface MoveMarkerCellProps {
   groupMoves?: CodeMove[];
 }
 
+const SYMBOL_CHANGE_LABELS: Record<CodeMoveSymbolChange, string> = {
+  renamed: "renamed",
+  signature: "signature changed",
+  body: "body changed",
+  reindented: "reindented",
+};
+
+export const formatSymbolMoveBadge = (changes: readonly CodeMoveSymbolChange[]): string => {
+  if (changes.length === 0) return "Moved";
+  const joined = changes.map((c) => SYMBOL_CHANGE_LABELS[c]).join(", ");
+  return joined.charAt(0).toUpperCase() + joined.slice(1);
+};
+
 interface MarkerCellFrameProps {
   colSpan: number;
   dataAttributes?: Record<string, string | undefined>;
-  infoText: string;
+  infoText: ReactNode;
   chips?: ReactNode;
   actions: ReactNode;
 }
@@ -270,11 +283,29 @@ const MoveMarkerCell = ({
       ? moveContext.allMoves.filter((m) => getMoveGroup(m)?.groupId === group.groupId)
       : (groupMoves ?? [move]));
 
-  let infoText: string;
+  let infoText: ReactNode;
   let badgeText: string;
   let badgeKind: "exact" | "edited" = move.kind;
 
-  if (!isCopyGroup) {
+  if (move.symbol && !isCopyGroup) {
+    const loc = formatLocation(otherEndpoint, inPath);
+    const isRenamed = move.symbol.changes.includes("renamed");
+    if (isRenamed) {
+      infoText = isSource ? (
+        <>
+          Moved to {loc}, now <code className="move-marker-symbol">{move.symbol.newName}</code>
+        </>
+      ) : (
+        <>
+          Moved from {loc}, was <code className="move-marker-symbol">{move.symbol.oldName}</code>
+        </>
+      );
+    } else {
+      infoText = isSource ? `Moved to ${loc}` : `Moved from ${loc}`;
+    }
+    badgeKind = "edited";
+    badgeText = formatSymbolMoveBadge(move.symbol.changes);
+  } else if (!isCopyGroup) {
     infoText = isSource
       ? `Moved to ${formatLocation(otherEndpoint, inPath)}`
       : `Moved from ${formatLocation(otherEndpoint, inPath)}`;
@@ -794,7 +825,9 @@ export const UnifiedMoveMarkers = ({
       ? (moveContext.fileMoves.targets.get(line.newNumber) ?? [])
       : [];
   const sinceWitnesses =
-    line.newNumber !== null ? (moveContext.sinceReview?.get(line.newNumber) ?? []) : [];
+    line.type === "add" && line.newNumber !== null
+      ? (moveContext.sinceReview?.get(line.newNumber) ?? [])
+      : [];
   if (sourceMoves.length === 0 && targetMoves.length === 0 && sinceWitnesses.length === 0) {
     return null;
   }
@@ -870,7 +903,9 @@ export const SplitMoveMarkers = ({
       ? (moveContext.fileMoves.targets.get(right.newNumber) ?? [])
       : [];
   const rightSinceWitnesses =
-    right && right.newNumber !== null ? (moveContext.sinceReview?.get(right.newNumber) ?? []) : [];
+    right?.type === "add" && right.newNumber !== null
+      ? (moveContext.sinceReview?.get(right.newNumber) ?? [])
+      : [];
 
   if (
     leftSourceMoves.length === 0 &&

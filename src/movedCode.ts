@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import type { CodeMove, DiffFile, MoveLocation } from "@purr/api-types";
+import type { CodeMove, CodeMoveSymbol, DiffFile, MoveLocation } from "@purr/api-types";
+import {
+  detectSymbolMoves,
+  PREPASS_WALL_CLOCK_SHARE,
+  type FileChangedLines,
+  type HunkLineSpan,
+  type MoveOutlinesMap,
+  type SymbolMovePrepassResult,
+} from "./symbolMoves.ts";
 
 declare module "@purr/api-types" {
   interface CodeMove {
@@ -33,10 +41,10 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v1";
+export const DETECTOR_VERSION = "v14";
 
 /**
- * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts` and `src/moveWorker.ts`).
+ * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`).
  *
  * GUARD:
  * A guard test in `test/detectorVersion.test.ts` validates that the actual source hash matches
@@ -46,7 +54,7 @@ export const DETECTOR_VERSION = "v1";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "c1c45821ddf71cb1007fdfce20a4aef1c8ee41b64cac49407e60eeb9aed87265";
+  "070ece38f74daaca2b1d4c67405faeba3a0e5d26d9988155488ae31f41927caf";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -59,6 +67,8 @@ export interface MoveDetectionOptions {
   maxDiffLinesPerFile?: number;
   /** Maximum time budget in milliseconds for detection. Defaults to 300 ms in Phase A, 30,000 ms in Phase B. */
   maxTimeMs?: number;
+  /** Clock used for wall-clock budgets. Defaults to `Date.now`; tests inject a fake clock. */
+  now?: () => number;
   /** Minimum similarity ratio [0.0 - 1.0] for lightly edited code moves. Defaults to 0.75. */
   minSimilarity?: number;
   /** Maximum number of files in scope to analyse before skipping excess files. Defaults to 5,000 in both phases. */
@@ -1312,6 +1322,7 @@ export function detectMoves(
   files: DiffFile[],
   options?: MoveDetectionOptions,
   onProgress?: MoveProgressCallback,
+  outlines?: MoveOutlinesMap,
 ): MoveDetectionResult {
   const minLines = options?.minLines ?? PHASE_A_OPTIONS.minLines;
   const maxCandidates = options?.maxCandidates ?? PHASE_A_OPTIONS.maxCandidates;
@@ -1320,8 +1331,9 @@ export function detectMoves(
   const maxTimeMs = options?.maxTimeMs ?? PHASE_A_OPTIONS.maxTimeMs;
   const minSimilarity = options?.minSimilarity ?? PHASE_A_OPTIONS.minSimilarity;
   const maxFiles = options?.maxFiles ?? PHASE_A_OPTIONS.maxFiles;
+  const now = options?.now ?? Date.now;
 
-  const startTime = Date.now();
+  const startTime = now();
   let curtailed = false;
   let skippedFiles = 0;
   const skippedPaths: string[] = [];
@@ -1344,6 +1356,7 @@ export function detectMoves(
   const delRuns: LineRun[] = [];
   const addRuns: LineRun[] = [];
   const contextRuns: string[][] = [];
+  const fileChanges: FileChangedLines[] = [];
 
   let fileCounter = 0;
   let hunkCounter = 0;
@@ -1387,6 +1400,11 @@ export function detectMoves(
 
     const sourcePath = file.oldPath ?? file.path ?? "";
     const targetPath = file.path ?? file.oldPath ?? "";
+    const removedLines = outlines ? new Set<number>() : null;
+    const addedLines = outlines ? new Set<number>() : null;
+    const oldDiffLines = outlines ? new Map<number, string>() : null;
+    const newDiffLines = outlines ? new Map<number, string>() : null;
+    const fileHunks = outlines ? ([] as HunkLineSpan[]) : null;
 
     for (const hunk of file.hunks) {
       const hunkId = ++hunkCounter;
@@ -1447,6 +1465,10 @@ export function detectMoves(
             trimmed: line.text.trim(),
             trimStarted: line.text.trimStart(),
           });
+          if (removedLines && oldDiffLines) {
+            removedLines.add(lineNum);
+            oldDiffLines.set(lineNum, line.text);
+          }
           oldLine = lineNum + 1;
         } else if (line.type === "add") {
           flushDel();
@@ -1458,14 +1480,27 @@ export function detectMoves(
             trimmed: line.text.trim(),
             trimStarted: line.text.trimStart(),
           });
+          if (addedLines && newDiffLines) {
+            addedLines.add(lineNum);
+            newDiffLines.set(lineNum, line.text);
+          }
           newLine = lineNum + 1;
         } else {
           flushDel();
           flushAdd();
           if (line.type === "context") {
             currentContext.push(line.text.trim());
-            if (line.oldNumber != null) oldLine = line.oldNumber + 1;
-            if (line.newNumber != null) newLine = line.newNumber + 1;
+            const bothNull = line.oldNumber == null && line.newNumber == null;
+            if (line.oldNumber != null || bothNull) {
+              const oldNum = line.oldNumber ?? oldLine;
+              oldDiffLines?.set(oldNum, line.text);
+              oldLine = oldNum + 1;
+            }
+            if (line.newNumber != null || bothNull) {
+              const newNum = line.newNumber ?? newLine;
+              newDiffLines?.set(newNum, line.text);
+              newLine = newNum + 1;
+            }
           } else {
             flushContext();
           }
@@ -1475,15 +1510,106 @@ export function detectMoves(
       flushDel();
       flushAdd();
       flushContext();
+
+      if (fileHunks) {
+        fileHunks.push({
+          hunkId,
+          oldStart: hunk.oldStart,
+          oldEnd: Math.max(hunk.oldStart, oldLine - 1),
+          newStart: hunk.newStart,
+          newEnd: Math.max(hunk.newStart, newLine - 1),
+        });
+      }
+    }
+
+    if (removedLines && addedLines && oldDiffLines && newDiffLines && fileHunks) {
+      fileChanges.push({
+        fileId,
+        file,
+        sourcePath,
+        targetPath,
+        removedLines,
+        addedLines,
+        oldDiffLines,
+        newDiffLines,
+        hunks: fileHunks,
+      });
     }
   }
 
   const contextHaystack = "\n" + contextRuns.map((run) => run.join("\n")).join("\n\0\n") + "\n";
 
+  const checkWallClock = (): boolean => {
+    if (now() - startTime >= maxTimeMs) {
+      curtailed = true;
+      return false;
+    }
+    return true;
+  };
+
+  const checkBudget = (): boolean => {
+    if (candidateEvaluations >= maxCandidates) {
+      curtailed = true;
+      return false;
+    }
+    return checkWallClock();
+  };
+
+  // -------------------------------------------------------------
+  // Pre-pass: Whole-symbol moves (when outlines are provided)
+  // -------------------------------------------------------------
+  let identicalSymbolByRange: Map<string, CodeMoveSymbol> | null = null;
+  let symbolPrepass: SymbolMovePrepassResult | null = null;
+  const prepassMaxTimeMs = maxTimeMs * PREPASS_WALL_CLOCK_SHARE;
+  if (outlines && now() - startTime < prepassMaxTimeMs && moves.length < maxMoves) {
+    symbolPrepass = detectSymbolMoves(fileChanges, outlines, {
+      maxMoves: maxMoves - moves.length,
+      checkWallClock: () => now() - startTime < prepassMaxTimeMs,
+      computeMoveId,
+    });
+
+    if (symbolPrepass.curtailed) {
+      curtailed = true;
+    }
+
+    if (symbolPrepass.identicalSymbolMoves.length > 0) {
+      identicalSymbolByRange = new Map<string, CodeMoveSymbol>();
+      for (const pair of symbolPrepass.identicalSymbolMoves) {
+        const rangeKey = `${formatLocationKey(pair.source)}->${formatLocationKey(pair.target)}`;
+        identicalSymbolByRange.set(rangeKey, pair.symbol);
+      }
+    }
+
+    if (symbolPrepass.moves.length > 0) {
+      moves.push(...symbolPrepass.moves);
+
+      for (const dRun of delRuns) {
+        const claimedSet = symbolPrepass.claimedOld.get(dRun.fileId);
+        if (!claimedSet) continue;
+        for (let i = 0; i < dRun.lines.length; i++) {
+          if (claimedSet.has(dRun.lines[i]!.lineNumber)) {
+            dRun.claimed[i] = true;
+          }
+        }
+      }
+
+      for (const aRun of addRuns) {
+        const claimedSet = symbolPrepass.claimedNew.get(aRun.fileId);
+        if (!claimedSet) continue;
+        for (let j = 0; j < aRun.lines.length; j++) {
+          if (claimedSet.has(aRun.lines[j]!.lineNumber)) {
+            aRun.claimed[j] = true;
+          }
+        }
+      }
+    }
+  }
+
   const substantiveLineIndex = new Map<string, Array<{ runIdx: number; lineIdx: number }>>();
   for (let r = 0; r < delRuns.length; r++) {
     const run = delRuns[r]!;
     for (let i = 0; i < run.lines.length; i++) {
+      if (run.claimed[i]) continue;
       const trimmed = run.lines[i]!.trimmed;
       if (isSubstantive(trimmed)) {
         let list = substantiveLineIndex.get(trimmed);
@@ -1496,18 +1622,6 @@ export function detectMoves(
     }
   }
 
-  const checkBudget = (): boolean => {
-    if (candidateEvaluations >= maxCandidates) {
-      curtailed = true;
-      return false;
-    }
-    if (Date.now() - startTime >= maxTimeMs) {
-      curtailed = true;
-      return false;
-    }
-    return true;
-  };
-
   // -------------------------------------------------------------
   // Pass 1: Strict exact byte-equivalent line matches
   // -------------------------------------------------------------
@@ -1516,6 +1630,15 @@ export function detectMoves(
   for (let r = 0; r < delRuns.length; r++) {
     const run = delRuns[r]!;
     for (let i = 0; i <= run.lines.length - minLines; i++) {
+      let anyClaimed = false;
+      for (let k = 0; k < minLines; k++) {
+        if (run.claimed[i + k]) {
+          anyClaimed = true;
+          break;
+        }
+      }
+      if (anyClaimed) continue;
+
       const kgram = run.lines
         .slice(i, i + minLines)
         .map((l) => l.text)
@@ -1538,6 +1661,15 @@ export function detectMoves(
 
     for (let j = 0; j <= aRun.lines.length - minLines; j++) {
       if ((j & 127) === 0 && !checkBudget()) break pass1;
+      let anyClaimed = false;
+      for (let k = 0; k < minLines; k++) {
+        if (aRun.claimed[j + k]) {
+          anyClaimed = true;
+          break;
+        }
+      }
+      if (anyClaimed) continue;
+
       const kgram = aRun.lines
         .slice(j, j + minLines)
         .map((l) => l.text)
@@ -1718,6 +1850,18 @@ export function detectMoves(
   );
   if (processCandidateGroups(exactGroups, delRuns, addRuns, moves, maxMoves)) {
     curtailed = true;
+  }
+
+  if (identicalSymbolByRange) {
+    for (const move of moves) {
+      if (!isGroupMove(move) && !move.symbol) {
+        const rangeKey = `${formatLocationKey(move.source)}->${formatLocationKey(move.target)}`;
+        const sym = identicalSymbolByRange.get(rangeKey);
+        if (sym) {
+          move.symbol = sym;
+        }
+      }
+    }
   }
 
   emitProgress(1);
@@ -2035,6 +2179,109 @@ export function detectMoves(
     emitProgress(3);
   } else if (moves.length >= maxMoves) {
     curtailed = true;
+  }
+
+  // -------------------------------------------------------------
+  // Post-pass: Below-floor identity moves on remaining unclaimed lines
+  // -------------------------------------------------------------
+  if (symbolPrepass && !curtailed && symbolPrepass.deferredMoves.length > 0) {
+    const claimedOldLines = new Map<number, Set<number>>();
+    for (const [fileId, set] of symbolPrepass.claimedOld) {
+      claimedOldLines.set(fileId, new Set(set));
+    }
+    for (const dRun of delRuns) {
+      let oldSet = claimedOldLines.get(dRun.fileId);
+      for (let i = 0; i < dRun.lines.length; i++) {
+        if (dRun.claimed[i]) {
+          if (!oldSet) {
+            oldSet = new Set<number>();
+            claimedOldLines.set(dRun.fileId, oldSet);
+          }
+          oldSet.add(dRun.lines[i]!.lineNumber);
+        }
+      }
+    }
+
+    const claimedNewLines = new Map<number, Set<number>>();
+    for (const [fileId, set] of symbolPrepass.claimedNew) {
+      claimedNewLines.set(fileId, new Set(set));
+    }
+    for (const aRun of addRuns) {
+      let newSet = claimedNewLines.get(aRun.fileId);
+      for (let j = 0; j < aRun.lines.length; j++) {
+        if (aRun.claimed[j]) {
+          if (!newSet) {
+            newSet = new Set<number>();
+            claimedNewLines.set(aRun.fileId, newSet);
+          }
+          newSet.add(aRun.lines[j]!.lineNumber);
+        }
+      }
+    }
+
+    for (const deferred of symbolPrepass.deferredMoves) {
+      const { leftFileId, rightFileId, move } = deferred;
+      const srcKey = formatLocationKey(move.source);
+      const tgtKey = formatLocationKey(move.target);
+      const existing = moves.find(
+        (m) =>
+          !isGroupMove(m) &&
+          formatLocationKey(m.source) === srcKey &&
+          formatLocationKey(m.target) === tgtKey,
+      );
+      if (existing) {
+        if (existing.symbol === undefined) {
+          existing.symbol = move.symbol;
+        }
+        continue;
+      }
+
+      const oldClaimed = claimedOldLines.get(leftFileId);
+      const newClaimed = claimedNewLines.get(rightFileId);
+      let claimed = false;
+      if (oldClaimed) {
+        for (let line = move.source.startLine; line <= move.source.endLine; line++) {
+          if (oldClaimed.has(line)) {
+            claimed = true;
+            break;
+          }
+        }
+      }
+      if (!claimed && newClaimed) {
+        for (let line = move.target.startLine; line <= move.target.endLine; line++) {
+          if (newClaimed.has(line)) {
+            claimed = true;
+            break;
+          }
+        }
+      }
+      if (claimed) continue;
+
+      if (moves.length >= maxMoves) {
+        curtailed = true;
+        break;
+      }
+
+      let targetOldClaimed = oldClaimed;
+      if (!targetOldClaimed) {
+        targetOldClaimed = new Set<number>();
+        claimedOldLines.set(leftFileId, targetOldClaimed);
+      }
+      for (let line = move.source.startLine; line <= move.source.endLine; line++) {
+        targetOldClaimed.add(line);
+      }
+
+      let targetNewClaimed = newClaimed;
+      if (!targetNewClaimed) {
+        targetNewClaimed = new Set<number>();
+        claimedNewLines.set(rightFileId, targetNewClaimed);
+      }
+      for (let line = move.target.startLine; line <= move.target.endLine; line++) {
+        targetNewClaimed.add(line);
+      }
+
+      moves.push(move);
+    }
   }
 
   // Deterministic ordering of moves

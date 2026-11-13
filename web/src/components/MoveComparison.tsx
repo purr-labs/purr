@@ -68,6 +68,7 @@ import {
 } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
+import { formatSymbolMoveBadge } from "./MoveMarkers.tsx";
 import styles from "./MoveComparison.module.css";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
@@ -809,8 +810,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   {effectiveMove.source.path}
                 </span>
               )}
-              <span className={`move-badge move-badge-${effectiveMove.kind}`}>
-                {effectiveMove.kind === "exact" ? "Moved unchanged" : "Moved with changes"}
+              <span
+                className={`move-badge move-badge-${effectiveMove.symbol ? "edited" : effectiveMove.kind}`}
+              >
+                {effectiveMove.symbol
+                  ? formatSymbolMoveBadge(effectiveMove.symbol.changes)
+                  : effectiveMove.kind === "exact"
+                    ? "Moved unchanged"
+                    : "Moved with changes"}
               </span>
               {isSinceReview && (
                 <span

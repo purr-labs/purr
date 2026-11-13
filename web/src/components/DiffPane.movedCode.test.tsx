@@ -6,12 +6,14 @@ import type { ReactElement, ReactNode } from "react";
 import type {
   CodeMove,
   DiffFile,
+  FileSymbolsPayload,
   MarksPayload,
   MoveComparisonResponse,
   MovesResponse,
   SessionPayload,
 } from "@purr/api-types";
 import {
+  blobLinesQuery,
   diffKey,
   marksKey,
   marksPrefix,
@@ -21,6 +23,7 @@ import {
   notesKey,
   reviewKey,
   sessionKey,
+  symbolsKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as actions from "../actions.ts";
@@ -998,6 +1001,281 @@ describe("DiffPane moved code markers & comparison integration", () => {
       expect(screen.getByText(/Moved to src\/other\.ts:10–11/)).toBeTruthy();
       expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
     });
+  });
+
+  it("renders symbol move markers with 'was'/'now' only when renamed, short location for same-file moves, yellow badge in both marker and Compare dialog, and keeps lines unreviewed", () => {
+    const symbolSourceRenamed: CodeMove = {
+      id: "m-sym-src",
+      kind: "edited",
+      source: { path: "src/widget.ts", startLine: 2, endLine: 3 },
+      target: { path: "src/review/retry.ts", startLine: 2, endLine: 6 },
+      symbol: {
+        kind: "function",
+        oldName: "ReviewScheduler.backoff",
+        newName: "backoffDelay",
+        changes: ["renamed", "signature"],
+      },
+    };
+
+    const symbolTargetSameFileNotRenamed: CodeMove = {
+      id: "m-sym-tgt",
+      kind: "exact",
+      source: { path: "src/widget.ts", startLine: 20, endLine: 22 },
+      target: { path: "src/widget.ts", startLine: 5, endLine: 7 },
+      symbol: {
+        kind: "function",
+        oldName: "newHelper",
+        newName: "newHelper",
+        changes: ["body"],
+      },
+    };
+
+    renderDiffPaneWithMoves([symbolSourceRenamed, symbolTargetSameFileNotRenamed], "unified");
+
+    const markerRows = markers();
+    expect(markerRows.length).toBe(2);
+
+    // 1. Renamed source marker includes ", now backoffDelay"
+    const srcTextEl = markerRows[0]!.querySelector(".move-marker-text")!;
+    expect(srcTextEl.textContent).toBe("Moved to src/review/retry.ts:2–6, now backoffDelay");
+    expect(srcTextEl.querySelector("code.move-marker-symbol")?.textContent).toBe("backoffDelay");
+
+    const srcBadges = markerRows[0]!.querySelectorAll(".move-badge");
+    expect(srcBadges.length).toBe(1);
+    expect(srcBadges[0]!.classList.contains("move-badge-edited")).toBe(true);
+    expect(srcBadges[0]!.classList.contains("move-badge-exact")).toBe(false);
+    expect(srcBadges[0]!.textContent).toBe("Renamed, signature changed");
+
+    // 2. Non-renamed same-file destination marker omits "was ..." and uses short "lines 20–22"
+    const tgtTextEl = markerRows[1]!.querySelector(".move-marker-text")!;
+    expect(tgtTextEl.textContent).toBe("Moved from lines 20–22");
+    expect(tgtTextEl.querySelector("code.move-marker-symbol")).toBeNull();
+
+    const tgtBadges = markerRows[1]!.querySelectorAll(".move-badge");
+    expect(tgtBadges.length).toBe(1);
+    expect(tgtBadges[0]!.classList.contains("move-badge-edited")).toBe(true);
+    expect(tgtBadges[0]!.classList.contains("move-badge-exact")).toBe(false);
+    expect(tgtBadges[0]!.textContent).toBe("Body changed");
+
+    // 3. Compare dialog header badge matches the symbol marker (yellow, never green or "unchanged")
+    const compareButtons = screen.getAllByRole("button", { name: /compare/i });
+    fireEvent.click(compareButtons[1]!);
+    const dialog = screen.getByRole("dialog");
+    const dialogBadge = dialog.querySelector(".move-comparison-title-group .move-badge")!;
+    expect(dialogBadge.classList.contains("move-badge-edited")).toBe(true);
+    expect(dialogBadge.classList.contains("move-badge-exact")).toBe(false);
+    expect(dialogBadge.textContent).toBe("Body changed");
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 4. Moved lines still read unreviewed
+    const changedRows = document.querySelectorAll("tr.add, tr.del");
+    expect(changedRows.length).toBeGreaterThan(0);
+    for (const row of changedRows) {
+      expect(row.getAttribute("data-reviewed")).not.toBe("true");
+    }
+  });
+
+  it("anchors symbol move banners on the first removed/added row when the move range starts on a context row, and safely ignores moves outside rendered rows", () => {
+    // In diffFile, line 1 (oldNumber: 1, newNumber: 1) is a context row ("import { a } from 'b';"),
+    // lines 2–3 are del rows, and lines 5–7 are add rows.
+    const symbolSourceStartingOnContext: CodeMove = {
+      id: "m-ctx-src",
+      kind: "edited",
+      source: { path: "src/widget.ts", startLine: 1, endLine: 3 },
+      target: { path: "src/other.ts", startLine: 10, endLine: 12 },
+      symbol: {
+        kind: "function",
+        oldName: "oldHelper",
+        newName: "oldHelper",
+        changes: ["body"],
+      },
+    };
+
+    const symbolTargetStartingOnContext: CodeMove = {
+      id: "m-ctx-tgt",
+      kind: "edited",
+      source: { path: "src/prev.ts", startLine: 20, endLine: 24 },
+      target: { path: "src/widget.ts", startLine: 1, endLine: 7 },
+      symbol: {
+        kind: "function",
+        oldName: "newHelper",
+        newName: "newHelper",
+        changes: ["body"],
+      },
+    };
+
+    const moveOutsideRenderedRows: CodeMove = {
+      id: "m-outside",
+      kind: "exact",
+      source: { path: "src/widget.ts", startLine: 80, endLine: 90 },
+      target: { path: "src/widget.ts", startLine: 120, endLine: 130 },
+    };
+
+    // 1. Unified view: banners anchor immediately before old:2 (del) and new:5 (add)
+    renderDiffPaneWithMoves(
+      [symbolSourceStartingOnContext, symbolTargetStartingOnContext, moveOutsideRenderedRows],
+      "unified",
+    );
+
+    const unifiedSrcMarker = document.querySelector('tr.move-marker-row[data-move-id="m-ctx-src"]');
+    const unifiedTgtMarker = document.querySelector('tr.move-marker-row[data-move-id="m-ctx-tgt"]');
+    expect(unifiedSrcMarker).toBeTruthy();
+    expect(unifiedTgtMarker).toBeTruthy();
+    expect(document.querySelector('tr.move-marker-row[data-move-id="m-outside"]')).toBeNull();
+
+    const firstDelRow = document.querySelector('tr[data-left-key="LEFT:2"]');
+    const firstAddRow = document.querySelector('tr[data-right-key="RIGHT:5"]');
+    expect(unifiedSrcMarker?.nextElementSibling).toBe(firstDelRow);
+    expect(unifiedTgtMarker?.nextElementSibling).toBe(firstAddRow);
+
+    cleanup();
+
+    // 2. Split view: both banners anchor on the split row pairing LEFT:2 and RIGHT:5
+    renderDiffPaneWithMoves(
+      [symbolSourceStartingOnContext, symbolTargetStartingOnContext, moveOutsideRenderedRows],
+      "split",
+    );
+
+    const splitMarkerRows = document.querySelectorAll("tr.move-marker-row");
+    expect(splitMarkerRows.length).toBe(1);
+    const splitCells = Array.from(
+      splitMarkerRows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"),
+    );
+    expect(splitCells.map((c) => [c.dataset.moveId, c.dataset.moveRole])).toEqual([
+      ["m-ctx-src", "source"],
+      ["m-ctx-tgt", "target"],
+    ]);
+    const splitChangedRow = document.querySelector(
+      'tr[data-left-key="LEFT:2"][data-right-key="RIGHT:5"]',
+    );
+    expect(splitMarkerRows[0]?.nextElementSibling).toBe(splitChangedRow);
+  });
+
+  it("renders neither move tint nor move banner when a move's range covers only context rows", () => {
+    const contextOnlyMove: CodeMove = {
+      id: "m-context-only",
+      kind: "exact",
+      source: { path: "src/widget.ts", startLine: 1, endLine: 1 },
+      target: { path: "src/widget.ts", startLine: 1, endLine: 1 },
+    };
+
+    renderDiffPaneWithMoves([contextOnlyMove], "unified");
+    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll(".moved-code-source-line").length).toBe(0);
+    expect(document.querySelectorAll(".moved-code-target-line").length).toBe(0);
+
+    cleanup();
+
+    renderDiffPaneWithMoves([contextOnlyMove], "split");
+    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll(".moved-code-source-line").length).toBe(0);
+    expect(document.querySelectorAll(".moved-code-target-line").length).toBe(0);
+  });
+
+  it("keeps the move banner rendered once at the first changed row after expand-to-symbol splices context into the moved range", async () => {
+    const symbolMoveWithLeadingContext: CodeMove = {
+      id: "m-expand-sym",
+      kind: "edited",
+      source: { path: "src/prev.ts", startLine: 10, endLine: 18 },
+      target: { path: "src/widget.ts", startLine: 2, endLine: 8 },
+      symbol: {
+        kind: "class",
+        oldName: "WidgetHelper",
+        newName: "WidgetHelper",
+        changes: ["body"],
+      },
+    };
+
+    const client = renderDiffPaneWithMoves([symbolMoveWithLeadingContext], "unified");
+
+    // Seed symbol outline and blob lines for lines 2..4 and 8 so expanding WidgetHelper
+    // splices context rows 2..4 (including foldable unchanged member `init` on 2..4) and 8
+    // directly into the moved target range [2, 8].
+    const symbolsPayload: FileSymbolsPayload = {
+      oldOutline: null,
+      newOutline: {
+        blob: "new-blob",
+        language: "typescript",
+        symbols: [
+          {
+            id: "2:class:WidgetHelper",
+            kind: "class",
+            name: "WidgetHelper",
+            startLine: 2,
+            endLine: 8,
+            headerEndLine: 2,
+            children: [
+              {
+                id: "3:method:init",
+                kind: "method",
+                name: "init",
+                startLine: 3,
+                endLine: 4,
+                headerEndLine: 3,
+                children: [],
+              },
+              {
+                id: "5:method:newHelper",
+                kind: "method",
+                name: "newHelper",
+                startLine: 5,
+                endLine: 7,
+                headerEndLine: 5,
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+      changed: [],
+      formattingOnlyRuns: [],
+    };
+    const symKey = symbolsKey(fixtureRef, "unbound", "head", "src/widget.ts", "shown");
+    client.setQueryData(symKey, symbolsPayload);
+    queryClient.setQueryData(symKey, symbolsPayload);
+
+    const lines2to8 = blobLinesQuery(fixtureRef, "unbound", "head-sha", "src/widget.ts", 2, 8);
+    const lines2to8Payload = {
+      rev: "head-sha",
+      path: "src/widget.ts",
+      from: 2,
+      to: 8,
+      lines: [
+        "export class WidgetHelper {",
+        "  init() {",
+        "  }",
+        "  function newHelper() {",
+        "    return 42;",
+        "  }",
+        "}",
+      ],
+    };
+    client.setQueryData(lines2to8.queryKey, lines2to8Payload);
+    queryClient.setQueryData(lines2to8.queryKey, lines2to8Payload);
+
+    act(() => {
+      useUi.setState({
+        symbolView: {
+          "src/widget.ts": {
+            expanded: ["2:class:WidgetHelper"],
+            unfolded: [],
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(document.querySelector('tr[data-right-key="RIGHT:2"]')).toBeTruthy();
+      expect(document.querySelector('tr[data-right-key="RIGHT:8"]')).toBeTruthy();
+    });
+
+    // The move banner still renders exactly once, anchored on the first added row (RIGHT:5)
+    const moveBanners = document.querySelectorAll(
+      'tr.move-marker-row[data-move-id="m-expand-sym"]',
+    );
+    expect(moveBanners.length).toBe(1);
+    const firstAddRow = document.querySelector('tr[data-right-key="RIGHT:5"]');
+    expect(moveBanners[0]?.nextElementSibling).toBe(firstAddRow);
   });
 });
 

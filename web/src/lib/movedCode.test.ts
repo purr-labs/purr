@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CodeMove } from "@purr/api-types";
+import type { CodeMove, DiffHunk } from "@purr/api-types";
 import { alignMoveLines, getMovesForFile, getMoveGroup, isGroupMove } from "./movedCode.ts";
 
 describe("alignMoveLines", () => {
@@ -244,6 +244,63 @@ describe("getMovesForFile", () => {
     expect(removedMoves.sources.get(10)).toEqual([moveFromRenamed]);
     // Target should NOT match because removed files have no after-path
     expect(removedMoves.targets.size).toBe(0);
+  });
+
+  it("anchors source and target banners at the first del/add row in range when hunks are provided, and skips ranges outside rendered changed rows", () => {
+    const hunks: DiffHunk[] = [
+      {
+        header: "@@ -10,5 +20,5 @@",
+        oldStart: 10,
+        newStart: 20,
+        lines: [
+          { type: "context", oldNumber: 10, newNumber: 20, text: "/** Shared doc comment */" },
+          { type: "del", oldNumber: 11, newNumber: null, text: "export function oldFn() {" },
+          { type: "del", oldNumber: 12, newNumber: null, text: "  return 1;" },
+          { type: "add", oldNumber: null, newNumber: 21, text: "export function newFn() {" },
+          { type: "add", oldNumber: null, newNumber: 22, text: "  return 2;" },
+          { type: "context", oldNumber: 13, newNumber: 23, text: "}" },
+        ],
+      },
+    ];
+
+    const symbolMoveWithContextStart: CodeMove = {
+      id: "m-sym-ctx",
+      kind: "edited",
+      source: { path: "src/file.ts", startLine: 10, endLine: 13 },
+      target: { path: "src/file.ts", startLine: 20, endLine: 23 },
+      symbol: {
+        kind: "function",
+        oldName: "oldFn",
+        newName: "newFn",
+        changes: ["renamed", "body"],
+      },
+    };
+
+    const moveOutsideRendered: CodeMove = {
+      id: "m-outside",
+      kind: "exact",
+      source: { path: "src/file.ts", startLine: 100, endLine: 105 },
+      target: { path: "src/file.ts", startLine: 200, endLine: 205 },
+    };
+
+    const fileMoves = getMovesForFile(
+      [symbolMoveWithContextStart, moveOutsideRendered],
+      "src/file.ts",
+      "src/file.ts",
+      "src/file.ts",
+      "modified",
+      hunks,
+    );
+
+    // Anchored at first del (11) and first add (21) instead of context line 10 / 20
+    expect(fileMoves.sources.get(10)).toBeUndefined();
+    expect(fileMoves.sources.get(11)).toEqual([symbolMoveWithContextStart]);
+    expect(fileMoves.targets.get(20)).toBeUndefined();
+    expect(fileMoves.targets.get(21)).toEqual([symbolMoveWithContextStart]);
+    expect(fileMoves.sources.size).toBe(1);
+    expect(fileMoves.targets.size).toBe(1);
+    expect(fileMoves.sourceRangeLines.has(11)).toBe(true);
+    expect(fileMoves.targetRangeLines.has(21)).toBe(true);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   PHASE_B_OPTIONS,
   type MoveDetectionOptions,
 } from "./movedCode.ts";
+import type { MoveOutlinesMap } from "./symbolMoves.ts";
 import type {
   CodeMove,
   MoveComparisonResponse,
@@ -15,10 +16,32 @@ import type {
 } from "@purr/api-types";
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
 import { MoveCache } from "./moveCache.ts";
+import { OUTLINE_VERSION } from "./symbols/extract.ts";
 import { publishMoveIndexUpdated } from "./events.ts";
 import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
 export { DETECTOR_VERSION };
+
+/**
+ * Default inactivity deadline for symbol outline acquisition before Phase B or
+ * historical move detection gives up and leaves the scope retryable. Reset each
+ * time a file's outline completes.
+ */
+export const DEFAULT_OUTLINE_INACTIVITY_MS = 30_000;
+
+export class OutlineAcquisitionTimeoutError extends Error {
+  constructor(inactivityMs: number) {
+    super(`Outline acquisition timed out after ${inactivityMs}ms of inactivity`);
+    this.name = "OutlineAcquisitionTimeoutError";
+  }
+}
+
+export type OutlinesForFn = (
+  repoDir: string,
+  baseRev: string,
+  headRev: string,
+  onProgress?: () => void,
+) => Promise<MoveOutlinesMap | undefined> | MoveOutlinesMap | undefined;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -79,6 +102,7 @@ export interface DetectMovesScopeOptions {
     phaseBCpuBurnMs?: number;
   };
   timeoutMs?: number;
+  outlineTimeoutMs?: number;
   publish?: MoveEventPublisher;
   /**
    * The scope string the requester asked for, normalized ("head" for the whole pull
@@ -100,15 +124,37 @@ export interface CompareMoveOptions {
   notify?: boolean;
 }
 
+export interface MoveTimerHandle {
+  cancel?: () => void;
+  unref?: () => unknown;
+}
+
+const defaultMoveSetTimeout = (callback: () => void, ms: number): MoveTimerHandle => {
+  const timer = setTimeout(callback, ms);
+  return {
+    cancel: () => clearTimeout(timer),
+    unref: () => timer.unref(),
+  };
+};
+
+const defaultMoveClearTimeout = (handle: MoveTimerHandle | undefined): void => {
+  handle?.cancel?.();
+};
+
 export interface MoveServiceOptions {
   workerUrl?: URL | string;
   timeoutMs?: number;
+  outlineTimeoutMs?: number;
   maxCacheEntries?: number;
   moveCache?: MoveCache;
   publish?: MoveEventPublisher;
   cacheDir?: string;
   maxDiskCacheBytes?: number;
   progressNotificationDelayMs?: number;
+  outlinesFor?: OutlinesForFn;
+  outlineVersion?: string;
+  setTimeout?: (callback: () => void, ms: number) => MoveTimerHandle;
+  clearTimeout?: (handle: MoveTimerHandle | undefined) => void;
   scope: DisposerScope;
 }
 
@@ -138,6 +184,7 @@ interface ActiveBackgroundTask {
   repo: string;
   options: DetectMovesScopeOptions;
   timer?: NodeJS.Timeout;
+  cancelOutline?: () => void;
   resolve: (res: {
     moves: CodeMove[];
     curtailed: boolean;
@@ -156,6 +203,11 @@ export class MoveService {
   private moveCache: MoveCache;
   private publisher?: MoveEventPublisher;
   private progressNotificationDelayMs: number;
+  private outlinesFor?: OutlinesForFn;
+  private outlineVersion?: string;
+  private outlineTimeoutMs?: number;
+  private setTimer: (callback: () => void, ms: number) => MoveTimerHandle;
+  private clearTimer: (handle: MoveTimerHandle | undefined) => void;
 
   private nextTaskId = 1;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: pending interactive move tasks
@@ -200,6 +252,7 @@ export class MoveService {
   private isProcessingHistorical = false;
   private runningHistoricalKey: string | null = null;
   private historicalBudgetStart: number | null = null;
+  private cancelHistoricalOutline?: () => void;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: failed historical tasks
   private failedHistorical = new Map<string, { headRev: string; generation?: number }>();
   private historicalIdleResolvers: Array<() => void> = [];
@@ -219,10 +272,18 @@ export class MoveService {
     this.maxCacheEntries = options.maxCacheEntries ?? 100;
     this.publisher = options.publish;
     this.progressNotificationDelayMs = options.progressNotificationDelayMs ?? 50;
+    this.outlinesFor = options.outlinesFor;
+    this.outlineTimeoutMs = options.outlineTimeoutMs;
+    this.setTimer = options.setTimeout ?? defaultMoveSetTimeout;
+    this.clearTimer = options.clearTimeout ?? defaultMoveClearTimeout;
+    this.outlineVersion = this.outlinesFor
+      ? (options.outlineVersion ?? OUTLINE_VERSION)
+      : undefined;
     this.moveCache =
       options.moveCache ??
       new MoveCache({
         maxBytes: options.maxDiskCacheBytes,
+        outlineVersion: this.outlineVersion,
       });
     const scope = options.scope;
     this.cache = createCache<string, MovesResponse>(
@@ -276,7 +337,10 @@ export class MoveService {
     options?: MoveDetectionOptions & { maxFiles?: number },
   ): string {
     const optionsKey = options ? JSON.stringify(options, Object.keys(options).toSorted()) : "";
-    return `${repoDir}::${baseRev}::${headRev}::${DETECTOR_VERSION}::${optionsKey}`;
+    const versionKey = this.outlineVersion
+      ? `${DETECTOR_VERSION}-${this.outlineVersion}`
+      : DETECTOR_VERSION;
+    return `${repoDir}::${baseRev}::${headRev}::${versionKey}::${optionsKey}`;
   }
 
   private async resolveRepoName(
@@ -619,6 +683,7 @@ export class MoveService {
     }
     if (this.activeBackgroundTask && this.activeBackgroundTask.worker === failedWorker) {
       if (this.activeBackgroundTask.timer) clearTimeout(this.activeBackgroundTask.timer);
+      this.activeBackgroundTask.cancelOutline?.();
       this.activeBackgroundTask.reject(error);
       this.activeBackgroundTask = null;
     }
@@ -639,6 +704,7 @@ export class MoveService {
 
       if (this.activeBackgroundTask && this.activeBackgroundTask.worker === workerToKill) {
         if (this.activeBackgroundTask.timer) clearTimeout(this.activeBackgroundTask.timer);
+        this.activeBackgroundTask.cancelOutline?.();
         this.activeBackgroundTask.reject(new Error("Background worker terminated on scope change"));
         this.activeBackgroundTask = null;
       }
@@ -664,6 +730,77 @@ export class MoveService {
     });
   }
 
+  /**
+   * Acquires outlines via `this.outlinesFor` with a progress-aware inactivity
+   * deadline (`inactivityMs`): the timer resets each time a file's outline
+   * completes (`onProgress`), and only rejects with
+   * `OutlineAcquisitionTimeoutError` when no progress occurs for `inactivityMs`.
+   */
+  private acquireOutlines(
+    repoDir: string,
+    baseRev: string,
+    headRev: string,
+    inactivityMs: number,
+    onRegisterCancel?: (cancel: () => void) => void,
+  ): Promise<MoveOutlinesMap | undefined> {
+    if (!this.outlinesFor) return Promise.resolve(undefined);
+    return new Promise<MoveOutlinesMap | undefined>((resolve, reject) => {
+      let settled = false;
+      let timer: MoveTimerHandle | undefined;
+
+      const clearInactivityTimer = (): void => {
+        if (timer !== undefined) {
+          this.clearTimer(timer);
+          timer = undefined;
+        }
+      };
+
+      const armInactivityTimer = (): void => {
+        if (settled || inactivityMs <= 0) return;
+        clearInactivityTimer();
+        timer = this.setTimer(() => {
+          timer = undefined;
+          if (settled) return;
+          settled = true;
+          reject(new OutlineAcquisitionTimeoutError(inactivityMs));
+        }, inactivityMs);
+        timer.unref?.();
+      };
+
+      onRegisterCancel?.(() => {
+        if (settled) return;
+        settled = true;
+        clearInactivityTimer();
+        reject(new Error("Outline acquisition cancelled"));
+      });
+
+      armInactivityTimer();
+
+      const onProgress = (): void => {
+        if (!settled) {
+          armInactivityTimer();
+        }
+      };
+
+      Promise.resolve()
+        .then(() => this.outlinesFor!(repoDir, baseRev, headRev, onProgress))
+        .then(
+          (outlines) => {
+            if (settled) return;
+            settled = true;
+            clearInactivityTimer();
+            resolve(outlines);
+          },
+          (err: unknown) => {
+            if (settled) return;
+            settled = true;
+            clearInactivityTimer();
+            reject(err instanceof Error ? err : new Error(String(err)));
+          },
+        );
+    });
+  }
+
   private dispatchBackgroundTask(
     options: DetectMovesScopeOptions,
     detectOptions: MoveDetectionOptions & { maxFiles?: number; cpuBurnMs?: number },
@@ -684,14 +821,6 @@ export class MoveService {
 
     return new Promise((resolve, reject) => {
       const id = this.nextTaskId++;
-      let timer: NodeJS.Timeout | undefined;
-
-      if (timeoutMs > 0) {
-        timer = setTimeout(() => {
-          this.terminateBackgroundWorker();
-          reject(new Error(`Background move detection timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      }
 
       this.activeBackgroundTask = {
         id,
@@ -699,29 +828,74 @@ export class MoveService {
         cacheKey,
         repo,
         options,
-        timer,
         resolve,
         reject,
       };
 
       this.updateBackgroundWorkerRef();
 
-      try {
-        const msg: MoveWorkerDetectRequest = {
-          id,
-          type: "detect",
-          repoDir: options.repoDir,
-          baseRev: options.baseRev,
-          headRev: options.headRev,
-          options: detectOptions,
-        };
-        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
-        worker.postMessage(msg);
-      } catch (err) {
-        this.activeBackgroundTask = null;
-        if (timer) clearTimeout(timer);
-        this.updateBackgroundWorkerRef();
-        reject(err instanceof Error ? err : new Error(String(err)));
+      const postToWorker = (outlines?: MoveOutlinesMap): void => {
+        if (this.isTerminated || this.activeBackgroundTask?.id !== id) return;
+        let timer: NodeJS.Timeout | undefined;
+        if (timeoutMs > 0) {
+          timer = setTimeout(() => {
+            this.terminateBackgroundWorker();
+            reject(new Error(`Background move detection timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          this.activeBackgroundTask.timer = timer;
+        }
+        try {
+          const msg: MoveWorkerDetectRequest = {
+            id,
+            type: "detect",
+            repoDir: options.repoDir,
+            baseRev: options.baseRev,
+            headRev: options.headRev,
+            options: detectOptions,
+            ...(outlines ? { outlines } : {}),
+          };
+          // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
+          worker.postMessage(msg);
+        } catch (err) {
+          this.activeBackgroundTask = null;
+          if (timer) clearTimeout(timer);
+          this.updateBackgroundWorkerRef();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+
+      if (this.outlinesFor) {
+        const outlineInactivityMs =
+          options.outlineTimeoutMs ?? this.outlineTimeoutMs ?? DEFAULT_OUTLINE_INACTIVITY_MS;
+        this.acquireOutlines(
+          options.repoDir,
+          options.baseRev,
+          options.headRev,
+          outlineInactivityMs,
+          (cancel) => {
+            if (this.activeBackgroundTask?.id === id) {
+              this.activeBackgroundTask.cancelOutline = cancel;
+            }
+          },
+        ).then(
+          (outlines) => {
+            if (this.activeBackgroundTask?.id === id) {
+              this.activeBackgroundTask.cancelOutline = undefined;
+            }
+            postToWorker(outlines);
+          },
+          (err: unknown) => {
+            if (this.activeBackgroundTask?.id === id) {
+              this.activeBackgroundTask.cancelOutline = undefined;
+              if (this.activeBackgroundTask.timer) clearTimeout(this.activeBackgroundTask.timer);
+              this.activeBackgroundTask = null;
+              this.updateBackgroundWorkerRef();
+            }
+            reject(err instanceof Error ? err : new Error(String(err)));
+          },
+        );
+      } else {
+        postToWorker(undefined);
       }
     });
   }
@@ -1125,7 +1299,7 @@ export class MoveService {
       return await existing;
     }
 
-    // 4. Run Phase A on dedicated interactive worker
+    // 4. Run Phase A on dedicated interactive worker (Phase A sends no outlines)
     const phaseAOptions: MoveDetectionOptions & { maxFiles?: number } = {
       ...PHASE_A_OPTIONS,
       ...options.options,
@@ -1443,6 +1617,8 @@ export class MoveService {
 
   /** Stops the historical worker; resolves once it has exited (immediately when there is none). */
   private terminateHistoricalWorker(): Promise<number | void> {
+    this.cancelHistoricalOutline?.();
+    this.cancelHistoricalOutline = undefined;
     if (this.historicalWorker) {
       const workerToKill = this.historicalWorker;
       this.historicalWorker = null;
@@ -1461,6 +1637,7 @@ export class MoveService {
     job: { repoDir: string; baseRev: string; headRev: string },
     detectOptions: MoveDetectionOptions & { maxFiles?: number; cpuBurnMs?: number },
     timeoutMs: number,
+    outlines?: MoveOutlinesMap,
   ): Promise<{
     moves: CodeMove[];
     curtailed: boolean;
@@ -1501,6 +1678,7 @@ export class MoveService {
           baseRev: job.baseRev,
           headRev: job.headRev,
           options: detectOptions,
+          ...(outlines ? { outlines } : {}),
         };
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
         worker.postMessage(msg);
@@ -1547,15 +1725,50 @@ export class MoveService {
         }
 
         try {
+          const outlineStart = Date.now();
+          const outlineInactivityMs = this.outlineTimeoutMs ?? DEFAULT_OUTLINE_INACTIVITY_MS;
+          const outlines = this.outlinesFor
+            ? await this.acquireOutlines(
+                job.repoDir,
+                job.baseRev,
+                job.headRev,
+                outlineInactivityMs,
+                (cancel) => {
+                  this.cancelHistoricalOutline = cancel;
+                },
+              ).finally(() => {
+                this.cancelHistoricalOutline = undefined;
+                if (this.historicalBudgetStart !== null) {
+                  this.historicalBudgetStart += Date.now() - outlineStart;
+                }
+              })
+            : undefined;
+          if (this.isTerminated) break;
+
+          const afterOutlineNow = Date.now();
+          const postOutlineBudgetMs = Math.max(
+            0,
+            PHASE_B_OPTIONS.maxTimeMs -
+              (afterOutlineNow - (this.historicalBudgetStart ?? afterOutlineNow)),
+          );
+          if (postOutlineBudgetMs <= 0) {
+            this.failedHistorical.set(job.key, {
+              headRev: job.headRev,
+              generation: job.generation,
+            });
+            this.runningHistoricalKey = null;
+            continue;
+          }
+
           const detectOptions: MoveDetectionOptions & {
             maxFiles?: number;
           } = {
             ...PHASE_B_OPTIONS,
-            maxTimeMs: Math.min(PHASE_B_OPTIONS.maxTimeMs, remainingBudgetMs),
+            maxTimeMs: Math.min(PHASE_B_OPTIONS.maxTimeMs, postOutlineBudgetMs),
           };
-          const timeoutMs = Math.min(PHASE_B_OPTIONS.maxTimeMs, remainingBudgetMs);
+          const timeoutMs = Math.min(PHASE_B_OPTIONS.maxTimeMs, postOutlineBudgetMs);
 
-          const res = await this.dispatchHistoricalTask(job, detectOptions, timeoutMs);
+          const res = await this.dispatchHistoricalTask(job, detectOptions, timeoutMs, outlines);
 
           const finalResponse: MovesResponse = {
             base: job.baseRev,
@@ -1590,11 +1803,15 @@ export class MoveService {
             };
             this.emitEvent(event, publisher);
           }
-        } catch {
-          this.failedHistorical.set(job.key, {
-            headRev: job.headRev,
-            generation: job.generation,
-          });
+        } catch (err) {
+          // Outline acquisition inactivity timeouts are transient: leave the
+          // scope out of failedHistorical so a subsequent trigger retries it.
+          if (!(err instanceof OutlineAcquisitionTimeoutError)) {
+            this.failedHistorical.set(job.key, {
+              headRev: job.headRev,
+              generation: job.generation,
+            });
+          }
         } finally {
           this.runningHistoricalKey = null;
         }

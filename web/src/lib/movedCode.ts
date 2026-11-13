@@ -1,4 +1,4 @@
-import type { CodeMove, FileStatus } from "@purr/api-types";
+import type { CodeMove, DiffHunk, FileStatus } from "@purr/api-types";
 
 declare module "@purr/api-types" {
   interface CodeMove {
@@ -60,9 +60,20 @@ export interface FileMoves {
   all: CodeMove[];
 }
 
+const EMPTY_FILE_MOVES: FileMoves = {
+  sources: new Map(),
+  targets: new Map(),
+  sourceRangeLines: new Set(),
+  targetRangeLines: new Set(),
+  all: [],
+};
+
 /**
  * Filters and indexes moves relevant to a specific file (by path / oldPath / displayPath / status).
- * Groups source moves by source.startLine and target moves by target.startLine.
+ * When `hunks` are provided, anchors each source move at the first `del` row in
+ * `[move.source.startLine, move.source.endLine]` and each target move at the first `add` row in
+ * `[move.target.startLine, move.target.endLine]` (skipping moves with no rendered changed row in
+ * range). When `hunks` are omitted, groups by `source.startLine` and `target.startLine`.
  */
 export const getMovesForFile = (
   moves: readonly CodeMove[] | undefined,
@@ -70,15 +81,10 @@ export const getMovesForFile = (
   oldPath?: string | null,
   displayPath?: string | null,
   status?: FileStatus | null,
+  hunks?: readonly DiffHunk[] | null,
 ): FileMoves => {
-  const sources = new Map<number, CodeMove[]>();
-  const targets = new Map<number, CodeMove[]>();
-  const sourceRangeLines = new Set<number>();
-  const targetRangeLines = new Set<number>();
-  const all: CodeMove[] = [];
-
-  if (!moves || (!path && !oldPath && !displayPath)) {
-    return { sources, targets, sourceRangeLines, targetRangeLines, all };
+  if (!moves || moves.length === 0 || (!path && !oldPath && !displayPath)) {
+    return EMPTY_FILE_MOVES;
   }
 
   let sourcePath: string | null = null;
@@ -93,32 +99,113 @@ export const getMovesForFile = (
     targetPath = path ?? displayPath ?? null;
   }
 
+  let sources: Map<number, CodeMove[]> | null = null;
+  let targets: Map<number, CodeMove[]> | null = null;
+  let sourceRangeLines: Set<number> | null = null;
+  let targetRangeLines: Set<number> | null = null;
+  let all: CodeMove[] | null = null;
+
+  let delLinesSet: Set<number> | null = null;
+  const getDelLinesSet = (): Set<number> => {
+    if (delLinesSet !== null) return delLinesSet;
+    delLinesSet = new Set<number>();
+    if (hunks) {
+      for (const hunk of hunks) {
+        for (const line of hunk.lines) {
+          if (line.type === "del" && line.oldNumber !== null) {
+            delLinesSet.add(line.oldNumber);
+          }
+        }
+      }
+    }
+    return delLinesSet;
+  };
+
+  let addLinesSet: Set<number> | null = null;
+  const getAddLinesSet = (): Set<number> => {
+    if (addLinesSet !== null) return addLinesSet;
+    addLinesSet = new Set<number>();
+    if (hunks) {
+      for (const hunk of hunks) {
+        for (const line of hunk.lines) {
+          if (line.type === "add" && line.newNumber !== null) {
+            addLinesSet.add(line.newNumber);
+          }
+        }
+      }
+    }
+    return addLinesSet;
+  };
+
   for (const move of moves) {
     let matched = false;
     if (sourcePath && move.source.path === sourcePath) {
       matched = true;
-      const list = sources.get(move.source.startLine) ?? [];
-      list.push(move);
-      sources.set(move.source.startLine, list);
+      sources ??= new Map();
+      sourceRangeLines ??= new Set();
+      let anchorLine: number | null = null;
+      if (hunks == null) {
+        anchorLine = move.source.startLine;
+      } else {
+        const delSet = getDelLinesSet();
+        for (let l = move.source.startLine; l <= move.source.endLine; l++) {
+          if (delSet.has(l)) {
+            anchorLine = l;
+            break;
+          }
+        }
+      }
+      if (anchorLine !== null) {
+        const list = sources.get(anchorLine) ?? [];
+        list.push(move);
+        sources.set(anchorLine, list);
+      }
       for (let l = move.source.startLine; l <= move.source.endLine; l++) {
         sourceRangeLines.add(l);
       }
     }
     if (targetPath && move.target.path === targetPath) {
       matched = true;
-      const list = targets.get(move.target.startLine) ?? [];
-      list.push(move);
-      targets.set(move.target.startLine, list);
+      targets ??= new Map();
+      targetRangeLines ??= new Set();
+      let anchorLine: number | null = null;
+      if (hunks == null) {
+        anchorLine = move.target.startLine;
+      } else {
+        const addSet = getAddLinesSet();
+        for (let l = move.target.startLine; l <= move.target.endLine; l++) {
+          if (addSet.has(l)) {
+            anchorLine = l;
+            break;
+          }
+        }
+      }
+      if (anchorLine !== null) {
+        const list = targets.get(anchorLine) ?? [];
+        list.push(move);
+        targets.set(anchorLine, list);
+      }
       for (let l = move.target.startLine; l <= move.target.endLine; l++) {
         targetRangeLines.add(l);
       }
     }
     if (matched) {
+      all ??= [];
       all.push(move);
     }
   }
 
-  return { sources, targets, sourceRangeLines, targetRangeLines, all };
+  if (!all) {
+    return EMPTY_FILE_MOVES;
+  }
+
+  return {
+    sources: sources ?? new Map(),
+    targets: targets ?? new Map(),
+    sourceRangeLines: sourceRangeLines ?? new Set(),
+    targetRangeLines: targetRangeLines ?? new Set(),
+    all,
+  };
 };
 
 /**

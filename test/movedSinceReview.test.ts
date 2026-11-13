@@ -12,7 +12,11 @@ import { MoveService as BaseMoveService, type MoveServiceOptions } from "../src/
 
 class MoveService extends BaseMoveService {
   constructor(options: Partial<MoveServiceOptions> = {}) {
-    super({ scope: options.scope ?? createDisposerScope(), ...options });
+    super({
+      scope: options.scope ?? createDisposerScope(),
+      outlinesFor: async () => new Map(),
+      ...options,
+    });
   }
 }
 import { movedSinceReview } from "../src/movedSinceReview.ts";
