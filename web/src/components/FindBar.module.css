@@ -23,7 +23,7 @@
 }
 
 .input {
-  background: var(--bg-canvas);
+  background: var(--bg);
   border: 1px solid var(--hairline);
   border-radius: var(--r-sm);
   color: var(--text);

@@ -1,0 +1,407 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-13T00:05:00.000Z",
+  "title": "Design System: purr",
+  "extensions": {
+    "colorMeta": {
+      "primary-indigo": {
+        "role": "primary",
+        "displayName": "Purr Indigo Primary",
+        "canonical": "#4e58be",
+        "tonalRamp": [
+          "#1b2052",
+          "#293178",
+          "#3b449e",
+          "#4e58be",
+          "#5762c8",
+          "#8b95f6",
+          "#c3c9fc",
+          "#eef0ff"
+        ]
+      },
+      "primary-foreground": {
+        "role": "primary",
+        "displayName": "Primary Foreground",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#1f2328",
+          "#3d444d",
+          "#59636e",
+          "#7d8590",
+          "#afb8c1",
+          "#d1d9e0",
+          "#f0f6fc",
+          "#ffffff"
+        ]
+      },
+      "accent-interactive": {
+        "role": "primary",
+        "displayName": "Interactive Accent",
+        "canonical": "#3b47c9",
+        "tonalRamp": [
+          "#191e4d",
+          "#272f75",
+          "#323ca3",
+          "#3b47c9",
+          "#6b75e0",
+          "#8b95f6",
+          "#c5cbff",
+          "#eef0ff"
+        ]
+      },
+      "accent-foreground": {
+        "role": "primary",
+        "displayName": "Accent Foreground",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#1f2328",
+          "#3d444d",
+          "#59636e",
+          "#7d8590",
+          "#afb8c1",
+          "#d1d9e0",
+          "#f0f6fc",
+          "#ffffff"
+        ]
+      },
+      "verdict-green": {
+        "role": "secondary",
+        "displayName": "Verdict & Positive Truth",
+        "canonical": "#1a7f37",
+        "tonalRamp": [
+          "#0a2e14",
+          "#104720",
+          "#15632b",
+          "#1a7f37",
+          "#2da44e",
+          "#56d364",
+          "#abf2bf",
+          "#e6ffec"
+        ]
+      },
+      "verdict-foreground": {
+        "role": "secondary",
+        "displayName": "Verdict Foreground",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#1f2328",
+          "#3d444d",
+          "#59636e",
+          "#7d8590",
+          "#afb8c1",
+          "#d1d9e0",
+          "#f0f6fc",
+          "#ffffff"
+        ]
+      },
+      "signal-danger": {
+        "role": "tertiary",
+        "displayName": "Danger & Deletions",
+        "canonical": "#cf222e",
+        "tonalRamp": [
+          "#4c0b10",
+          "#761219",
+          "#a41923",
+          "#cf222e",
+          "#f85149",
+          "#ff8182",
+          "#ffc1c0",
+          "#ffebe9"
+        ]
+      },
+      "signal-warning": {
+        "role": "tertiary",
+        "displayName": "Caution & Pending Sync",
+        "canonical": "#9a6700",
+        "tonalRamp": [
+          "#3b2600",
+          "#5c3c00",
+          "#7a5200",
+          "#9a6700",
+          "#d29922",
+          "#eac54f",
+          "#f7dd8a",
+          "#fff8c5"
+        ]
+      },
+      "signal-merged": {
+        "role": "tertiary",
+        "displayName": "Merged State",
+        "canonical": "#8250df",
+        "tonalRamp": [
+          "#2e185b",
+          "#472789",
+          "#643ab5",
+          "#8250df",
+          "#ab7df8",
+          "#c8a8ff",
+          "#e2d2ff",
+          "#f6f0ff"
+        ]
+      },
+      "canvas-base": {
+        "role": "neutral",
+        "displayName": "Diff Canvas",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#0d1117",
+          "#151b23",
+          "#21262d",
+          "#59636e",
+          "#9198a1",
+          "#d1d9e0",
+          "#f6f8fa",
+          "#ffffff"
+        ]
+      },
+      "canvas-sunken": {
+        "role": "neutral",
+        "displayName": "Sunken Rail",
+        "canonical": "#f6f8fa",
+        "tonalRamp": [
+          "#010409",
+          "#0d1117",
+          "#21262d",
+          "#484f58",
+          "#8b949e",
+          "#d1d9e0",
+          "#eaeef2",
+          "#f6f8fa"
+        ]
+      },
+      "canvas-raised": {
+        "role": "neutral",
+        "displayName": "Raised Surface",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#151b23",
+          "#1f2630",
+          "#30363d",
+          "#59636e",
+          "#9198a1",
+          "#d1d9e0",
+          "#f6f8fa",
+          "#ffffff"
+        ]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Ink",
+        "canonical": "#1f2328",
+        "tonalRamp": [
+          "#1f2328",
+          "#2f353d",
+          "#424a53",
+          "#59636e",
+          "#768390",
+          "#9198a1",
+          "#d1d9e0",
+          "#f0f6fc"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#59636e",
+        "tonalRamp": [
+          "#24292f",
+          "#3b424b",
+          "#59636e",
+          "#6e7781",
+          "#8c959f",
+          "#afb8c1",
+          "#d0d7de",
+          "#eaeef2"
+        ]
+      },
+      "border-standard": {
+        "role": "neutral",
+        "displayName": "Standard Border",
+        "canonical": "#d1d9e0",
+        "tonalRamp": [
+          "#21262d",
+          "#30363d",
+          "#3d444d",
+          "#6e7781",
+          "#afb8c1",
+          "#d1d9e0",
+          "#e6eaef",
+          "#f6f8fa"
+        ]
+      },
+      "border-muted": {
+        "role": "neutral",
+        "displayName": "Muted Hairline",
+        "canonical": "#e6eaef",
+        "tonalRamp": [
+          "#161b22",
+          "#21262d",
+          "#30363d",
+          "#57606a",
+          "#8c959f",
+          "#d1d9e0",
+          "#e6eaef",
+          "#f6f8fa"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "PR capsule titles, sheet headers, and dialog headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Review thread prose, PR descriptions, buttons, and primary source-list rows."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Segmented controls, toolbar buttons, breadcrumbs, and secondary metadata."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Sentence-case navigator section headers, status chips, and shortcut hints."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "20px-row diff tables, hunk headers, commit SHAs, and fenced code."
+      }
+    },
+    "shadows": [
+      {
+        "name": "shadow-tb-primary",
+        "value": "inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18)",
+        "purpose": "Tactile crisp bevel on primary CTA and Merge verdict buttons."
+      },
+      {
+        "name": "shadow-seg-active",
+        "value": "0 0.5px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline-soft)",
+        "purpose": "Raised active thumb inside segmented control tracks."
+      },
+      {
+        "name": "shadow-pop",
+        "value": "0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18)",
+        "purpose": "Floating elevation for portaled popovers, sheets, and menus."
+      }
+    ],
+    "motion": [
+      {
+        "name": "overlay-enter",
+        "value": "150ms ease-out",
+        "purpose": "Opacity and transform entrance on sheets and popovers; 0ms on list/diff selection."
+      },
+      {
+        "name": "progress-fill",
+        "value": "120ms ease-out",
+        "purpose": "Width transition on reviewed-file progress bars."
+      }
+    ],
+    "breakpoints": [
+      { "name": "capsule-compact", "value": "620px" },
+      { "name": "toolbar-compact", "value": "760px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Single interactive CTA voice (--primary, Purr Indigo on defaults) used for Review, Comment, Reply, and Save.",
+      "html": "<button class=\"ds-btn-primary\">Add review comment</button>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: var(--primary, #4e58be); color: var(--primary-fg, #ffffff); font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover-bg, #454ea8); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #0969da) 40%, transparent); outline-offset: 1px; }"
+    },
+    {
+      "name": "Merge Verdict Split Button",
+      "kind": "button",
+      "refersTo": "button-verdict",
+      "description": "Semantic green fill reserved exclusively for the gated two-step GitHub Merge split button and Confirm action.",
+      "html": "<div class=\"ds-merge-split\"><button class=\"ds-btn-verdict\">Squash and merge</button><button class=\"ds-btn-verdict-caret\" aria-label=\"Select merge method\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m6 9 6 6 6-6\"/></svg></button></div>",
+      "css": ".ds-merge-split { display: inline-flex; align-items: stretch; } .ds-btn-verdict, .ds-btn-verdict-caret { display: inline-flex; align-items: center; height: 28px; background: var(--green, #1a7f37); color: var(--green-fg, #ffffff); border: none; font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-verdict { padding: 0 12px; border-radius: var(--r-control, 6px) 0 0 var(--r-control, 6px); } .ds-btn-verdict-caret { padding: 0 7px; border-radius: 0 var(--r-control, 6px) var(--r-control, 6px) 0; border-left: 1px solid color-mix(in srgb, var(--green-fg, #ffffff) 22%, transparent); } .ds-btn-verdict:hover, .ds-btn-verdict-caret:hover { background: var(--verdict-hover-bg, #177231); }"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "nav",
+      "refersTo": "segmented-item-active",
+      "description": "Universal raised-thumb segmented control used across Toolbar, Navigator, JumpBar, Settings, and Composers.",
+      "html": "<div class=\"ds-segmented\" role=\"group\"><button class=\"ds-seg-item\" aria-pressed=\"true\">Write</button><button class=\"ds-seg-item\" aria-pressed=\"false\">Preview</button></div>",
+      "css": ".ds-segmented { display: inline-flex; align-items: center; padding: 1px; gap: 1px; height: 24px; border-radius: var(--r-md, 7px); background: var(--control-bg, rgba(31,35,40,0.06)); } .ds-seg-item { height: 22px; padding: 0 7px; border: none; border-radius: var(--r-control, 6px); background: transparent; color: color-mix(in srgb, var(--text, #1f2328) 78%, transparent); font-size: 12px; font-weight: 510; cursor: pointer; } .ds-seg-item:hover { color: var(--text, #1f2328); } .ds-seg-item[aria-pressed=\"true\"] { background: var(--control-raised, #ffffff); color: var(--text, #1f2328); box-shadow: var(--shadow-seg-active, 0 0.5px 2px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(31,35,40,0.08)); }"
+    },
+    {
+      "name": "Quiet Binary Toggle",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Standalone feature toggle (Wrap, Whitespace, Hide reviewed) using calm surface tint rather than solid accent fill.",
+      "html": "<button class=\"ds-toggle\" aria-pressed=\"true\">Wrap</button>",
+      "css": ".ds-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: transparent; color: var(--text-muted, #59636e); font-size: 12px; cursor: pointer; } .ds-toggle:hover { background: var(--control-bg, rgba(31,35,40,0.06)); color: var(--text, #1f2328); } .ds-toggle[aria-pressed=\"true\"] { background: var(--control-bg, rgba(31,35,40,0.06)); border-color: var(--hairline, rgba(31,35,40,0.12)); color: var(--text, #1f2328); font-weight: 510; }"
+    },
+    {
+      "name": "PR State Chip",
+      "kind": "chip",
+      "refersTo": "chip-status",
+      "description": "Compact 18px semantic pill carrying GitHub PR state (open, merged, closed, draft).",
+      "html": "<span class=\"ds-chip-open\">open</span>",
+      "css": ".ds-chip-open { display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 999px; background: color-mix(in srgb, var(--green, #1a7f37) 16%, transparent); color: var(--green, #1a7f37); font-size: 11px; font-weight: 590; }"
+    },
+    {
+      "name": "PR Finder Input",
+      "kind": "input",
+      "description": "Zero-diff command/finder field with crisp --accent focus halo.",
+      "html": "<div class=\"ds-finder\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input class=\"ds-finder-input\" value=\"purr/purr #184\" aria-label=\"Find pull request\" /></div>",
+      "css": ".ds-finder { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-control, 6px); border: 1px solid var(--border, #d1d9e0); background: var(--bg, #ffffff); color: var(--text-muted, #59636e); } .ds-finder:focus-within { border-color: var(--accent, #0969da); outline: 3px solid color-mix(in srgb, var(--accent, #0969da) 40%, transparent); outline-offset: 0; } .ds-finder-input { border: none; outline: none; background: transparent; color: var(--text, #1f2328); font-size: 12px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Precision Loupe",
+    "overview": "purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with seven syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.\n\nBecause purr ships 13 user-selectable light and dark theme families alongside a dedicated color-vision mode (26 contrast-pinned combinations—WCAG AA across every custom family, with documented historical Primer pixel floors on `github-dark`), brand identity works at two levels: on the default GitHub Light and GitHub Dark code/diff canvases, purr pairs Primer's proven syntax and diff washes with Purr Indigo (#5762c8 dark / #4e58be light) primary CTAs (--primary); when a user switches to Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr maps --primary onto that palette's accent while preserving the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.",
+    "keyCharacteristics": [
+      "Purr Indigo UI + battle-tested code palettes: Default github-dark / github-light keep GitHub's razor-sharp syntax and diff tints while Purr's primary CTAs (--primary) wear Purr Indigo (#5762c8 / #4e58be), and community palettes bind --primary to their own --accent across 26 verified palette variants.",
+      "Single interactive voice (--primary) + gated Merge verdict (--green): Ordinary primary UI actions speak --primary; --green means GitHub truth and the irreversible Merge gate.",
+      "Native macOS workbench density: Compact fixed typography (11px–13px), sunken navigator rails, raised segmented thumbs, and full keyboard reachability.",
+      "Zero-drift 120fps discipline: Fixed 20px diff row geometry, CSS containment on file sections, and zero React state commits during continuous resize or scroll gestures."
+    ],
+    "rules": [
+      {
+        "name": "The Single Interactive Voice Rule",
+        "body": "Every UI submit and primary action (Review, Comment, Reply, Save) uses --primary with --primary-fg (Purr Indigo on Purr defaults), and always-mounted empty secondary composers stay quiet (--control-bg) until the user enters text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Verdict Gate Rule",
+        "body": "--green as a solid control fill is reserved exclusively for the gated Merge action (.btn-verdict / .merge-box .btn-primary + its joined method caret), while checkboxes and line review marks wear Purr Indigo (--comment-pin-bg). This preserves GitHub's \"go live\" muscle memory while keeping everyday review actions unified and immune to colorblind diff-hue remapping.",
+        "section": "colors"
+      },
+      {
+        "name": "The Quiet Toggle Rule",
+        "body": "Binary toggles (Wrap, Whitespace, Hide reviewed, panel switches) never fill with solid --accent when pressed. Active toggles step quietly onto --control-bg with --hairline framing and --text ink so only true primary actions carry saturated fill.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Measurement Rule",
+        "body": "Every line number, diff churn counter (+19 −5), CI check ratio, and reviewed-file tally must set font-variant-numeric: tabular-nums so columns never jitter as counts change.",
+        "section": "typography"
+      },
+      {
+        "name": "The No-Kicker Rule",
+        "body": "Navigator, sheet, menu, and form section labels (Scopes, Commits, Files, Settings and Help headings) use calm sentence case—never tracked-out uppercase kickers above lists or headings (compact inline status micro-badges such as AUTHOR or MOVED are the sole uppercase exception).",
+        "section": "typography"
+      },
+      {
+        "name": "The Declare-Once Rule",
+        "body": "Separate adjacent panes and inline cards with 1px solid var(--hairline) alone, and separate floating overlays with --shadow-pop. Never combine heavy 1px solid var(--border) strokes with wide drop shadows on in-flow containers.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do route every new color, radius, font size, and z-index through web/src/styles/tokens.css so all 13 theme families and both color-vision modes stay contrast-pinned (web/src/styles.test.ts).",
+      "Do use --primary for primary UI actions (--accent for links/focus) and reserve --green button fills strictly for the Merge verdict gate.",
+      "Do reuse the single raised-thumb Segmented recipe for every mutually exclusive view/mode switch (Unified|Split, Flat|Tree, Write|Preview, 3|12|Full, Settings toggles).",
+      "Do keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (Kbd), and --accent focus choreography rather than inventing theme-breaking hard-coded colors."
+    ],
+    "donts": [
+      "Don't write raw hex, rgb(), or hsl() literals in component or module stylesheets (enforced by web/src/styleDiscipline.test.ts).",
+      "Don't fill pressed binary toggles (.btn-toggle[aria-pressed=\"true\"]) with solid --accent or style segmented controls as 999px bordered pills.",
+      "Don't use ALL-CAPS tracked-out kickers/eyebrows above sidebar groups or headings.",
+      "Don't attach CSS transitions to list rows, diff rows, or keyboard selection highlights (transition: none !important keeps j/k and arrow stepping instant)."
+    ]
+  }
+}

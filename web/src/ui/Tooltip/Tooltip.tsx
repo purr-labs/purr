@@ -202,6 +202,13 @@ export const Tooltip = ({
 
   const isBeside = placement === "beside" && position?.side !== undefined;
   const isAbove = Boolean(position?.above);
+  const inOverlay =
+    layer === "popover" ||
+    (open &&
+      typeof document !== "undefined" &&
+      document.querySelector(
+        '[data-surface="sheet"], [data-surface="popover"], [role="dialog"]',
+      ) !== null);
 
   const tooltipNode =
     open &&
@@ -219,7 +226,7 @@ export const Tooltip = ({
             isBeside && styles["tooltip-beside"],
             isAbove && styles["tooltip-above"],
             width === "wide" && styles["tooltip-wide"],
-            layer === "popover" && styles["tooltip-layer-popover"],
+            inOverlay && styles["tooltip-layer-popover"],
             className,
           )}
           data-side={position?.side}

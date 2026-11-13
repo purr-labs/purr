@@ -23,6 +23,10 @@ describe("Button primitive", () => {
     btn = screen.getByRole("button", { name: "Quiet" });
     expect(btn.classList.contains("btn-quiet")).toBe(true);
 
+    rerender(<Button variant="verdict">Verdict</Button>);
+    btn = screen.getByRole("button", { name: "Verdict" });
+    expect(btn.classList.contains("btn-verdict")).toBe(true);
+
     rerender(<Button variant="danger">Danger</Button>);
     btn = screen.getByRole("button", { name: "Danger" });
     expect(btn.classList.contains("btn-danger")).toBe(true);

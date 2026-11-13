@@ -24,7 +24,7 @@ export const ThemeToggle = (): ReactNode => {
   return (
     <div className="segmented-group" role="group" aria-label="Theme">
       {OPTIONS.map((option) => (
-        <Tooltip key={option.pref} content={option.title}>
+        <Tooltip key={option.pref} content={option.title} layer="popover" hoverDelayMs={150}>
           <button
             type="button"
             className="segmented-btn btn-toggle"

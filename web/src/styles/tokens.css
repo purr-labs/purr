@@ -1,6 +1,7 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
+  accent-color: var(--primary);
   --bg: #ffffff;
   --bg-sunken: #f6f8fa;
   --bg-raised: #ffffff;
@@ -8,11 +9,22 @@
   --border-muted: #e6eaef;
   --text: #1f2328;
   --text-muted: #59636e;
-  --accent: #0969da;
+  --accent: #3b47c9;
   --accent-fg: #ffffff;
-  /* Text on the primary (green) button — see the theme-families comment
-     below for why this is its own token rather than a hard-coded #fff. */
+  /* Primary CTA fill (`Review`, `Save`, `Comment`). Defaults to Purr's
+     signature Purr Indigo (`#4e58be` light / `#5762c8` dark, crisp white ink)
+     on the default GitHub light/dark canvas; community families bind `--primary`
+     to their own `--accent`. */
+  --primary: #4e58be;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
+  /* Text on the Merge verdict (green) button and filled danger (red) controls. */
   --green-fg: #ffffff;
+  --red-fg: #ffffff;
+  --accent-hover-mix: #000000;
+  --green-hover-mix: #000000;
   /* Diff tints — a shared derivation over --green/--red/--bg (see the
      theme-families block comment below), not GitHub's fixed hex: the
      `github-light` family block just below re-pins those exact pixels as an
@@ -99,7 +111,16 @@
   --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
   --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);
   --shadow-seg-active: 0 0.5px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline-soft);
-  --tb-primary-hover-bg: color-mix(in srgb, var(--accent) 90%, #000);
+  --primary-hover-bg: color-mix(in srgb, var(--primary) 88%, var(--primary-hover-mix));
+  --verdict-hover-bg: color-mix(in srgb, var(--green) 88%, var(--green-hover-mix));
+  --tab-group-blue: var(--accent);
+  --tab-group-purple: var(--purple);
+  --tab-group-teal: #0f766e;
+  --tab-group-green: var(--green);
+  --tab-group-amber: var(--yellow);
+  --tab-group-coral: var(--red);
+  --tab-group-gray: #525b6a;
+  --tab-group-pink: #be185d;
 }
 
 /*
@@ -170,6 +191,7 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
+  accent-color: var(--primary);
   --bg: #0d1117;
   --bg-sunken: #010409;
   --bg-raised: #151b23;
@@ -177,21 +199,19 @@
   --border-muted: #21262d;
   --text: #f0f6fc;
   --text-muted: #9198a1;
-  --accent: #4493f8;
+  --accent: #8b95f6;
   /* Re-declared explicitly (not left to inherit from :root) so every block
-     that can style a swatch is complete on its own — see the swatch
-     section far below, where a swatch button carries `data-theme="dark"`
-     with no ancestor guaranteed to have painted :root's value first. This
-     white only clears ~3.1:1 against this --accent — and white --green-fg
-     below only clears ~2.5:1 against --green — but both are the exact
-     pixels GitHub Dark has always painted (`.btn-toggle[aria-pressed=
-     "true"]`/`.btn-primary` used to hard-code these colors); this PR's own
-     contrast pins (styles.test.ts) carve out documented, looser 3:1 / 2.5:1
-     floors (measured ~3.10 and ~2.54) for just this one default, for both
-     color-vision variants, rather than recolor a shipped default that's
-     explicitly out of scope to fix. */
-  --accent-fg: #ffffff;
+     that can style a swatch is complete on its own. */
+  --accent-fg: #0d1117;
+  --primary: #5762c8;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
   --green-fg: #ffffff;
+  --red-fg: #ffffff;
+  --accent-hover-mix: #ffffff;
+  --green-hover-mix: #000000;
   /* Diff tints — a shared derivation, same idiom as :root above (see its
      comment): the `github-dark` family block just below re-pins GitHub's
      exact fixed hex as an override, so this is only visible for a family
@@ -269,5 +289,14 @@
   --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
   --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);
   --shadow-seg-active: 0 0.5px 2px rgba(0, 0, 0, 0.18), 0 0 0 0.5px var(--hairline-soft);
-  --tb-primary-hover-bg: color-mix(in srgb, var(--accent) 90%, #000);
+  --primary-hover-bg: color-mix(in srgb, var(--primary) 88%, var(--primary-hover-mix));
+  --verdict-hover-bg: color-mix(in srgb, var(--green) 88%, var(--green-hover-mix));
+  --tab-group-blue: var(--accent);
+  --tab-group-purple: var(--purple);
+  --tab-group-teal: #2dd4bf;
+  --tab-group-green: var(--green);
+  --tab-group-amber: var(--yellow);
+  --tab-group-coral: var(--red);
+  --tab-group-gray: #94a3b8;
+  --tab-group-pink: #f472b6;
 }

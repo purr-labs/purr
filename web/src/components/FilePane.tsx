@@ -271,12 +271,13 @@ export const FileToolsRow = (): ReactNode => {
             height="12"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth="1.6"
             strokeLinecap="round"
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+            <rect x="2" y="2" width="12" height="12" rx="2.5" />
+            {hideReviewed && <polyline points="4.8 8.3 7 10.5 11.2 5.6" strokeWidth="2" />}
           </svg>
           Hide reviewed
         </button>

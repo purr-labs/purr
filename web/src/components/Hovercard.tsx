@@ -49,7 +49,7 @@ export const HOVER_OPEN_DELAY_MS = 300;
  * itself, so moving the pointer from one to the other never flickers shut. */
 export const HOVER_CLOSE_GRACE_MS = 200;
 
-const HOVER_GAP = 4;
+export const HOVER_GAP = 4;
 
 /**
  * A hover/focus target's identity. Plain `{ login }` (the common case) means

@@ -4,7 +4,7 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
   background: var(--bg-sunken);
   outline: none;
 }
@@ -61,7 +61,7 @@
   font-size: 9px;
   font-weight: var(--w-semibold);
   background: var(--red);
-  color: var(--accent-fg);
+  color: var(--red-fg);
   border-radius: var(--r-control);
   padding: 0 3px;
   line-height: 12px;

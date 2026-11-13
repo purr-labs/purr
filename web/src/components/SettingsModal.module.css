@@ -25,8 +25,6 @@
   font-size: var(--fs-caption);
   font-weight: var(--w-semibold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .settings-toggle-row {
@@ -35,6 +33,40 @@
 
 .settings-branch-toggle-row {
   display: flex;
+}
+
+.settings-check-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 4px 10px 4px 7px;
+  font-size: var(--fs-caption);
+  background: transparent;
+  border-color: var(--hairline);
+  color: var(--text);
+}
+
+.settings-check-toggle:hover {
+  background: var(--control-bg);
+  border-color: var(--border);
+}
+
+.settings-check-box {
+  width: 15px;
+  height: 15px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--accent-fg);
+}
+
+.settings-check-toggle[aria-pressed="true"] .settings-check-box {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .settings-hint {

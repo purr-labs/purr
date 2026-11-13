@@ -151,44 +151,61 @@ body {
 }
 
 /* A joined pick-one group: Settings' theme switch, the PR dashboard's
-   involvement / state / review groups. Each segment is a `.segmented-btn
-   .btn-toggle`, so the pressed look is the shared `aria-pressed` rule in
-   controls.css. `.segmented-sm` is the `.btn-sm` size, for rows of small
-   buttons. */
+   involvement / state / review groups. Uses the canonical raised-thumb
+   Segmented recipe (--control-bg track, --control-raised active thumb) at
+   (0,3,0) specificity so controls.css's .btn-toggle never clobbers the thumb. */
 .segmented-group {
   display: inline-flex;
-  align-items: stretch;
-  border: 1px solid var(--border);
-  border-radius: var(--r-control);
-  overflow: hidden;
+  align-items: center;
+  height: 24px;
+  background: var(--control-bg);
+  border: none;
+  border-radius: var(--r-md);
+  padding: 1px;
+  gap: 1px;
   flex: none;
+  box-sizing: border-box;
 }
 
 .segmented-btn {
   font: inherit;
-  padding: 4px 9px;
+  font-size: var(--fs-caption);
+  height: 22px;
+  padding: 0 9px;
   border: none;
-  background: var(--bg-sunken);
-  color: var(--text-muted);
+  border-radius: var(--r-control);
+  background: transparent;
+  color: color-mix(in srgb, var(--text) 78%, transparent);
   cursor: pointer;
-  line-height: 1.4;
+  line-height: 22px;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* A segment wrapped in a `Tooltip` is a `span`, not the button itself. */
-.segmented-group > :not(:last-child) {
-  border-right: 1px solid var(--border);
-}
 .segmented-group > span {
   display: inline-flex;
-  align-items: stretch;
+  align-items: center;
 }
 .segmented-group > span > .segmented-btn {
-  height: 100%;
+  height: 22px;
 }
 
 .segmented-btn:hover {
   color: var(--text);
+}
+
+.segmented-group .segmented-btn[aria-pressed="true"],
+.segmented-group .segmented-btn[aria-pressed="true"]:hover,
+.segmented-btn[aria-pressed="true"],
+.segmented-btn[aria-pressed="true"]:hover {
+  background: var(--control-raised);
+  color: var(--text);
+  border-color: transparent;
+  box-shadow: var(--shadow-seg-active);
+  font-weight: var(--w-medium);
 }
 
 .segmented-btn:disabled {
@@ -198,8 +215,11 @@ body {
 
 .segmented-sm {
   height: 24px;
+  padding: 1px;
+  gap: 1px;
 }
 .segmented-sm .segmented-btn {
+  height: 22px;
   padding: 0 9px;
   font-size: var(--fs-caption);
   line-height: 22px;
@@ -511,9 +531,8 @@ body {
 .help-section h4 {
   grid-column: 1 / -1;
   margin: 0 0 6px;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: var(--fs-caption);
+  font-weight: var(--w-semibold);
   color: var(--text-muted);
 }
 .help dl {
@@ -619,11 +638,9 @@ body {
 }
 .settings-section h3 {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-caption);
   font-weight: var(--w-semibold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 /* Wraps a settings section's segmented button group (`.segmented-group`,
    `.tree-toggle`). `.settings-section` is a column flex container, so
@@ -787,11 +804,9 @@ body {
 
 .theme-picker-label {
   margin: 0;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: var(--fs-small);
+  font-weight: var(--w-medium);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .theme-picker-grid {
@@ -839,6 +854,16 @@ body {
   box-shadow: 0 0 0 1px var(--accent);
 }
 
+/* (0,3,0) specificity so controls.css (loaded after base.css) never overwrites
+   the swatch's own family --bg-raised with translucent --control-bg. */
+.theme-swatch.btn-toggle[aria-pressed="true"],
+.theme-swatch.btn-toggle[aria-pressed="true"]:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .theme-swatch-strip {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -863,7 +888,7 @@ body {
 }
 
 .theme-swatch-strip i:nth-child(3) {
-  background: var(--accent);
+  background: var(--primary);
 }
 
 .theme-swatch-strip i:nth-child(4) {
@@ -1775,4 +1800,83 @@ body {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
   user-select: none;
   pointer-events: none;
+}
+
+/* ---------- Browser surfaces & native polish (DESIGN.md) ---------- */
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: var(--text);
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  caret-color: var(--accent);
+}
+
+:where(input[type="checkbox"]) {
+  --check-fill: var(--comment-pin-bg);
+  --check-fg: var(--comment-pin-fg);
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  width: 12px;
+  height: 12px;
+  margin: 3px 3px 3px 4px;
+  flex: none;
+  border-radius: calc(var(--r-sm) - 2px);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+:where(input[type="checkbox"]):hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.sidebar:focus-within
+  :is(.sb-row.sb-sel, .sb-row.active, .srclist .row.sel, .file.active)
+  input[type="checkbox"] {
+  --check-fill: var(--accent-fg);
+  --check-fg: var(--accent);
+}
+
+input[type="checkbox"]:checked,
+input[type="checkbox"]:indeterminate,
+input[type="checkbox"][data-indeterminate] {
+  background: var(--check-fill);
+  border-color: var(--check-fill);
+}
+
+input[type="checkbox"]:checked::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  background: var(--check-fg);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M2.2 6.3 4.8 8.9 9.8 3.3'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round' d='M2.2 6.3 4.8 8.9 9.8 3.3'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+input[type="checkbox"]:indeterminate::after,
+input[type="checkbox"][data-indeterminate]:not(:checked)::after {
+  content: "";
+  width: var(--space-3);
+  height: var(--space-1);
+  border-radius: 1px;
+  background: var(--check-fg);
+}
+
+a {
+  text-underline-offset: var(--space-1);
+}
+
+:where(.landing-scroll, .file-list, .commit-rail, .conversation-pane, .inbox-list, .diff) {
+  scrollbar-color: color-mix(in srgb, var(--text) 24%, transparent) transparent;
+  scrollbar-width: thin;
 }

@@ -752,16 +752,28 @@ const ConversationReply = ({
       textareaNode.focus();
     }
   }, [focusRequested, textareaNode]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) return;
     draft.submitting(body);
     if (await addConversationComment(body)) {
       draft.sent();
+      if (containerRef.current) containerRef.current.dataset.empty = "true";
     }
   };
   return (
-    <div className="reply-box conversation-reply">
+    <div
+      ref={containerRef}
+      className="reply-box conversation-reply"
+      data-empty={draft.initial.trim().length === 0 ? "true" : "false"}
+      onInput={(event) => {
+        if (event.target instanceof HTMLTextAreaElement && containerRef.current) {
+          containerRef.current.dataset.empty =
+            event.target.value.trim().length === 0 ? "true" : "false";
+        }
+      }}
+    >
       <MarkdownEditor
         placeholder="Leave a comment on the conversation…"
         defaultValue={draft.initial}

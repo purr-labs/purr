@@ -8,7 +8,7 @@
   padding: 0 4px;
   margin-left: 4px;
   border: 1px solid var(--border-muted);
-  border-radius: 3px;
+  border-radius: var(--r-sm);
   background: var(--bg-sunken);
   color: var(--accent);
   white-space: nowrap;
@@ -20,7 +20,7 @@
   color: var(--text-muted);
   background: var(--hairline-soft);
   border: 1px solid var(--hairline);
-  border-radius: 3px;
+  border-radius: var(--r-sm);
   padding: 1px 4px;
 }
 

@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { Check, X } from "lucide-react";
+import { cx } from "../lib/cx.ts";
 
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
@@ -142,32 +143,34 @@ export const SettingsModal = (): ReactNode => {
       <section className={styles["settings-section"]}>
         <h3>Tab grouping</h3>
         <div className={styles["settings-branch-toggle-row"]}>
-          <div className="tree-toggle" role="group" aria-label="Auto-group by branch">
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={autoGroupByBranch}
-              onClick={() => setAutoGroupByBranch(!autoGroupByBranch)}
-            >
-              Auto-group open PRs that share a branch
-            </button>
-          </div>
+          <button
+            type="button"
+            className={cx("btn btn-toggle", styles["settings-check-toggle"])}
+            aria-pressed={autoGroupByBranch}
+            onClick={() => setAutoGroupByBranch(!autoGroupByBranch)}
+          >
+            <span className={styles["settings-check-box"]} aria-hidden="true">
+              {autoGroupByBranch && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+            </span>
+            Auto-group open PRs that share a branch
+          </button>
         </div>
         <p className={styles["settings-hint"]}>
           Automatically groups open pull requests across repositories that share the same branch
           name.
         </p>
         <div className={styles["settings-branch-toggle-row"]} style={{ marginTop: 8 }}>
-          <div className="tree-toggle" role="group" aria-label="Auto-group by PR title">
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={autoGroupByTitle}
-              onClick={() => setAutoGroupByTitle(!autoGroupByTitle)}
-            >
-              Auto-group open PRs that share a title
-            </button>
-          </div>
+          <button
+            type="button"
+            className={cx("btn btn-toggle", styles["settings-check-toggle"])}
+            aria-pressed={autoGroupByTitle}
+            onClick={() => setAutoGroupByTitle(!autoGroupByTitle)}
+          >
+            <span className={styles["settings-check-box"]} aria-hidden="true">
+              {autoGroupByTitle && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+            </span>
+            Auto-group open PRs that share a title
+          </button>
         </div>
         <p className={styles["settings-hint"]}>
           Automatically groups open pull requests across repositories that share the same PR title.
@@ -176,31 +179,33 @@ export const SettingsModal = (): ReactNode => {
       <section className={styles["settings-section"]}>
         <h3>Diff display</h3>
         <div className={styles["settings-branch-toggle-row"]}>
-          <div className="tree-toggle" role="group" aria-label="CI check annotations">
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={showCiAnnotations}
-              onClick={() => setShowCiAnnotations(!showCiAnnotations)}
-            >
-              Show CI annotations in the diff
-            </button>
-          </div>
+          <button
+            type="button"
+            className={cx("btn btn-toggle", styles["settings-check-toggle"])}
+            aria-pressed={showCiAnnotations}
+            onClick={() => setShowCiAnnotations(!showCiAnnotations)}
+          >
+            <span className={styles["settings-check-box"]} aria-hidden="true">
+              {showCiAnnotations && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+            </span>
+            Show CI annotations in the diff
+          </button>
         </div>
         <p className={styles["settings-hint"]}>
           Show line annotations from completed CI check runs directly in the diff.
         </p>
         <div className={styles["settings-branch-toggle-row"]}>
-          <div className="tree-toggle" role="group" aria-label="Dependency insights">
-            <button
-              type="button"
-              className="tree-toggle-btn btn-toggle"
-              aria-pressed={showDependencyInsights}
-              onClick={() => setShowDependencyInsights(!showDependencyInsights)}
-            >
-              Show dependency insights in the diff
-            </button>
-          </div>
+          <button
+            type="button"
+            className={cx("btn btn-toggle", styles["settings-check-toggle"])}
+            aria-pressed={showDependencyInsights}
+            onClick={() => setShowDependencyInsights(!showDependencyInsights)}
+          >
+            <span className={styles["settings-check-box"]} aria-hidden="true">
+              {showDependencyInsights && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+            </span>
+            Show dependency insights in the diff
+          </button>
         </div>
         <p className={styles["settings-hint"]}>
           Show health, security and end-of-life facts for the dependencies a PR changes, directly in

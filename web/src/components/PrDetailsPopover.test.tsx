@@ -19,6 +19,7 @@ import {
 } from "../test/fixtures.tsx";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import { HOVER_GAP } from "./Hovercard.tsx";
 import {
   NESTED_POPUP_SELECTOR,
   PrDetailsPopover,
@@ -885,7 +886,7 @@ describe("PrDetailsPopover", () => {
       expect(document.querySelector(".pr-details-popover")!.contains(tooltip)).toBe(false);
 
       expect(parseFloat(tooltip.style.left)).toBe(triggerRect.left);
-      expect(parseFloat(tooltip.style.top)).toBe(triggerRect.bottom);
+      expect(parseFloat(tooltip.style.top)).toBe(triggerRect.bottom + HOVER_GAP);
 
       vi.useRealTimers();
     });

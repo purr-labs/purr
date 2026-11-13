@@ -292,8 +292,8 @@
 
 .tb-btn.tb-btn-primary {
   --btn-pad: 0 12px;
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--primary);
+  color: var(--primary-fg);
   font-weight: var(--w-medium);
   font-size: var(--fs-caption);
   padding: 0 12px;
@@ -304,12 +304,12 @@
 }
 
 .tb-btn.tb-btn-primary:hover {
-  background: var(--tb-primary-hover-bg);
+  background: var(--primary-hover-bg);
 }
 
 .tb-btn.tb-btn-primary .pill {
   background: var(--pill-bg);
-  color: var(--accent-fg);
+  color: var(--primary-fg);
   font-size: var(--fs-small);
   font-weight: var(--w-semibold);
   margin-left: 6px;

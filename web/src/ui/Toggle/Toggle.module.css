@@ -28,10 +28,16 @@
 }
 
 .btn-primary {
-  background: var(--btn-bg, var(--green));
+  background: var(--btn-bg, var(--primary));
   border-color: transparent;
-  color: var(--green-fg);
+  color: var(--primary-fg);
   font-weight: var(--w-semibold);
+  box-shadow: var(--shadow-tb-primary);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover-bg);
+  border-color: transparent;
 }
 
 .btn-ghost {
@@ -54,9 +60,10 @@
 
 .btn-toggle[aria-pressed="true"],
 .btn-toggle[aria-pressed="true"]:hover {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-fg);
+  background: var(--control-bg);
+  border-color: var(--hairline);
+  color: var(--text);
+  font-weight: var(--w-medium);
 }
 
 .tone-tint[aria-pressed="true"],

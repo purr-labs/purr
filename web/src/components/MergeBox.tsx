@@ -801,128 +801,142 @@ export const MergeBox = (): ReactNode => {
         </label>
       )}
 
-      {splitShown && (
-        <>
-          {/* Step 1. Expands only — nothing here sends a request. */}
-          <div className="merge-actions">
-            <Tooltip content={view.disabledReason ?? view.explainer}>
-              <button
-                type="button"
-                className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"}${
-                  presentation?.caret ? " merge-start" : ""
-                }`}
-                ref={startRef}
-                // `view.canStart` already folds in `!ui.busy`, which covers merge,
-                // auto-merge, update-branch, rebase-stack, and session refresh.
-                disabled={!view.canStart}
-                onClick={() => {
-                  if (view.selectedAction === null) return;
-                  // Step 1 captures the offer; Confirm sends its pin (§4.1).
-                  const offer = payload.startActions.find(
-                    (start) => start.action === view.selectedAction,
-                  );
-                  if (offer === undefined) return;
-                  expand(payload.headRefOid, {
-                    prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
-                    action: offer.action,
-                    pin: offer.pin,
-                  });
-                }}
-              >
-                {presentation?.buttonLabel ?? MERGE_METHOD_COPY[view.selected].button}
-              </button>
-            </Tooltip>
-            {(presentation?.caret ?? true) && (
-              <MethodMenu
-                options={view.methods.map((row) => ({
-                  key: row.method,
-                  title: row.title,
-                  explainer: row.explainer,
-                  selected: row.selected,
-                }))}
-                disabled={ui.busy}
-                onPick={(method) => set({ method })}
-              />
-            )}
-          </div>
-          <div className="merge-explainer">{view.explainer}</div>
+      {splitShown &&
+        (() => {
+          const hasCaret = (presentation?.caret ?? true) && view.methods.length >= 2;
+          const startBtn = (
+            <button
+              type="button"
+              className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"}${
+                hasCaret ? " merge-start" : ""
+              }`}
+              ref={startRef}
+              // `view.canStart` already folds in `!ui.busy`, which covers merge,
+              // auto-merge, update-branch, rebase-stack, and session refresh.
+              disabled={!view.canStart}
+              onClick={() => {
+                if (view.selectedAction === null) return;
+                // Step 1 captures the offer; Confirm sends its pin (§4.1).
+                const offer = payload.startActions.find(
+                  (start) => start.action === view.selectedAction,
+                );
+                if (offer === undefined) return;
+                expand(payload.headRefOid, {
+                  prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+                  action: offer.action,
+                  pin: offer.pin,
+                });
+              }}
+            >
+              {presentation?.buttonLabel ?? MERGE_METHOD_COPY[view.selected].button}
+            </button>
+          );
+          return (
+            <>
+              {/* Step 1. Expands only — nothing here sends a request. */}
+              <div className="merge-actions">
+                {view.disabledReason !== null ? (
+                  <Tooltip content={view.disabledReason}>{startBtn}</Tooltip>
+                ) : (
+                  startBtn
+                )}
+                {hasCaret && (
+                  <MethodMenu
+                    options={view.methods.map((row) => ({
+                      key: row.method,
+                      title: row.title,
+                      explainer: row.explainer,
+                      selected: row.selected,
+                    }))}
+                    disabled={ui.busy}
+                    onPick={(method) => set({ method })}
+                  />
+                )}
+              </div>
+              <div className="merge-explainer">{view.explainer}</div>
 
-          {view.branch?.kind === "checkbox" && (
-            <label className="merge-delete-branch">
-              <input
-                type="checkbox"
-                checked={view.branch.checked}
-                onChange={(event) => set({ deleteBranch: event.target.checked })}
-              />
-              {view.branch.label}
-            </label>
-          )}
-          {view.branch?.kind === "note" && <div className="merge-note">{view.branch.text}</div>}
+              {view.branch?.kind === "checkbox" && (
+                <label className="merge-delete-branch">
+                  <input
+                    type="checkbox"
+                    checked={view.branch.checked}
+                    onChange={(event) => set({ deleteBranch: event.target.checked })}
+                  />
+                  {view.branch.label}
+                </label>
+              )}
+              {view.branch?.kind === "note" && <div className="merge-note">{view.branch.text}</div>}
 
-          {ui.expanded && presentation !== null && (
-            <div className="merge-expanded">
-              {view.editor !== null && (
-                <CommitMessageEditor
-                  editor={view.editor}
-                  onEdit={(patch) =>
-                    set({
-                      edits: {
-                        ...ui.edits,
-                        [view.selected]: { ...ui.edits[view.selected], ...patch },
-                      },
-                    })
-                  }
-                  onReset={() => set({ edits: { ...ui.edits, [view.selected]: {} } })}
-                />
-              )}
-              {view.editorNote !== null && (
-                <div className="merge-note merge-stack-note">{view.editorNote}</div>
-              )}
-              {view.bypass.scopeLine !== null && (
-                <div className="merge-note merge-bypass-scope">{view.bypass.scopeLine}</div>
-              )}
-              {/* Step 2, LAST in the DOM and at the bottom of the expanded
+              {ui.expanded && presentation !== null && (
+                <div className="merge-expanded">
+                  {view.editor !== null && (
+                    <CommitMessageEditor
+                      editor={view.editor}
+                      onEdit={(patch) =>
+                        set({
+                          edits: {
+                            ...ui.edits,
+                            [view.selected]: { ...ui.edits[view.selected], ...patch },
+                          },
+                        })
+                      }
+                      onReset={() => set({ edits: { ...ui.edits, [view.selected]: {} } })}
+                    />
+                  )}
+                  {view.editorNote !== null && (
+                    <div className="merge-note merge-stack-note">{view.editorNote}</div>
+                  )}
+                  {view.bypass.scopeLine !== null && (
+                    <div className="merge-note merge-bypass-scope">{view.bypass.scopeLine}</div>
+                  )}
+                  {/* Step 2, LAST in the DOM and at the bottom of the expanded
                   editor — never where step 1 was. The second click of a
                   double-click lands in the title input above, not here. */}
-              <div className="merge-confirm-row">
-                <button type="button" className="btn btn-ghost" onClick={collapse}>
-                  {CANCEL}
-                </button>
-                <span className="merge-target">{view.targetLine}</span>
-                {view.stackMergeNumbers !== null && (
-                  <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
-                )}
-                {/* Confirm is the LAST button in the box (§4.6). */}
-                <button
-                  type="button"
-                  className={`btn ${presentation.danger ? "btn-danger" : "btn-primary"} merge-confirm`}
-                  aria-label={presentation.confirmAccessibleName}
-                  // `aria-disabled` (not `disabled`) during the arming window:
-                  // the button must not visibly flicker between disabled and
-                  // enabled states 300ms apart, and the click is refused by the
-                  // handler regardless.
-                  aria-disabled={!view.canConfirm || branchWriteBusy}
-                  onClick={() => {
-                    if (!view.canConfirm || branchWriteBusy) return;
-                    void confirm();
-                  }}
-                >
-                  {/* `ButtonProgress`, not a bare ternary: it carries the spinner AND
+                  <div className="merge-confirm-row">
+                    <button type="button" className="btn btn-ghost" onClick={collapse}>
+                      {CANCEL}
+                    </button>
+                    <span className="merge-target">{view.targetLine}</span>
+                    {view.stackMergeNumbers !== null && (
+                      <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
+                    )}
+                    {/* Confirm is the LAST button in the box (§4.6). */}
+                    <button
+                      type="button"
+                      className={`btn ${presentation.danger ? "btn-danger" : "btn-primary"} merge-confirm`}
+                      aria-label={presentation.confirmAccessibleName}
+                      // `aria-disabled` (not `disabled`) during the arming window:
+                      // the button must not visibly flicker between disabled and
+                      // enabled states 300ms apart, and the click is refused by the
+                      // handler regardless. Once armed, `data-blocked` dims the
+                      // button when a real blocker (offline, empty title, refetch)
+                      // keeps confirmation unavailable.
+                      aria-disabled={!view.canConfirm || branchWriteBusy}
+                      data-blocked={
+                        ui.armed && !view.canConfirm && !branchWriteBusy ? "true" : undefined
+                      }
+                      onClick={() => {
+                        if (!view.canConfirm || branchWriteBusy) return;
+                        void confirm();
+                      }}
+                    >
+                      {/* `ButtonProgress`, not a bare ternary: it carries the spinner AND
                       registers with `busyAnnouncer`, so a screen-reader user hears
                       that an irreversible action is running rather than watching a
                       label they cannot see change. Of every button in purr, this is
                       the one where that matters most. */}
-                  <ButtonProgress
-                    busy={ui.busy}
-                    idleLabel={presentation.confirmLabel}
-                    busyLabel={presentation.route === "auto" ? "Enabling…" : "Merging…"}
-                  />
-                </button>
-              </div>
-            </div>
-          )}
-        </>
-      )}
+                      <ButtonProgress
+                        busy={ui.busy}
+                        idleLabel={presentation.confirmLabel}
+                        busyLabel={presentation.route === "auto" ? "Enabling…" : "Merging…"}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
     </section>
   );
 };

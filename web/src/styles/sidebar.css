@@ -49,11 +49,9 @@
 
 .sb-group,
 .srclist .group {
-  font-size: 11px;
+  font-size: var(--fs-small);
   font-weight: var(--w-semibold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
   padding: 10px 8px 4px;
   display: flex;
   align-items: center;
@@ -170,9 +168,9 @@
   color: var(--text-muted);
 }
 
-.sb-row.sb-sel .sb-check,
-.sb-row.active .file-check,
-.srclist .row.sel .check {
+.sb-row.sb-sel .sb-check:not(:checked):not(:indeterminate),
+.sb-row.active .file-check:not(:checked):not(:indeterminate),
+.srclist .row.sel .check:not(:checked):not(:indeterminate) {
   background: var(--bg);
 }
 
@@ -447,25 +445,34 @@
 }
 
 .sb-seg-btn:hover,
-.filetools .seg button:hover,
-.filetools .tree-toggle-btn:hover,
-.sb-filetools .tree-toggle-btn:hover {
+.tree-toggle-btn:hover,
+.filetools .seg button:hover {
   color: var(--text);
 }
 
 .sb-seg-btn.on,
 .sb-seg-btn.active,
 .sb-seg-btn[aria-pressed="true"],
-.filetools .seg button.on,
-.filetools .tree-toggle-btn.on,
-.filetools .tree-toggle-btn.active,
-.filetools .tree-toggle-btn[aria-pressed="true"] {
+.tree-toggle-btn.on,
+.tree-toggle-btn.active,
+.tree-toggle-btn[aria-pressed="true"],
+.filetools .seg button.on {
   background: var(--control-raised);
   color: var(--text);
-  box-shadow:
-    0 0.5px 2px rgba(0, 0, 0, 0.18),
-    0 0 0 0.5px var(--hairline-soft);
+  box-shadow: var(--shadow-seg-active);
   font-weight: var(--w-medium);
+}
+
+.settings-section .tree-toggle {
+  height: 24px;
+  padding: 1px;
+  gap: 1px;
+}
+
+.settings-section .tree-toggle-btn {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-control);
 }
 
 .sb-tool-btn,
@@ -500,9 +507,10 @@
 .filetools .push.quiet.on,
 .file-filter-controls .toggle-hide.on,
 .file-filter-controls .toggle-hide[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
-  color: var(--accent) !important;
-  border-color: transparent !important;
+  background: var(--control-bg);
+  color: var(--text);
+  box-shadow: inset 0 0 0 0.5px var(--hairline);
+  font-weight: var(--w-medium);
 }
 
 .file-filter-controls .btn.view-all,

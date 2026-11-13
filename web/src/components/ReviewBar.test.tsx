@@ -877,5 +877,43 @@ describe("ReviewBar", () => {
       );
       expect(screen.getByRole("button", { name: "Comment" }).hasAttribute("disabled")).toBe(false);
     });
+
+    it("renders all three review verdict choices without pre-biasing Approve as btn-primary", () => {
+      const session = makeSession({
+        viewerLogin: "reviewer-bob",
+        pr: { ...makeSession().pr, author: "octocat" },
+      });
+      renderWithData(<ReviewBar />, { session, review: pendingReview() });
+      for (const name of ["Approve", "Comment", "Request changes"]) {
+        expect(screen.getByRole("button", { name }).classList.contains("btn-primary")).toBe(false);
+      }
+    });
+
+    it("locks verdict submission while a pending comment edit is open, then unlocks on Cancel", () => {
+      const session = makeSession({
+        viewerLogin: "reviewer-bob",
+        pr: { ...makeSession().pr, author: "octocat" },
+      });
+      const review = makeReview({
+        pending: { id: "PRR_1", body: "so far so good" },
+        threads: [
+          makeThread({
+            comments: [makeComment({ id: "c1", pending: true, viewerCanUpdate: true })],
+          }),
+        ],
+      });
+      renderWithData(<ReviewBar />, { session, review });
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name: "Comment" }).hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name: "Request changes" }).hasAttribute("disabled")).toBe(
+        true,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+    });
   });
 });

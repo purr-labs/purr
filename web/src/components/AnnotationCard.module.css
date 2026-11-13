@@ -1,7 +1,7 @@
 .annotation-card {
   border-radius: var(--r-card);
   background: var(--bg-raised);
-  border: 1px solid var(--border);
+  border: 1px solid var(--hairline);
   padding: var(--space-2) var(--space-3);
   font-size: var(--fs-caption);
   color: var(--text);
@@ -9,15 +9,15 @@
 }
 
 .annotation-card-failure {
-  border-left: 3px solid var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, var(--hairline));
 }
 
 .annotation-card-warning {
-  border-left: 3px solid var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 45%, var(--hairline));
 }
 
 .annotation-card-notice {
-  border-left: 3px solid var(--blue);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--hairline));
 }
 
 .annotation-header {
@@ -47,7 +47,7 @@
 }
 
 .annotation-badge-notice {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .annotation-check-name,
@@ -79,7 +79,7 @@
 
 .annotation-message {
   white-space: pre-wrap;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: var(--fs-caption);
   color: var(--text);
   word-break: break-word;

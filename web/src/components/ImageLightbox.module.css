@@ -40,7 +40,7 @@
 .dims {
   font-family: var(--mono);
   font-size: var(--fs-small);
-  color: var(--text-dim);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 

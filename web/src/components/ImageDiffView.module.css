@@ -61,18 +61,18 @@
 }
 
 .badge-added {
-  color: var(--text-success);
+  color: var(--green);
   font-size: var(--fs-small);
 }
 
 .badge-removed {
-  color: var(--text-danger);
+  color: var(--red);
   font-size: var(--fs-small);
 }
 
 .dims {
   font-size: var(--fs-small);
-  color: var(--text-dim);
+  color: var(--text-muted);
   font-family: var(--mono);
 }
 
@@ -164,7 +164,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-dim);
+  color: var(--text-muted);
   font-size: var(--fs-caption);
   font-style: italic;
   min-height: 120px;

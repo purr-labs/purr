@@ -591,3 +591,21 @@ td.num {
     background-color: CanvasText;
   }
 }
+
+/* DESIGN.md "The Single Interactive Voice Rule": an always-mounted secondary
+   composer (ConversationReply) stays quiet while its trimmed draft is empty,
+   promoting to primary (--accent) as soon as non-whitespace text is entered —
+   driven by an imperative data-empty attribute with zero React re-renders. */
+.conversation-reply[data-empty="true"] .btn-primary:not([aria-busy="true"]),
+.conversation-reply[data-empty="true"] .btn-primary:not([aria-busy="true"]):hover,
+.conversation-reply:not([data-empty="false"]):has(textarea:placeholder-shown)
+  .btn-primary:not([aria-busy="true"]),
+.conversation-reply:not([data-empty="false"]):has(textarea:placeholder-shown)
+  .btn-primary:not([aria-busy="true"]):hover {
+  background: var(--control-bg);
+  border-color: var(--hairline);
+  color: color-mix(in srgb, var(--text) 78%, transparent);
+  box-shadow: none;
+  font-weight: var(--w-medium);
+  cursor: default;
+}

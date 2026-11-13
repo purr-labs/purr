@@ -41,9 +41,8 @@
   padding-top: 4px;
   border-top: 1px solid var(--border-muted);
   color: var(--text-muted);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
+  font-size: var(--fs-small);
+  font-weight: var(--w-medium);
 }
 
 .churn-tooltip-suffixes,

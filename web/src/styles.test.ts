@@ -3,13 +3,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ROLE_CLASSES } from "@purr/highlight";
 
-import {
-  DARK_FAMILIES,
-  DEFAULT_DARK_FAMILY,
-  DEFAULT_LIGHT_FAMILY,
-  LIGHT_FAMILIES,
-  type ThemeMode,
-} from "./lib/themeFamilies.ts";
+import { DARK_FAMILIES, LIGHT_FAMILIES, type ThemeMode } from "./lib/themeFamilies.ts";
 
 // Reads the split stylesheets rather than importing them (vitest doesn't process
 // CSS). tokens.css + families.css are read and concatenated for token and
@@ -539,7 +533,7 @@ describe("theme families: registry shape", () => {
   });
 
   it("the two github-* family blocks declare only fixed hex diff tints", () => {
-    const ghLightBlock = familyBlocks.find((b) => b.id === DEFAULT_LIGHT_FAMILY);
+    const ghLightBlock = familyBlocks.find((b) => b.id === "github-light");
     expect(ghLightBlock).toBeTruthy();
     expect(Object.keys(ghLightBlock?.props ?? {}).toSorted()).toEqual([
       "--add-bg",
@@ -549,7 +543,7 @@ describe("theme families: registry shape", () => {
       "--del-emph",
       "--del-gutter",
     ]);
-    const ghDarkBlock = familyBlocks.find((b) => b.id === DEFAULT_DARK_FAMILY);
+    const ghDarkBlock = familyBlocks.find((b) => b.id === "github-dark");
     expect(ghDarkBlock).toBeTruthy();
     expect(Object.keys(ghDarkBlock?.props ?? {}).toSorted()).toEqual([
       "--add-bg",
@@ -668,8 +662,8 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
   // only ever recolors --green/--red, never --accent-fg/--green-fg
   // themselves, so github-dark's colorblind palette inherits the exact same
   // two pixels and needs the exact same floor.
-  const accentFgMin = (id: string) => (id === DEFAULT_DARK_FAMILY ? 3.0 : WCAG_AA_TEXT);
-  const greenFgMin = (id: string) => (id === DEFAULT_DARK_FAMILY ? 2.5 : WCAG_AA_TEXT);
+  const accentFgMin = (id: string) => (id === "github-dark" ? 3.0 : WCAG_AA_TEXT);
+  const greenFgMin = (id: string) => (id === "github-dark" ? 2.5 : WCAG_AA_TEXT);
 
   it.each(palettes)("$name: --green/--red on --bg-sunken clears 4.5:1", ({ props }) => {
     const bgSunken = resolveToken(props, "--bg-sunken");
@@ -782,13 +776,52 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
         mixChannel(fgB, bgB, 82),
       );
       const ratio = contrastRatio(mixed, accent);
-      expect(ratio).toBeGreaterThanOrEqual(id === DEFAULT_DARK_FAMILY ? 2.5 : WCAG_AA_LARGE);
+      expect(ratio).toBeGreaterThanOrEqual(id === "github-dark" ? 2.5 : WCAG_AA_LARGE);
     },
   );
 
   it.each(palettes)("$name: --green-fg on --green clears its threshold", ({ id, props }) => {
     const ratio = contrastRatio(resolveToken(props, "--green-fg"), resolveToken(props, "--green"));
     expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
+  });
+
+  it.each(palettes)("$name: --primary-fg on --primary clears 4.5:1", ({ props }) => {
+    const ratio = contrastRatio(
+      resolveToken(props, "--primary-fg"),
+      resolveToken(props, "--primary"),
+    );
+    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+  });
+
+  it.each(palettes)(
+    "$name: --primary-hover-bg and --verdict-hover-bg strictly increase contrast on hover",
+    ({ props }) => {
+      const primaryRest = contrastRatio(
+        resolveToken(props, "--primary-fg"),
+        resolveToken(props, "--primary"),
+      );
+      const primaryHover = contrastRatio(
+        resolveToken(props, "--primary-fg"),
+        resolveToken(props, "--primary-hover-bg"),
+      );
+      expect(primaryHover).toBeGreaterThan(primaryRest);
+
+      const greenRest = contrastRatio(
+        resolveToken(props, "--green-fg"),
+        resolveToken(props, "--green"),
+      );
+      const greenHover = contrastRatio(
+        resolveToken(props, "--green-fg"),
+        resolveToken(props, "--verdict-hover-bg"),
+      );
+      expect(greenHover).toBeGreaterThan(greenRest);
+    },
+  );
+
+  it.each(palettes)("$name: --red-fg on --red clears its threshold", ({ id, vision, props }) => {
+    const min = id === "github-dark" && vision === "default" ? 3.3 : WCAG_AA_TEXT;
+    const ratio = contrastRatio(resolveToken(props, "--red-fg"), resolveToken(props, "--red"));
+    expect(ratio).toBeGreaterThanOrEqual(min);
   });
 
   it("derives syntax contrast coverage from every @purr/highlight ROLE_CLASSES rule in base.css", () => {
@@ -1077,15 +1110,26 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
 });
 
 describe("theme-family consumer fixes", () => {
-  it(".btn-primary reads --green-fg instead of a hard-coded white", () => {
+  it(".btn-primary reads --primary / --primary-fg instead of hard-coded white", () => {
     const rule = ruleBody(".btn-primary");
-    expect(rule).toContain("var(--green-fg)");
+    expect(rule).toContain("var(--primary)");
+    expect(rule).toContain("var(--primary-fg)");
     expect(rule).not.toMatch(/color:\s*#fff/i);
   });
 
-  it(".comment-button reads --accent-fg instead of a hard-coded white", () => {
+  it(".btn-verdict and .merge-box .btn-primary read --green / --green-fg instead of hard-coded white", () => {
+    for (const selector of [".btn-verdict", ".merge-box .btn-primary"]) {
+      const rule = ruleBody(selector);
+      expect(rule).toContain("var(--green)");
+      expect(rule).toContain("var(--green-fg)");
+      expect(rule).not.toMatch(/color:\s*#fff/i);
+    }
+  });
+
+  it(".comment-button reads --comment-pin-bg / --comment-pin-fg instead of a hard-coded white", () => {
     const rule = ruleBody(".comment-button");
-    expect(rule).toContain("var(--accent-fg)");
+    expect(rule).toContain("var(--comment-pin-bg)");
+    expect(rule).toContain("var(--comment-pin-fg)");
     expect(rule).not.toMatch(/color:\s*#fff/i);
   });
 });
@@ -1115,11 +1159,22 @@ describe("theme picker swatch CSS (design doc §3.8)", () => {
     expect(pressed).toMatch(/border-color:\s*var\(--accent\)/);
     expect(pressed).toMatch(/box-shadow:\s*0 0 0 1px var\(--accent\)/);
     // Not a fill: the generic `.btn-toggle[aria-pressed="true"]` background
-    // (--accent) would hide the strip's own --accent tile underneath it.
+    // (--control-bg) is declared in controls.css AFTER base.css, so a compound
+    // (0,3,0) rule in base.css must outrank controls.css's (0,2,0) rule.
     expect(pressed).not.toMatch(/background:\s*var\(--accent\)/);
+    const compoundPressed = ruleBody(
+      '.theme-swatch.btn-toggle[aria-pressed="true"],\n.theme-swatch.btn-toggle[aria-pressed="true"]:hover',
+    );
+    expect(compoundPressed).toContain("var(--bg-raised)");
+    expect(compoundPressed).toContain("var(--text)");
+    expect(
+      ruleBody(
+        '.segmented-group .segmented-btn[aria-pressed="true"],\n.segmented-group .segmented-btn[aria-pressed="true"]:hover,\n.segmented-btn[aria-pressed="true"],\n.segmented-btn[aria-pressed="true"]:hover',
+      ),
+    ).toContain("var(--control-raised)");
   });
 
-  it("strips the mini-preview across bg/bg-sunken/accent/green, in order", () => {
+  it("strips the mini-preview across bg/bg-sunken/primary/green, in order", () => {
     const strip = ruleBody(".theme-swatch-strip");
     expect(strip).toMatch(/width:\s*40px/);
     expect(strip).toMatch(/height:\s*22px/);
@@ -1129,7 +1184,7 @@ describe("theme picker swatch CSS (design doc §3.8)", () => {
     const nth4 = ruleBody(".theme-swatch-strip i:nth-child(4)");
     expect(nth1).toContain("var(--bg)");
     expect(nth2).toContain("var(--bg-sunken)");
-    expect(nth3).toContain("var(--accent)");
+    expect(nth3).toContain("var(--primary)");
     expect(nth4).toContain("var(--green)");
   });
 });
@@ -2209,11 +2264,11 @@ describe("reviewed lines", () => {
     for (const [, selector] of reviewedRules) expect(selector).not.toContain("intraline");
   });
 
-  it("marks a reviewed gutter cell with an absolutely placed ✓ that names itself", () => {
+  it("marks a reviewed gutter cell with an absolutely placed ✓ in --accent that names itself", () => {
     const check = ruleBody('td.num[data-reviewed="true"]::before');
     expect(check).toMatch(/content:\s*"✓"\s*\/\s*"Reviewed"/);
     expect(check).toMatch(/position:\s*absolute/);
-    expect(check).toContain("var(--text)");
+    expect(check).toContain("var(--accent)");
   });
 
   it("moves the ✓ clear of a blame stripe in the same cell", () => {
@@ -2351,7 +2406,7 @@ describe("button styling and action row fixes", () => {
     expect(danger).toContain("var(--red)");
     const dangerHover = ruleBody(".btn-danger:hover, .btn-danger:focus-visible");
     expect(dangerHover).toContain("var(--red)");
-    expect(dangerHover).toContain("var(--accent-fg)");
+    expect(dangerHover).toContain("var(--red-fg)");
   });
 
   it(".btn-row-tight and .btn-row-start provide tight gap and left alignment", () => {

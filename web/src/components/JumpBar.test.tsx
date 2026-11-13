@@ -423,7 +423,7 @@ describe("JumpBar compact action labels", () => {
     renderWithData(<JumpBar />);
     for (const [name, text] of [
       ["Folder view", "Folder view"],
-      ["Split panel", "Split panel"],
+      ["Split panel", "[columns2]Split panel"],
       ["Add file comment", "[message-square]File comment"],
       ["Collapse comments", "Collapse comments"],
       ["3 lines", "3 lines"],

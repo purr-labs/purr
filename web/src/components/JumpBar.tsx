@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ArrowRight, Check, ChevronRight, Ellipsis, MessageSquare } from "lucide-react";
+import { ArrowRight, Check, ChevronRight, Columns2, Ellipsis, MessageSquare } from "lucide-react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Menu } from "@base-ui/react";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -355,7 +355,8 @@ export const JumpBar = (): ReactNode => {
               aria-label="Split panel"
               onClick={() => openInSplit(path)}
             >
-              Split<span className={styles["jb-long"]}>{" panel"}</span>
+              <Columns2 size={14} aria-hidden="true" />
+              <span className={styles["jb-long"]}>Split panel</span>
             </button>
           </Tooltip>
         )}

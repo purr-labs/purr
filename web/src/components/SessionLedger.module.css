@@ -324,7 +324,6 @@
   width: var(--slot-a);
   margin: 0 calc(var(--slot-gap) - var(--space-1)) 0 0;
   cursor: pointer;
-  accent-color: var(--accent);
   opacity: 0;
 }
 
@@ -769,13 +768,13 @@
 
 .editor-btn-primary {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--primary);
+  color: var(--primary-fg);
 }
 
 .editor-btn-primary:hover {
-  color: var(--accent-fg);
-  background: var(--tb-primary-hover-bg);
+  color: var(--primary-fg);
+  background: var(--primary-hover-bg);
 }
 
 /* ------------------------------------------- shared batch selection bar */

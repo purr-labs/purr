@@ -5,10 +5,11 @@
 
 .merge-caret {
   height: 28px;
+  min-width: 28px;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
-  border-left: none;
-  padding-inline: 6px;
+  padding: 0 7px;
+  box-sizing: border-box;
 }
 
 .merge-method-list {
@@ -33,7 +34,7 @@
   width: 100%;
   padding: 6px 8px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--r-sm);
   background: none;
   color: var(--text);
   font: inherit;

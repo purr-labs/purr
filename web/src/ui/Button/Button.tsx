@@ -1,7 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cx } from "../../lib/cx.ts";
 
-export type ButtonVariant = "default" | "primary" | "ghost" | "quiet" | "danger";
+export type ButtonVariant = "default" | "primary" | "verdict" | "ghost" | "quiet" | "danger";
 export type ButtonSize = "sm" | "md";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

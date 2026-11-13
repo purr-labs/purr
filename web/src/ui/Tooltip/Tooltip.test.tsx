@@ -951,5 +951,17 @@ describe("Tooltip", () => {
       tip = screen.getByRole("tooltip");
       expect(tip.classList.contains("tooltip-layer-popover")).toBe(true);
     });
+
+    it("auto-elevates tooltips rendered inside a dialog/sheet above z-sheet", () => {
+      render(
+        <div role="dialog" aria-label="Settings">
+          <Tooltip content="Match system theme" hoverDelayMs={0}>
+            <button type="button">System</button>
+          </Tooltip>
+        </div>,
+      );
+      fireEvent.focus(screen.getByRole("button", { name: "System" }));
+      expect(screen.getByRole("tooltip").classList.contains("tooltip-layer-popover")).toBe(true);
+    });
   });
 });

@@ -127,9 +127,10 @@
 .jumpbar .content-actions .btn.btn-toggle[aria-pressed="true"],
 .jb-actions .btn.btn-toggle.on,
 .jb-actions .btn.btn-toggle[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent) !important;
-  color: var(--accent) !important;
-  border-color: transparent !important;
+  background: var(--control-bg);
+  color: var(--text);
+  border-color: var(--hairline);
+  font-weight: var(--w-medium);
 }
 
 .jumpbar .btn-icon-btn {
@@ -172,9 +173,7 @@
 .jb-context-seg button[aria-pressed="true"] {
   background: var(--control-raised);
   color: var(--text);
-  box-shadow:
-    0 0.5px 2px rgba(0, 0, 0, 0.18),
-    0 0 0 0.5px var(--hairline-soft);
+  box-shadow: var(--shadow-seg-active);
   font-weight: var(--w-medium);
 }
 
@@ -419,6 +418,7 @@
   color: var(--text);
   border-bottom: 1px solid var(--bg);
   margin-bottom: -1px;
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 
 .doctab.dragging {

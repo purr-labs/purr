@@ -68,13 +68,28 @@ input[type="checkbox"]:disabled {
 }
 
 .btn-primary {
+  background: var(--btn-bg, var(--primary));
+  border-color: transparent;
+  color: var(--primary-fg);
+  font-weight: var(--w-semibold);
+  box-shadow: var(--shadow-tb-primary);
+}
+
+.btn-primary:hover:not(:disabled) {
+  background: var(--primary-hover-bg);
+  border-color: transparent;
+}
+
+.btn-verdict {
   background: var(--btn-bg, var(--green));
   border-color: transparent;
   color: var(--green-fg);
   font-weight: var(--w-semibold);
+  box-shadow: var(--shadow-tb-primary);
 }
 
-.btn-primary:hover {
+.btn-verdict:hover:not(:disabled) {
+  background: var(--verdict-hover-bg);
   border-color: transparent;
 }
 
@@ -117,16 +132,16 @@ input[type="checkbox"]:disabled {
   padding: var(--btn-pad, 0 6px);
 }
 
-/* Shared pressed-state styling for every toggle-shaped control — segmented
-   options (theme, flat/tree, path/size), binary feature toggles
-   (whitespace, folder view, hide-reviewed), and open/closed panel buttons
-   (Notes, Search) — driven by aria-pressed rather than parallel .active
-   classes, so the "is this currently on?" look is one rule everywhere. */
+/* Shared pressed-state styling for binary toggles and panel switches — driven
+   by aria-pressed rather than parallel .active classes. Uses a calm surface
+   step (--control-bg + --hairline) so only true primary CTAs carry solid
+   --accent fill (DESIGN.md "The Quiet Toggle Rule"). */
 .btn-toggle[aria-pressed="true"],
 .btn-toggle[aria-pressed="true"]:hover {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-fg);
+  background: var(--control-bg);
+  border-color: var(--hairline);
+  color: var(--text);
+  font-weight: var(--w-medium);
 }
 
 .pill {
@@ -288,7 +303,7 @@ input[type="checkbox"]:disabled {
 .btn-danger:focus-visible {
   background: var(--red);
   border-color: var(--red);
-  color: var(--accent-fg);
+  color: var(--red-fg);
 }
 
 .btn-danger:disabled:not([aria-busy="true"]),

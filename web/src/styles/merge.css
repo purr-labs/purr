@@ -74,14 +74,21 @@
 /* The split button: primary segment plus caret, joined as GitHub's is. */
 .merge-actions {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 0;
+}
+.merge-actions > span {
+  display: flex;
+}
+.merge-actions .btn {
+  height: 28px;
+  box-sizing: border-box;
 }
 .merge-start {
   height: 28px;
   padding: 0 12px;
   font-size: 13px;
-  font-weight: var(--w-medium);
+  font-weight: var(--w-semibold);
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -115,9 +122,8 @@
   gap: 4px;
 }
 .merge-editor-label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
+  font-size: var(--fs-small);
+  font-weight: var(--w-medium);
   color: var(--text-muted);
 }
 .merge-commit-title,
@@ -151,6 +157,9 @@
    tell, and only on hover. */
 .merge-confirm[aria-disabled="true"] {
   cursor: default;
+}
+.merge-confirm[data-blocked="true"] {
+  opacity: 0.55;
 }
 .merge-target {
   font-size: 12px;
@@ -235,4 +244,63 @@
   max-width: 560px;
   border-top: none;
   background: none;
+}
+
+/* DESIGN.md "The Verdict Gate Rule": while ordinary `.btn-primary` submits use
+   `--accent`, the gated two-step Merge action keeps GitHub's semantic `--green`
+   fill (`--green-fg` foreground, pinned across all 26 palettes). */
+.merge-box .btn-primary {
+  background: var(--btn-bg, var(--green));
+  border: none;
+  color: var(--green-fg);
+  box-shadow: var(--shadow-tb-primary);
+}
+
+.merge-box .btn-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--verdict-hover-bg);
+}
+
+/* Unify the joined MethodMenu caret button with its leading split-button half. */
+.merge-actions:has(.btn-primary) > div > .btn {
+  background: var(--btn-bg, var(--green));
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--green-fg) 22%, transparent);
+  color: var(--green-fg);
+  box-shadow: var(--shadow-tb-primary);
+}
+
+.merge-actions:has(.btn-primary) > div > .btn:hover:not(:disabled) {
+  background: var(--verdict-hover-bg);
+  border-left-color: color-mix(in srgb, var(--green-fg) 22%, transparent);
+}
+
+/* When the leading merge button is disabled (e.g. checks pending/failing), keep
+   both halves at matching muted opacity so the joined pill reads as one unit,
+   lifting slightly on caret hover since method pre-selection remains live. */
+.merge-actions:has(.btn-primary:disabled:not([aria-busy="true"])) > div > .btn {
+  opacity: 0.55;
+}
+
+.merge-actions:has(.btn-primary:disabled:not([aria-busy="true"]))
+  > div
+  > .btn:hover:not(:disabled) {
+  opacity: 0.8;
+  background: var(--btn-bg, var(--green));
+}
+
+.merge-actions:has(.btn-danger) > div > .btn {
+  background: transparent;
+  border: 1px solid var(--red);
+  border-left: none;
+  color: var(--red);
+}
+
+.merge-actions:has(.btn-danger:disabled:not([aria-busy="true"])) > div > .btn {
+  opacity: 0.55;
+}
+
+.merge-actions:has(.btn-danger) > div > .btn:hover:not(:disabled) {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--red-fg);
 }

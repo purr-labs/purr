@@ -117,7 +117,7 @@
 }
 
 .count-badge-notice {
-  color: var(--blue);
+  color: var(--accent);
   font-weight: var(--w-semibold);
 }
 
@@ -199,17 +199,17 @@
 }
 
 .badge-notice {
-  color: var(--blue);
+  color: var(--accent);
 }
 
 .annotation-target {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: var(--fs-caption);
   color: var(--accent);
 }
 
 .annotation-target-plain {
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: var(--fs-caption);
   color: var(--text-muted);
 }
@@ -221,7 +221,7 @@
 
 .annotation-msg {
   white-space: pre-wrap;
-  font-family: var(--font-mono, monospace);
+  font-family: var(--mono);
   font-size: var(--fs-caption);
   color: var(--text-muted);
   word-break: break-word;
@@ -232,8 +232,6 @@
   font-size: var(--fs-caption);
   font-weight: var(--w-semibold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .annotation-truncated {

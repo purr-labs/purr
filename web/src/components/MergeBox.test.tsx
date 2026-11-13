@@ -1930,4 +1930,44 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       });
     });
   });
+
+  describe("focus tooltip and confirm blocking cues", () => {
+    it("does not pop a duplicate explainer tooltip when focusing an enabled start button", () => {
+      renderBox(makeMergeBox());
+      fireEvent.focus(startButton());
+      expect(screen.queryByRole("tooltip")).toBeNull();
+    });
+
+    it("marks Confirm data-blocked only after arming when a real blocker exists", async () => {
+      renderBox(makeMergeBox());
+      fireEvent.click(startButton());
+      // During the 300ms arming window: no data-blocked flicker
+      expect(confirmButton()?.getAttribute("data-blocked")).toBeNull();
+      await armConfirm();
+      expect(confirmButton()?.getAttribute("data-blocked")).toBeNull();
+
+      // Clearing the commit headline blocks confirmation after arming
+      const titleInput = screen.getByLabelText(/commit title/i);
+      fireEvent.change(titleInput, { target: { value: "   " } });
+      expect(confirmButton()?.getAttribute("data-blocked")).toBe("true");
+    });
+
+    it("keeps merge-start split styling on a disabled start button when 2+ methods exist", () => {
+      renderBox(makeMergeBox({ canMerge: false, startActions: [] }));
+      expect(startButton().hasAttribute("disabled")).toBe(true);
+      expect(startButton().classList.contains("merge-start")).toBe(true);
+    });
+
+    it("drops merge-start split styling on a disabled start button when only 1 method exists", () => {
+      renderBox(
+        makeMergeBox({
+          canMerge: false,
+          startActions: [],
+          methods: ["SQUASH"],
+          defaultMethod: "SQUASH",
+        }),
+      );
+      expect(startButton().classList.contains("merge-start")).toBe(false);
+    });
+  });
 });

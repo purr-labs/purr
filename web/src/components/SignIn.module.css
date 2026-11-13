@@ -5,7 +5,7 @@
   justify-content: center;
   flex: 1;
   padding: var(--space-6);
-  background: var(--bg-surface);
+  background: var(--bg-sunken);
 }
 
 .signin-card {
@@ -22,7 +22,7 @@
 
 .signin-header h2 {
   margin: 0;
-  font-size: var(--fs-subheading);
+  font-size: var(--fs-body);
   font-weight: var(--w-semibold);
   color: var(--text);
 }

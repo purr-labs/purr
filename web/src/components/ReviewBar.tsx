@@ -2,7 +2,7 @@
 // comments, its overall body, and submission as Approve / Comment / Request
 // changes — plus discarding the whole pending review.
 
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { SubmitEvent } from "@purr/api-types";
 
 import {
@@ -79,10 +79,20 @@ const LocalChip = (): ReactNode => (
  * `busy` prop still disables both editor buttons and relabels Save "Saving…",
  * now driven by the registry's own pending state.
  */
-const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode => {
+const PendingCommentRow = ({
+  comment,
+  onEditingChange,
+}: {
+  comment: PendingComment;
+  onEditingChange: (id: string, editing: boolean) => void;
+}): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
   const saving = useInflight(editCommentKey(comment.id));
   const { line } = comment;
+  useEffect(() => {
+    onEditingChange(comment.id, editing);
+    return () => onEditingChange(comment.id, false);
+  }, [comment.id, editing, onEditingChange]);
   const jump = (): void => {
     if (line !== null) jumpToPendingComment(comment.path, comment.side, line);
   };
@@ -177,6 +187,16 @@ export const ReviewBar = (): ReactNode => {
    * one is in flight at all comes from the registry (below), which is what also
    * makes a duplicate impossible. */
   const [submitting, setSubmitting] = useState<SubmitEvent | null>(null);
+  const [editingIds, setEditingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const handleEditingChange = useCallback((id: string, isEditing: boolean): void => {
+    setEditingIds((prev) => {
+      if (prev.has(id) === isEditing) return prev;
+      const next = new Set(prev);
+      if (isEditing) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const submitBusy = useInflight(pr ? submitKey(pr) : null);
   const discarding = useInflight(pr ? discardKey(pr) : null);
   const savingBody = useInflight(pr ? reviewBodyKey(pr) : null);
@@ -337,7 +357,11 @@ export const ReviewBar = (): ReactNode => {
       {pending.length > 0 && (
         <ul className={styles["review-bar-pending"]} aria-label="Pending comments">
           {pending.map((comment) => (
-            <PendingCommentRow key={comment.id} comment={comment} />
+            <PendingCommentRow
+              key={comment.id}
+              comment={comment}
+              onEditingChange={handleEditingChange}
+            />
           ))}
         </ul>
       )}
@@ -379,25 +403,29 @@ export const ReviewBar = (): ReactNode => {
         <div className={styles["drawer-submit-row"]}>
           {EVENTS.map((entry) => {
             const eventBusy = submitting === entry.value;
+            const editingComment = editingIds.size > 0;
             const blocked = eventBlockedReason(
               session?.viewerLogin,
               session?.pr.author,
               entry.value,
               session?.pr.authorIsBot,
             );
+            const disabledTooltip =
+              blocked ??
+              (editingComment ? "Save or cancel your open comment edit before submitting" : null);
             const button = (
               <Button
                 key={entry.value}
-                variant={entry.value === "APPROVE" ? "primary" : "default"}
-                disabled={busy || blocked !== null}
+                variant="default"
+                disabled={busy || editingComment || blocked !== null}
                 aria-busy={eventBusy || undefined}
                 onClick={() => void submit(entry.value)}
               >
                 <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
               </Button>
             );
-            return blocked !== null ? (
-              <Tooltip key={entry.value} content={blocked}>
+            return disabledTooltip !== null ? (
+              <Tooltip key={entry.value} content={disabledTooltip}>
                 {button}
               </Tooltip>
             ) : (

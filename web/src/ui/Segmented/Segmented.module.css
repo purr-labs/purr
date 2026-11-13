@@ -48,8 +48,6 @@
 .item[aria-checked="true"] {
   background: var(--control-raised);
   color: var(--text);
-  box-shadow:
-    0 0.5px 2px color-mix(in srgb, var(--text) 18%, transparent),
-    0 0 0 0.5px var(--hairline-soft);
+  box-shadow: var(--shadow-seg-active);
   font-weight: var(--w-medium);
 }

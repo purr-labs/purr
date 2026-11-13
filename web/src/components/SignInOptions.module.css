@@ -22,8 +22,6 @@
   font-size: var(--fs-caption);
   font-weight: var(--w-semibold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .option-title-settings {
@@ -65,14 +63,14 @@
   justify-content: space-between;
   gap: var(--space-4);
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-surface);
+  background: var(--bg-sunken);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
 }
 
 .code-text {
-  font-family: var(--font-mono);
-  font-size: var(--fs-subheading);
+  font-family: var(--mono);
+  font-size: var(--fs-body);
   font-weight: var(--w-semibold);
   letter-spacing: 0.1em;
   color: var(--text);
@@ -87,12 +85,12 @@
 .token-input {
   width: 100%;
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-surface);
+  background: var(--bg-sunken);
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
   color: var(--text);
   font-size: var(--fs-body);
-  font-family: var(--font-mono);
+  font-family: var(--mono);
   box-sizing: border-box;
 }
 
