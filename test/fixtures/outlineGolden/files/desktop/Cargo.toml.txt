@@ -1,0 +1,62 @@
+[package]
+name = "purr-desktop"
+version = "0.2.0"
+description = "purr's desktop shell: a native window over the server"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+e2e-overrides = []
+
+[[bin]]
+name = "purr"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-log = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same crates (and versions) tauri-plugin-updater uses: the release lookup
+# and the update's own requests share one TLS stack, and its root-store rules
+# (the OS's; SSL_CERT_FILE and friends on Linux).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+fern = "0.7"
+time = { version = "0.3", features = ["formatting", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+# Local builds: thin LTO keeps a one-line change to ~20 s instead of ~110 s,
+# for ~1.5 MB more shell next to a ~90 MB Bun sidecar.
+[profile.release]
+lto = "thin"
+opt-level = "s"
+panic = "abort"
+strip = true
+
+# Shipped builds (`bun run build:desktop:release`): whole-program LTO, the
+# smallest shell, every crate optimised as one unit.
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = true

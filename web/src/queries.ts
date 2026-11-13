@@ -70,7 +70,6 @@ import {
   useExcerptDiff,
   SNIPPET_CONTEXT,
   DIFF_PREFETCH_STALE_MS,
-  FULL_CONTEXT,
 } from "./queries/diff.ts";
 
 import {
@@ -214,7 +213,6 @@ export {
   useExcerptDiff,
   SNIPPET_CONTEXT,
   DIFF_PREFETCH_STALE_MS,
-  FULL_CONTEXT,
   historyQuery,
   useHistory,
   fileBlameQuery,

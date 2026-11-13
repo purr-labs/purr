@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <script>
+      // Applies the theme (and its family pick) before first paint (no
+      // flash): the persisted pref pins light/dark, "system" (default)
+      // defers to the OS; the family mirror for whichever mode is effective
+      // becomes `data-theme-family`, falling back to that mode's GitHub
+      // default when nothing is stored or the stored value is unrecognized
+      // — no whitelist needed, since an unknown id simply matches no CSS
+      // block (see the design doc, §3.1). theme.ts mirrors this exact
+      // resolution and takes over from here (live updates). Keep in sync
+      // with lib/theme.ts and lib/themeFamilies.ts.
+      (function () {
+        try {
+          var pref = localStorage.getItem("purr.theme");
+          var systemDark =
+            typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+          var effective =
+            pref === "light" || pref === "dark" ? pref : systemDark ? "dark" : "light";
+          document.documentElement.setAttribute("data-theme", effective);
+          var familyKey = effective === "dark" ? "purr.darkTheme" : "purr.lightTheme";
+          var family = localStorage.getItem(familyKey);
+          document.documentElement.setAttribute(
+            "data-theme-family",
+            typeof family === "string" && family
+              ? family
+              : effective === "dark"
+                ? "github-dark"
+                : "github-light",
+          );
+        } catch (err) {
+          // localStorage/matchMedia unavailable — default (light) CSS applies.
+        }
+      })();
+      // Same no-flash treatment for the color-vision pref. colorVision.ts
+      // mirrors this exact resolution and takes over from here. Keep in
+      // sync with lib/colorVision.ts.
+      (function () {
+        try {
+          var pref = localStorage.getItem("purr.colorVision");
+          var effective = pref === "colorblind" ? "colorblind" : "default";
+          document.documentElement.setAttribute("data-color-vision", effective);
+        } catch (err) {
+          // localStorage unavailable — default (red/green) CSS applies.
+        }
+      })();
+      // Same no-flash treatment for the intraline emphasis style pref.
+      // intralineStyle.ts mirrors this exact resolution and takes over from
+      // here. Keep in sync with lib/intralineStyle.ts.
+      (function () {
+        try {
+          var pref = localStorage.getItem("purr.intralineStyle");
+          var effective = pref === "outline" ? "outline" : "background";
+          document.documentElement.setAttribute("data-intraline", effective);
+        } catch (err) {
+          // localStorage unavailable — default (background fill) CSS applies.
+        }
+      })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+    <title>purr</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

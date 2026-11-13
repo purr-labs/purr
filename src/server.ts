@@ -203,6 +203,7 @@ import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { withWriteLease } from "./writeLease.ts";
 import { HighlightService, type HighlightPriority } from "./highlightService.ts";
+import { toWireBlobOutline, type ServerBlobOutline } from "./symbols/extract.ts";
 import {
   createHighlightSides,
   UnknownHighlightRevError,
@@ -250,6 +251,7 @@ import type {
   EnableAutoMergeResultPayload,
   RebaseStackResultPayload,
   UpdateBranchResultPayload,
+  FileSymbolsPayload,
   GcResult,
   HighlightPayload,
   HistoryPayload,
@@ -2814,6 +2816,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET diff": ["query.commit"],
   "GET patch": ["query.commit"],
   "GET shape": ["query.commit"],
+  "GET symbols": ["query.commit"],
   "POST diff/bulk": ["body.commit"],
   "GET moves": ["query.commit"],
   "GET moves/compare": ["query.commit"],
@@ -5815,6 +5818,66 @@ export const startServer = async ({
       _lease,
       opts,
     ): Promise<HighlightSnippetsPayload> => highlightSnippetsRoute(body, opts?.signal),
+
+    "GET symbols": async (entry, _ref, url, _body, scopes): Promise<FileSymbolsPayload> => {
+      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
+      const path = requireRepoPath(url.searchParams.get("path"));
+      const resolved = scopeFor(entry.session, scopes, "query.commit");
+      rememberSessionShapes(entry.session);
+      const scopeFiles = await marks
+        .scopeDiffFiles(
+          entry.session,
+          { base: resolved.left, head: resolved.right },
+          whitespaceMode,
+        )
+        .catch(() => []);
+      const diffFile = review.buildRenameLookup(scopeFiles).get(path);
+      if (diffFile) {
+        rememberDiffResponses(
+          entry.session.dir,
+          [
+            {
+              revs: { left: resolved.left, right: resolved.right },
+              files: [diffFile],
+              whitespaceOnly: false,
+            },
+          ],
+          entry.session,
+        );
+      }
+      const oldPath = diffFile ? (diffFile.oldPath ?? diffFile.path ?? path) : path;
+      const newPath = diffFile ? (diffFile.path ?? diffFile.oldPath ?? path) : path;
+      const knownRevs = knownHighlightRevs(entry.session);
+
+      const warmSides: { rev: string; path: string }[] = [];
+      if (diffFile?.status !== "added" && oldPath) {
+        warmSides.push({ rev: resolved.left, path: oldPath });
+      }
+      if (diffFile?.status !== "removed" && newPath) {
+        warmSides.push({ rev: resolved.right, path: newPath });
+      }
+      if (warmSides.length > 0) {
+        void highlightSides
+          .highlight(entry.session.dir, warmSides, "foreground", knownRevs)
+          .catch(() => undefined);
+      }
+
+      const sideOutline = (rev: string, sidePath: string): Promise<ServerBlobOutline | null> =>
+        highlightSides
+          .outline(entry.session.dir, [{ rev, path: sidePath }], "background", knownRevs)
+          .then(([out]) => out ?? null)
+          .catch(() => null);
+      const [oldOutline, newOutline] = await Promise.all([
+        sideOutline(resolved.left, oldPath),
+        sideOutline(resolved.right, newPath),
+      ]);
+      return {
+        oldOutline: toWireBlobOutline(oldOutline),
+        newOutline: toWireBlobOutline(newOutline),
+        changed: [],
+        formattingOnlyRuns: [],
+      };
+    },
 
     "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));

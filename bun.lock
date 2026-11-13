@@ -14,6 +14,7 @@
         "@purr/highlight": "workspace:*",
         "@purr/scope": "workspace:*",
         "@purr/search-query": "workspace:*",
+        "@purr/symbols": "workspace:*",
         "@purr/usage-wire": "workspace:*",
         "@tanstack/react-query": "^5.102.8",
         "dockview": "^8.2.0",
@@ -92,6 +93,13 @@
       "version": "0.1.0",
       "dependencies": {
         "@eslint-community/regexpp": "^4.12.3",
+      },
+    },
+    "packages/symbols": {
+      "name": "@purr/symbols",
+      "version": "0.1.0",
+      "dependencies": {
+        "@purr/api-types": "workspace:*",
       },
     },
     "packages/usage-wire": {
@@ -389,6 +397,8 @@
     "@purr/scope": ["@purr/scope@workspace:packages/scope"],
 
     "@purr/search-query": ["@purr/search-query@workspace:packages/search-query"],
+
+    "@purr/symbols": ["@purr/symbols@workspace:packages/symbols"],
 
     "@purr/usage-wire": ["@purr/usage-wire@workspace:packages/usage-wire"],
 

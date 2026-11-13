@@ -44,6 +44,7 @@
     "@purr/highlight": "workspace:*",
     "@purr/scope": "workspace:*",
     "@purr/search-query": "workspace:*",
+    "@purr/symbols": "workspace:*",
     "@purr/usage-wire": "workspace:*",
     "@tanstack/react-query": "^5.102.8",
     "dockview": "^8.2.0",

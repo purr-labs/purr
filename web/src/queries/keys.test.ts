@@ -135,6 +135,9 @@ import {
   statusPrefix,
   storageKey,
   storagePrefix,
+  symbolsDisabledKey,
+  symbolsKey,
+  symbolsPrefix,
   userProfileKey,
   userProfilePrefix,
   // Disabled accessors
@@ -742,6 +745,12 @@ describe("key matchers", () => {
     expect(keyArea(storageKey)).toBe("storage");
     expect(keyArea(rawKey(pr, "snap-1", "p.ts", "head"))).toBe("raw");
     expect(keyArea(patchKey(pr, "snap-1", "head", "p.ts"))).toBe("patch");
+    expect(keyArea(symbolsKey(pr, "snap-1", "head", "p.ts", "shown"))).toBe("symbols");
+    expect(keyArea(symbolsPrefix(pr, "snap-1", "head"))).toBe("symbols");
+    expect(keyArea(symbolsDisabledKey("snap-1", "head", "p.ts", "hidden"))).toBe("symbols");
+    expect(keyWhitespace(symbolsKey(pr, "snap-1", "head", "p.ts", "hidden"))).toBe("hidden");
+    expect(keyScope(symbolsKey(pr, "snap-1", "head", "p.ts", "shown"))).toBe("head");
+    expect(keySnapshotId(symbolsKey(pr, "snap-1", "head", "p.ts", "shown"))).toBe("snap-1");
     expect(keyArea([])).toBeNull();
     expect(keyArea(["unknown-kind"])).toBeNull();
   });

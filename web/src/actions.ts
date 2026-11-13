@@ -69,7 +69,7 @@ import { encodeBase64 } from "./lib/attachments.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
 import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
-import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
+import { FULL_CONTEXT, nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
   directoryOf,
@@ -4408,7 +4408,7 @@ export const jumpToFailedFileComment = recordedJump((pr: PrRefPayload, path: str
 });
 
 /** The widest step `x` (cycleContext) cycles to — guarantees every line in a file is rendered. */
-const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
+const FULL_FILE_CONTEXT = FULL_CONTEXT;
 
 /**
  * Jumps to a search result. The search searched `scope`; when that isn't the

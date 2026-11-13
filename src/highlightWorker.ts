@@ -8,6 +8,7 @@ import { parentPort, workerData } from "node:worker_threads";
 
 import { createEngine, type HighlightEngine } from "./highlight/engine.ts";
 import type { GrammarId } from "./highlight/policy.ts";
+import type { OutlineExport, OutlineImport, ServerOutlineSymbol } from "./symbols/extract.ts";
 
 /**
  * WebAssembly linear memory grows to a file's peak and never shrinks (§4.5).
@@ -20,11 +21,29 @@ export interface HighlightWorkerData {
   retireThresholdChars?: number;
 }
 
-export interface HighlightJob {
+export interface HighlightLinesJob {
   id: number;
+  kind: "highlight";
+  text: string;
+  language: string;
+  skipOutline?: boolean;
+}
+
+export interface HighlightSnippetJob {
+  id: number;
+  kind: "snippet";
   text: string;
   language: string;
 }
+
+export interface HighlightOutlineJob {
+  id: number;
+  kind: "outline";
+  text: string;
+  language: string;
+}
+
+export type HighlightJob = HighlightLinesJob | HighlightSnippetJob | HighlightOutlineJob;
 
 export interface HighlightWarmMessage {
   type: "warm";
@@ -41,6 +60,10 @@ export interface HighlightWarmedMessage {
 export interface HighlightResult {
   id: number;
   lines?: string[] | null;
+  outline?: ServerOutlineSymbol[] | null;
+  imports?: OutlineImport[];
+  exports?: OutlineExport[];
+  outlinePending?: boolean;
   error?: string;
   retire?: boolean;
   loadedGrammars?: GrammarId[];
@@ -138,6 +161,11 @@ const getEngine = (): HighlightEngine => {
 const isWarmMessage = (msg: HighlightWorkerMessage): msg is HighlightWarmMessage =>
   "type" in msg && msg.type === "warm";
 
+const defaultPostReply = (reply: HighlightWorkerReply): void => {
+  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
+  parentPort?.postMessage(reply);
+};
+
 const handleWarm = async (msg: HighlightWarmMessage): Promise<void> => {
   try {
     await getEngine().warmGrammars(msg.grammars);
@@ -146,8 +174,7 @@ const handleWarm = async (msg: HighlightWarmMessage): Promise<void> => {
     console.warn(`purr: highlight worker warm-up failed: ${message}`);
   }
   const warmed: HighlightWarmedMessage = { type: "warmed" };
-  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
-  parentPort?.postMessage(warmed);
+  defaultPostReply(warmed);
 };
 
 const readRetireThresholdChars = (data: unknown): number => {
@@ -164,26 +191,77 @@ const readRetireThresholdChars = (data: unknown): number => {
 
 const retireThresholdChars = readRetireThresholdChars(workerData);
 
-const handleJob = async (job: HighlightJob): Promise<void> => {
+export const handleJob = async (
+  job: HighlightJob,
+  injectedEngine?: HighlightEngine,
+  postReply: (reply: HighlightWorkerReply) => void = defaultPostReply,
+): Promise<void> => {
+  let linesPosted = false;
   try {
-    const eng = getEngine();
+    const eng = injectedEngine ?? getEngine();
+    if (job.kind === "outline") {
+      const outline = await eng.extractOutline(job.text, job.language);
+      const loadedGrammars = eng.loadedGrammars();
+      const result: HighlightResult =
+        outline !== null && job.text.length > retireThresholdChars
+          ? {
+              id: job.id,
+              outline,
+              ...(outline.imports !== undefined ? { imports: outline.imports } : {}),
+              ...(outline.exports !== undefined ? { exports: outline.exports } : {}),
+              retire: true,
+              loadedGrammars,
+            }
+          : {
+              id: job.id,
+              outline,
+              ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),
+              ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),
+              loadedGrammars,
+            };
+      postReply(result);
+      return;
+    }
+
+    if (job.kind === "highlight" && !job.skipOutline) {
+      const outline = await eng.highlightAndOutline(job.text, job.language, async (lines) => {
+        const loadedGrammars = eng.loadedGrammars();
+        const firstResult: HighlightResult =
+          lines !== null && job.text.length > retireThresholdChars
+            ? { id: job.id, lines, outlinePending: true, retire: true, loadedGrammars }
+            : { id: job.id, lines, outlinePending: true, loadedGrammars };
+        linesPosted = true;
+        postReply(firstResult);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      });
+      postReply({
+        id: job.id,
+        outline,
+        ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),
+        ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),
+      });
+      return;
+    }
+
     const lines = await eng.highlightLines(job.text, job.language);
     const loadedGrammars = eng.loadedGrammars();
     const result: HighlightResult =
       lines !== null && job.text.length > retireThresholdChars
         ? { id: job.id, lines, retire: true, loadedGrammars }
         : { id: job.id, lines, loadedGrammars };
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
-    parentPort?.postMessage(result);
+    postReply(result);
   } catch (err) {
+    if (linesPosted) {
+      postReply({ id: job.id, outline: null });
+      return;
+    }
     const message = err instanceof Error ? err.message : String(err);
     const loadedGrammars = engine?.loadedGrammars() ?? [];
     const result: HighlightResult =
       job.text.length > retireThresholdChars
         ? { id: job.id, error: message, retire: true, loadedGrammars }
         : { id: job.id, error: message, loadedGrammars };
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
-    parentPort?.postMessage(result);
+    postReply(result);
   }
 };
 

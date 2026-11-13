@@ -3417,6 +3417,15 @@ export interface MoveLocation {
   endColumn?: number;
 }
 
+export type CodeMoveSymbolChange = "renamed" | "signature" | "body" | "reindented";
+
+export interface CodeMoveSymbol {
+  kind: SymbolKind;
+  oldName: string;
+  newName: string;
+  changes: CodeMoveSymbolChange[];
+}
+
 /** A detected code move between source and target locations. */
 export interface CodeMove {
   id: string;
@@ -3424,11 +3433,126 @@ export interface CodeMove {
   target: MoveLocation;
   kind: "exact" | "edited";
   /**
+   * Present when this move matched a whole symbol definition between source and
+   * target (see docs/superpowers/specs/2026-11-10-symbol-outline-design.md §5).
+   */
+  symbol?: CodeMoveSymbol;
+  /**
    * Shared by every pair originating from one source block. Present only when a
    * source has more than one destination — a duplication rather than a move.
    * The pair stays the unit of comparison and navigation; this groups them.
    * See docs/superpowers/specs/2026-09-18-duplicated-code-detection-design.md.
    */
+}
+
+/* ------------------------------------------------------------- symbol outline
+ *
+ * Tree-sitter symbol outlines, hunk labels, changed symbols, and definition
+ * candidates. See docs/superpowers/specs/2026-11-10-symbol-outline-design.md.
+ */
+
+export type SymbolKind =
+  | "class"
+  | "interface"
+  | "type"
+  | "enum"
+  | "enumMember"
+  | "function"
+  | "method"
+  | "property"
+  | "field"
+  | "constant"
+  | "namespace"
+  | "module"
+  | "test"
+  | "heading"
+  | "key"
+  | "section"
+  | "selector"
+  | "target"
+  | "stage"
+  | "element";
+
+export interface OutlineSymbol {
+  /** Stable within the blob: `${startLine}:${kind}:${name}`. */
+  id: string;
+  kind: SymbolKind;
+  /** Display name ("run", test titles truncated to 60 chars). */
+  name: string;
+  /** 1-based, first line of the definition node (incl. decorators). */
+  startLine: number;
+  /** 1-based, inclusive. */
+  endLine: number;
+  /** Line on which the body opens (`{`, `:` …); = startLine when there is no body. */
+  headerEndLine: number;
+  children: OutlineSymbol[];
+}
+
+export interface BlobOutline {
+  blob: string;
+  language: string;
+  symbols: OutlineSymbol[];
+}
+
+export interface SymbolPathSegment {
+  kind: SymbolKind;
+  name: string;
+  side: Side;
+  startLine: number;
+}
+
+export type SymbolPath = SymbolPathSegment[];
+
+/** Inclusive line range on both sides; 0-length side allowed (`end = start - 1`). */
+export interface LineRun {
+  oldStart: number;
+  oldEnd: number;
+  newStart: number;
+  newEnd: number;
+}
+
+export type ChangedSymbolStatus =
+  | "added"
+  | "removed"
+  | "modified"
+  | "movedAway"
+  | "movedHere"
+  | "formattingOnly";
+
+export interface ChangedSymbol {
+  path: SymbolPath;
+  status: ChangedSymbolStatus;
+  movedTo?: { path: string; line: number };
+  movedFrom?: { path: string; line: number };
+  additions: number;
+  deletions: number;
+  /** Inclusive line ranges of removed rows in the symbol. */
+  changedOld: Array<[number, number]>;
+  /** Inclusive line ranges of added rows in the symbol. */
+  changedNew: Array<[number, number]>;
+}
+
+export interface FileSymbolsPayload {
+  /** null: unsupported / failed / too large / no such side. */
+  oldOutline: BlobOutline | null;
+  newOutline: BlobOutline | null;
+  changed: ChangedSymbol[];
+  formattingOnlyRuns: LineRun[];
+}
+
+export interface DefinitionCandidate {
+  path: string;
+  line: number;
+  kind: SymbolKind;
+  name: string;
+  /** Relative to the current scope's diff. */
+  prStatus: "added" | "modified" | "none";
+}
+
+export interface DefinitionPayload {
+  name: string;
+  candidates: DefinitionCandidate[];
+  complete: boolean;
 }
 
 /**
@@ -4143,6 +4267,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET blob",
   "GET highlight",
   "POST highlight/bulk",
+  "GET symbols",
   "GET commit",
   "GET commit/next",
   "GET commit/diff",

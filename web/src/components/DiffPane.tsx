@@ -3792,7 +3792,7 @@ const HunkHead = ({
             </button>
           </span>
         )}
-        {hunkHeaderText(hunk, hideHeaderText)}
+        <HunkHeaderContent hunk={hunk} path={path} hideHeaderText={hideHeaderText} />
         {hunk.expanded && (
           // Rows git's diff did not include, shown because a comment sits on
           // one of them (see lib/threadPlacement.ts `spliceContext`) — including
@@ -4474,6 +4474,7 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder,
   noteGroups,
   oneSided,
+  narrow,
 }: {
   file: DiffFile;
   targetAnchor?: string | null;
@@ -4481,10 +4482,17 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder: boolean;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  narrow?: boolean;
 }): ReactNode {
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
+  const paneWidth = useContext(PaneWidthContext);
+  const fileSymbols = useDiffFileSymbols(
+    file,
+    placeholder,
+    narrow ?? isNarrowHunkWidth(paneWidth.current),
+  );
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   // Each line's intraline marks, from the same per-hunk layout split view
@@ -4530,36 +4538,38 @@ const UnifiedRows = memo(function UnifiedRows({
   const blockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
   const heightScope = useBlockScope();
   return (
-    <BlobHighlightContext.Provider value={highlighted}>
-      {chunks.map((chunk) => (
-        <RowChunk
-          key={chunk.key}
-          path={path}
-          columns={totalCols}
-          estimate={chunkEstimate(chunk.rows, chunk.head !== null, (line) =>
-            unifiedRowLines(line, wrapChars),
-          )}
-          ranges={chunk.ranges}
-          id={chunkId(heightScope, path, chunk.key)}
-          layout={blockLayout}
-          initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-          targetAnchor={targetAnchor}
-          render={() => (
-            <>
-              {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-              {chunk.rows.map((line, lineIndex) =>
-                row(
-                  line,
-                  chunk.hunkIndex,
-                  lineIndex,
-                  file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                ),
-              )}
-            </>
-          )}
-        />
-      ))}
-    </BlobHighlightContext.Provider>
+    <FileSymbolsContext.Provider value={fileSymbols}>
+      <BlobHighlightContext.Provider value={highlighted}>
+        {chunks.map((chunk) => (
+          <RowChunk
+            key={chunk.key}
+            path={path}
+            columns={totalCols}
+            estimate={chunkEstimate(chunk.rows, chunk.head !== null, (line) =>
+              unifiedRowLines(line, wrapChars),
+            )}
+            ranges={chunk.ranges}
+            id={chunkId(heightScope, path, chunk.key)}
+            layout={blockLayout}
+            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+            targetAnchor={targetAnchor}
+            render={() => (
+              <>
+                {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
+                {chunk.rows.map((line, lineIndex) =>
+                  row(
+                    line,
+                    chunk.hunkIndex,
+                    lineIndex,
+                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                  ),
+                )}
+              </>
+            )}
+          />
+        ))}
+      </BlobHighlightContext.Provider>
+    </FileSymbolsContext.Provider>
   );
 });
 
@@ -4858,6 +4868,7 @@ const SplitRows = memo(function SplitRows({
   placeholder,
   splitRatio,
   noteGroups,
+  narrow,
 }: {
   file: DiffFile;
   targetAnchor?: string | null;
@@ -4866,10 +4877,17 @@ const SplitRows = memo(function SplitRows({
   /** The split divider's ratio (0-100): part of the height registry's layout key. */
   splitRatio: number;
   noteGroups: Map<string, NotePayload[]>;
+  narrow?: boolean;
 }): ReactNode {
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
+  const paneWidth = useContext(PaneWidthContext);
+  const fileSymbols = useDiffFileSymbols(
+    file,
+    placeholder,
+    narrow ?? isNarrowHunkWidth(paneWidth.current),
+  );
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
@@ -4921,36 +4939,38 @@ const SplitRows = memo(function SplitRows({
   const blockLayout = useRowPrefsKey("split", splitRatio);
   const heightScope = useBlockScope();
   return (
-    <BlobHighlightContext.Provider value={highlighted}>
-      {chunks.map((chunk) => (
-        <RowChunk
-          key={chunk.key}
-          path={path}
-          columns={totalCols}
-          estimate={chunkEstimate(chunk.rows, chunk.head !== null, (pair) =>
-            splitRowLines(pair, wrapChars),
-          )}
-          ranges={chunk.ranges}
-          id={chunkId(heightScope, path, chunk.key)}
-          layout={blockLayout}
-          initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
-          targetAnchor={targetAnchor}
-          render={() => (
-            <>
-              {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-              {chunk.rows.map((pair, pairIndex) =>
-                row(
-                  pair,
-                  chunk.hunkIndex,
-                  pairIndex,
-                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
-                ),
-              )}
-            </>
-          )}
-        />
-      ))}
-    </BlobHighlightContext.Provider>
+    <FileSymbolsContext.Provider value={fileSymbols}>
+      <BlobHighlightContext.Provider value={highlighted}>
+        {chunks.map((chunk) => (
+          <RowChunk
+            key={chunk.key}
+            path={path}
+            columns={totalCols}
+            estimate={chunkEstimate(chunk.rows, chunk.head !== null, (pair) =>
+              splitRowLines(pair, wrapChars),
+            )}
+            ranges={chunk.ranges}
+            id={chunkId(heightScope, path, chunk.key)}
+            layout={blockLayout}
+            initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
+            targetAnchor={targetAnchor}
+            render={() => (
+              <>
+                {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
+                {chunk.rows.map((pair, pairIndex) =>
+                  row(
+                    pair,
+                    chunk.hunkIndex,
+                    pairIndex,
+                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
+                  ),
+                )}
+              </>
+            )}
+          />
+        ))}
+      </BlobHighlightContext.Provider>
+    </FileSymbolsContext.Provider>
   );
 });
 
@@ -5755,6 +5775,7 @@ export const FileDiffBody = memo(function FileDiffBody({
    * path cannot go through state.
    */
   const paintSplitWidth = useCallback((widthPx: number): void => {
+    wrapContainerRef.current?.style.setProperty("--diff-pane-width", `${widthPx}px`);
     const { blameOpen, view: currentView } = paintInputs.current;
     const ratio = ratioRef.current;
     if (currentView !== "split") return;
@@ -5879,9 +5900,12 @@ export const FileDiffBody = memo(function FileDiffBody({
   const setCombinedWrapRef = useCallback(
     (node: HTMLDivElement | null) => {
       wrapContainerRef.current = node;
+      if (node && tableWidthPx !== null) {
+        node.style.setProperty("--diff-pane-width", `${tableWidthPx}px`);
+      }
       wrapRef(node);
     },
-    [wrapRef],
+    [wrapRef, tableWidthPx],
   );
   // Null until a deferred render has seen this body's diff (see `deferRows`).
   // Only a deferring body feeds its diff through: a body that does not defer
@@ -6622,6 +6646,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                               placeholder={diff.isPlaceholderData}
                               splitRatio={splitRatio}
                               noteGroups={noteGroups}
+                              narrow={isNarrowHunkWidth(tableWidthPx)}
                             />
                           ) : (
                             <UnifiedRows
@@ -6630,6 +6655,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                               placeholder={diff.isPlaceholderData}
                               noteGroups={noteGroups}
                               oneSided={view === "split" ? oneSided : null}
+                              narrow={isNarrowHunkWidth(tableWidthPx)}
                             />
                           )}
                         </WrapCharsContext.Provider>
@@ -7683,9 +7709,12 @@ import { isMarkdownFilename } from "../lib/diff.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import type { ReviewModel } from "../lib/reviewModels.ts";
 import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
-
-const hunkHeaderText = (hunk: DiffHunk, hideHeaderText?: boolean): string | null =>
-  hideHeaderText ? null : `@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`;
+import {
+  FileSymbolsContext,
+  HunkHeaderContent,
+  isNarrowHunkWidth,
+  useDiffFileSymbols,
+} from "./HunkSymbolLabel.tsx";
 
 const isCrossSideTarget = (target: ComposerTarget): boolean =>
   target.startSide !== undefined && target.startSide !== target.side;

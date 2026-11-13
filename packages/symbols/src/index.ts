@@ -1,0 +1,514 @@
+/**
+ * Symbol outline correspondence and hunk label derivation, shared by server and
+ * client (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §1.4).
+ */
+
+import type {
+  BlobOutline,
+  DiffLine,
+  OutlineSymbol,
+  Side,
+  SymbolPath,
+  SymbolPathSegment,
+} from "@purr/api-types";
+
+export type OutlineInput = BlobOutline | readonly OutlineSymbol[] | null | undefined;
+
+export interface MatchedSymbolPair {
+  oldSymbol: OutlineSymbol;
+  newSymbol: OutlineSymbol;
+  oldPath: SymbolPath;
+  newPath: SymbolPath;
+}
+
+export interface UnmatchedSymbol {
+  symbol: OutlineSymbol;
+  path: SymbolPath;
+}
+
+export interface SymbolCorrespondence {
+  /** Maps a LEFT OutlineSymbol to its corresponding RIGHT OutlineSymbol. */
+  oldToNew: Map<OutlineSymbol, OutlineSymbol>;
+  /** Maps a RIGHT OutlineSymbol to its corresponding LEFT OutlineSymbol. */
+  newToOld: Map<OutlineSymbol, OutlineSymbol>;
+  /** Matched (oldSymbol, newSymbol) pairs in pre-order traversal. */
+  matched: MatchedSymbolPair[];
+  /** LEFT symbols with no corresponding RIGHT symbol, in pre-order traversal. */
+  removed: UnmatchedSymbol[];
+  /** RIGHT symbols with no corresponding LEFT symbol, in pre-order traversal. */
+  added: UnmatchedSymbol[];
+}
+
+/**
+ * Formats a `SymbolPathSegment` name for display in hunk headers and menus,
+ * wrapping unquoted `test` titles in double quotes (§1.4).
+ */
+export const formatHunkSymbolName = (seg: Pick<SymbolPathSegment, "kind" | "name">): string =>
+  seg.kind === "test" && !seg.name.startsWith('"') ? `"${seg.name}"` : seg.name;
+
+const EMPTY_SYMBOLS: readonly OutlineSymbol[] = [];
+
+const symbolsOf = (outline: OutlineInput): readonly OutlineSymbol[] => {
+  if (!outline) return EMPTY_SYMBOLS;
+  if ("symbols" in outline) return outline.symbols;
+  return outline;
+};
+
+const toSegment = (sym: OutlineSymbol, side: Side): SymbolPathSegment => ({
+  kind: sym.kind,
+  name: sym.name,
+  side,
+  startLine: sym.startLine,
+});
+
+const siblingKey = (sym: OutlineSymbol): string => `${sym.kind}\0${sym.name}`;
+
+const correspondenceCache = new WeakMap<
+  readonly OutlineSymbol[],
+  WeakMap<readonly OutlineSymbol[], SymbolCorrespondence>
+>();
+
+/**
+ * Matches symbols between `oldOutline` and `newOutline` by equal `kind + name`
+ * paths and equal ordinal among identically named siblings (§1.4).
+ *
+ * A LEFT and RIGHT symbol that correspond are shown once, as RIGHT. Renamed
+ * symbols read as removed + added. Memoised per `(oldSymbols, newSymbols)` pair.
+ */
+export const correspond = (
+  oldOutline: OutlineInput,
+  newOutline: OutlineInput,
+): SymbolCorrespondence => {
+  const oldRoot = symbolsOf(oldOutline);
+  const newRoot = symbolsOf(newOutline);
+
+  let byNew = correspondenceCache.get(oldRoot);
+  const cached = byNew?.get(newRoot);
+  if (cached) return cached;
+
+  const oldToNew = new Map<OutlineSymbol, OutlineSymbol>();
+  const newToOld = new Map<OutlineSymbol, OutlineSymbol>();
+  const matched: MatchedSymbolPair[] = [];
+  const removed: UnmatchedSymbol[] = [];
+  const added: UnmatchedSymbol[] = [];
+
+  const recordUnmatchedSubtree = (
+    sym: OutlineSymbol,
+    side: Side,
+    parentPath: SymbolPath,
+    targetList: UnmatchedSymbol[],
+  ): void => {
+    const path: SymbolPath = [...parentPath, toSegment(sym, side)];
+    targetList.push({ symbol: sym, path });
+    for (const child of sym.children) {
+      recordUnmatchedSubtree(child, side, path, targetList);
+    }
+  };
+
+  const walkPair = (
+    oldList: readonly OutlineSymbol[],
+    newList: readonly OutlineSymbol[],
+    oldParentPath: SymbolPath,
+    newParentPath: SymbolPath,
+  ): void => {
+    const newBuckets = new Map<string, OutlineSymbol[]>();
+    for (const sym of newList) {
+      const k = siblingKey(sym);
+      let list = newBuckets.get(k);
+      if (!list) {
+        list = [];
+        newBuckets.set(k, list);
+      }
+      list.push(sym);
+    }
+
+    const oldOrdinals = new Map<string, number>();
+    const matchedNewLocal = new Set<OutlineSymbol>();
+
+    for (const oldSym of oldList) {
+      const k = siblingKey(oldSym);
+      const ord = oldOrdinals.get(k) ?? 0;
+      oldOrdinals.set(k, ord + 1);
+      const partner = newBuckets.get(k)?.[ord];
+      if (partner) {
+        matchedNewLocal.add(partner);
+        const oldPath: SymbolPath = [...oldParentPath, toSegment(oldSym, "LEFT")];
+        const newPath: SymbolPath = [...newParentPath, toSegment(partner, "RIGHT")];
+        oldToNew.set(oldSym, partner);
+        newToOld.set(partner, oldSym);
+        matched.push({ oldSymbol: oldSym, newSymbol: partner, oldPath, newPath });
+        walkPair(oldSym.children, partner.children, oldPath, newPath);
+      } else {
+        recordUnmatchedSubtree(oldSym, "LEFT", oldParentPath, removed);
+      }
+    }
+
+    for (const newSym of newList) {
+      if (!matchedNewLocal.has(newSym)) {
+        recordUnmatchedSubtree(newSym, "RIGHT", newParentPath, added);
+      }
+    }
+  };
+
+  walkPair(oldRoot, newRoot, [], []);
+
+  const result: SymbolCorrespondence = {
+    oldToNew,
+    newToOld,
+    matched,
+    removed,
+    added,
+  };
+
+  if (!byNew) {
+    byNew = new WeakMap();
+    correspondenceCache.set(oldRoot, byNew);
+  }
+  byNew.set(newRoot, result);
+  return result;
+};
+
+const addLineToRanges = (ranges: Array<[number, number]>, line: number): boolean => {
+  const last = ranges[ranges.length - 1];
+  if (!last) {
+    ranges.push([line, line]);
+    return true;
+  }
+  if (line === last[1] + 1 || line === last[1]) {
+    last[1] = line;
+    return true;
+  }
+  if (line > last[1] + 1) {
+    ranges.push([line, line]);
+    return true;
+  }
+  ranges.push([line, line]);
+  return false;
+};
+
+const normalizeRanges = (
+  ranges: Array<[number, number]>,
+  monotonic: boolean,
+): Array<[number, number]> => {
+  if (monotonic || ranges.length <= 1) return ranges;
+  ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [ranges[0]!];
+  for (let i = 1; i < ranges.length; i++) {
+    const cur = ranges[i]!;
+    const prev = merged[merged.length - 1]!;
+    if (cur[0] <= prev[1] + 1) {
+      if (cur[1] > prev[1]) prev[1] = cur[1];
+    } else {
+      merged.push(cur);
+    }
+  }
+  return merged;
+};
+
+/**
+ * Checks in $O(\log R)$ whether `[sym.startLine, sym.endLine]` is wholly
+ * covered by one of the merged contiguous intervals in `ranges`.
+ */
+const isWholeRangeChanged = (sym: OutlineSymbol, ranges: readonly [number, number][]): boolean => {
+  if (sym.endLine < sym.startLine || ranges.length === 0) return false;
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const r = ranges[mid]!;
+    if (r[1] < sym.startLine) {
+      lo = mid + 1;
+    } else if (r[0] > sym.startLine) {
+      hi = mid - 1;
+    } else {
+      return sym.endLine <= r[1];
+    }
+  }
+  return false;
+};
+
+const SINGLE_LINE_MEMBER_KINDS: ReadonlySet<OutlineSymbol["kind"]> = new Set<OutlineSymbol["kind"]>(
+  ["field", "enumMember", "constant", "key"],
+);
+
+const findContainingAndNext = (
+  list: readonly OutlineSymbol[],
+  line: number,
+): {
+  found: OutlineSymbol | undefined;
+  sharedLine: boolean;
+  gapStart: number;
+  gapEnd: number;
+} => {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid]!.endLine < line) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const candidate = list[lo];
+  if (candidate && candidate.startLine <= line && line <= candidate.endLine) {
+    const next = list[lo + 1];
+    const prev = lo > 0 ? list[lo - 1] : undefined;
+    const sharedLine =
+      (next !== undefined && next.startLine <= line && line <= next.endLine) ||
+      (prev !== undefined && prev.startLine <= line && line <= prev.endLine);
+    return {
+      found: candidate,
+      sharedLine,
+      gapStart: candidate.startLine,
+      gapEnd: candidate.endLine,
+    };
+  }
+  const prevEnd = lo > 0 ? list[lo - 1]!.endLine + 1 : 1;
+  const nextStart = candidate ? candidate.startLine - 1 : Number.POSITIVE_INFINITY;
+  return { found: undefined, sharedLine: false, gapStart: prevEnd, gapEnd: nextStart };
+};
+
+/**
+ * Finds the enclosing symbol chain for `line` in `symbols` (outermost first),
+ * stopping at the first unmatched symbol whose entire line range is changed in
+ * this hunk, or at the parent when `line` is shared by multiple sibling symbols
+ * at the same depth or belongs to a single-line member sitting on its parent's
+ * header line, and returns `[spanStart, spanEnd]` over which every line shares
+ * this exact chain.
+ */
+const enclosingChainAtLine = (
+  symbols: readonly OutlineSymbol[],
+  line: number,
+  changedRanges: readonly [number, number][],
+  matchedSet: { has(sym: OutlineSymbol): boolean },
+): { chain: OutlineSymbol[]; spanStart: number; spanEnd: number } => {
+  const chain: OutlineSymbol[] = [];
+  let current = symbols;
+  let spanStart = 1;
+  let spanEnd = Number.POSITIVE_INFINITY;
+
+  while (current.length > 0) {
+    const { found, sharedLine, gapStart, gapEnd } = findContainingAndNext(current, line);
+    if (!found) {
+      if (gapStart > spanStart) spanStart = gapStart;
+      if (gapEnd < spanEnd) spanEnd = gapEnd;
+      break;
+    }
+    const parent = chain[chain.length - 1];
+    if (
+      sharedLine ||
+      (parent !== undefined &&
+        found.startLine === found.endLine &&
+        SINGLE_LINE_MEMBER_KINDS.has(found.kind) &&
+        line <= parent.headerEndLine)
+    ) {
+      spanStart = line;
+      spanEnd = line;
+      break;
+    }
+    chain.push(found);
+    if (found.startLine > spanStart) spanStart = found.startLine;
+    if (found.endLine < spanEnd) spanEnd = found.endLine;
+    if (!matchedSet.has(found) && isWholeRangeChanged(found, changedRanges)) {
+      break;
+    }
+    current = found.children;
+  }
+
+  return { chain, spanStart, spanEnd };
+};
+
+const sameSegment = (a: SymbolPathSegment, b: SymbolPathSegment): boolean =>
+  a.side === b.side && a.startLine === b.startLine && a.kind === b.kind && a.name === b.name;
+
+const segmentKey = (seg: SymbolPathSegment): string =>
+  `${seg.side}:${seg.startLine}:${seg.kind}:${seg.name}`;
+
+const pathKey = (path: SymbolPath): string => path.map(segmentKey).join("\0");
+
+export type HunkRowInput = Pick<DiffLine, "type" | "oldNumber" | "newNumber">;
+
+const EMPTY_SYMBOL_SET: ReadonlySet<OutlineSymbol> = new Set();
+
+/**
+ * Computes the innermost symbols containing a hunk's changed rows (added rows
+ * against RIGHT, removed rows against LEFT), outermost first (§1.4).
+ *
+ * When a LEFT symbol corresponds to a RIGHT symbol (`correspond`), it is
+ * emitted as RIGHT. Container paths that are strict prefixes of another path in
+ * the same hunk (e.g. a blank line inside a class between two modified methods)
+ * are subsumed by their member paths. Rows outside any symbol add nothing.
+ */
+export const hunkLabel = (
+  oldOutline: OutlineInput,
+  newOutline: OutlineInput,
+  rows: readonly HunkRowInput[],
+): SymbolPath[] => {
+  const oldSyms = symbolsOf(oldOutline);
+  const newSyms = symbolsOf(newOutline);
+  if (oldSyms.length === 0 && newSyms.length === 0) return [];
+  if (rows.length === 0) return [];
+
+  const rawRemovedRanges: Array<[number, number]> = [];
+  const rawAddedRanges: Array<[number, number]> = [];
+  let removedMonotonic = true;
+  let addedMonotonic = true;
+
+  for (const row of rows) {
+    if (row.type === "del" && row.oldNumber !== null) {
+      if (!addLineToRanges(rawRemovedRanges, row.oldNumber)) removedMonotonic = false;
+    } else if (row.type === "add" && row.newNumber !== null) {
+      if (!addLineToRanges(rawAddedRanges, row.newNumber)) addedMonotonic = false;
+    }
+  }
+  if (rawRemovedRanges.length === 0 && rawAddedRanges.length === 0) return [];
+
+  const removedRanges = normalizeRanges(rawRemovedRanges, removedMonotonic);
+  const addedRanges = normalizeRanges(rawAddedRanges, addedMonotonic);
+
+  const corr = oldSyms.length > 0 && newSyms.length > 0 ? correspond(oldSyms, newSyms) : null;
+  const matchedOld = corr ? corr.oldToNew : EMPTY_SYMBOL_SET;
+  const matchedNew = corr ? corr.newToOld : EMPTY_SYMBOL_SET;
+
+  const seenKeys = new Set<string>();
+  const rawPaths: SymbolPath[] = [];
+  const rawKeys: string[] = [];
+
+  let delSpanStart = 0;
+  let delSpanEnd = -1;
+  let addSpanStart = 0;
+  let addSpanEnd = -1;
+
+  for (const row of rows) {
+    if (row.type === "del" && row.oldNumber !== null) {
+      const line = row.oldNumber;
+      if (line >= delSpanStart && line <= delSpanEnd) continue;
+      const { chain, spanStart, spanEnd } = enclosingChainAtLine(
+        oldSyms,
+        line,
+        removedRanges,
+        matchedOld,
+      );
+      delSpanStart = spanStart;
+      delSpanEnd = spanEnd;
+      if (chain.length === 0) continue;
+      const path: SymbolPath = chain.map((oldSym) => {
+        const partner = corr?.oldToNew.get(oldSym);
+        return partner ? toSegment(partner, "RIGHT") : toSegment(oldSym, "LEFT");
+      });
+      const k = pathKey(path);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        rawPaths.push(path);
+        rawKeys.push(k);
+      }
+    } else if (row.type === "add" && row.newNumber !== null) {
+      const line = row.newNumber;
+      if (line >= addSpanStart && line <= addSpanEnd) continue;
+      const { chain, spanStart, spanEnd } = enclosingChainAtLine(
+        newSyms,
+        line,
+        addedRanges,
+        matchedNew,
+      );
+      addSpanStart = spanStart;
+      addSpanEnd = spanEnd;
+      if (chain.length === 0) continue;
+      const path: SymbolPath = chain.map((newSym) => toSegment(newSym, "RIGHT"));
+      const k = pathKey(path);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        rawPaths.push(path);
+        rawKeys.push(k);
+      }
+    }
+  }
+
+  if (rawPaths.length <= 1) return rawPaths;
+
+  const strictPrefixKeys = new Set<string>();
+  for (const path of rawPaths) {
+    if (path.length <= 1) continue;
+    let prefix = segmentKey(path[0]!);
+    strictPrefixKeys.add(prefix);
+    for (let i = 1; i < path.length - 1; i++) {
+      prefix = `${prefix}\0${segmentKey(path[i]!)}`;
+      strictPrefixKeys.add(prefix);
+    }
+  }
+
+  if (strictPrefixKeys.size === 0) return rawPaths;
+  return rawPaths.filter((_, idx) => !strictPrefixKeys.has(rawKeys[idx]!));
+};
+
+export const MAX_HUNK_LABEL_LEAVES = 3;
+
+export interface HunkLabelRenderSegments {
+  /** Shared ancestor segments (`ReviewScheduler › …`), outermost first. */
+  ancestors: SymbolPathSegment[];
+  /** Leaf symbol segments merged into the final segment (capped at `MAX_HUNK_LABEL_LEAVES`). */
+  leaves: SymbolPathSegment[];
+  /** Number of additional leaves beyond `MAX_HUNK_LABEL_LEAVES` (`+k more`). */
+  hiddenCount: number;
+}
+
+/**
+ * Folds the `SymbolPath[]` returned by `hunkLabel` into shared outer ancestor
+ * segments and a merged final segment of leaves (`ReviewScheduler › pump, nextRunnable`),
+ * qualifying non-sibling leaves by their diverging container (`A.m1, B.m2`)
+ * and capping visible leaves at `MAX_HUNK_LABEL_LEAVES`.
+ */
+export const hunkLabelSegments = (paths: readonly SymbolPath[]): HunkLabelRenderSegments => {
+  if (paths.length === 0) return { ancestors: [], leaves: [], hiddenCount: 0 };
+  const first = paths[0]!;
+  if (paths.length === 1) {
+    if (first.length === 0) return { ancestors: [], leaves: [], hiddenCount: 0 };
+    return {
+      ancestors: first.slice(0, -1),
+      leaves: [first[first.length - 1]!],
+      hiddenCount: 0,
+    };
+  }
+
+  const maxPrefix = Math.min(...paths.map((p) => Math.max(0, p.length - 1)));
+  let commonLen = 0;
+  while (commonLen < maxPrefix) {
+    const candidate = first[commonLen]!;
+    if (paths.every((p) => sameSegment(p[commonLen]!, candidate))) {
+      commonLen++;
+    } else {
+      break;
+    }
+  }
+
+  const ancestors = first.slice(0, commonLen);
+  const allLeaves: SymbolPathSegment[] = [];
+  const seenLeaf = new Set<string>();
+  for (const p of paths) {
+    const tail = p.slice(commonLen);
+    if (tail.length === 0) continue;
+    const rawLeaf = tail[tail.length - 1]!;
+    const hasTestInTail = tail.some((seg) => seg.kind === "test");
+    const leaf: SymbolPathSegment =
+      tail.length === 1
+        ? rawLeaf
+        : {
+            ...rawLeaf,
+            name: hasTestInTail
+              ? tail.map((seg) => (seg.kind === "test" ? `"${seg.name}"` : seg.name)).join(" › ")
+              : tail.map((seg) => seg.name).join("."),
+          };
+    const k = `${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}`;
+    if (!seenLeaf.has(k)) {
+      seenLeaf.add(k);
+      allLeaves.push(leaf);
+    }
+  }
+
+  return {
+    ancestors,
+    leaves: allLeaves.slice(0, MAX_HUNK_LABEL_LEAVES),
+    hiddenCount: Math.max(0, allLeaves.length - MAX_HUNK_LABEL_LEAVES),
+  };
+};

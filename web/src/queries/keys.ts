@@ -98,6 +98,7 @@ export type KeyArea =
   | "storage"
   | "usage"
   | "highlight"
+  | "symbols"
   | "comment-anchor"
   | "raw"
   | "patch";
@@ -161,6 +162,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   storage: "storage",
   usage: "usage",
   highlight: "highlight",
+  symbols: "symbols",
   "comment-anchor": "comment-anchor",
   raw: "raw",
   patch: "patch",
@@ -261,6 +263,7 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
         break;
       case "diff":
       case "moves":
+      case "symbols":
         disabledCandidate = queryKey.length > 4 ? queryKey[4] : null;
         break;
       default:
@@ -283,6 +286,7 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
     case "moves":
     case "annotations":
     case "comment-anchor":
+    case "symbols":
       candidate = queryKey[4];
       break;
     case "move-compare":
@@ -306,7 +310,10 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
   if (!area) return null;
 
   if (queryKey[1] === "none") {
-    if ((area === "diff" || area === "moves" || area === "excerpt") && queryKey.length > 3) {
+    if (
+      (area === "diff" || area === "moves" || area === "excerpt" || area === "symbols") &&
+      queryKey.length > 3
+    ) {
       const candidate = queryKey[3];
       return typeof candidate === "string" && candidate !== "none" ? candidate : null;
     }
@@ -342,6 +349,7 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
     case "commit-checks":
     case "annotations":
     case "search":
+    case "symbols":
       candidate = queryKey[3];
       break;
     default:
@@ -357,6 +365,10 @@ export const keyWhitespace = (queryKey: readonly unknown[]): "shown" | "hidden" 
   const area = keyArea(queryKey);
   if (area === "range" || area === "marks") {
     const candidate = queryKey[5];
+    return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
+  }
+  if (area === "symbols") {
+    const candidate = queryKey[6];
     return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
   }
   return null;
@@ -1024,6 +1036,36 @@ export const patchKey = (
   path: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "patch", snapshotId, scope, path] as const;
 
+export const symbolsKey = (
+  ref: PrRefPayload | string,
+  snapshotId: string,
+  scope: string,
+  path: string,
+  ws: WhitespaceMode = "shown",
+): readonly ["pr", string, "symbols", string, string, string, WhitespaceMode] =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "symbols",
+    snapshotId,
+    scope || "head",
+    path,
+    ws ?? "shown",
+  ] as const;
+
+export const symbolsPrefix = (ref: PrRefPayload | string, snapshotId?: string, scope?: string) =>
+  snapshotId !== undefined
+    ? scope !== undefined
+      ? ([
+          "pr",
+          typeof ref === "string" ? ref : prKey(ref),
+          "symbols",
+          snapshotId,
+          scope || "head",
+        ] as const)
+      : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols", snapshotId] as const)
+    : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols"] as const);
+
 export const repoBlobKey = (owner: string, repo: string, path: string, rev: string) =>
   ["repo", owner, repo, "blob", path, rev] as const;
 
@@ -1293,6 +1335,13 @@ export const lineBeforeDisabledKey = () => ["repo", "none", "none", "lineBefore"
 export const nextCommitDisabledKey = () => ["pr", "none", "nextCommit"] as const;
 export const commentAnchorDisabledKey = () => ["pr", "none", "comment-anchor"] as const;
 export const highlightDisabledKey = () => ["global", "highlight", "none"] as const;
+export const symbolsDisabledKey = (
+  snapshotId = "none",
+  scope = "head",
+  path: string | null = "",
+  ws: WhitespaceMode = "shown",
+): readonly ["pr", string, "symbols", string, string, string, WhitespaceMode] =>
+  ["pr", "none", "symbols", snapshotId, scope || "head", path ?? "", ws ?? "shown"] as const;
 export const activityDisabledKey = () => ["global", "activity", "none"] as const;
 export const identityDisabledKey = () => ["global", "identity", "none"] as const;
 

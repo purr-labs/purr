@@ -14,6 +14,7 @@ import { isOid } from "@purr/scope";
 import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated, resolveRev } from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
+import type { ServerBlobOutline } from "./symbols/extract.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 
@@ -106,6 +107,12 @@ export interface Highlighter {
     load: () => Promise<string | null>,
     priority?: HighlightPriority,
   ) => Promise<string[] | null>;
+  outline?: (
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    priority?: HighlightPriority,
+  ) => Promise<ServerBlobOutline | null>;
 }
 
 export interface HighlightSidesOptions {
@@ -124,6 +131,13 @@ export const createHighlightSides = (
     priority?: HighlightPriority,
     knownRevs?: HighlightKnownRevs,
   ) => Promise<(HighlightPayload | null)[]>;
+  /** Each side's symbol outline, in order; null for a side with no file, generated, binary, or unsupported language. */
+  outline: (
+    dir: string,
+    sides: HighlightSide[],
+    priority?: HighlightPriority,
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<(ServerBlobOutline | null)[]>;
   /** Records blob oids and/or generated flags already computed for immutable revs. */
   remember: (dir: string, entries: readonly HighlightRememberedSide[]) => void;
   /** Records right-side blobs and generated flags (and left-side generated flags when .gitattributes is unchanged) from a span's file shape. */
@@ -409,6 +423,30 @@ export const createHighlightSides = (
             priority,
           );
           return { blob: oid, language, lines };
+        }),
+      );
+    },
+    outline: async (dir, sides, priority = "foreground", knownRevs) => {
+      if (!service.outline) return sides.map(() => null);
+      const outlineFn = service.outline.bind(service);
+      const resolvedSides = await resolveRevs(dir, sides, knownRevs);
+      await resolve(dir, resolvedSides);
+      return Promise.all(
+        resolvedSides.map(async (side): Promise<ServerBlobOutline | null> => {
+          const blob = resolved.peek(keyOf(dir, side))?.value;
+          const oid = blob?.oid;
+          if (!oid) return null;
+          const language = languageFor(side.path);
+          if (!language || blob.generated) return null;
+          return outlineFn(
+            oid,
+            language,
+            async () => {
+              const text = await deps.blobContent(oid, dir);
+              return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+            },
+            priority,
+          );
         }),
       );
     },

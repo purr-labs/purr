@@ -5,6 +5,7 @@
 // proxies /api to a locally running purr server: start one on a fixed port
 // (`purr <pr> --port 7777 --no-open`) or point PURR_API at its printed URL.
 
+import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,9 +58,26 @@ const workersThisRun = (): number => {
  */
 const vmPool = workersThisRun() > 1;
 
+/**
+ * Server modules import tree-sitter queries as text
+ * (`import q from "./x.scm" with { type: "text" }`, which Bun inlines). Web
+ * tests that start the real server load those modules through Vite, which
+ * would otherwise parse a `.scm` file as JavaScript; this serves it as a
+ * string default export, the same value Bun gives.
+ */
+const scmAsText = {
+  name: "purr-scm-as-text",
+  enforce: "pre" as const,
+  load(id: string): string | undefined {
+    const path = id.split("?")[0] ?? id;
+    if (!path.endsWith(".scm")) return undefined;
+    return `export default ${JSON.stringify(readFileSync(path, "utf8"))};`;
+  },
+};
+
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
-  plugins: [react()],
+  plugins: [react(), scmAsText],
   define: {
     __PURR_PERF__: JSON.stringify(process.env.PURR_PERF === "1"),
   },

@@ -1,0 +1,384 @@
+/* Two stacked full-width rows — identity/status on top, actions below —
+   rather than the old left-column/right-column split: the action buttons
+   keep a stable position regardless of how long the PR title or how many
+   chips the identity row carries, and BOTH rows flex-wrap, so a narrow
+   window reflows chips/buttons onto extra lines instead of overflowing or
+   squashing the progress bar. */
+.topbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  flex: none;
+}
+
+/* Row 1: status chip + title, single line, no wrap — the title is the only
+   thing here that shrinks (see `.pr-title`); the chip and the settings slot
+   (theme switcher today) are `flex: none` so they never get squeezed. */
+.topbar-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Row 2 (the "Inbox line"): author/branch/status meta on the left, progress
+   + actions on the right, each its own wrapping group so a narrow window
+   reflows one side without disturbing the other. */
+.topbar-row2 {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+/* The header's refresh icon spins while a refresh is in flight — a literal
+   "this is turning" reading of a glyph that already depicts two circular
+   arrows, reusing the same keyframe (and its reduced-motion pulse fallback)
+   the shared Spinner uses, rather than a second animation to keep in sync. */
+.btn-icon-spinning .btn-icon {
+  animation: spinner-spin 0.85s linear infinite;
+  transform-origin: 50% 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-icon-spinning .btn-icon {
+    animation: spinner-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+/* A BARE `<Spinner>` sitting inline before its text — not inside a
+   `.loading-line`/`.btn-progress`, which space themselves with a flex `gap`.
+   One rule, one token (these were 4px and 5px, for the same relationship). */
+.unplaced-threads-pending .spinner,
+.pr-title-text .spinner {
+  margin-right: var(--loading-gap-tight);
+  vertical-align: -1px;
+}
+
+a.pr-title:hover .pr-title-text,
+a.pr-title:focus-visible .pr-title-text {
+  text-decoration: underline;
+}
+
+.pr-number {
+  color: var(--text-muted);
+  font-weight: 400;
+  margin-right: 6px;
+}
+
+/* Row 2's left group — deliberately a plain flex container (nothing more):
+   other work drops self-contained status indicators straight into it. */
+.pr-meta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+}
+
+.chip {
+  font-family: inherit;
+  font-size: var(--fs-small);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  background: var(--control-bg);
+  border: none;
+  border-radius: 9px;
+  padding: 0 7px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.chip.mono {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+/* The PR status chip — GitHub's own visual language: open green, merged
+   purple, closed red, draft grey. */
+.pr-state-chip {
+  font-weight: var(--w-medium);
+  flex: none;
+  border: none;
+}
+.pr-state-open {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}
+.pr-state-merged {
+  background: color-mix(in srgb, var(--purple) 16%, transparent);
+  color: var(--purple);
+}
+.pr-state-closed {
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+}
+.pr-state-draft {
+  background: var(--control-bg);
+  color: var(--text-muted);
+}
+
+.stack-chip {
+  font: inherit;
+  cursor: pointer;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* The header's GitHub-unreachable indicator (see OfflineIndicator.tsx). */
+.offline-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--yellow);
+  border-color: var(--yellow);
+  white-space: nowrap;
+}
+
+.offline-chip-count {
+  color: var(--text-muted);
+}
+
+.cloud-off-icon {
+  flex: none;
+  vertical-align: -1px;
+}
+
+/* An offline-outbox comment awaiting sync (cloud-off + "pending sync"). */
+.local-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  color: var(--yellow);
+  border-color: var(--yellow);
+  white-space: nowrap;
+}
+
+/* Its replay failed with a real API error — the tooltip carries the detail. */
+.sync-error-chip {
+  color: var(--red);
+  border-color: var(--red);
+}
+
+.progress-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 8px;
+}
+
+.progress-group .progress {
+  margin-right: 4px;
+}
+
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.progress-bar {
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-muted);
+  overflow: hidden;
+}
+
+.progress-bar span {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--green);
+  transition: width 120ms ease-out;
+}
+
+.progress-label {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The refresh-indicator badge: a subtle dot, not a number — the tooltip carries the detail. */
+.refresh-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* The header's row-1 top-right slot (`HeaderSettingsSlot.tsx`): whatever it
+   renders — the old inline theme switcher, today's settings cogwheel, or
+   whatever replaces that next — must never shrink. Previously that
+   guarantee was borrowed from whatever child happened to be flex:none
+   (the old theme switch's group, then `.btn-icon-btn`); pinning it on the slot's own
+   wrapper instead means a future swap can't silently drop it by using a
+   child class that isn't. */
+.header-settings-slot {
+  flex: none;
+}
+
+/* ---------- checks-status: CI checks chip + reviewer strip ---------- */
+
+.checks-chip {
+  position: relative;
+  font-weight: var(--w-semibold);
+  cursor: default;
+}
+.checks-chip-success {
+  color: var(--green);
+  border-color: var(--green);
+}
+.checks-chip-failure {
+  color: var(--red);
+  border-color: var(--red);
+}
+.checks-chip-running {
+  color: var(--yellow);
+  border-color: var(--yellow);
+}
+
+/* "Whose court" chip (#13): a plain `<Tooltip>` trigger, no popover of its
+   own. `.court-yours` lets it read louder when the ball is in the viewer's
+   own court — the sibling reworking the header may style it further.
+   F15 (adversarial review): a long bot login ("copilot-pull-request-
+   reviewer's court", 263px unclamped) sat beside the review pill naming
+   the SAME account (223px) with no truncation on either — max-width +
+   ellipsis here; the tooltip (`CourtIndicator`'s own `content`) already
+   carries the untruncated headline, so nothing is lost, only clipped. */
+.court-chip {
+  cursor: default;
+  display: inline-block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-muted);
+}
+.court-yours {
+  font-weight: var(--w-medium);
+  color: var(--accent);
+}
+
+/* ---------- the header's clone-history chip (HistoryIndicator.tsx) ---------- */
+
+.history-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  padding: 0;
+}
+button.history-indicator {
+  cursor: pointer;
+}
+button.history-indicator:hover {
+  color: var(--text);
+}
+.history-failed {
+  color: var(--yellow, var(--text-muted));
+}
+.history-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* The Stop affordance beside a running download's progress. Deliberately quiet
+   until hovered: it sits in the header next to a number the user is watching,
+   and it must not read as the primary thing there. */
+.history-cancel {
+  background: none;
+  border: none;
+  padding: 0 2px;
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.history-cancel:hover {
+  color: var(--text);
+}
+
+/* Sessions dropdown menu */
+.tb-sessions-slot {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin: 0 4px 0 0;
+}
+
+.tb-sessions-trigger {
+  height: 28px;
+  width: 28px;
+  min-width: 28px;
+  margin-left: 0;
+  padding: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+
+.tb-sessions-trigger:hover {
+  color: var(--text);
+  background: var(--control-hover);
+}
+
+.tb-sessions-trigger .pill {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  font-size: 10px;
+  height: 14px;
+  min-width: 14px;
+  padding: 0 4px;
+  line-height: 14px;
+}
+
+.tb-sessions-trigger-browse {
+  width: auto;
+  min-width: auto;
+  height: 28px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: var(--w-medium);
+  color: var(--text);
+}
+
+/* Centers the stop icon (a Lucide `X`) in the history chip's button. */
+.history-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}

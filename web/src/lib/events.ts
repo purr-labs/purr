@@ -1,4 +1,4 @@
-import { isArea, keyPr, statusKey } from "../queries/keys.ts";
+import { isArea, keyPr, statusKey, symbolsPrefix } from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
@@ -184,6 +184,15 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
         queryKey: movesQuery(pr, snapshotId, scope).queryKey,
         exact: true,
       });
+      if (
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: symbolsPrefix(pr, snapshotId, scope), exact: false }) !== undefined
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: symbolsPrefix(pr, snapshotId, scope),
+        });
+      }
     }
     if (
       isHeadScope &&
@@ -556,6 +565,13 @@ export const handleWhitespaceModeChanged = (data: string): boolean => {
   for (const ref of cachedSessionPrs()) {
     refetchSession(ref, { views: true });
     invalidateMarks(ref);
+    if (
+      queryClient.getQueryCache().find({ queryKey: symbolsPrefix(ref), exact: false }) !== undefined
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: symbolsPrefix(ref),
+      });
+    }
   }
   return true;
 };

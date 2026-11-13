@@ -261,6 +261,9 @@ void test(
         recursive: true,
       },
     );
+    cpSync(fileURLToPath(new URL("../src/symbols", import.meta.url)), join(srcCopy, "symbols"), {
+      recursive: true,
+    });
     const nmScope = join(pkgCheckout, "node_modules", "@purr-labs");
     const nmPurr = join(pkgCheckout, "node_modules", "@purr");
     mkdirSync(nmScope, { recursive: true });
@@ -294,5 +297,40 @@ void test(
       noOverrideEnv,
     );
     assertSmokeResults(pkgResults);
+  },
+);
+
+void test(
+  "bundled highlight service extracts symbol outlines from inlined .scm queries with no source tree in reach (§1.1)",
+  { timeout: 30_000 },
+  async (t) => {
+    const builtDir = tmpDir(t, "purr-desktop-outline-built-");
+    await bundle(["src/highlightService.ts", "src/highlightWorker.ts"], builtDir);
+
+    const isolatedBundleDir = tmpDir(t, "purr-desktop-outline-copy-");
+    cpSync(builtDir, isolatedBundleDir, { recursive: true });
+    assertNoNodeModulesInReach(isolatedBundleDir);
+
+    const bundled: typeof import("../src/highlightService.ts") = await import(
+      pathToFileURL(join(isolatedBundleDir, "highlightService.mjs")).href
+    );
+    const cacheDir = tmpDir(t, "purr-desktop-outline-cache-");
+    const service = new bundled.HighlightService({ cacheDir, poolSize: 1 });
+    t.after(() => service.stop());
+
+    const outline = await service.outline(
+      "blob-ts-1",
+      "typescript",
+      async () => "export class Widget {\n  render(): void {}\n}\n",
+    );
+    assert.ok(outline);
+    assert.equal(outline.blob, "blob-ts-1");
+    assert.equal(outline.language, "typescript");
+    assert.equal(outline.symbols.length, 1);
+    assert.equal(outline.symbols[0]?.kind, "class");
+    assert.equal(outline.symbols[0]?.name, "Widget");
+    assert.equal(outline.symbols[0]?.children.length, 1);
+    assert.equal(outline.symbols[0]?.children[0]?.kind, "method");
+    assert.equal(outline.symbols[0]?.children[0]?.name, "render");
   },
 );

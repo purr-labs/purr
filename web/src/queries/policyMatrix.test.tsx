@@ -62,6 +62,7 @@ import {
 } from "./moves.ts";
 import { notesQuery } from "./notes.ts";
 import { patchQuery } from "./patch.ts";
+import { symbolsQuery } from "./symbols.ts";
 import { prSearchQuery } from "./prSearch.ts";
 import { marksQuery } from "./marks.ts";
 import { rangeViewQuery } from "./range.ts";
@@ -121,6 +122,11 @@ const rows: PolicyRow[] = [
     name: "patchQuery",
     route: "GET patch",
     def: patchQuery(fixtureRef, "snap-1", "head", "src/file.ts"),
+  },
+  {
+    name: "symbolsQuery",
+    route: "GET symbols",
+    def: symbolsQuery(fixtureRef, "snap-1", "head", "src/file.ts", "shown"),
   },
   {
     name: "rawQuery",

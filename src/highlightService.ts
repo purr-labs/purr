@@ -21,11 +21,21 @@ import {
   writeFileAtomic,
   type DiskCacheDeps,
 } from "./diskCache.ts";
-import { HIGHLIGHTER_VERSION, type GrammarId } from "./highlight/policy.ts";
+import { HIGHLIGHTER_VERSION, MAX_HIGHLIGHT_CHARS, type GrammarId } from "./highlight/policy.ts";
+import {
+  OUTLINE_VERSION,
+  attachOutlineBindings,
+  type OutlineWithBindings,
+  type ServerBlobOutline,
+  type ServerOutlineSymbol,
+} from "./symbols/extract.ts";
+import { hasOutlineForLanguage } from "./symbols/queries.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type {
   HighlightJob,
+  HighlightLinesJob,
   HighlightResult,
+  HighlightSnippetJob,
   HighlightWarmMessage,
   HighlightWorkerReply,
 } from "./highlightWorker.ts";
@@ -37,6 +47,12 @@ const MEMORY_ENTRIES = 200;
 const DEFAULT_MEMORY_BYTES = 32 * 1024 * 1024;
 /** The disk cache's cap (`cacheDir()/highlight/`). */
 const DEFAULT_DISK_BYTES = 100 * 1024 * 1024;
+/** Entries kept in outline memory LRU. */
+const OUTLINE_MEMORY_ENTRIES = 200;
+/** Memory kept for outlines, measured as its JSON's length. */
+const DEFAULT_OUTLINE_MEMORY_BYTES = 16 * 1024 * 1024;
+/** The outline disk cache's cap (`cacheDir()/outline/`). */
+const DEFAULT_OUTLINE_DISK_BYTES = 50 * 1024 * 1024;
 /** At most one disk sweep per this long, run after a write. */
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 /** Settled snippet results kept in memory. */
@@ -47,10 +63,43 @@ const SNIPPET_CACHE_ENTRIES = 500;
  * highlighted by warm workers rather than freshly started ones.
  */
 const RECYCLE_IDLE_MS = 250;
+/**
+ * Quiet time after foreground work before non-highlight background jobs
+ * (outlines) start on a multi-worker pool, so a file switch right after colour
+ * lands finds all workers warm and free.
+ */
+export const BACKGROUND_IDLE_MS = 150;
+/**
+ * Maximum number of job dispatches that may skip a waiting non-highlight
+ * background job (`outline`) before it becomes due and takes the next
+ * available worker slot ahead of foreground and background highlight work.
+ */
+export const MAX_BACKGROUND_SKIPS = 8;
+/**
+ * Files larger than this skip inline outline extraction during a highlight job
+ * so the worker slot is freed as soon as highlight lines are posted; callers
+ * that need the outline compute it in a background outline-only job.
+ */
+export const LAZY_OUTLINE_THRESHOLD_CHARS = 128 * 1024;
 /** Maximum queued snippet text, in UTF-16 units, before new snippet jobs answer `busy`. */
 export const MAX_SNIPPET_QUEUE_CHARS = 2 * 1024 * 1024;
 
 export type HighlightPriority = "foreground" | "background";
+
+/**
+ * Thrown when a symbol outline cannot be computed due to a transient worker
+ * failure, crash, load error, or service shutdown (as opposed to deterministic
+ * `null` for unsupported languages, binary blobs, files over `MAX_HIGHLIGHT_CHARS`,
+ * or parse failures). Callers that persist derived results (such as move
+ * detection) must not cache a result computed while an outline rejected with
+ * this error.
+ */
+export class OutlineUnavailableError extends Error {
+  constructor(message = "Outline unavailable: highlight worker failed or stopped") {
+    super(message);
+    this.name = "OutlineUnavailableError";
+  }
+}
 
 type SettledSnippetResult = { status: "ok"; lines: string[] } | { status: "plain" };
 
@@ -61,7 +110,7 @@ interface SnippetWaiter {
 
 interface QueuedSnippetJob {
   key: string;
-  job: HighlightJob;
+  job: HighlightSnippetJob;
   dispatched: boolean;
   waiters: Set<SnippetWaiter>;
 }
@@ -71,16 +120,73 @@ interface WorkerJobOutcome {
   failed: boolean;
 }
 
+interface WorkerOutlineOutcome {
+  outline: ServerOutlineSymbol[] | null;
+  failed: boolean;
+}
+
 interface QueuedBlobJob {
   job: HighlightJob;
-  resolve: (outcome: WorkerJobOutcome) => void;
+  outlineKey?: string;
+  skipCount: number;
+  resolve?: (outcome: WorkerJobOutcome) => void;
+  resolveOutline?: (outcome: WorkerOutlineOutcome) => void;
 }
 
 interface InFlightBlobJob {
   priority: HighlightPriority;
   promise: Promise<string[] | null>;
+  loading?: boolean;
   queued?: QueuedBlobJob;
+  loadedText?: string | null;
+  outlineJoin?: Promise<ServerOutlineSymbol[] | null | undefined>;
 }
+
+interface InFlightOutlineJob {
+  priority: HighlightPriority;
+  promise: Promise<ServerOutlineSymbol[] | null>;
+  loading?: boolean;
+  queued?: QueuedBlobJob;
+  loadedText?: string | null;
+  parentBlobJob?: InFlightBlobJob;
+  fromHighlight?: boolean;
+}
+
+interface OutlineState {
+  memory: Map<string, { symbols: ServerOutlineSymbol[] | null; bytes: number }>;
+  memoryBytes: number;
+  lastSweep: number;
+  inFlight: Map<string, InFlightOutlineJob>;
+  waiting: Map<number, (outcome: WorkerOutlineOutcome) => void>;
+}
+
+function initOutlineState(): OutlineState {
+  return {
+    memory: new Map(),
+    memoryBytes: 0,
+    lastSweep: Number.NEGATIVE_INFINITY,
+    inFlight: new Map(),
+    waiting: new Map(),
+  };
+}
+
+export const outlineCacheKey = (blob: string, language: string): string =>
+  `${blob}-${language}-${HIGHLIGHTER_VERSION}-${OUTLINE_VERSION}`;
+
+const toBlobOutline = (
+  blob: string,
+  language: string,
+  symbols: OutlineWithBindings | null,
+): ServerBlobOutline | null =>
+  symbols === null
+    ? null
+    : {
+        blob,
+        language,
+        symbols: Array.from(symbols),
+        ...(symbols.imports !== undefined ? { imports: symbols.imports } : {}),
+        ...(symbols.exports !== undefined ? { exports: symbols.exports } : {}),
+      };
 
 const snippetKey = (language: string, text: string): string =>
   createHash("sha256")
@@ -91,12 +197,41 @@ const snippetKey = (language: string, text: string): string =>
     .update(HIGHLIGHTER_VERSION)
     .digest("hex");
 
+export interface HighlightTimerHandle {
+  cancel?: () => void;
+  unref?: () => unknown;
+}
+
+const defaultHighlightSetTimeout = (callback: () => void, ms: number): HighlightTimerHandle => {
+  const timer = setTimeout(callback, ms);
+  return {
+    cancel: () => clearTimeout(timer),
+    unref: () => timer.unref(),
+  };
+};
+
+const defaultHighlightClearTimeout = (handle: HighlightTimerHandle | undefined): void => {
+  handle?.cancel?.();
+};
+
+export interface HighlightWorkerInstance {
+  ref(): unknown;
+  unref(): unknown;
+  terminate(): Promise<unknown>;
+  postMessage(value: unknown): void;
+  on(event: "message", listener: (value: HighlightWorkerReply) => void): unknown;
+  on(event: "error" | "exit", listener: () => void): unknown;
+}
+
 interface Slot {
-  worker: Worker;
+  worker: HighlightWorkerInstance;
   generation: number;
   busy: boolean;
+  foreground?: boolean;
+  background?: boolean;
   /** Highlighted a file over the retire threshold; replaced once the pool is idle (§4.5). */
   retireDue: boolean;
+  pendingRetire?: boolean;
   retiring: boolean;
   /** A replacement loading its predecessor's grammars: not free until it reports `warmed`. */
   warming: boolean;
@@ -107,13 +242,17 @@ interface Slot {
 
 export class HighlightService {
   private readonly dir: string;
+  private readonly outlineDir: string;
   private readonly workerUrl: URL;
-  private readonly createWorker: (url: URL) => Worker;
+  private readonly createWorker: (url: URL) => HighlightWorkerInstance;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: byte-budgeted LRU syntax highlighting memory
   private readonly memory = new Map<string, { lines: string[] | null; bytes: number }>();
   private memoryBytes = 0;
   private readonly maxMemoryBytes: number;
   private readonly maxDiskBytes: number;
+  private readonly maxOutlineMemoryBytes: number;
+  private readonly maxOutlineDiskBytes: number;
+  private readonly outlineState: OutlineState;
   private readonly sweepIntervalMs: number;
   private readonly diskDeps: DiskCacheDeps;
   private lastSweep = Number.NEGATIVE_INFINITY;
@@ -135,7 +274,13 @@ export class HighlightService {
   private stopping = false;
   private readonly poolSize: number;
   private readonly recycleIdleMs: number;
-  private recycleTimer: ReturnType<typeof setTimeout> | undefined;
+  private recycleTimer: HighlightTimerHandle | undefined;
+  private readonly backgroundIdleMs: number;
+  private readonly maxBackgroundSkips: number;
+  private readonly setTimer: (callback: () => void, ms: number) => HighlightTimerHandle;
+  private readonly clearTimer: (handle: HighlightTimerHandle | undefined) => void;
+  private backgroundTimer: HighlightTimerHandle | undefined;
+  private backgroundReady = false;
 
   constructor(
     options: {
@@ -143,9 +288,11 @@ export class HighlightService {
       poolSize?: number;
       workerUrl?: URL;
       /** Builds each pool worker; tests count them. */
-      createWorker?: (url: URL) => Worker;
+      createWorker?: (url: URL) => HighlightWorkerInstance;
       maxMemoryBytes?: number;
       maxDiskBytes?: number;
+      maxOutlineMemoryBytes?: number;
+      maxOutlineDiskBytes?: number;
       sweepIntervalMs?: number;
       diskDeps?: DiskCacheDeps;
       scope?: DisposerScope;
@@ -153,16 +300,33 @@ export class HighlightService {
       maxSnippetCacheEntries?: number;
       /** Idle time before a worker due for recycling is replaced. */
       recycleIdleMs?: number;
+      /** Quiet time before non-highlight background jobs start on a multi-worker pool. */
+      backgroundIdleMs?: number;
+      /** Dispatches that may skip a waiting non-highlight background job before it is due. */
+      maxBackgroundSkips?: number;
+      /** Timer hooks for deterministic scheduling tests. */
+      setTimeout?: (callback: () => void, ms: number) => HighlightTimerHandle;
+      clearTimeout?: (handle: HighlightTimerHandle | undefined) => void;
     } = {},
   ) {
-    this.dir = join(options.cacheDir ?? defaultCacheDir(), "highlight");
+    const baseCacheDir = options.cacheDir ?? defaultCacheDir();
+    this.dir = join(baseCacheDir, "highlight");
+    this.outlineDir = join(baseCacheDir, "outline");
     this.maxMemoryBytes = options.maxMemoryBytes ?? DEFAULT_MEMORY_BYTES;
     this.maxDiskBytes = options.maxDiskBytes ?? DEFAULT_DISK_BYTES;
+    this.maxOutlineMemoryBytes = options.maxOutlineMemoryBytes ?? DEFAULT_OUTLINE_MEMORY_BYTES;
+    this.maxOutlineDiskBytes = options.maxOutlineDiskBytes ?? DEFAULT_OUTLINE_DISK_BYTES;
+    this.outlineState = initOutlineState();
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.diskDeps = options.diskDeps ?? defaultDiskCacheDeps;
     this.maxSnippetQueueChars = options.maxSnippetQueueChars ?? MAX_SNIPPET_QUEUE_CHARS;
     this.recycleIdleMs = options.recycleIdleMs ?? RECYCLE_IDLE_MS;
     this.poolSize = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
+    this.backgroundIdleMs =
+      options.backgroundIdleMs ?? (this.poolSize > 1 ? BACKGROUND_IDLE_MS : 0);
+    this.maxBackgroundSkips = options.maxBackgroundSkips ?? MAX_BACKGROUND_SKIPS;
+    this.setTimer = options.setTimeout ?? defaultHighlightSetTimeout;
+    this.clearTimer = options.clearTimeout ?? defaultHighlightClearTimeout;
     this.workerUrl = options.workerUrl ?? new URL("./highlightWorker.ts", import.meta.url);
     this.createWorker = options.createWorker ?? ((url) => new Worker(url));
     const scope = options.scope ?? createDisposerScope();
@@ -184,12 +348,21 @@ export class HighlightService {
     if (options.scope) {
       options.scope.add(() => {
         this.memory.clear();
+        this.outlineState.memory.clear();
+        this.outlineState.memoryBytes = 0;
       });
     }
   }
 
-  private makeJob(text: string, language: string): HighlightJob {
-    return { id: this.nextId++, text, language };
+  private makeJob(text: string, language: string, kind: "snippet"): HighlightSnippetJob;
+  private makeJob(text: string, language: string, kind: "highlight"): HighlightLinesJob;
+  private makeJob(text: string, language: string, kind: "outline"): HighlightJob;
+  private makeJob(
+    text: string,
+    language: string,
+    kind: "highlight" | "outline" | "snippet",
+  ): HighlightJob {
+    return { id: this.nextId++, kind, text, language };
   }
 
   /**
@@ -215,7 +388,7 @@ export class HighlightService {
     }
   }
 
-  private wireWorker(slot: Slot, worker: Worker, generation: number): void {
+  private wireWorker(slot: Slot, worker: HighlightWorkerInstance, generation: number): void {
     worker.unref();
 
     const onCrash = () => {
@@ -228,10 +401,18 @@ export class HighlightService {
           this.waiting.delete(slot.jobId);
           resolve({ lines: null, failed: true });
         }
+        const resolveOutline = this.outlineState.waiting.get(slot.jobId);
+        if (resolveOutline) {
+          this.outlineState.waiting.delete(slot.jobId);
+          resolveOutline({ outline: null, failed: true });
+        }
         slot.jobId = undefined;
       }
       slot.busy = false;
+      slot.foreground = false;
+      slot.background = false;
       slot.retireDue = false;
+      slot.pendingRetire = false;
       slot.retiring = false;
       slot.warming = false;
 
@@ -253,15 +434,69 @@ export class HighlightService {
         return;
       }
       const result: HighlightResult = message;
-      slot.jobId = undefined;
       if (result.loadedGrammars) {
         slot.loadedGrammars = result.loadedGrammars;
       }
       const failed = typeof result.error === "string";
+
+      // First message of a two-part highlight+outline job: resolve highlight lines
+      // immediately while keeping the slot busy until the outline message arrives (§1.3).
+      if (result.outlinePending && !failed && this.waiting.has(result.id)) {
+        slot.pendingRetire = Boolean(result.retire);
+        const resolve = this.waiting.get(result.id);
+        if (resolve) {
+          this.waiting.delete(result.id);
+          resolve({ lines: result.lines ?? null, failed: false });
+        }
+        return;
+      }
+
+      // Second message of a two-part highlight+outline job, or single-message outline-only job.
+      if ("outline" in result && !this.waiting.has(result.id)) {
+        slot.jobId = undefined;
+        const retire = Boolean(result.retire || slot.pendingRetire);
+        slot.pendingRetire = false;
+        const outlineOutcome: WorkerOutlineOutcome = {
+          outline:
+            failed || !result.outline
+              ? null
+              : attachOutlineBindings(result.outline, result.imports, result.exports),
+          failed,
+        };
+        const resolveOutline = this.outlineState.waiting.get(result.id);
+        if (retire && slot.retireDue) {
+          this.retireSlot(slot, worker);
+          if (resolveOutline) {
+            this.outlineState.waiting.delete(result.id);
+            resolveOutline(outlineOutcome);
+          }
+          return;
+        }
+        if (retire) slot.retireDue = true;
+        slot.busy = false;
+        slot.foreground = false;
+        slot.background = false;
+        worker.unref();
+        if (resolveOutline) {
+          this.outlineState.waiting.delete(result.id);
+          resolveOutline(outlineOutcome);
+        }
+        this.pump();
+        this.scheduleRecycle();
+        return;
+      }
+
+      slot.jobId = undefined;
+      slot.pendingRetire = false;
       const outcome: WorkerJobOutcome = {
         lines: failed ? null : (result.lines ?? null),
         failed,
       };
+      const staleOutlineResolve = this.outlineState.waiting.get(result.id);
+      if (staleOutlineResolve) {
+        this.outlineState.waiting.delete(result.id);
+        staleOutlineResolve({ outline: null, failed: true });
+      }
 
       // §4.5: a worker that has highlighted a file over the threshold is due
       // for replacement. It keeps serving work until the pool is idle; a due
@@ -278,6 +513,8 @@ export class HighlightService {
       if (result.retire) slot.retireDue = true;
 
       slot.busy = false;
+      slot.foreground = false;
+      slot.background = false;
       worker.unref();
       const resolve = this.waiting.get(result.id);
       if (resolve) {
@@ -296,12 +533,14 @@ export class HighlightService {
    * Replaces `worker`: the slot is retiring (not free) until its successor
    * starts under a new generation, so late events from `worker` are ignored.
    */
-  private retireSlot(slot: Slot, worker: Worker): void {
+  private retireSlot(slot: Slot, worker: HighlightWorkerInstance): void {
     const grammarsToWarm = slot.loadedGrammars;
     slot.loadedGrammars = [];
     slot.retireDue = false;
     slot.retiring = true;
     slot.busy = false;
+    slot.foreground = false;
+    slot.background = false;
     slot.generation += 1;
     const recycling = this.recycleSlot(slot, worker, grammarsToWarm).finally(() => {
       if (slot.recycling === recycling) {
@@ -312,8 +551,31 @@ export class HighlightService {
   }
 
   private cancelRecycle(): void {
-    clearTimeout(this.recycleTimer);
-    this.recycleTimer = undefined;
+    if (this.recycleTimer !== undefined) {
+      this.clearTimer(this.recycleTimer);
+      this.recycleTimer = undefined;
+    }
+  }
+
+  private cancelBackgroundTimer(): void {
+    if (this.backgroundTimer !== undefined) {
+      this.clearTimer(this.backgroundTimer);
+      this.backgroundTimer = undefined;
+    }
+  }
+
+  private get hasHighlightWork(): boolean {
+    if (this.queue.length > 0) return true;
+    if (this.backgroundQueue.some((q) => q.job.kind === "highlight")) return true;
+    if (this.snippetQueue.length > 0) return true;
+    if (this.slots.some((slot) => slot.busy && !slot.background)) return true;
+    for (const job of this.inFlight.values()) {
+      if (job.loading) return true;
+    }
+    for (const job of this.outlineState.inFlight.values()) {
+      if (job.priority === "foreground" && job.loading) return true;
+    }
+    return false;
   }
 
   /** True while any worker is running a job. */
@@ -329,7 +591,7 @@ export class HighlightService {
   private scheduleRecycle(): void {
     this.cancelRecycle();
     if (this.stopping || this.working || !this.slots.some((slot) => slot.retireDue)) return;
-    this.recycleTimer = setTimeout(() => {
+    this.recycleTimer = this.setTimer(() => {
       this.recycleTimer = undefined;
       this.recycleOneIdleSlot();
     }, this.recycleIdleMs);
@@ -351,7 +613,7 @@ export class HighlightService {
 
   private async recycleSlot(
     slot: Slot,
-    oldWorker: Worker,
+    oldWorker: HighlightWorkerInstance,
     grammarsToWarm: readonly GrammarId[],
   ): Promise<void> {
     await oldWorker.terminate().catch(() => undefined);
@@ -374,6 +636,18 @@ export class HighlightService {
     }
     this.pump();
     this.scheduleRecycle();
+  }
+
+  private promoteJob(queued: QueuedBlobJob | undefined): void {
+    if (!queued) return;
+    const idx = this.backgroundQueue.indexOf(queued);
+    if (idx !== -1) {
+      this.backgroundQueue.splice(idx, 1);
+      this.queue.push(queued);
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+      this.pump();
+    }
   }
 
   /**
@@ -400,34 +674,233 @@ export class HighlightService {
     if (pending) {
       if (priority === "foreground" && pending.priority === "background") {
         pending.priority = "foreground";
-        if (pending.queued) {
-          const idx = this.backgroundQueue.indexOf(pending.queued);
-          if (idx !== -1) {
-            this.backgroundQueue.splice(idx, 1);
-            this.queue.push(pending.queued);
-          }
-        }
+        this.promoteJob(pending.queued);
       }
       return pending.promise;
     }
+
+    let resolveOutlineJoin: ((val: ServerOutlineSymbol[] | null | undefined) => void) | undefined;
+    const outlineJoin = hasOutlineForLanguage(language)
+      ? new Promise<ServerOutlineSymbol[] | null | undefined>((resolve) => {
+          resolveOutlineJoin = resolve;
+        })
+      : undefined;
+
+    const outKey = hasOutlineForLanguage(language) ? outlineCacheKey(blob, language) : null;
+    const existingOutline = outKey ? this.outlineState.inFlight.get(outKey) : undefined;
+    const effectivePriority: HighlightPriority =
+      priority === "foreground" || existingOutline?.priority === "foreground"
+        ? "foreground"
+        : "background";
+
     const entry: InFlightBlobJob = {
-      priority,
+      priority: effectivePriority,
       promise: Promise.resolve(null),
+      loading: true,
+      outlineJoin,
     };
-    const job = this.fromDisk(key).then(async (cached) => {
-      if (cached !== undefined) return cached;
-      const text = await load().catch(() => null);
-      if (text === null) return this.store(key, null);
-      const outcome = await this.compute(text, language, entry);
-      if (outcome.failed) return null;
-      return this.store(key, outcome.lines);
-    });
+    if (existingOutline) {
+      existingOutline.parentBlobJob = entry;
+    }
+
+    const job = this.fromDisk(key).then(
+      async (cached) => {
+        if (cached !== undefined) {
+          entry.loading = false;
+          resolveOutlineJoin?.(undefined);
+          return cached;
+        }
+        const text =
+          existingOutline?.loadedText !== undefined
+            ? existingOutline.loadedText
+            : await load().catch(() => null);
+        entry.loadedText = text;
+        entry.loading = false;
+        if (text === null) {
+          resolveOutlineJoin?.(null);
+          return this.store(key, null);
+        }
+        const outcome = await this.compute(blob, language, text, entry, resolveOutlineJoin);
+        if (outcome.failed) return null;
+        return this.store(key, outcome.lines);
+      },
+      (err: unknown) => {
+        entry.loading = false;
+        resolveOutlineJoin?.(undefined);
+        throw err;
+      },
+    );
     entry.promise = job;
     this.inFlight.set(key, entry);
+    // The quiet window is reset when a highlight job actually needs a worker
+    // (compute), not here: a disk-cache hit never dispatches, and resetting on
+    // every probe would starve waiting outline jobs.
     // The caller handles the job's own rejection; this derived promise must not
     // become an unhandled rejection that takes the server down.
-    void job.finally(() => this.inFlight.delete(key)).catch(() => undefined);
+    void job
+      .finally(() => {
+        this.inFlight.delete(key);
+        this.pump();
+      })
+      .catch(() => undefined);
     return job;
+  }
+
+  /**
+   * `blob`'s symbol outline as `language` (§1.3). Joins an in-flight highlight
+   * job for the same blob when one is running; otherwise reads from the outline
+   * memory/disk cache (`cacheDir()/outline/`) or dispatches an outline-only
+   * worker job.
+   *
+   * Returns `null` deterministically when `language` has no outline query, the
+   * blob is binary (`load()` resolves to `null`), exceeds `MAX_HIGHLIGHT_CHARS`,
+   * or fails to parse. Rejects with `OutlineUnavailableError` on transient
+   * failures (worker crash/error, `load()` rejection, or service shutdown).
+   */
+  outline(
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    priority: HighlightPriority = "foreground",
+  ): Promise<ServerBlobOutline | null> {
+    if (this.stopping) {
+      return Promise.reject(new OutlineUnavailableError("Outline service is stopping"));
+    }
+    if (!hasOutlineForLanguage(language)) return Promise.resolve(null);
+    const key = outlineCacheKey(blob, language);
+    const remembered = this.outlineState.memory.get(key);
+    if (remembered !== undefined) {
+      this.rememberOutline(key, remembered.symbols, remembered.bytes);
+      return Promise.resolve(toBlobOutline(blob, language, remembered.symbols));
+    }
+    const pendingOutline = this.outlineState.inFlight.get(key);
+    if (pendingOutline) {
+      if (priority === "foreground" && pendingOutline.priority === "background") {
+        pendingOutline.priority = "foreground";
+        this.promoteJob(pendingOutline.queued);
+        if (
+          pendingOutline.parentBlobJob &&
+          pendingOutline.parentBlobJob.priority === "background"
+        ) {
+          pendingOutline.parentBlobJob.priority = "foreground";
+          this.promoteJob(pendingOutline.parentBlobJob.queued);
+        }
+      }
+      if (pendingOutline.fromHighlight) {
+        return pendingOutline.promise.then(
+          (symbols) => toBlobOutline(blob, language, symbols),
+          () => {
+            if (this.outlineState.inFlight.get(key) === pendingOutline) {
+              this.outlineState.inFlight.delete(key);
+            }
+            if (this.stopping) {
+              throw new OutlineUnavailableError("Outline service is stopping");
+            }
+            return this.outline(blob, language, load, priority);
+          },
+        );
+      }
+      return pendingOutline.promise.then((symbols) => toBlobOutline(blob, language, symbols));
+    }
+
+    const hlKey = `${blob}-${language}-${HIGHLIGHTER_VERSION}`;
+    const hlPending = this.inFlight.get(hlKey);
+    if (hlPending?.outlineJoin) {
+      if (priority === "foreground" && hlPending.priority === "background") {
+        hlPending.priority = "foreground";
+        this.promoteJob(hlPending.queued);
+      }
+    }
+
+    const entry: InFlightOutlineJob = {
+      priority,
+      promise: Promise.resolve(null),
+      loading: true,
+      parentBlobJob: hlPending,
+    };
+
+    const job = (async (): Promise<ServerOutlineSymbol[] | null> => {
+      try {
+        if (hlPending?.outlineJoin) {
+          const joined = await hlPending.outlineJoin;
+          if (joined !== undefined) return joined;
+        }
+        const afterWait = this.outlineState.memory.get(key);
+        if (afterWait !== undefined) {
+          this.rememberOutline(key, afterWait.symbols, afterWait.bytes);
+          return afterWait.symbols;
+        }
+        const cached = await this.fromOutlineDisk(key);
+        if (cached !== undefined) return cached;
+
+        const hlNow = this.inFlight.get(hlKey);
+        if (hlNow?.outlineJoin) {
+          entry.parentBlobJob = hlNow;
+          if (entry.priority === "foreground" && hlNow.priority === "background") {
+            hlNow.priority = "foreground";
+            this.promoteJob(hlNow.queued);
+          }
+          const joined = await hlNow.outlineJoin;
+          if (joined !== undefined) return joined;
+        }
+
+        let text: string | null;
+        const reusedText = entry.parentBlobJob?.loadedText ?? hlPending?.loadedText;
+        if (reusedText !== undefined) {
+          text = reusedText;
+        } else {
+          try {
+            text = await load();
+          } catch (err) {
+            throw new OutlineUnavailableError(
+              err instanceof Error ? err.message : "Failed to load blob for outline",
+            );
+          }
+        }
+        entry.loadedText = text;
+
+        const hlAfterLoad = this.inFlight.get(hlKey);
+        if (hlAfterLoad?.outlineJoin) {
+          entry.parentBlobJob = hlAfterLoad;
+          if (entry.priority === "foreground" && hlAfterLoad.priority === "background") {
+            hlAfterLoad.priority = "foreground";
+            this.promoteJob(hlAfterLoad.queued);
+          }
+          const joined = await hlAfterLoad.outlineJoin;
+          if (joined !== undefined) return joined;
+        }
+
+        if (text === null) {
+          this.rememberOutline(key, null, 4);
+          return null;
+        }
+        if (text.length > MAX_HIGHLIGHT_CHARS) {
+          return this.storeOutline(key, null);
+        }
+        entry.loading = false;
+        const outcome = await this.computeOutline(key, text, language, entry);
+        if (outcome.failed) {
+          throw new OutlineUnavailableError("Outline worker job failed");
+        }
+        return this.storeOutline(key, outcome.outline);
+      } finally {
+        entry.loading = false;
+      }
+    })();
+
+    entry.promise = job;
+    this.outlineState.inFlight.set(key, entry);
+    if (priority === "foreground") {
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+    }
+    void job
+      .finally(() => {
+        this.outlineState.inFlight.delete(key);
+        this.pump();
+      })
+      .catch(() => undefined);
+    return job.then((symbols) => toBlobOutline(blob, language, symbols));
   }
 
   /**
@@ -466,7 +939,7 @@ export class HighlightService {
       }
       entry = {
         key,
-        job: this.makeJob(text, language),
+        job: this.makeJob(text, language, "snippet"),
         dispatched: false,
         waiters: new Set(),
       };
@@ -507,13 +980,16 @@ export class HighlightService {
   async stop(): Promise<void> {
     this.stopping = true;
     this.cancelRecycle();
+    this.cancelBackgroundTimer();
     while (this.queue.length > 0) {
       const item = this.queue.shift();
-      item?.resolve({ lines: null, failed: true });
+      item?.resolve?.({ lines: null, failed: true });
+      item?.resolveOutline?.({ outline: null, failed: true });
     }
     while (this.backgroundQueue.length > 0) {
       const item = this.backgroundQueue.shift();
-      item?.resolve({ lines: null, failed: true });
+      item?.resolve?.({ lines: null, failed: true });
+      item?.resolveOutline?.({ outline: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
       const entry = this.snippetQueue.shift();
@@ -530,8 +1006,14 @@ export class HighlightService {
       this.waiting.delete(id);
       resolve({ lines: null, failed: true });
     }
+    for (const [id, resolveOutline] of this.outlineState.waiting) {
+      this.outlineState.waiting.delete(id);
+      resolveOutline({ outline: null, failed: true });
+    }
     this.snippetQueueChars = 0;
     this.memory.clear();
+    this.outlineState.memory.clear();
+    this.outlineState.memoryBytes = 0;
     this.snippetCache.clear();
     this.ownScope?.dispose();
     await Promise.all(
@@ -555,8 +1037,40 @@ export class HighlightService {
         this.remember(key, parsed, raw.length);
         return parsed;
       }
-    } catch {
-      /* not cached yet, or unreadable: compute */
+    } catch (err) {
+      if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") {
+        return undefined;
+      }
+      /* unreadable or corrupt cache entry: recompute */
+    }
+    return undefined;
+  }
+
+  private async fromOutlineDisk(key: string): Promise<ServerOutlineSymbol[] | null | undefined> {
+    try {
+      const file = join(this.outlineDir, `${key}.json`);
+      const raw = await readFile(file, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || Array.isArray(parsed)) {
+        touchEntry(file, this.diskDeps);
+        this.rememberOutline(key, parsed, raw.length);
+        return parsed;
+      }
+      if (typeof parsed === "object" && "symbols" in parsed && Array.isArray(parsed.symbols)) {
+        const imports =
+          "imports" in parsed && Array.isArray(parsed.imports) ? parsed.imports : undefined;
+        const exports =
+          "exports" in parsed && Array.isArray(parsed.exports) ? parsed.exports : undefined;
+        const attached = attachOutlineBindings(parsed.symbols, imports, exports);
+        touchEntry(file, this.diskDeps);
+        this.rememberOutline(key, attached, raw.length);
+        return attached;
+      }
+    } catch (err) {
+      if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") {
+        return undefined;
+      }
+      /* unreadable or corrupt cache entry: recompute */
     }
     return undefined;
   }
@@ -575,12 +1089,44 @@ export class HighlightService {
     return lines;
   }
 
+  private storeOutline(
+    key: string,
+    outline: OutlineWithBindings | null,
+  ): ServerOutlineSymbol[] | null {
+    const payload =
+      outline !== null && (outline.imports !== undefined || outline.exports !== undefined)
+        ? {
+            symbols: Array.from(outline),
+            ...(outline.imports !== undefined ? { imports: outline.imports } : {}),
+            ...(outline.exports !== undefined ? { exports: outline.exports } : {}),
+          }
+        : outline;
+    const json = JSON.stringify(payload);
+    this.rememberOutline(key, outline, json.length);
+    if (!this.stopping) {
+      try {
+        writeFileAtomic(join(this.outlineDir, `${key}.json`), json, this.diskDeps);
+      } catch {
+        /* an unwritable cache directory: the memory cache still serves this process */
+      }
+      this.sweepOutlineSoon();
+    }
+    return outline;
+  }
+
   /** Keeps the disk cache under its cap: after a write, at most once per interval. */
   private sweepSoon(): void {
     const now = Date.now();
     if (now - this.lastSweep < this.sweepIntervalMs) return;
     this.lastSweep = now;
     sweepCacheDir(this.dir, this.maxDiskBytes, this.diskDeps);
+  }
+
+  private sweepOutlineSoon(): void {
+    const now = Date.now();
+    if (now - this.outlineState.lastSweep < this.sweepIntervalMs) return;
+    this.outlineState.lastSweep = now;
+    sweepCacheDir(this.outlineDir, this.maxOutlineDiskBytes, this.diskDeps);
   }
 
   /** Stores result into memory cache front, evicting oldest if exceeding entry or byte cap. */
@@ -604,22 +1150,179 @@ export class HighlightService {
     }
   }
 
+  private rememberOutline(key: string, symbols: ServerOutlineSymbol[] | null, bytes: number): void {
+    const mem = this.outlineState.memory;
+    const previous = mem.get(key);
+    if (previous) {
+      mem.delete(key);
+      this.outlineState.memoryBytes -= previous.bytes;
+    }
+    mem.set(key, { symbols, bytes });
+    this.outlineState.memoryBytes += bytes;
+
+    while (
+      mem.size > 1 &&
+      (mem.size > OUTLINE_MEMORY_ENTRIES ||
+        this.outlineState.memoryBytes > this.maxOutlineMemoryBytes)
+    ) {
+      const oldest = mem.keys().next();
+      if (oldest.done) break;
+      this.outlineState.memoryBytes -= mem.get(oldest.value)?.bytes ?? 0;
+      mem.delete(oldest.value);
+    }
+  }
+
   private compute(
+    blob: string,
+    language: string,
+    text: string,
+    entry: InFlightBlobJob,
+    resolveOutlineJoin?: (val: ServerOutlineSymbol[] | null | undefined) => void,
+  ): Promise<WorkerJobOutcome> {
+    if (this.stopping) {
+      resolveOutlineJoin?.(undefined);
+      return Promise.resolve({ lines: null, failed: true });
+    }
+    const hasOutline = hasOutlineForLanguage(language);
+    const fullOutKey = hasOutline ? outlineCacheKey(blob, language) : null;
+    const cachedOutline =
+      fullOutKey !== null ? this.outlineState.memory.get(fullOutKey) : undefined;
+    const lazyOutline = text.length > LAZY_OUTLINE_THRESHOLD_CHARS;
+    const outKey =
+      fullOutKey !== null && cachedOutline === undefined && !lazyOutline ? fullOutKey : null;
+    return new Promise((resolve) => {
+      const job = this.makeJob(text, language, "highlight");
+      if (outKey === null) {
+        job.skipOutline = true;
+      }
+      let resolveOutlineWaiter: ((outcome: WorkerOutlineOutcome) => void) | undefined;
+      let adoptedIdx = -1;
+      let adoptedFromFg = false;
+      let adoptedOutline: QueuedBlobJob | undefined;
+      if (outKey !== null) {
+        const existingOutline = this.outlineState.inFlight.get(outKey);
+        adoptedOutline = existingOutline?.queued;
+        if (existingOutline) {
+          existingOutline.parentBlobJob = entry;
+          if (existingOutline.priority === "foreground" && entry.priority === "background") {
+            entry.priority = "foreground";
+          }
+        }
+        if (adoptedOutline) {
+          const fgIdx = this.queue.indexOf(adoptedOutline);
+          if (fgIdx !== -1) {
+            this.queue.splice(fgIdx, 1);
+            adoptedIdx = fgIdx;
+            adoptedFromFg = true;
+          } else {
+            const bgIdx = this.backgroundQueue.indexOf(adoptedOutline);
+            if (bgIdx !== -1) {
+              this.backgroundQueue.splice(bgIdx, 1);
+              adoptedIdx = bgIdx;
+            }
+          }
+        }
+        const wasAdopted = adoptedIdx !== -1 && adoptedOutline !== undefined;
+        const outlinePromise = new Promise<ServerOutlineSymbol[] | null>(
+          (resOutline, rejOutline) => {
+            resolveOutlineWaiter = (outcome) => {
+              if (outcome.failed) {
+                if (wasAdopted && adoptedOutline) {
+                  if (this.stopping) {
+                    adoptedOutline.resolveOutline?.({ outline: null, failed: true });
+                  } else if (adoptedFromFg || existingOutline?.priority === "foreground") {
+                    this.queue.push(adoptedOutline);
+                    this.pump();
+                  } else {
+                    this.backgroundQueue.push(adoptedOutline);
+                    this.pump();
+                  }
+                }
+                resolveOutlineJoin?.(undefined);
+                rejOutline(new OutlineUnavailableError("Outline worker job failed"));
+                return;
+              }
+              const stored = this.storeOutline(outKey, outcome.outline);
+              if (wasAdopted && adoptedOutline) {
+                adoptedOutline.resolveOutline?.({ outline: stored, failed: false });
+              }
+              resolveOutlineJoin?.(stored);
+              resOutline(stored);
+            };
+          },
+        );
+        void outlinePromise.catch(() => undefined);
+        if (!existingOutline && !this.outlineState.memory.has(outKey)) {
+          const outlineEntry: InFlightOutlineJob = {
+            priority: entry.priority,
+            promise: outlinePromise,
+            parentBlobJob: entry,
+            fromHighlight: true,
+          };
+          this.outlineState.inFlight.set(outKey, outlineEntry);
+          void outlinePromise
+            .finally(() => {
+              if (this.outlineState.inFlight.get(outKey) === outlineEntry) {
+                this.outlineState.inFlight.delete(outKey);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } else if (!hasOutline) {
+        resolveOutlineJoin?.(null);
+      } else if (cachedOutline !== undefined) {
+        resolveOutlineJoin?.(cachedOutline.symbols);
+      } else {
+        resolveOutlineJoin?.(undefined);
+      }
+
+      const queued: QueuedBlobJob = {
+        job,
+        outlineKey: outKey ?? undefined,
+        skipCount: 0,
+        resolve: (outcome) => {
+          entry.queued = undefined;
+          resolve(outcome);
+        },
+        resolveOutline: resolveOutlineWaiter,
+      };
+      entry.queued = queued;
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+      if (entry.priority === "foreground") {
+        if (adoptedFromFg && adoptedIdx !== -1 && adoptedIdx <= this.queue.length) {
+          this.queue.splice(adoptedIdx, 0, queued);
+        } else {
+          this.queue.push(queued);
+        }
+      } else {
+        this.backgroundQueue.push(queued);
+      }
+      this.pump();
+    });
+  }
+
+  private computeOutline(
+    outKey: string,
     text: string,
     language: string,
-    entry: InFlightBlobJob,
-  ): Promise<WorkerJobOutcome> {
-    if (this.stopping) return Promise.resolve({ lines: null, failed: true });
+    entry: InFlightOutlineJob,
+  ): Promise<WorkerOutlineOutcome> {
+    if (this.stopping) return Promise.resolve({ outline: null, failed: true });
     return new Promise((resolve) => {
       const queued: QueuedBlobJob = {
-        job: this.makeJob(text, language),
-        resolve: (outcome) => {
+        job: this.makeJob(text, language, "outline"),
+        outlineKey: outKey,
+        skipCount: 0,
+        resolveOutline: (outcome) => {
           entry.queued = undefined;
           resolve(outcome);
         },
       };
       entry.queued = queued;
       if (entry.priority === "foreground") {
+        this.backgroundReady = false;
+        this.cancelBackgroundTimer();
         this.queue.push(queued);
       } else {
         this.backgroundQueue.push(queued);
@@ -628,27 +1331,123 @@ export class HighlightService {
     });
   }
 
+  private isAdoptingOutline(q: QueuedBlobJob): boolean {
+    return (
+      q.job.kind === "outline" &&
+      q.outlineKey !== undefined &&
+      Boolean(this.outlineState.inFlight.get(q.outlineKey)?.parentBlobJob?.loading)
+    );
+  }
+
+  private incrementWaitingBackgroundSkips(): void {
+    for (const waiting of this.backgroundQueue) {
+      if (waiting.job.kind !== "highlight" && !this.isAdoptingOutline(waiting)) {
+        waiting.skipCount += 1;
+      }
+    }
+  }
+
   private pump(): void {
     if (this.stopping) return;
     this.warm();
+    if (this.hasHighlightWork) {
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+    }
+
     for (const slot of this.slots) {
       if (slot.busy || slot.retiring || slot.warming) continue;
-      const nextBlob = this.queue.shift() ?? this.backgroundQueue.shift();
+      let nextBlob: QueuedBlobJob | undefined;
+      let isForeground = false;
+      let isBackground = false;
+      while (true) {
+        const hasBgSlot = !this.slots.some((s) => s.busy && s.background);
+        const freeSlots = this.slots.filter((s) => !s.busy && !s.retiring && !s.warming).length;
+        const hasNotDueBgSlot =
+          hasBgSlot && (this.slots.length <= 1 ? freeSlots >= 1 : freeSlots > 1);
+
+        let candidate: QueuedBlobJob | undefined;
+        let fromFg = false;
+        let fromBg = false;
+
+        const dueBgIdx = hasBgSlot
+          ? this.backgroundQueue.findIndex(
+              (q) =>
+                q.job.kind !== "highlight" &&
+                !this.isAdoptingOutline(q) &&
+                q.skipCount >= this.maxBackgroundSkips,
+            )
+          : -1;
+        if (dueBgIdx !== -1) {
+          candidate = this.backgroundQueue.splice(dueBgIdx, 1)[0];
+          fromBg = true;
+        } else {
+          const fgReadyIdx = this.queue.findIndex((q) => !this.isAdoptingOutline(q));
+          if (fgReadyIdx !== -1) {
+            candidate = this.queue.splice(fgReadyIdx, 1)[0];
+            fromFg = true;
+          } else {
+            const bgHlIdx = this.backgroundQueue.findIndex((q) => q.job.kind === "highlight");
+            if (bgHlIdx !== -1) {
+              candidate = this.backgroundQueue.splice(bgHlIdx, 1)[0];
+            } else if (
+              hasNotDueBgSlot &&
+              !this.hasHighlightWork &&
+              (this.backgroundIdleMs === 0 || this.backgroundReady)
+            ) {
+              const bgIdx = this.backgroundQueue.findIndex(
+                (q) => q.job.kind !== "highlight" && !this.isAdoptingOutline(q),
+              );
+              if (bgIdx !== -1) {
+                candidate = this.backgroundQueue.splice(bgIdx, 1)[0];
+                fromBg = true;
+              }
+            }
+          }
+        }
+
+        if (!candidate) break;
+        if (candidate.job.kind === "outline" && candidate.outlineKey) {
+          const mem = this.outlineState.memory.get(candidate.outlineKey);
+          if (mem !== undefined) {
+            candidate.resolveOutline?.({ outline: mem.symbols, failed: false });
+            continue;
+          }
+        }
+        nextBlob = candidate;
+        isForeground = fromFg;
+        isBackground = fromBg;
+        break;
+      }
       if (nextBlob) {
+        const dispatchedBlob = nextBlob;
+        this.incrementWaitingBackgroundSkips();
         slot.busy = true;
+        slot.foreground = isForeground;
+        slot.background = isBackground;
         this.cancelRecycle();
-        slot.jobId = nextBlob.job.id;
+        slot.jobId = dispatchedBlob.job.id;
         slot.worker.ref();
-        this.waiting.set(nextBlob.job.id, (outcome) => nextBlob.resolve(outcome));
+        if (dispatchedBlob.resolve) {
+          this.waiting.set(dispatchedBlob.job.id, (outcome) => dispatchedBlob.resolve?.(outcome));
+        }
+        if (dispatchedBlob.resolveOutline) {
+          this.outlineState.waiting.set(dispatchedBlob.job.id, (outcome) =>
+            dispatchedBlob.resolveOutline?.(outcome),
+          );
+        }
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
-        slot.worker.postMessage(nextBlob.job);
+        slot.worker.postMessage(dispatchedBlob.job);
         continue;
       }
       const nextSnippet = this.snippetQueue.shift();
-      if (!nextSnippet) return;
+      if (!nextSnippet) break;
       this.snippetQueueChars -= nextSnippet.job.text.length;
       nextSnippet.dispatched = true;
+      this.incrementWaitingBackgroundSkips();
       slot.busy = true;
+      slot.foreground = false;
+      slot.background = false;
       this.cancelRecycle();
       slot.jobId = nextSnippet.job.id;
       slot.worker.ref();
@@ -680,6 +1479,35 @@ export class HighlightService {
       });
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
       slot.worker.postMessage(nextSnippet.job);
+    }
+
+    const hasPendingDispatch =
+      this.hasHighlightWork || this.slots.some((s) => s.busy || s.retiring || s.warming);
+    const hasNotDueNonHl = this.backgroundQueue.some(
+      (q) =>
+        q.job.kind !== "highlight" &&
+        !this.isAdoptingOutline(q) &&
+        q.skipCount < this.maxBackgroundSkips,
+    );
+    if (
+      !hasNotDueNonHl ||
+      hasPendingDispatch ||
+      this.backgroundReady ||
+      this.backgroundIdleMs <= 0
+    ) {
+      this.cancelBackgroundTimer();
+      if (this.backgroundQueue.length === 0 && !this.slots.some((s) => s.busy && s.background)) {
+        this.backgroundReady = false;
+      }
+    } else if (!this.backgroundTimer) {
+      this.backgroundTimer = this.setTimer(() => {
+        this.backgroundTimer = undefined;
+        if (!this.hasHighlightWork) {
+          this.backgroundReady = true;
+        }
+        this.pump();
+      }, this.backgroundIdleMs);
+      this.backgroundTimer.unref?.();
     }
   }
 }

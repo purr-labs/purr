@@ -2452,12 +2452,14 @@ type RenameEntry = { path: string; oldPath?: string | null };
  * ordering guarantee rather than betting that no future flag (`-C`, a
  * combined-merge diff) ever produces one. Pure; exported for direct unit-testing.
  */
-export const buildRenameLookup = (
-  files: readonly RenameEntry[],
-): ReadonlyMap<string, RenameEntry> => {
-  const lookup = new Map<string, RenameEntry>();
+export const buildRenameLookup = <
+  T extends { path: string | null; oldPath?: string | null } = RenameEntry,
+>(
+  files: readonly T[],
+): ReadonlyMap<string, T> => {
+  const lookup = new Map<string, T>();
   for (const file of files) {
-    if (!lookup.has(file.path)) lookup.set(file.path, file);
+    if (file.path && !lookup.has(file.path)) lookup.set(file.path, file);
     if (file.oldPath && !lookup.has(file.oldPath)) lookup.set(file.oldPath, file);
   }
   return lookup;

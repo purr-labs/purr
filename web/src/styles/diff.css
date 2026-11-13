@@ -2102,3 +2102,65 @@ table.diff-table.md-diff-table.split td.empty {
   align-items: center;
   justify-content: center;
 }
+
+/* ----------------------------------------------------- hunk symbol labels */
+
+tr.hunk-head td {
+  white-space: nowrap;
+}
+
+table.diff-table:not(.nowrap) tr.hunk-head td,
+table.diff-table.split tr.hunk-head td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Unified nowrap: the text after the sticky lead stops at the visible pane
+   edge instead of widening the table. 113px = the lead's sticky offset; 131px
+   = the lead (103px) plus its margin and the cell's padding, measured. */
+table.diff-table.nowrap:not(.split) .hunk-head-text {
+  display: inline-block;
+  vertical-align: top;
+  position: sticky;
+  left: 113px;
+  max-width: calc(var(--diff-pane-width, 100vw) - 131px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hunk-symbol-label {
+  display: inline;
+}
+
+.hunk-symbol-seg {
+  color: var(--text);
+}
+
+.hunk-symbol-seg.muted,
+.hunk-symbol-sep,
+.hunk-symbol-comma,
+.hunk-symbol-more {
+  color: var(--text-muted);
+}
+
+.hunk-symbol-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  line-height: 16px;
+  padding: 0 var(--space-1);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+
+.hunk-symbol-fold-btn:hover,
+.hunk-symbol-fold-btn[data-state="open"] {
+  background: var(--control-bg);
+}

@@ -3,6 +3,7 @@ import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 
 export const CONTEXT_STEPS = [3, 12, 100000];
+export const FULL_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100_000;
 
 export const contextLabel = (context: number): string =>
   context >= 100000 ? "full file" : `${context} lines`;

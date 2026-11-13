@@ -41,7 +41,7 @@ export const refreshMovedScope = (prKey: string, scope: string, snapshotId?: str
     });
   // An unobserved in-flight read for the old resolution must be cancelled
   // before it is marked stale. Observed queries refetch through invalidation.
-  for (const family of ["diff", "shape"] as const) {
+  for (const family of ["diff", "shape", "symbols"] as const) {
     for (const query of queries(family)) {
       if (query.state.fetchStatus === "fetching" && query.getObserversCount() === 0) {
         void queryClient

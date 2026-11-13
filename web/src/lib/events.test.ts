@@ -22,7 +22,7 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
-import { statusKey } from "../queries/keys.ts";
+import { statusKey, symbolsKey, symbolsPrefix } from "../queries/keys.ts";
 import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
 import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -547,6 +547,53 @@ describe("usePurrEvents EventSource client", () => {
       });
 
       expect(elsewhereNotice(fixtureRef)?.pinned).toBe("A");
+    });
+
+    it("invalidates cached symbols queries on move-index-updated and whitespace-mode", async () => {
+      const session = makeSession({ base: "base-1111", head: "head-2222", mode: "shown" });
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      queryClient.setQueryData(
+        symbolsKey(fixtureRef, "unbound", "head", "src/widget.ts", "shown"),
+        {
+          oldOutline: null,
+          newOutline: null,
+          changed: [],
+          formattingOnlyRuns: [],
+        },
+      );
+
+      resetUi({
+        scope: "head",
+        path: "src/widget.ts",
+        booted: true,
+      });
+
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
+      const instance = MockEventSource.instances[0]!;
+
+      instance.emit("move-index-updated", {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        scope: "head",
+        base: "base-1111",
+        head: "head-2222",
+      });
+
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: symbolsPrefix(fixtureRef, "unbound", "head"),
+        });
+      });
+
+      invalidateSpy.mockClear();
+      stubFetch({ "/session": makeSession({ mode: "hidden" }) });
+      instance.emit("whitespace-mode", { mode: "hidden" });
+
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: symbolsPrefix(fixtureRef),
+      });
     });
   });
 });

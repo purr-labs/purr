@@ -12,8 +12,11 @@ import {
   type Range,
 } from "web-tree-sitter";
 
+import type { OutlineSymbol } from "@purr/api-types";
 import { escapeHtml, languageForFence, type RoleClass } from "@purr/highlight";
 
+import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
+import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
   grammarForLanguage,
   MAX_HIGHLIGHT_CHARS,
@@ -40,10 +43,17 @@ const WARMUP_CODE = WARMUP_LINES.join("\n");
 export interface EngineOptions {
   grammarsDir: string;
   runtimeWasm?: string;
+  outlineQueries?: Partial<Record<GrammarId, string>>;
 }
 
 export interface HighlightEngine {
   highlightLines(text: string, language: string | null): Promise<string[] | null>;
+  highlightAndOutline(
+    text: string,
+    language: string | null,
+    onLines: (lines: string[] | null) => void | Promise<void>,
+  ): Promise<OutlineWithBindings | null>;
+  extractOutline(text: string, language: string | null): Promise<OutlineWithBindings | null>;
   loadedGrammars(): GrammarId[];
   warmGrammars(ids: readonly GrammarId[]): Promise<void>;
 }
@@ -68,6 +78,7 @@ interface LoadedGrammar {
   lang: Language;
   query: Query;
   injectionsQuery?: Query;
+  outlineQuery?: Query | null;
 }
 
 const createParseCallback =
@@ -443,7 +454,28 @@ export const createSpanCollector = (rawLines: readonly string[]): SpanCollector 
   };
 };
 
-export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): HighlightEngine => {
+const prepareInput = (
+  text: string,
+): { raw: string[]; inputLines: string[]; input: string; long: Set<number> | null } => {
+  const source = text.endsWith("\n") ? text.slice(0, -1) : text;
+  const raw = source.split("\n");
+  let long: Set<number> | null = null;
+  for (let index = 0; index < raw.length; index++) {
+    if (raw[index]!.length > MAX_HIGHLIGHT_LINE) {
+      long ??= new Set<number>();
+      long.add(index);
+    }
+  }
+  const inputLines = long ? raw.map((line, index) => (long.has(index) ? "" : line)) : raw;
+  const input = long ? inputLines.join("\n") : source;
+  return { raw, inputLines, input, long };
+};
+
+export const createEngine = ({
+  grammarsDir,
+  runtimeWasm,
+  outlineQueries,
+}: EngineOptions): HighlightEngine => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: loaded tree-sitter grammars for this worker
   const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: in-flight grammar load promises for this worker
@@ -527,12 +559,67 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
     return loadPromise;
   };
 
-  const highlightCode = async (
+  const resolveOutlineSource = (id: GrammarId): string | null =>
+    outlineQueries !== undefined
+      ? Object.hasOwn(outlineQueries, id)
+        ? (outlineQueries[id] ?? null)
+        : null
+      : outlineQueryForGrammar(id);
+
+  /**
+   * Lazily compiles the outline query for `grammar` on first outline extraction
+   * (after highlight lines have already been posted), so highlight latency is
+   * unaffected by outline query compilation and a broken outline query yields a
+   * `null` outline without failing highlighting.
+   */
+  const getOutlineQuery = (grammar: LoadedGrammar): Query | null => {
+    if (grammar.outlineQuery !== undefined) return grammar.outlineQuery;
+    const outlineSource = resolveOutlineSource(grammar.id);
+    if (!outlineSource) {
+      grammar.outlineQuery = null;
+      return null;
+    }
+    try {
+      grammar.outlineQuery = new Query(grammar.lang, outlineSource);
+      return grammar.outlineQuery;
+    } catch {
+      grammar.outlineQuery = null;
+      return null;
+    }
+  };
+
+  const extractOutlineFromRoot = (
+    grammar: LoadedGrammar,
+    rootNode: Node,
+    hasElidedLines = false,
+  ): OutlineWithBindings | null => {
+    const outlineQuery = getOutlineQuery(grammar);
+    if (!outlineQuery) return null;
+    try {
+      return extractOutline(
+        outlineQuery.matches(rootNode),
+        rootNode,
+        grammar.id,
+        hasElidedLines ? { hasElidedLines: true } : undefined,
+      );
+    } catch {
+      return null;
+    }
+  };
+
+  const runHighlightAndOutline = async (
     code: string,
     rawLines: readonly string[],
+    rawOriginal: readonly string[],
+    long: ReadonlySet<number> | null,
     hostGrammar: LoadedGrammar,
-    options: { skipMarkdownInline?: boolean; warmup?: boolean },
-  ): Promise<string[]> => {
+    options: {
+      skipMarkdownInline?: boolean;
+      warmup?: boolean;
+      onLines?: (lines: string[]) => void | Promise<void>;
+      withOutline?: boolean;
+    },
+  ): Promise<{ lines: string[]; outline: OutlineSymbol[] | null }> => {
     const parser = await getParser();
     const parseInput = createParseCallback(code);
     const { lineSpans, pushSpan, applyCapture, resetParents } = createSpanCollector(rawLines);
@@ -601,56 +688,71 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
           }
         }
       }
+
+      const injections: { targetId: GrammarId; ranges: Range[] }[] = [];
+      for (const [targetId, ranges] of combinedByLang) {
+        const sorted = ranges.toSorted((a, b) => a.startIndex - b.startIndex);
+        const validRanges: Range[] = [];
+        let lastEnd = -1;
+        for (const r of sorted) {
+          if (r.startIndex >= lastEnd && r.startIndex < r.endIndex) {
+            validRanges.push(r);
+            lastEnd = r.endIndex;
+          }
+        }
+        if (validRanges.length > 0) {
+          injections.push({ targetId, ranges: validRanges });
+        }
+      }
+      injections.push(...singleInjections);
+
+      if (injections.length > 0) {
+        const needed = new Set<GrammarId>(injections.map((item) => item.targetId));
+        await Promise.all(Array.from(needed, (id) => loadGrammar(id)));
+
+        for (const { targetId, ranges } of injections) {
+          const injectedGrammar = loadedLanguages.get(targetId)!;
+
+          if (targetId !== "markdown_inline") {
+            for (const r of ranges) {
+              pushSpan(r.startPosition, r.endPosition, r.endIndex - r.startIndex, null, true, true);
+            }
+          }
+
+          parser.setLanguage(injectedGrammar.lang);
+          const injectedTree = parser.parse(parseInput, null, { includedRanges: ranges });
+          if (!injectedTree) throw new Error(`Failed to parse injected ${targetId}`);
+          resetParents();
+          try {
+            const injCaptures = injectedGrammar.query.captures(injectedTree.rootNode);
+            for (const c of injCaptures) {
+              applyCapture(c.name, c.node, targetId, ranges);
+            }
+          } finally {
+            injectedTree.delete();
+          }
+        }
+      }
+
+      const lines = rawLines.map((lineText, r) => renderLine(lineText, lineSpans[r] ?? []));
+      if (long) {
+        for (const index of long) {
+          lines[index] = escapeHtml(rawOriginal[index]!);
+        }
+      }
+
+      if (options.onLines) {
+        await options.onLines(lines);
+      }
+
+      const outline = options.withOutline
+        ? extractOutlineFromRoot(hostGrammar, tree.rootNode, long !== null)
+        : null;
+
+      return { lines, outline };
     } finally {
       tree.delete();
     }
-
-    const injections: { targetId: GrammarId; ranges: Range[] }[] = [];
-    for (const [targetId, ranges] of combinedByLang) {
-      const sorted = ranges.toSorted((a, b) => a.startIndex - b.startIndex);
-      const validRanges: Range[] = [];
-      let lastEnd = -1;
-      for (const r of sorted) {
-        if (r.startIndex >= lastEnd && r.startIndex < r.endIndex) {
-          validRanges.push(r);
-          lastEnd = r.endIndex;
-        }
-      }
-      if (validRanges.length > 0) {
-        injections.push({ targetId, ranges: validRanges });
-      }
-    }
-    injections.push(...singleInjections);
-
-    if (injections.length > 0) {
-      const needed = new Set<GrammarId>(injections.map((item) => item.targetId));
-      await Promise.all(Array.from(needed, (id) => loadGrammar(id)));
-
-      for (const { targetId, ranges } of injections) {
-        const injectedGrammar = loadedLanguages.get(targetId)!;
-
-        if (targetId !== "markdown_inline") {
-          for (const r of ranges) {
-            pushSpan(r.startPosition, r.endPosition, r.endIndex - r.startIndex, null, true, true);
-          }
-        }
-
-        parser.setLanguage(injectedGrammar.lang);
-        const injectedTree = parser.parse(parseInput, null, { includedRanges: ranges });
-        if (!injectedTree) throw new Error(`Failed to parse injected ${targetId}`);
-        resetParents();
-        try {
-          const injCaptures = injectedGrammar.query.captures(injectedTree.rootNode);
-          for (const c of injCaptures) {
-            applyCapture(c.name, c.node, targetId, ranges);
-          }
-        } finally {
-          injectedTree.delete();
-        }
-      }
-    }
-
-    return rawLines.map((lineText, r) => renderLine(lineText, lineSpans[r] ?? []));
   };
 
   return {
@@ -661,7 +763,9 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
       const results = await Promise.allSettled(ids.map((id) => loadGrammar(id)));
       for (const res of results) {
         if (res.status === "fulfilled") {
-          await highlightCode(WARMUP_CODE, WARMUP_LINES, res.value, { warmup: true });
+          await runHighlightAndOutline(WARMUP_CODE, WARMUP_LINES, WARMUP_LINES, null, res.value, {
+            warmup: true,
+          });
         }
       }
       const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -673,28 +777,62 @@ export const createEngine = ({ grammarsDir, runtimeWasm }: EngineOptions): Highl
       if (!grammarId || grammarId === "markdown_inline") return null;
 
       const hostGrammar = await loadGrammar(grammarId);
+      const { raw, inputLines, input, long } = prepareInput(text);
 
-      const source = text.endsWith("\n") ? text.slice(0, -1) : text;
-      const raw = source.split("\n");
-      let long: Set<number> | null = null;
-      for (let index = 0; index < raw.length; index++) {
-        if (raw[index]!.length > MAX_HIGHLIGHT_LINE) {
-          long ??= new Set<number>();
-          long.add(index);
-        }
-      }
-      const inputLines = long ? raw.map((line, index) => (long.has(index) ? "" : line)) : raw;
-      const input = long ? inputLines.join("\n") : source;
-
-      const lines = await highlightCode(input, inputLines, hostGrammar, {
+      const { lines } = await runHighlightAndOutline(input, inputLines, raw, long, hostGrammar, {
         skipMarkdownInline: text.length > MARKDOWN_INLINE_MAX_CHARS,
       });
-
-      if (!long) return lines;
-      for (const index of long) {
-        lines[index] = escapeHtml(raw[index]!);
-      }
       return lines;
+    },
+    highlightAndOutline: async (
+      text: string,
+      language: string | null,
+      onLines: (lines: string[] | null) => void | Promise<void>,
+    ): Promise<OutlineWithBindings | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) {
+        await onLines(null);
+        return null;
+      }
+      const grammarId = grammarForLanguage(language);
+      if (!grammarId || grammarId === "markdown_inline") {
+        await onLines(null);
+        return null;
+      }
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const { raw, inputLines, input, long } = prepareInput(text);
+
+      const { outline } = await runHighlightAndOutline(input, inputLines, raw, long, hostGrammar, {
+        skipMarkdownInline: text.length > MARKDOWN_INLINE_MAX_CHARS,
+        onLines,
+        withOutline: true,
+      });
+      return outline;
+    },
+    extractOutline: async (
+      text: string,
+      language: string | null,
+    ): Promise<OutlineWithBindings | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      const grammarId = grammarForLanguage(language);
+      if (!grammarId || grammarId === "markdown_inline" || !resolveOutlineSource(grammarId)) {
+        return null;
+      }
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const outlineQuery = getOutlineQuery(hostGrammar);
+      if (!outlineQuery) return null;
+
+      const { input, long } = prepareInput(text);
+      const parser = await getParser();
+      parser.setLanguage(hostGrammar.lang);
+      const tree = parser.parse(createParseCallback(input));
+      if (!tree) return null;
+      try {
+        return extractOutlineFromRoot(hostGrammar, tree.rootNode, long !== null);
+      } finally {
+        tree.delete();
+      }
     },
   };
 };

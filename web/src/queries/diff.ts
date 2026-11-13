@@ -25,6 +25,7 @@ import { queryClient } from "../queryClient.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { filesInScope } from "../lib/files.ts";
+import { FULL_CONTEXT } from "../lib/diff.ts";
 import { defineQuery, isTerminalError, type BaseQueryDef, type QueryDef } from "./define.ts";
 import {
   bulkDiffKey,
@@ -53,7 +54,6 @@ import { snapshotApi } from "./snapshot.ts";
 
 export const SNIPPET_CONTEXT = 3;
 export const DIFF_PREFETCH_STALE_MS = 5 * 60_000;
-export const FULL_CONTEXT = 100_000;
 
 const diffRetry = (failures: number, error: unknown): boolean =>
   (isOwnerChanged(error) ||

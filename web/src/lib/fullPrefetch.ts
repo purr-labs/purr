@@ -17,11 +17,9 @@ import {
   prefetchDiffs,
   prefetchHighlights,
 } from "../queries.ts";
-import { CONTEXT_STEPS } from "./diff.ts";
+import { FULL_CONTEXT } from "./diff.ts";
 import { createPrefetchQueue, type PrefetchItem, type PrefetchQueue } from "./prefetch.ts";
 import type { AnchorSession } from "./threadPlacement.ts";
-
-const FULL_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 
 export interface FullPrefetchItem extends PrefetchItem {
   pr: PrRefPayload;

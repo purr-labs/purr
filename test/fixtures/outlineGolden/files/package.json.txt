@@ -1,0 +1,96 @@
+{
+  "name": "purr",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Commit-by-commit GitHub PR review with blob-keyed reviewed state",
+  "bin": {
+    "purr": "./bin/purr.ts"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "bun scripts/test.ts",
+    "test:web": "vitest run --config web/vite.config.ts",
+    "test:perf": "bun scripts/test.ts --perf",
+    "test:live": "bun scripts/test.ts --live",
+    "perf": "bun run build:web && bun perf/perf.mjs run",
+    "perf:check": "bun perf/perf.mjs check",
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit && tsc -p scripts --noEmit && tsc -p usage-endpoint --noEmit",
+    "lint": "oxlint --type-aware",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "build:web": "tsc -p web --noEmit && vite build --config web/vite.config.ts",
+    "build:web:perf": "PURR_PERF=1 vite build --config web/vite.config.ts",
+    "build:desktop": "cd desktop && tauri build",
+    "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
+    "build:desktop:server": "bun scripts/build-desktop-sidecar.ts",
+    "build:grammars": "bun grammars/build.ts",
+    "package:desktop": "bun scripts/package-desktop-release.ts",
+    "start": "bun --use-system-ca bin/purr.ts",
+    "dev:server": "bun --use-system-ca bin/purr.ts",
+    "dev:desktop": "cd desktop && tauri dev",
+    "dev": "vite --config web/vite.config.ts",
+    "prepare": "git config core.hooksPath .githooks && bun run build:web"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.7.0",
+    "@eslint-community/regexpp": "^4.12.3",
+    "@purr/api-types": "workspace:*",
+    "@purr/constants": "workspace:*",
+    "@purr/diff": "workspace:*",
+    "@purr/github-refs": "workspace:*",
+    "@purr/highlight": "workspace:*",
+    "@purr/scope": "workspace:*",
+    "@purr/search-query": "workspace:*",
+    "@purr/symbols": "workspace:*",
+    "@purr/usage-wire": "workspace:*",
+    "@tanstack/react-query": "^5.102.8",
+    "dockview": "^8.2.0",
+    "dockview-react": "^8.2.0",
+    "dompurify": "^3.4.16",
+    "jsonc-parser": "^3.3.1",
+    "lucide-react": "1.40.0",
+    "markdown-it": "^15.0.2",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "semver": "^7.8.5",
+    "web-tree-sitter": "0.27.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7",
+    "zustand": "^5.0.15"
+  },
+  "devDependencies": {
+    "@tanstack/eslint-plugin-query": "^5.102.8",
+    "@tauri-apps/cli": "^2.12.2",
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.3",
+    "@types/bun": "1.4.4",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.4.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.5",
+    "@types/semver": "^7.8.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "jsdom": "^30.0.1",
+    "miniflare": "^4.20260730.0",
+    "oxc-parser": "0.153.0",
+    "oxfmt": "0.65.0",
+    "oxlint": "1.80.0",
+    "oxlint-tsgolint": "7.0.2001",
+    "typescript": "7.0.2",
+    "vite": "^8.2.2",
+    "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "tinypool": "^2.1.2"
+  },
+  "engines": {
+    "bun": ">=1.4.3"
+  },
+  "packageManager": "bun@1.4.4",
+  "trustedDependencies": [
+    "esbuild"
+  ]
+}
