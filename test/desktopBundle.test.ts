@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, parse } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -164,6 +164,13 @@ void test(
 
     assert.ok(existsSync(join(out, "highlightWorker.mjs")));
     assert.ok(existsSync(join(out, "grammars", "web-tree-sitter.wasm")));
+
+    const localsLicense = join(out, "grammars", "LICENSES", "locals-queries.LICENSE");
+    assert.ok(existsSync(localsLicense), "missing bundled LICENSES/locals-queries.LICENSE");
+    const licenseText = readFileSync(localsLicense, "utf8");
+    assert.match(licenseText, /Apache License\s+Version 2\.0/);
+    assert.match(licenseText, /Copyright \(c\) 2020-2026 nvim-treesitter contributors/);
+    assert.match(licenseText, /Copyright \(c\) 2017 Max Brunsfeld/);
 
     const expectedGrammars = new Set<string>([...GRAMMAR_IDS, ...Object.values(LANGUAGE_GRAMMARS)]);
     for (const id of expectedGrammars) {

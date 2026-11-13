@@ -35,6 +35,15 @@ export interface SearchParams {
   hideWhitespace: boolean;
 }
 
+export interface DefinitionParams {
+  commit: string;
+  scope: string;
+  side?: Side;
+  path: string;
+  line: number;
+  column: number;
+}
+
 export interface BrowseParams {
   scope: string;
   filter: PrInvolvement;
@@ -88,6 +97,7 @@ export type KeyArea =
   | "commitDiff"
   | "history"
   | "search"
+  | "definition"
   | "mentionable"
   | "user-profile"
   | "boot"
@@ -151,6 +161,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   commitDiff: "commitDiff",
   history: "history",
   search: "search",
+  definition: "definition",
   mentionable: "mentionable",
   "user-profile": "user-profile",
   boot: "boot",
@@ -287,6 +298,7 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
     case "annotations":
     case "comment-anchor":
     case "symbols":
+    case "definition":
       candidate = queryKey[4];
       break;
     case "move-compare":
@@ -350,6 +362,7 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
     case "annotations":
     case "search":
     case "symbols":
+    case "definition":
       candidate = queryKey[3];
       break;
     default:
@@ -1149,6 +1162,29 @@ export const searchPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "search", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "search"] as const);
 
+export const definitionKey = (
+  ref: PrRefPayload | string,
+  snapshotId: string,
+  p: DefinitionParams,
+) =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "definition",
+    snapshotId,
+    canonicalScope(p.scope),
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.line,
+    p.column,
+  ] as const;
+
+export const definitionPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+  snapshotId !== undefined
+    ? (["pr", typeof ref === "string" ? ref : prKey(ref), "definition", snapshotId] as const)
+    : (["pr", typeof ref === "string" ? ref : prKey(ref), "definition"] as const);
+
 export const mentionableKey = (ref: PrRefPayload | string, query: string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable", query] as const);
 export const mentionablePrefix = (ref: PrRefPayload | string) =>
@@ -1327,6 +1363,7 @@ export const commitDetailDisabledKey = () => ["pr", "none", "commit"] as const;
 export const commitDiffDisabledKey = () => ["pr", "none", "commitDiff"] as const;
 export const historyDisabledKey = () => ["pr", "none", "history"] as const;
 export const searchDisabledKey = () => ["pr", "none", "search"] as const;
+export const definitionDisabledKey = () => ["pr", "none", "definition"] as const;
 export const mentionableDisabledKey = (query?: string) =>
   query !== undefined
     ? (["pr", "none", "mentionable", query] as const)

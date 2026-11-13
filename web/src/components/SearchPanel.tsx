@@ -404,8 +404,56 @@ export const SearchPanel = (): ReactNode => {
   );
   const results = problem ? [] : (search.data?.results ?? []);
   const revs = search.data?.revs ?? null;
-  const groups = useMemo(() => groupByPath(results), [results]);
-  const indexOfResult = useMemo(() => new Map(results.map((r, i) => [r, i])), [results]);
+  const isRepoGrouped = useMemo(
+    () => mode === "repo" && results.some((r) => r.inDiff !== undefined),
+    [mode, results],
+  );
+  const changedGroups = useMemo(
+    () => (isRepoGrouped ? groupByPath(results.filter((r) => r.inDiff === true)) : []),
+    [isRepoGrouped, results],
+  );
+  const unchangedGroups = useMemo(
+    () => (isRepoGrouped ? groupByPath(results.filter((r) => r.inDiff !== true)) : []),
+    [isRepoGrouped, results],
+  );
+  const groups = useMemo(
+    () => (isRepoGrouped ? [...changedGroups, ...unchangedGroups] : groupByPath(results)),
+    [isRepoGrouped, changedGroups, unchangedGroups, results],
+  );
+  const sections = useMemo(
+    () =>
+      isRepoGrouped
+        ? [
+            ...(changedGroups.length > 0
+              ? [
+                  {
+                    key: "changed",
+                    label: `Changed in this scope · ${changedGroups.length} ${changedGroups.length === 1 ? "file" : "files"}`,
+                    groups: changedGroups,
+                  },
+                ]
+              : []),
+            ...(unchangedGroups.length > 0
+              ? [
+                  {
+                    key: "unchanged",
+                    label: `Not in this scope · ${unchangedGroups.length} ${unchangedGroups.length === 1 ? "file" : "files"}`,
+                    groups: unchangedGroups,
+                  },
+                ]
+              : []),
+          ]
+        : [{ key: "all", label: null, groups }],
+    [isRepoGrouped, changedGroups, unchangedGroups, groups],
+  );
+  const orderedResults = useMemo(
+    () => (isRepoGrouped ? groups.flatMap((g) => g.results) : results),
+    [isRepoGrouped, groups, results],
+  );
+  const indexOfResult = useMemo(
+    () => new Map(orderedResults.map((r, i) => [r, i])),
+    [orderedResults],
+  );
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Groups remount (invisible, observing afresh) when the response changes.
   // The key is the response's content, so a refetch that returns the same
@@ -449,14 +497,14 @@ export const SearchPanel = (): ReactNode => {
   const onQueryKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => Math.min(index + 1, Math.max(results.length - 1, 0)));
+      setActiveIndex((index) => Math.min(index + 1, Math.max(orderedResults.length - 1, 0)));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex((index) => Math.max(index - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      const result = results[activeIndex];
+      const result = orderedResults[activeIndex];
       if (result) openResult(result, { split: event.metaKey || event.ctrlKey });
     }
   };
@@ -465,7 +513,7 @@ export const SearchPanel = (): ReactNode => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
-      const result = results[activeIndex];
+      const result = orderedResults[activeIndex];
       if (result) openResult(result, { split: true });
     }
   };
@@ -596,21 +644,30 @@ export const SearchPanel = (): ReactNode => {
       {results.length > 0 && (
         <div ref={resultsRef} className={styles["search-results"]}>
           <Fragment key={resultSetKey}>
-            {groups.map((group) => (
-              <SearchGroup
-                key={group.path}
-                group={group}
-                revs={revs}
-                scope={currentScope}
-                session={session}
-                resultsRef={resultsRef}
-                placeholder={search.isPlaceholderData}
-                actionable={actionable}
-                activeIndex={activeIndex}
-                indexOfResult={indexOfResult}
-                onActivate={setActiveIndex}
-                onOpen={openResult}
-              />
+            {sections.map((section) => (
+              <Fragment key={section.key}>
+                {section.label !== null && (
+                  <div className={styles["search-section-label"]} data-search-section={section.key}>
+                    {section.label}
+                  </div>
+                )}
+                {section.groups.map((group) => (
+                  <SearchGroup
+                    key={`${section.key}:${group.path}`}
+                    group={group}
+                    revs={revs}
+                    scope={currentScope}
+                    session={session}
+                    resultsRef={resultsRef}
+                    placeholder={search.isPlaceholderData}
+                    actionable={actionable}
+                    activeIndex={activeIndex}
+                    indexOfResult={indexOfResult}
+                    onActivate={setActiveIndex}
+                    onOpen={openResult}
+                  />
+                ))}
+              </Fragment>
             ))}
           </Fragment>
         </div>

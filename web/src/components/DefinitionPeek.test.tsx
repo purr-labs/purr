@@ -1,0 +1,1584 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
+
+import {
+  definitionKey,
+  diffKey,
+  highlightKey,
+  marksQueryOptions,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
+import { definitionQuery } from "../queries/definition.ts";
+import { queryClient } from "../queryClient.ts";
+import { ackRequest } from "../navTransaction.ts";
+import { goBack } from "../reviewNavigation.ts";
+import { jumpToDefinition, selectFile } from "../actions.ts";
+import {
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeFile,
+  makeSession,
+  resetUi,
+} from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
+import { setupSelectionOccurrences } from "../lib/selectionOccurrences.ts";
+import { clampPeekPosition, pointInsideTokenRect } from "./DefinitionPeek.tsx";
+import { DiffPane } from "./DiffPane.tsx";
+
+const DIFF_FIXTURE: DiffResponse = {
+  revs: { left: "base-sha-111", right: "head-sha-222" },
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: "src/review/oldScheduler.ts",
+      path: "src/review/scheduler.ts",
+      oldBlob: "old-blob-111",
+      newBlob: "new-blob-222",
+      status: "renamed",
+      binary: false,
+      displayPath: "src/review/scheduler.ts",
+      additions: 2,
+      deletions: 1,
+      hunks: [
+        {
+          header: "",
+          oldStart: 10,
+          newStart: 10,
+          lines: [
+            {
+              type: "del",
+              oldNumber: 10,
+              newNumber: null,
+              text: "  legacyCall(attempt);",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 10,
+              text: "  await backoffDelay(attempt);",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 11,
+              text: "  job.report(123);",
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const RETRY_DIFF_FIXTURE: DiffResponse = {
+  revs: { left: "base-sha-111", right: "head-sha-222" },
+  whitespaceOnly: false,
+  files: [
+    {
+      oldPath: null,
+      path: "src/review/retry.ts",
+      oldBlob: null,
+      newBlob: "retry-blob-333",
+      status: "added",
+      binary: false,
+      displayPath: "src/review/retry.ts",
+      additions: 3,
+      deletions: 0,
+      hunks: [
+        {
+          header: "",
+          oldStart: 0,
+          newStart: 1,
+          lines: [
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 1,
+              text: "/* Exponential backoff */",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 2,
+              text: "export function backoffDelay(attempt: number) {",
+            },
+            {
+              type: "add",
+              oldNumber: null,
+              newNumber: 3,
+              text: "  return attempt * 250;",
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+const renderDiffPane = (seed?: (client: QueryClient) => void): QueryClient => {
+  const session = makeSession({
+    base: "base-sha-111",
+    head: "head-sha-222",
+    headFiles: [
+      makeFile("src/review/scheduler.ts", {
+        oldPath: "src/review/oldScheduler.ts",
+        status: "renamed",
+      }),
+      makeFile("src/review/retry.ts", { status: "added", blob: "retry-blob-333" }),
+      makeFile("src/telemetry/reporter.ts", { status: "modified", blob: "reporter-blob-444" }),
+    ],
+  });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  for (const c of [client, queryClient]) {
+    c.setQueryData(sessionKey(fixtureRef), session);
+    c.setQueryData(reviewKey(fixtureRef), emptyReview);
+    c.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    for (const mode of ["hidden", "shown"] as const) {
+      c.setQueryData(marksQueryOptions(fixtureRef, "unbound", "head", mode).queryKey, {
+        base: "base-sha-111",
+        head: "head-sha-222",
+        coverage: {},
+        stamp: { epoch: 1, revision: 1 },
+        identity: "m-id",
+        complete: true,
+        mode,
+      });
+    }
+    c.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 3, true),
+      DIFF_FIXTURE,
+    );
+    c.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 100000, true),
+      DIFF_FIXTURE,
+    );
+    c.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/review/retry.ts", 3, true),
+      RETRY_DIFF_FIXTURE,
+    );
+    c.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/review/retry.ts", 100000, true),
+      RETRY_DIFF_FIXTURE,
+    );
+    seed?.(c);
+  }
+  render(
+    <QueryClientProvider client={client}>
+      <DiffPane panelId={useUi.getState().panels.active} />
+    </QueryClientProvider>,
+  );
+  return client;
+};
+
+const selectInCell = (cell: HTMLElement, target: string): void => {
+  const root = cell.querySelector(".code-body") ?? cell;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let n = walker.nextNode();
+  while (n) {
+    if (n instanceof Text && !n.parentElement?.closest(".marker") && n.data.includes(target)) {
+      const idx = n.data.indexOf(target);
+      const range = document.createRange();
+      range.setStart(n, idx);
+      range.setEnd(n, idx + target.length);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return;
+    }
+    n = walker.nextNode();
+  }
+  throw new Error(`Text node for ${target} not found`);
+};
+
+describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
+  beforeEach(() => {
+    resetUi({
+      pr: fixtureRef,
+      scope: "head",
+      path: "src/review/scheduler.ts",
+      hideWhitespace: true,
+      booted: true,
+    });
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("underlines an identifier on ⌘-mousemove only while ⌘/Ctrl is held and cleans up on keyup", () => {
+    renderDiffPane((c) => {
+      const hl: HighlightPayload = {
+        blob: "new-blob-222",
+        language: "typescript",
+        lines: [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+          '  job.<span class="hl-fn">report</span>(123);',
+        ],
+      };
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        hl,
+      );
+    });
+
+    const tokenSpan = screen.getByText("backoffDelay");
+    // Plain mousemove without ⌘ does not underline
+    fireEvent.mouseMove(tokenSpan, { metaKey: false });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(false);
+
+    // ⌘-mousemove underlines the identifier span in-place
+    fireEvent.mouseMove(tokenSpan, { metaKey: true });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(true);
+
+    // Releasing Meta removes the underline immediately
+    fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(false);
+  });
+
+  it("wraps and unwraps a synthetic [data-def-hover] span cleanly on plain unhighlighted text, skipping keywords (F5)", () => {
+    renderDiffPane();
+    const cells = document.querySelectorAll<HTMLElement>("td[data-code-cell]");
+    const addCell = cells[1]!;
+
+    fireEvent.mouseMove(addCell, { metaKey: true });
+    const hoverEl = addCell.querySelector("[data-def-hover]");
+    expect(hoverEl).toBeTruthy();
+    // Skips `await` keyword and underlines `backoffDelay`
+    expect(hoverEl?.textContent).toBe("backoffDelay");
+
+    // Moving without ⌘ unwraps the synthetic span and normalizes text nodes
+    fireEvent.mouseMove(addCell, { metaKey: false });
+    expect(addCell.querySelector("[data-def-hover]")).toBeNull();
+    expect(addCell.textContent).toContain("await backoffDelay(attempt);");
+  });
+
+  it("does not underline keywords, comments, strings, or rendered-markdown cells (F5)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        {
+          blob: "new-blob-222",
+          language: "typescript",
+          lines: [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(<span class="hl-comment">/* note */</span> <span class="hl-string">"strTok"</span>);',
+            '  job.<span class="hl-fn">report</span>(123);',
+          ],
+        } satisfies HighlightPayload,
+      );
+    });
+
+    const keywordSpan = screen.getByText("await");
+    fireEvent.mouseMove(keywordSpan, { metaKey: true });
+    expect(keywordSpan.hasAttribute("data-def-hover")).toBe(false);
+
+    const commentSpan = screen.getByText("/* note */");
+    fireEvent.mouseMove(commentSpan, { metaKey: true });
+    expect(commentSpan.hasAttribute("data-def-hover")).toBe(false);
+
+    const stringSpan = screen.getByText('"strTok"');
+    fireEvent.mouseMove(stringSpan, { metaKey: true });
+    expect(stringSpan.hasAttribute("data-def-hover")).toBe(false);
+
+    // Rendered-markdown prose cell is ignored
+    const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+    addCell.classList.add("md-prose-cell");
+    const fnSpan = screen.getByText("backoffDelay");
+    fireEvent.mouseMove(fnSpan, { metaKey: true });
+    expect(fnSpan.hasAttribute("data-def-hover")).toBe(false);
+    addCell.classList.remove("md-prose-cell");
+  });
+
+  it("does not hit the last identifier when ⌘-hovering or ⌘-clicking in blank space to the right of a line (B5)", () => {
+    renderDiffPane();
+    const cells = document.querySelectorAll<HTMLElement>("td[data-code-cell]");
+    const addCell = cells[1]!;
+
+    // Pointer in blank space inside the cell (clientX=500, clientY=20) where
+    // caretPositionFromPoint returns null or offset at end of text
+    fireEvent.mouseMove(addCell, { metaKey: true, clientX: 500, clientY: 20 });
+    expect(addCell.querySelector("[data-def-hover]")).toBeNull();
+
+    fireEvent.click(addCell, { metaKey: true, clientX: 500, clientY: 20 });
+    expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+    // Direct unit check on pointInsideTokenRect
+    const rect = {
+      left: 40,
+      right: 120,
+      top: 10,
+      bottom: 28,
+      width: 80,
+      height: 18,
+      x: 40,
+      y: 10,
+      toJSON: () => ({}),
+    } satisfies DOMRect;
+    expect(pointInsideTokenRect(rect, 80, 18)).toBe(true);
+    expect(pointInsideTokenRect(rect, 220, 18)).toBe(false);
+  });
+
+  it("clamps peek position to viewport width on the right and anchors by bottom when flipped above (B6, F1, F2)", () => {
+    const rightEdge = clampPeekPosition(
+      { top: 100, bottom: 120, left: 900 },
+      { width: 1024, height: 768 },
+      { width: 680, height: 240 },
+    );
+    expect(rightEdge.placement).toBe("below");
+    expect(rightEdge.left).toBe(1024 - 680 - 12);
+    expect(rightEdge.top).toBe(124);
+    expect(rightEdge.bottom).toBeUndefined();
+
+    const bottomEdge = clampPeekPosition(
+      { top: 680, bottom: 700, left: 100 },
+      { width: 1024, height: 768 },
+      { width: 680, height: 240 },
+    );
+    expect(bottomEdge.placement).toBe("above");
+    expect(bottomEdge.bottom).toBe(768 - 680 + 4);
+    expect(bottomEdge.top).toBeUndefined();
+    expect(bottomEdge.left).toBe(100);
+    expect(bottomEdge.maxHeight).toBe(768 - (768 - 680 + 4) - 12);
+
+    // Pin tokenPosition's use of clampPeekPosition on the rendered .peek-surface (F1, F2)
+    renderDiffPane((c) => {
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        { name: "backoffDelay", complete: true, candidates: [] } satisfies DefinitionPayload,
+      );
+    });
+    const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        top: 680,
+        bottom: 700,
+        left: 900,
+        right: 960,
+        width: 60,
+        height: 20,
+        x: 900,
+        y: 680,
+        toJSON: () => ({}),
+      }),
+    });
+    try {
+      fireEvent.click(addCell, { metaKey: true });
+      const dialog = screen.getByRole("dialog", { name: "Definition of backoffDelay" });
+      expect(dialog.style.left).toBe(`${1024 - 680 - 12}px`);
+      expect(dialog.style.bottom).toBe(`${768 - 680 + 4}px`);
+      expect(dialog.style.top).toBe("");
+    } finally {
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+    }
+  });
+
+  it("allows member names and contextual identifiers like event.type, store.delete, and const { type, module } = options (R1)", () => {
+    const customDiff: DiffResponse = {
+      ...DIFF_FIXTURE,
+      files: [
+        {
+          ...DIFF_FIXTURE.files[0]!,
+          hunks: [
+            {
+              header: "",
+              oldStart: 10,
+              newStart: 10,
+              lines: [
+                {
+                  type: "add",
+                  oldNumber: null,
+                  newNumber: 10,
+                  text: "  event.type; store.delete(id); const { type, module } = options;",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    renderDiffPane((c) => {
+      c.setQueryData(
+        diffKey("octo/purr#7", "unbound", "head", "src/review/scheduler.ts", 3, true),
+        customDiff,
+      );
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        {
+          blob: "new-blob-222",
+          language: "typescript",
+          lines: [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            '  event.<span class="hl-attr">type</span>; store.<span class="hl-fn">delete</span>(id); <span class="hl-keyword">const</span> { type, module } = options;',
+          ],
+        } satisfies HighlightPayload,
+      );
+    });
+
+    const typeSpan = screen.getByText("type");
+    fireEvent.mouseMove(typeSpan, { metaKey: true });
+    expect(typeSpan.hasAttribute("data-def-hover")).toBe(true);
+
+    const deleteSpan = screen.getByText("delete");
+    fireEvent.mouseMove(deleteSpan, { metaKey: true });
+    expect(deleteSpan.hasAttribute("data-def-hover")).toBe(true);
+
+    // Also verify on bare (unhighlighted) text: `store.delete` and `const { type, module }`
+    const cell = document.querySelector<HTMLElement>("td[data-code-cell]")!;
+    const body = cell.querySelector(".code-body") ?? cell;
+    body.textContent = "  event.type; store.delete(id); const { type, module } = options;";
+    const textNode = body.firstChild!;
+
+    // Point at `delete` in `store.delete` (offset 20)
+    Object.defineProperty(document, "caretPositionFromPoint", {
+      configurable: true,
+      value: () => ({ offsetNode: textNode, offset: 20, getClientRect: () => null }),
+    });
+    try {
+      fireEvent.mouseMove(cell, { metaKey: true, clientX: 50, clientY: 15 });
+      expect(cell.querySelector("[data-def-hover]")?.textContent).toBe("delete");
+      fireEvent.mouseMove(cell, { metaKey: false });
+
+      // Point at `module` in `const { type, module }` (offset 46)
+      Object.defineProperty(document, "caretPositionFromPoint", {
+        configurable: true,
+        value: () => ({ offsetNode: textNode, offset: 46, getClientRect: () => null }),
+      });
+      fireEvent.mouseMove(cell, { metaKey: true, clientX: 80, clientY: 15 });
+      expect(cell.querySelector("[data-def-hover]")?.textContent).toBe("module");
+    } finally {
+      Reflect.deleteProperty(document, "caretPositionFromPoint");
+    }
+  });
+
+  it("resolves the identifier when pointing at the right half of its last character (caret one past end, pointer inside rect) (R2)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 21,
+        }),
+        { name: "attempt", complete: true, candidates: [] } satisfies DefinitionPayload,
+      );
+    });
+    const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+    // In `"  await backoffDelay(attempt);"`, `attempt` is at [21, 28) and `)` is at offset 28.
+    Object.defineProperty(document, "caretPositionFromPoint", {
+      configurable: true,
+      value: () => {
+        const w = document.createTreeWalker(addCell, NodeFilter.SHOW_TEXT);
+        let n: Node | null = w.nextNode();
+        while (n && !n.textContent?.includes("attempt")) {
+          n = w.nextNode();
+        }
+        const text = n?.textContent ?? "";
+        const endOfAttempt = text.indexOf("attempt") + "attempt".length;
+        return { offsetNode: n, offset: endOfAttempt, getClientRect: () => null };
+      },
+    });
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 140,
+        right: 190,
+        top: 10,
+        bottom: 28,
+        width: 50,
+        height: 18,
+        x: 140,
+        y: 10,
+        toJSON: () => ({}),
+      }),
+    });
+    try {
+      // Pointer at x=189 (right half of `t` in `attempt`, inside rect [140, 190])
+      fireEvent.mouseMove(addCell, { metaKey: true, clientX: 189, clientY: 18 });
+      expect(addCell.querySelector("[data-def-hover]")?.textContent).toBe("attempt");
+
+      // Clicking at x=189 opens the peek with column = ident.start (21), not 28
+      fireEvent.click(addCell, { metaKey: true, clientX: 189, clientY: 18 });
+      expect(screen.getByRole("dialog", { name: "Definition of attempt" })).toBeTruthy();
+
+      // Pointer at x=300 (blank space outside rect [140, 190]) does NOT hit `attempt`
+      fireEvent.keyDown(document, { key: "Escape" });
+      fireEvent.mouseMove(addCell, { metaKey: true, clientX: 300, clientY: 18 });
+      expect(addCell.querySelector("[data-def-hover]")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+      Reflect.deleteProperty(document, "caretPositionFromPoint");
+    }
+  });
+
+  it("uses snapshotApi in definitionQuery with rev, side, and snapshot pin query param (F1)", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ name: "fn", candidates: [], complete: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const def = definitionQuery(fixtureRef, "snap-42", {
+        commit: "head-sha-222",
+        scope: "head",
+        side: "LEFT",
+        path: "src/a.ts",
+        line: 4,
+        column: 2,
+      });
+      await queryClient.fetchQuery(def);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const calledUrl = String((fetchMock.mock.calls as unknown[][])[0]![0]);
+      expect(calledUrl).toContain("rev=head-sha-222");
+      expect(calledUrl).toContain("side=LEFT");
+      expect(calledUrl).toContain("snapshot=snap-42");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("⌘-click on a RIGHT token opens a role=dialog peek, and Open records the jump via landing ack and supports goBack (B4, F8)", async () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        {
+          blob: "new-blob-222",
+          language: "typescript",
+          lines: [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+            '  job.<span class="hl-fn">report</span>(123);',
+          ],
+        } satisfies HighlightPayload,
+      );
+      c.setQueryData(
+        highlightKey(fixtureRef, "retry-blob-333", "head-sha-222", "src/review/retry.ts"),
+        {
+          blob: "retry-blob-333",
+          language: "typescript",
+          lines: [
+            '<span class="hl-comment">/* Exponential backoff */</span>',
+            '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>(attempt: number) {',
+            "  const base = 250 * 2 ** (attempt - 1);",
+            "  const jitter = Math.random() * base * 0.2;",
+            "  return Math.min(base + jitter, 10_000);",
+            "}",
+            "// trailing line 7",
+          ],
+        } satisfies HighlightPayload,
+      );
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        {
+          name: "backoffDelay",
+          complete: true,
+          candidates: [
+            {
+              path: "src/review/retry.ts",
+              line: 2,
+              kind: "function",
+              name: "backoffDelay",
+              prStatus: "added",
+            },
+          ],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+
+    const dialog = screen.getByRole("dialog", { name: "Definition of backoffDelay" });
+    expect(dialog).toBeTruthy();
+
+    const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+    expect(peek).toBeTruthy();
+    expect(peek?.textContent).toContain("Definition");
+    expect(peek?.textContent).toContain("function");
+    expect(peek?.textContent).toContain("src/review/retry.ts:2");
+    expect(peek?.textContent).toContain("A added in this PR");
+
+    // 6-line snippet (lines 1..6) rendered from cached highlight data
+    const snippetRows = peek?.querySelectorAll("[data-snippet-line]");
+    expect(snippetRows?.length).toBe(6);
+    expect(snippetRows?.[0]?.getAttribute("data-snippet-line")).toBe("1");
+    expect(snippetRows?.[5]?.getAttribute("data-snippet-line")).toBe("6");
+    expect(snippetRows?.[1]?.textContent).toContain("export function backoffDelay");
+
+    // Clicking Open jumps to src/review/retry.ts:2 and records the visit via landing ack (B4)
+    const openBtn = screen.getByRole("button", { name: "Open" });
+    fireEvent.click(openBtn);
+    expect(useUi.getState().path).toBe("src/review/retry.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:2");
+
+    await vi.waitFor(() => {
+      expect(useUi.getState().visits.stack.map((p) => p.path)).toEqual([
+        "src/review/scheduler.ts",
+        "src/review/retry.ts",
+      ]);
+    });
+    expect(useUi.getState().visits.at).toBe(1);
+
+    // Back (goBack) returns to the caller file via landing acknowledgement
+    const unsub = useUi.subscribe((state, prev) => {
+      const intent = state.restoreIntent;
+      if (intent && intent !== prev.restoreIntent) {
+        queueMicrotask(() => ackRequest(intent.id, true));
+      }
+      const req = state.revealRequest;
+      if (req && req !== prev.revealRequest && req.scroll !== "expand") {
+        queueMicrotask(() => ackRequest(req.id, true));
+      }
+    });
+    try {
+      await goBack();
+      expect(useUi.getState().path).toBe("src/review/scheduler.ts");
+      expect(useUi.getState().visits.at).toBe(0);
+    } finally {
+      unsub();
+    }
+
+    // A failed jump (nack) does not record a visit in visits.stack
+    useUi.setState({ visits: { stack: [], at: -1 } });
+    jumpToDefinition({
+      path: "src/review/retry.ts",
+      line: 999,
+      kind: "function",
+      name: "missing",
+      prStatus: "added",
+    });
+    const pendingReq = useUi.getState().revealRequest;
+    if (pendingReq) ackRequest(pendingReq.id, false);
+    await Promise.resolve();
+    expect(useUi.getState().visits.stack).toEqual([]);
+  });
+
+  it("⌘-click on a LEFT (deleted) token queries GET definition with side=LEFT and loads LEFT snippet with blob '' (F2, F7)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(highlightKey(fixtureRef, "", "base-sha-111", "src/review/oldScheduler.ts"), {
+        blob: "old-blob-111",
+        language: "typescript",
+        lines: [
+          "// line 1",
+          "// line 2",
+          '<span class="hl-keyword">export function</span> <span class="hl-fn">legacyCall</span>(attempt: number) {',
+          "  return attempt;",
+          "}",
+        ],
+      } satisfies HighlightPayload);
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "base-sha-111",
+          scope: "head",
+          side: "LEFT",
+          path: "src/review/oldScheduler.ts",
+          line: 10,
+          column: 2,
+        }),
+        {
+          name: "legacyCall",
+          complete: true,
+          candidates: [
+            {
+              path: "src/review/oldScheduler.ts",
+              line: 3,
+              kind: "function",
+              name: "legacyCall",
+              prStatus: "modified",
+            },
+          ],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    const delCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[0]!;
+    fireEvent.click(delCell, { metaKey: true });
+
+    const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+    expect(peek).toBeTruthy();
+    expect(peek?.textContent).toContain("src/review/oldScheduler.ts:3");
+    expect(peek?.textContent).toContain("M modified in this PR");
+    expect(peek?.textContent).toContain("export function legacyCall");
+  });
+
+  it("closes the peek on scroll and on file change (F6)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        {
+          name: "backoffDelay",
+          complete: true,
+          candidates: [],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+    fireEvent.click(addCell, { metaKey: true });
+    expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+
+    // Scrolling the diff pane closes the peek
+    const pane = document.querySelector<HTMLElement>("[data-diff-root]")!;
+    fireEvent.scroll(pane);
+    expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+    // Reopen, then switch file -> closes the peek
+    fireEvent.click(addCell, { metaKey: true });
+    expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+    act(() => {
+      selectFile("src/review/retry.ts");
+    });
+    expect(document.querySelector("[data-definition-peek]")).toBeNull();
+  });
+
+  it("F12 prioritizes pointer token over focused line, and skips leading keywords on focused line (F4)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        {
+          blob: "new-blob-222",
+          language: "typescript",
+          lines: [
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+            '  job.<span class="hl-fn">report</span>(123);',
+          ],
+        } satisfies HighlightPayload,
+      );
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        {
+          name: "backoffDelay",
+          complete: true,
+          candidates: [],
+        } satisfies DefinitionPayload,
+      );
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 11,
+          column: 6,
+        }),
+        {
+          name: "report",
+          complete: true,
+          candidates: [],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    // Focus line 10 (`await backoffDelay(attempt);`): F12 with no pointer skips `await` and picks `backoffDelay`
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:10" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+    expect(screen.getByRole("dialog", { name: "Definition of backoffDelay" })).toBeTruthy();
+
+    // Move pointer over `report` on line 11 while focusLine is still RIGHT:10 -> F12 picks pointer token `report`
+    fireEvent.keyDown(document, { key: "Escape" });
+    const reportSpan = screen.getByText("report");
+    fireEvent.mouseMove(reportSpan);
+    fireEvent.keyDown(document, { key: "F12" });
+    expect(screen.getByRole("dialog", { name: "Definition of report" })).toBeTruthy();
+  });
+
+  it("renders a multi-candidate list ('N definitions named … · matched by name') and supports keyboard navigation and Find uses (s)", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 11,
+          column: 2,
+        }),
+        {
+          name: "report",
+          complete: true,
+          candidates: [
+            {
+              path: "src/review/job.ts",
+              line: 14,
+              kind: "method",
+              name: "report",
+              prStatus: "none",
+            },
+            {
+              path: "src/telemetry/reporter.ts",
+              line: 8,
+              kind: "function",
+              name: "report",
+              prStatus: "added",
+            },
+            {
+              path: "src/review/scheduler.test.ts",
+              line: 36,
+              kind: "property",
+              name: "report",
+              prStatus: "modified",
+            },
+          ],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    // Trigger via F12 on focused line 11
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:11" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+
+    const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+    expect(peek).toBeTruthy();
+    expect(peek?.textContent).toContain("3 definitions named report · matched by name");
+
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(3);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+
+    // ArrowDown moves selection to second candidate (src/telemetry/reporter.ts:8)
+    fireEvent.keyDown(document, { key: "ArrowDown" });
+    expect(options[1]?.getAttribute("aria-selected")).toBe("true");
+
+    // Pressing 's' opens Find uses (whole-tree search pre-filled with /\breport\b/)
+    fireEvent.keyDown(document, { key: "s" });
+    expect(document.querySelector("[data-definition-peek]")).toBeNull();
+    expect(useUi.getState().searchPanelOpen).toBe(true);
+    expect(useUi.getState().searchMode).toBe("repo");
+    expect(useUi.getState().searchPrefill).toEqual({
+      query: String.raw`/\breport\b/`,
+      path: null,
+    });
+  });
+
+  it("shows '· first 40 files' only when filesCapped is true, '· incomplete' otherwise, and retains list previews past the 8th after pointer leaves (F3, F5)", () => {
+    const nineCandidates = Array.from({ length: 9 }, (_, i) => ({
+      path: `src/extra/cand${i + 1}.ts`,
+      line: 1,
+      kind: "function" as const,
+      name: "report",
+      prStatus: "none" as const,
+    }));
+    const client = renderDiffPane((c) => {
+      c.setQueryData(highlightKey(fixtureRef, "", "head-sha-222", "src/extra/cand9.ts"), {
+        blob: "b9",
+        language: "typescript",
+        lines: ["export function reportFromCand9() {}"],
+      } satisfies HighlightPayload);
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 11,
+          column: 2,
+        }),
+        {
+          name: "report",
+          complete: false,
+          candidates: nineCandidates,
+        } satisfies DefinitionPayload,
+      );
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        {
+          name: "backoffDelay",
+          complete: false,
+          filesCapped: true,
+          candidates: nineCandidates,
+        } satisfies DefinitionPayload,
+      );
+    });
+    void client;
+
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:11" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+
+    const peek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+    // Without filesCapped, incomplete payload says "· incomplete", not "· first 40 files"
+    expect(peek.textContent).toContain("· matched by name · incomplete");
+    expect(peek.textContent).not.toContain("first 40 files");
+
+    // 9th candidate (index 8) initially shows fallback (`function report`), not highlighted line
+    const options = screen.getAllByRole("option");
+    expect(options[8]?.textContent).toContain("function report");
+    expect(options[8]?.textContent).not.toContain("reportFromCand9");
+
+    // Hovering 9th candidate enables its preview
+    fireEvent.mouseEnter(options[8]!);
+    expect(options[8]?.textContent).toContain("export function reportFromCand9() {}");
+
+    // Moving pointer to 1st candidate keeps the 9th candidate's loaded preview (F5)
+    fireEvent.mouseEnter(options[0]!);
+    expect(options[8]?.textContent).toContain("export function reportFromCand9() {}");
+
+    // When filesCapped: true (on line 10), header says "· first 40 files"
+    fireEvent.keyDown(document, { key: "Escape" });
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:10" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+    const cappedPeek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+    expect(cappedPeek.textContent).toContain("· matched by name · first 40 files");
+  });
+
+  it("recovers from current-file transient OutlineUnavailableError (503): fails once then succeeds -> reopening yields the definition", async () => {
+    let attempts = 0;
+    const fetchMock = vi.fn((url: string | URL | Request) => {
+      const urlStr = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (urlStr.includes("/definition")) {
+        attempts++;
+        if (attempts === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: "Outline worker job failed", code: "outline_unavailable" }),
+              {
+                status: 503,
+                headers: { "Content-Type": "application/json" },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: "backoffDelay",
+              complete: true,
+              candidates: [
+                {
+                  path: "src/review/retry.ts",
+                  line: 2,
+                  kind: "function",
+                  name: "backoffDelay",
+                  prStatus: "added",
+                },
+              ],
+            } satisfies DefinitionPayload),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderDiffPane((c) => {
+        c.setQueryData(
+          highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+          {
+            blob: "new-blob-222",
+            language: "typescript",
+            lines: [
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+            ],
+          } satisfies HighlightPayload,
+        );
+        c.setQueryData(
+          highlightKey(fixtureRef, "retry-blob-333", "head-sha-222", "src/review/retry.ts"),
+          {
+            blob: "retry-blob-333",
+            language: "typescript",
+            lines: [
+              '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>() {}',
+            ],
+          } satisfies HighlightPayload,
+        );
+      });
+
+      // 1. First open: fetch returns 503
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector<HTMLElement>("[data-definition-peek]")?.textContent,
+        ).toContain("Could not look up backoffDelay");
+      });
+      expect(attempts).toBe(1);
+
+      // Peek has Retry button in error state
+      const errPeek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+      expect(within(errPeek).getByRole("button", { name: "Retry" })).toBeTruthy();
+
+      // 2. Close peek (e.g. scroll or Escape)
+      const pane = document.querySelector<HTMLElement>("[data-diff-root]")!;
+      fireEvent.scroll(pane);
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+      // 3. Reopen peek: service has recovered, second fetch succeeds
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+
+      await vi.waitFor(() => {
+        const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+        expect(peek?.textContent).toContain("Definition");
+        expect(peek?.textContent).toContain("src/review/retry.ts:2");
+      });
+      expect(attempts).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("recovers from cross-file transient failure (transient: true): fails once then succeeds -> reopening yields the definition", async () => {
+    let attempts = 0;
+    const fetchMock = vi.fn((url: string | URL | Request) => {
+      const urlStr = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (urlStr.includes("/definition")) {
+        attempts++;
+        if (attempts === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                name: "backoffDelay",
+                candidates: [],
+                complete: false,
+                transient: true,
+              } satisfies DefinitionPayload),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              name: "backoffDelay",
+              complete: true,
+              candidates: [
+                {
+                  path: "src/review/retry.ts",
+                  line: 2,
+                  kind: "function",
+                  name: "backoffDelay",
+                  prStatus: "added",
+                },
+              ],
+            } satisfies DefinitionPayload),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderDiffPane((c) => {
+        c.setQueryData(
+          highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+          {
+            blob: "new-blob-222",
+            language: "typescript",
+            lines: [
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              "",
+              '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+            ],
+          } satisfies HighlightPayload,
+        );
+        c.setQueryData(
+          highlightKey(fixtureRef, "retry-blob-333", "head-sha-222", "src/review/retry.ts"),
+          {
+            blob: "retry-blob-333",
+            language: "typescript",
+            lines: [
+              '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>() {}',
+            ],
+          } satisfies HighlightPayload,
+        );
+      });
+
+      // 1. First open: transient empty result returned
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector<HTMLElement>("[data-definition-peek]")?.textContent,
+        ).toContain("No definition found for backoffDelay");
+      });
+      expect(attempts).toBe(1);
+
+      // 2. Close peek
+      const pane = document.querySelector<HTMLElement>("[data-diff-root]")!;
+      fireEvent.scroll(pane);
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+      // 3. Reopen peek: because transient: true sets staleTime: 0 and refetchOnMount: true, it refetches and succeeds
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+
+      await vi.waitFor(() => {
+        const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+        expect(peek?.textContent).toContain("Definition");
+        expect(peek?.textContent).toContain("src/review/retry.ts:2");
+      });
+      expect(attempts).toBe(2);
+
+      // 4. Close and reopen again with deterministic result: does NOT refetch (staleTime: Infinity)
+      fireEvent.scroll(pane);
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+      expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+      expect(attempts).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows floating 'Definition' and 'Find uses' actions when a single identifier is selected, not for multi-word or keyword selections, and triggers peek / Find uses", async () => {
+    const cleanup = setupSelectionOccurrences({ debounceMs: 10 });
+    try {
+      renderDiffPane((c) => {
+        c.setQueryData(
+          definitionKey(fixtureRef, "unbound", {
+            commit: "head-sha-222",
+            scope: "head",
+            side: "RIGHT",
+            path: "src/review/scheduler.ts",
+            line: 10,
+            column: 8,
+          }),
+          {
+            name: "backoffDelay",
+            complete: true,
+            candidates: [
+              {
+                path: "src/review/retry.ts",
+                line: 2,
+                kind: "function",
+                name: "backoffDelay",
+                prStatus: "added",
+              },
+            ],
+          } satisfies DefinitionPayload,
+        );
+      });
+
+      const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+
+      // 1. Multi-word selection ("await backoffDelay") -> occurrence marks qualify,
+      //    but wholeWord is false so selection actions do NOT appear.
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(addCell, "await backoffDelay");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(useUi.getState().occurrence?.term).toBe("await backoffDelay");
+      });
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      // Clear selection before next step so text nodes normalize
+      act(() => {
+        window.getSelection()?.removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await vi.waitFor(() => {
+        expect(useUi.getState().occurrence).toBeNull();
+      });
+
+      // 2. Keyword selection ("await") -> rejected as reserved keyword.
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(addCell, "await");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(useUi.getState().occurrence?.term).toBe("await");
+      });
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      // 3. Single identifier selection ("backoffDelay") -> selection actions appear!
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(addCell, "backoffDelay");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-selection-actions]")).toBeTruthy();
+      });
+      const toolbar = screen.getByRole("toolbar", { name: "Actions for backoffDelay" });
+      const defBtn = within(toolbar).getByRole("button", { name: "Definition" });
+      const usesBtn = within(toolbar).getByRole("button", { name: "Find uses" });
+      expect(defBtn).toBeTruthy();
+      expect(usesBtn).toBeTruthy();
+
+      // 4. Clicking "Definition" opens the exact same peek as ⌘-click on backoffDelay
+      fireEvent.click(defBtn);
+      const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+      expect(peek).toBeTruthy();
+      expect(peek?.textContent).toContain("src/review/retry.ts:2");
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      // Close the peek with Escape
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+
+      // 5. Re-select "report" on line 11 (`  job.report(123);`) and click "Find uses"
+      const secondAddCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[2]!;
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(secondAddCell, "report");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+
+      await vi.waitFor(() => {
+        expect(screen.getByRole("toolbar", { name: "Actions for report" })).toBeTruthy();
+      });
+      const reportToolbar = screen.getByRole("toolbar", { name: "Actions for report" });
+      fireEvent.click(within(reportToolbar).getByRole("button", { name: "Find uses" }));
+
+      expect(useUi.getState().searchPanelOpen).toBe(true);
+      expect(useUi.getState().searchMode).toBe("repo");
+      expect(useUi.getState().searchPrefill).toEqual({
+        query: String.raw`/\breport\b/`,
+        path: null,
+      });
+
+      // 6. Collapsing the selection dismisses the actions
+      act(() => {
+        window.getSelection()?.removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-selection-actions]")).toBeNull();
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("hides the selection toolbar when extending the selection across cells or after opening the peek with F12 and closing it", async () => {
+    const cleanup = setupSelectionOccurrences({ debounceMs: 10 });
+    try {
+      renderDiffPane((c) => {
+        c.setQueryData(
+          definitionKey(fixtureRef, "unbound", {
+            commit: "head-sha-222",
+            scope: "head",
+            side: "RIGHT",
+            path: "src/review/scheduler.ts",
+            line: 10,
+            column: 8,
+          }),
+          {
+            name: "backoffDelay",
+            complete: true,
+            candidates: [
+              {
+                path: "src/review/retry.ts",
+                line: 2,
+                kind: "function",
+                name: "backoffDelay",
+                prStatus: "added",
+                match: "import",
+              },
+            ],
+          } satisfies DefinitionPayload,
+        );
+      });
+
+      const cells = document.querySelectorAll<HTMLElement>("td[data-code-cell]");
+      const addCell = cells[1]!;
+      const secondAddCell = cells[2]!;
+
+      // 1. Select single identifier "backoffDelay" in addCell -> toolbar appears
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(addCell, "backoffDelay");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-selection-actions]")).toBeTruthy();
+      });
+
+      // 2. Extend the selection across cells (from addCell into secondAddCell):
+      //    `state.occurrence` intentionally retains the old "backoffDelay" highlight,
+      //    but the selection toolbar must hide immediately!
+      act(() => {
+        const startRoot = addCell.querySelector(".code-body") ?? addCell;
+        const endRoot = secondAddCell.querySelector(".code-body") ?? secondAddCell;
+        const startText = document.createTreeWalker(startRoot, NodeFilter.SHOW_TEXT).nextNode()!;
+        const endText = document.createTreeWalker(endRoot, NodeFilter.SHOW_TEXT).nextNode()!;
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        const range = document.createRange();
+        range.setStart(startText, 0);
+        range.setEnd(endText, 1);
+        const sel = window.getSelection()!;
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-selection-actions]")).toBeNull();
+      });
+      expect(useUi.getState().occurrence?.term).toBe("backoffDelay");
+
+      // 3. Re-select single identifier "backoffDelay" -> toolbar reappears
+      act(() => {
+        window.getSelection()?.removeAllRanges();
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await vi.waitFor(() => {
+        expect(useUi.getState().occurrence).toBeNull();
+      });
+
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(addCell, "backoffDelay");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-selection-actions]")).toBeTruthy();
+      });
+
+      // 4. Press F12 to open the definition peek -> toolbar hides, and closing the peek
+      //    with Escape does NOT resurrect the toolbar!
+      fireEvent.keyDown(document, { key: "F12" });
+      expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      // 5. Select a new identifier "report" on line 11 -> toolbar appears; then
+      //    perform a complete mousedown -> mouseup -> click sequence on the
+      //    "Definition" button, wait past requestAnimationFrame, and press Escape ->
+      //    the toolbar must NOT resurrect!
+      act(() => {
+        document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+        selectInCell(secondAddCell, "report");
+        window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      });
+      await vi.waitFor(() => {
+        expect(screen.getByRole("toolbar", { name: "Actions for report" })).toBeTruthy();
+      });
+
+      const reportToolbar = screen.getByRole("toolbar", { name: "Actions for report" });
+      const defButton = within(reportToolbar).getByRole("button", { name: "Definition" });
+
+      fireEvent.mouseDown(defButton, { button: 0 });
+      fireEvent.mouseUp(defButton, { button: 0 });
+      fireEvent.click(defButton, { button: 0 });
+
+      expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+
+      // Wait past any pending requestAnimationFrame / debounce settle callbacks
+      await act(async () => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      });
+
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(document.querySelector("[data-definition-peek]")).toBeNull();
+      expect(document.querySelector("[data-selection-actions]")).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("shows 'matched by name' only for name-only matches based on candidate provenance", () => {
+    renderDiffPane((c) => {
+      // Line 10 (`backoffDelay`): 1 candidate with `match: "name"` -> shows "· matched by name"
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 8,
+        }),
+        {
+          name: "backoffDelay",
+          complete: true,
+          candidates: [
+            {
+              path: "src/review/retry.ts",
+              line: 2,
+              kind: "function",
+              name: "backoffDelay",
+              prStatus: "added",
+              match: "name",
+            },
+          ],
+        } satisfies DefinitionPayload,
+      );
+      // Line 11 (`report` at col 2): 2 candidates both with `match: "member"` -> does NOT show "matched by name"
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 11,
+          column: 2,
+        }),
+        {
+          name: "count",
+          complete: true,
+          candidates: [
+            {
+              path: "src/review/scheduler.ts",
+              line: 15,
+              kind: "method",
+              name: "count",
+              prStatus: "none",
+              match: "member",
+            },
+            {
+              path: "src/review/scheduler.ts",
+              line: 18,
+              kind: "method",
+              name: "count",
+              prStatus: "none",
+              match: "member",
+            },
+          ],
+        } satisfies DefinitionPayload,
+      );
+    });
+
+    // 1. Single candidate with `match: "name"` includes "· matched by name"
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:10" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+    const singleNamePeek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+    expect(singleNamePeek.textContent).toContain("· matched by name");
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 2. Multiple candidates all with `match: "member"` do NOT say "matched by name"
+    act(() => {
+      useUi.setState({ focusLine: "RIGHT:11" });
+    });
+    fireEvent.keyDown(document, { key: "F12" });
+    const memberListPeek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+    expect(memberListPeek.textContent).toContain("2 definitions named count");
+    expect(memberListPeek.textContent).not.toContain("matched by name");
+  });
+});

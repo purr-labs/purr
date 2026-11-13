@@ -278,6 +278,7 @@ void test("two-message protocol: handleJob posts the lines reply inside onLines 
     warmGrammars: async () => undefined,
     highlightLines: async () => ["<span>plain</span>"],
     extractOutline: async () => [],
+    resolve: async () => null,
     highlightAndOutline: async (_text, _language, onLines) => {
       await onLines(["<span>first</span>"]);
       // At this exact point inside highlightAndOutline, onLines has completed

@@ -60,6 +60,7 @@ import type {
   DescriptionPatchBody,
   DescriptionPatchResult,
   DescriptionPayload,
+  DefinitionCandidate,
 } from "@purr/api-types";
 import { commentModes, stampSchema } from "@purr/api-types";
 
@@ -4476,6 +4477,44 @@ export const jumpToSymbolLine = recordedJump(
       useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
     }
     focusAndFlash(side, line);
+  },
+);
+
+/**
+ * Jumps to a definition candidate (`GET definition`, spec §4) through the
+ * visit history (`recordedJump` -> `recordJump`) so Back (`g`) returns to the caller.
+ */
+export const jumpToDefinition = recordedJump(
+  (
+    candidate: DefinitionCandidate,
+    {
+      scope = useUi.getState().scope,
+      rev,
+      side = "RIGHT",
+      split = false,
+    }: { scope?: string; rev?: string; side?: Side; split?: boolean } = {},
+  ): void => {
+    if (useUi.getState().scope !== scope) switchScope(scope);
+    const session = getSession();
+    const inScope = session
+      ? filesInScope(session, scope).find((f) =>
+          side === "LEFT"
+            ? f.oldPath === candidate.path || f.path === candidate.path
+            : f.path === candidate.path,
+        )
+      : undefined;
+    const inDiff = candidate.prStatus !== "none" || inScope !== undefined;
+    if (!inDiff && rev) {
+      openBlobPanel(candidate.path, rev, candidate.line);
+      return;
+    }
+    const targetPath = inScope?.path ?? candidate.path;
+    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
+    if (split) openInSplit(targetPath);
+    else selectFile(targetPath);
+    expandAncestors(targetPath);
+    loadLargeDiff(targetPath);
+    focusAndFlash(side, candidate.line);
   },
 );
 

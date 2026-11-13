@@ -186,6 +186,7 @@ import {
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
+import { findDefinitions } from "./definition.ts";
 import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
 import type { ObservationHandle } from "./poller/types.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
@@ -203,7 +204,11 @@ import * as sessionCache from "./sessionCache.ts";
 import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { withWriteLease } from "./writeLease.ts";
-import { HighlightService, type HighlightPriority } from "./highlightService.ts";
+import {
+  HighlightService,
+  OutlineUnavailableError,
+  type HighlightPriority,
+} from "./highlightService.ts";
 import { toWireBlobOutline, type ServerBlobOutline } from "./symbols/extract.ts";
 import {
   createHighlightSides,
@@ -232,6 +237,7 @@ import type {
   AttachmentRequest,
   AuthPayload,
   BlamePayload,
+  DefinitionPayload,
   LineBeforePayload,
   BlobPayload,
   BootPayload,
@@ -2367,6 +2373,12 @@ export interface StartServerOptions {
   openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
+  /** Test hook: overrides the outline resolver for GET definition (defaults to createHighlightSides.outline). */
+  outlineFor?: (
+    commit: string,
+    path: string,
+    priority?: HighlightPriority,
+  ) => Promise<ServerBlobOutline | null>;
   /** Injected GitHub client */
   github: GitHub;
   /** Injected connectivity tracker */
@@ -2828,6 +2840,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
+  "GET definition": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],
   "POST reviewed": ["body.commit"],
@@ -3686,6 +3699,7 @@ export const startServer = async ({
   annotationsCache: explicitAnnotationsCache,
   owners: explicitOwners,
   dependencyInsight: explicitDependencyInsight,
+  outlineFor: explicitOutlineFor,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
@@ -3880,6 +3894,118 @@ export const startServer = async ({
   ): Promise<HighlightSnippetsPayload> => {
     const { snippets } = asHighlightSnippetsBody(body);
     return { snippets: await highlightService.highlightSnippets(snippets, signal) };
+  };
+  // Symbol outlines for definition lookup come from the same validated blob
+  // pipeline as the symbols route: `createHighlightSides.outline` resolves the
+  // rev/path pair against the session's known revs and delegates to
+  // `HighlightService.outline`, whose transient failures reject with
+  // `OutlineUnavailableError` (definition lookup treats that as unavailable).
+  const defaultOutlineFor = async (
+    session: Session,
+    commit: string,
+    path: string,
+    priority: HighlightPriority = "background",
+  ): Promise<ServerBlobOutline | null> => {
+    const [outline] = await highlightSides.outline(
+      session.dir,
+      [{ rev: commit, path }],
+      priority,
+      knownHighlightRevs(session),
+    );
+    return outline ?? null;
+  };
+  const outlineForFor = (
+    session: Session,
+  ): ((
+    commit: string,
+    path: string,
+    priority?: HighlightPriority,
+  ) => Promise<ServerBlobOutline | null>) =>
+    explicitOutlineFor ??
+    ((commit, path, priority) => defaultOutlineFor(session, commit, path, priority));
+  const definitionRoute = async (
+    session: Session,
+    url: URL,
+    scopes: RequestScopes,
+    signal?: AbortSignal,
+  ): Promise<DefinitionPayload> => {
+    const path = requireRepoPath(url.searchParams.get("path"));
+    const lineRaw = url.searchParams.get("line");
+    const colRaw = url.searchParams.get("column");
+    if (lineRaw === null || lineRaw.trim() === "") throw new BadRequest("line is required");
+    if (colRaw === null || colRaw.trim() === "") throw new BadRequest("column is required");
+    const line = requirePositiveInteger(Number(lineRaw), "line");
+    if (line > MAX_LINE_NUMBER) throw new BadRequest(`line must be ${MAX_LINE_NUMBER} or less`);
+    const column = Number(colRaw);
+    if (!Number.isInteger(column) || column < 0 || column > MAX_LINE_NUMBER) {
+      throw new BadRequest("column must be a non-negative integer");
+    }
+
+    const rawRev = url.searchParams.get("rev");
+    const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
+    const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
+
+    let rawTargetRev: string;
+    let isLeft = rawSide === "LEFT";
+    if (!rawRev || rawRev === "head") {
+      rawTargetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
+    } else if (rawRev === "base") {
+      isLeft = true;
+      rawTargetRev = resolvedScopeValue.left;
+    } else {
+      await ensureScopeRevs(session, [rawRev], scopeDeps);
+      rawTargetRev = await requireKnownRev(session, rawRev);
+      if (
+        rawSide === undefined &&
+        (rawRev === session.base || rawRev === resolvedScopeValue.left || rawRev.endsWith("^"))
+      ) {
+        isLeft = true;
+      }
+    }
+
+    const resolvedRev = (await git.resolveRev(rawTargetRev, session.dir)) ?? rawTargetRev;
+
+    return findDefinitions(
+      {
+        commit: resolvedRev,
+        path,
+        line,
+        column,
+        isLeft,
+        ...(signal ? { signal } : {}),
+      },
+      {
+        fileText: async (commit, filePath) => {
+          const blob = await git.fileBlobAt(commit, filePath, session.dir);
+          if (!blob || blob.binary) return null;
+          return blob.content;
+        },
+        outlineFor: outlineForFor(session),
+        resolveFor: (commit, filePath, l, c, query) =>
+          highlightSides.resolve(
+            session.dir,
+            { rev: commit, path: filePath },
+            l,
+            c,
+            knownHighlightRevs(session),
+            query,
+          ),
+        grepFiles: (commit, name, sig) =>
+          diffSearch.grepFilesWithWord(name, {
+            rev: commit,
+            dir: session.dir,
+            ...(sig ? { signal: sig } : {}),
+          }),
+        scopeDiffFiles: async () => {
+          const load = await marks.scopeDiffLoad(
+            session,
+            { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
+            "shown",
+          );
+          return load.files;
+        },
+      },
+    );
   };
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
@@ -5896,6 +6022,20 @@ export const startServer = async ({
         formattingOnlyRuns: [],
       };
     },
+
+    // Definition candidates for the identifier at (commit, path, line, column) (§4).
+    "GET definition": (
+      entry,
+      _ref,
+      url,
+      _body,
+      scopes,
+      _op,
+      _req,
+      _gh,
+      _lease,
+      opts,
+    ): Promise<DefinitionPayload> => definitionRoute(entry.session, url, scopes, opts?.signal),
 
     "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
@@ -8654,6 +8794,9 @@ export const startServer = async ({
       }
       if (error instanceof OwnerBudgetError) {
         return sendJson(res, 503, { error: message, code: error.code });
+      }
+      if (error instanceof OutlineUnavailableError) {
+        return sendJson(res, 503, { error: message, code: "outline_unavailable" });
       }
       if (error instanceof LaneBusyError) {
         return sendJson(res, 503, {

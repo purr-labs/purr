@@ -21,7 +21,12 @@ import {
   writeFileAtomic,
   type DiskCacheDeps,
 } from "./diskCache.ts";
-import { HIGHLIGHTER_VERSION, MAX_HIGHLIGHT_CHARS, type GrammarId } from "./highlight/policy.ts";
+import {
+  grammarForLanguage,
+  HIGHLIGHTER_VERSION,
+  MAX_HIGHLIGHT_CHARS,
+  type GrammarId,
+} from "./highlight/policy.ts";
 import {
   OUTLINE_VERSION,
   attachOutlineBindings,
@@ -30,10 +35,12 @@ import {
   type ServerOutlineSymbol,
 } from "./symbols/extract.ts";
 import { hasOutlineForLanguage } from "./symbols/queries.ts";
+import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type {
   HighlightJob,
   HighlightLinesJob,
+  HighlightResolveJob,
   HighlightResult,
   HighlightSnippetJob,
   HighlightWarmMessage,
@@ -125,12 +132,18 @@ interface WorkerOutlineOutcome {
   failed: boolean;
 }
 
+interface WorkerResolveOutcome {
+  resolved: ScopeResolveResult | null;
+  failed: boolean;
+}
+
 interface QueuedBlobJob {
   job: HighlightJob;
   outlineKey?: string;
   skipCount: number;
   resolve?: (outcome: WorkerJobOutcome) => void;
   resolveOutline?: (outcome: WorkerOutlineOutcome) => void;
+  resolveResolve?: (outcome: WorkerResolveOutcome) => void;
 }
 
 interface InFlightBlobJob {
@@ -270,6 +283,8 @@ export class HighlightService {
   private readonly backgroundQueue: QueuedBlobJob[] = [];
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting syntax highlight requests
   private readonly waiting = new Map<number, (outcome: WorkerJobOutcome) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting scope resolve requests
+  private readonly resolveWaiting = new Map<number, (outcome: WorkerResolveOutcome) => void>();
   private nextId = 1;
   private stopping = false;
   private readonly poolSize: number;
@@ -406,6 +421,11 @@ export class HighlightService {
           this.outlineState.waiting.delete(slot.jobId);
           resolveOutline({ outline: null, failed: true });
         }
+        const resolveWaiter = this.resolveWaiting.get(slot.jobId);
+        if (resolveWaiter) {
+          this.resolveWaiting.delete(slot.jobId);
+          resolveWaiter({ resolved: null, failed: true });
+        }
         slot.jobId = undefined;
       }
       slot.busy = false;
@@ -486,6 +506,36 @@ export class HighlightService {
         return;
       }
 
+      if ("resolved" in result) {
+        slot.jobId = undefined;
+        slot.pendingRetire = false;
+        const resolveOutcome: WorkerResolveOutcome = {
+          resolved: failed ? null : (result.resolved ?? null),
+          failed,
+        };
+        const resolveWaiter = this.resolveWaiting.get(result.id);
+        if (result.retire && slot.retireDue) {
+          this.retireSlot(slot, worker);
+          if (resolveWaiter) {
+            this.resolveWaiting.delete(result.id);
+            resolveWaiter(resolveOutcome);
+          }
+          return;
+        }
+        if (result.retire) slot.retireDue = true;
+        slot.busy = false;
+        slot.foreground = false;
+        slot.background = false;
+        worker.unref();
+        if (resolveWaiter) {
+          this.resolveWaiting.delete(result.id);
+          resolveWaiter(resolveOutcome);
+        }
+        this.pump();
+        this.scheduleRecycle();
+        return;
+      }
+
       slot.jobId = undefined;
       slot.pendingRetire = false;
       const outcome: WorkerJobOutcome = {
@@ -496,6 +546,11 @@ export class HighlightService {
       if (staleOutlineResolve) {
         this.outlineState.waiting.delete(result.id);
         staleOutlineResolve({ outline: null, failed: true });
+      }
+      const staleResolveWaiter = this.resolveWaiting.get(result.id);
+      if (staleResolveWaiter) {
+        this.resolveWaiting.delete(result.id);
+        staleResolveWaiter({ resolved: null, failed: true });
       }
 
       // §4.5: a worker that has highlighted a file over the threshold is due
@@ -904,6 +959,64 @@ export class HighlightService {
   }
 
   /**
+   * Resolves the binding and member chain at `(line, column)` in `blob` as
+   * `language` (§3.1). Always runs at foreground priority.
+   */
+  async resolve(
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    line: number,
+    column: number,
+    query?: ScopeResolveQuery,
+  ): Promise<ScopeResolveResult | null> {
+    if (this.stopping) return null;
+    const grammarId = grammarForLanguage(language);
+    if (!grammarId || grammarId === "markdown_inline") return null;
+
+    const hlKey = `${blob}-${language}-${HIGHLIGHTER_VERSION}`;
+    const outKey = hasOutlineForLanguage(language) ? outlineCacheKey(blob, language) : null;
+    const reusedText =
+      this.inFlight.get(hlKey)?.loadedText ??
+      (outKey ? this.outlineState.inFlight.get(outKey)?.loadedText : undefined);
+
+    const text = reusedText !== undefined ? reusedText : await load().catch(() => null);
+    if (text === null || text.length > MAX_HIGHLIGHT_CHARS || this.stopping) {
+      return null;
+    }
+
+    const outcome = await new Promise<WorkerResolveOutcome>((resolveWaiter) => {
+      if (this.stopping) {
+        resolveWaiter({ resolved: null, failed: true });
+        return;
+      }
+      const job: HighlightResolveJob = {
+        id: this.nextId++,
+        kind: "resolve",
+        text,
+        language,
+        line,
+        column,
+        ...(query ? { query } : {}),
+      };
+      const queued: QueuedBlobJob = {
+        job,
+        skipCount: 0,
+        resolveResolve: (res) => {
+          resolveWaiter(res);
+        },
+      };
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+      this.queue.push(queued);
+      this.pump();
+    });
+
+    if (outcome.failed) return null;
+    return outcome.resolved;
+  }
+
+  /**
    * Highlights Markdown code fences in order. Snippet jobs queue behind blob
    * jobs; a snippet that would push the snippet queue past `maxSnippetQueueChars`
    * answers `busy` without queuing. Aborting `signal` removes any of this
@@ -985,11 +1098,13 @@ export class HighlightService {
       const item = this.queue.shift();
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
+      item?.resolveResolve?.({ resolved: null, failed: true });
     }
     while (this.backgroundQueue.length > 0) {
       const item = this.backgroundQueue.shift();
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
+      item?.resolveResolve?.({ resolved: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
       const entry = this.snippetQueue.shift();
@@ -1009,6 +1124,10 @@ export class HighlightService {
     for (const [id, resolveOutline] of this.outlineState.waiting) {
       this.outlineState.waiting.delete(id);
       resolveOutline({ outline: null, failed: true });
+    }
+    for (const [id, resolveWaiter] of this.resolveWaiting) {
+      this.resolveWaiting.delete(id);
+      resolveWaiter({ resolved: null, failed: true });
     }
     this.snippetQueueChars = 0;
     this.memory.clear();
@@ -1434,6 +1553,11 @@ export class HighlightService {
         if (dispatchedBlob.resolveOutline) {
           this.outlineState.waiting.set(dispatchedBlob.job.id, (outcome) =>
             dispatchedBlob.resolveOutline?.(outcome),
+          );
+        }
+        if (dispatchedBlob.resolveResolve) {
+          this.resolveWaiting.set(dispatchedBlob.job.id, (outcome) =>
+            dispatchedBlob.resolveResolve?.(outcome),
           );
         }
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin

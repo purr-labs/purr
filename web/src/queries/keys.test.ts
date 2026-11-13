@@ -127,6 +127,8 @@ import {
   reviewPrefix,
   searchKey,
   searchPrefix,
+  definitionKey,
+  definitionPrefix,
   sessionKey,
   sessionPrefix,
   shapeKey,
@@ -176,6 +178,7 @@ import {
   rangeDisabledKey,
   reviewDisabledKey,
   searchDisabledKey,
+  definitionDisabledKey,
   sessionDisabledKey,
   shapeDisabledKey,
   statusDisabledKey,
@@ -623,6 +626,29 @@ describe("Contract 1 hierarchical query key shapes", () => {
       }),
     ).toEqual(["pr", "owner/repo#42", "search", "snap-1", "foo", "diff", null, "head", null, true]);
     expect(searchPrefix(pr)).toEqual(["pr", "owner/repo#42", "search"]);
+    expect(
+      definitionKey(pr, "snap-1", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+      }),
+    ).toEqual([
+      "pr",
+      "owner/repo#42",
+      "definition",
+      "snap-1",
+      "head",
+      "c1",
+      "RIGHT",
+      "src/a.ts",
+      5,
+      2,
+    ]);
+    expect(definitionPrefix(pr)).toEqual(["pr", "owner/repo#42", "definition"]);
+    expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "definition", "snap-1"]);
+    expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
     expect(
       browseKey({
         scope: "author",
@@ -1342,6 +1368,33 @@ describe("matchers table test across all keys.ts exports", () => {
       key: searchPrefix(pr),
       expectedArea: "search",
       expectedPr: "owner/repo#42",
+      expectedScope: null,
+    },
+    {
+      name: "definitionKey",
+      key: definitionKey(pr, "snap-1", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+      }),
+      expectedArea: "definition",
+      expectedPr: "owner/repo#42",
+      expectedScope: "head",
+    },
+    {
+      name: "definitionPrefix",
+      key: definitionPrefix(pr),
+      expectedArea: "definition",
+      expectedPr: "owner/repo#42",
+      expectedScope: null,
+    },
+    {
+      name: "definitionDisabledKey",
+      key: definitionDisabledKey(),
+      expectedArea: "definition",
+      expectedPr: null,
       expectedScope: null,
     },
     {
@@ -2386,6 +2439,22 @@ describe("every decoder round-trips every accessor output", () => {
         hideWhitespace: true,
       }),
       expected: { family: "search", prKey: "owner/repo#42", scope: "head", snapshotId: "snap-1" },
+    },
+    {
+      name: "definitionKey",
+      key: definitionKey(pr, "snap-1", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+      }),
+      expected: {
+        family: "definition",
+        prKey: "owner/repo#42",
+        scope: "head",
+        snapshotId: "snap-1",
+      },
     },
     {
       name: "mentionableKey",

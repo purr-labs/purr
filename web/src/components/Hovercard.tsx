@@ -171,14 +171,20 @@ export function useHoverIntent<T>(): HoverIntent<T> {
  */
 export const HoverSurface = ({
   trigger,
+  position,
   id,
+  role = "tooltip",
+  "aria-label": ariaLabel,
   className,
   onPointerEnter,
   onPointerLeave,
   children,
 }: {
-  trigger: HTMLElement;
+  trigger?: HTMLElement;
+  position?: { top?: number; bottom?: number; left: number; maxHeight?: number };
   id?: string;
+  role?: string;
+  "aria-label"?: string;
   className?: string;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
@@ -191,7 +197,7 @@ export const HoverSurface = ({
   const applyPlacement = useCallback((): void => {
     const card = surfaceRef.current;
     const anchor = triggerRef.current;
-    if (!card || !anchor.isConnected) return;
+    if (!card || !anchor || !anchor.isConnected) return;
 
     const viewportWidth = typeof window !== "undefined" ? window.innerWidth : 1024;
     const viewportHeight = typeof window !== "undefined" ? window.innerHeight : 768;
@@ -221,7 +227,7 @@ export const HoverSurface = ({
 
   useEffect(() => {
     const card = surfaceRef.current;
-    if (!card || typeof ResizeObserver === "undefined") return undefined;
+    if (!card || !triggerRef.current || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(applyPlacement);
     observer.observe(card);
     return () => observer.disconnect();
@@ -233,9 +239,21 @@ export const HoverSurface = ({
       kind="hovercard"
       tone="card"
       id={id}
-      role="tooltip"
+      role={role}
+      aria-label={ariaLabel}
       className={cx(styles["hovercard"], className)}
-      style={{ position: "fixed", top: 0, left: 0 }}
+      style={
+        position
+          ? {
+              position: "fixed",
+              ...(position.bottom !== undefined
+                ? { bottom: position.bottom }
+                : { top: position.top }),
+              left: position.left,
+              ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}),
+            }
+          : { position: "fixed", top: 0, left: 0 }
+      }
       onPointerEnter={onPointerEnter}
       onPointerLeave={onPointerLeave}
       onMouseEnter={onPointerEnter}

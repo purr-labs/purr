@@ -2393,3 +2393,10 @@ td.code .marker {
 .symbol-fold-count {
   color: inherit;
 }
+
+/* ⌘-hover identifier underline in diff code cells (spec §4). */
+.diff [data-def-hover] {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}

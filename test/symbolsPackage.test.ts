@@ -10,6 +10,7 @@ import {
   hunkHiddenLeaves,
   hunkLabel,
   hunkLabelSegments,
+  identifierAt,
   symbolSegmentId,
   unchangedSymbols,
 } from "@purr/symbols";
@@ -953,5 +954,57 @@ void test("findOutlineSymbol and symbolSegmentId", () => {
     cls,
   );
   assert.equal(findOutlineSymbol(out, "99:method:missing"), null);
-  assert.equal(findOutlineSymbol(null, "38:method:run"), null);
+  assert.equal(findOutlineSymbol(null, "38:method:missing"), null);
+});
+
+void test("identifierAt handles private #identifiers, @ivar/@@cvar, $identifiers, and Ruby ?/! suffixes (§3.9)", () => {
+  const privLine =
+    "  return this.#secret + this.clock.now(Status.Active, Ns.Status.Idle, DEFAULTS);";
+  // `#secret` starts at index 14 ('#') and ends at 21
+  assert.deepEqual(identifierAt(privLine, 14), { name: "#secret", start: 14, end: 21 });
+  assert.deepEqual(identifierAt(privLine, 15), { name: "#secret", start: 14, end: 21 });
+  assert.deepEqual(identifierAt(privLine, 29), { name: "clock", start: 29, end: 34 });
+  assert.deepEqual(identifierAt(privLine, 35), { name: "now", start: 35, end: 38 });
+  assert.deepEqual(identifierAt(privLine, 46), { name: "Active", start: 46, end: 52 });
+  assert.deepEqual(identifierAt(privLine, 64), { name: "Idle", start: 64, end: 68 });
+  assert.deepEqual(identifierAt(privLine, 70), { name: "DEFAULTS", start: 70, end: 78 });
+
+  // `#7` in `octo/purr#7` is rejected as numeric
+  assert.equal(identifierAt("octo/purr#7", 9), null);
+  assert.equal(identifierAt("octo/purr#7", 10), null);
+
+  // `@ivar`, `@@cvar`, `$global`, and Ruby `valid?` / `save!` suffixes (§3.9)
+  const rubyLine =
+    "  return [@host, @@instances, $stdout, user.valid?, record.save!(1), obj?.prop]";
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("@host")), {
+    name: "@host",
+    start: rubyLine.indexOf("@host"),
+    end: rubyLine.indexOf("@host") + 5,
+  });
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("@@instances") + 1), {
+    name: "@@instances",
+    start: rubyLine.indexOf("@@instances"),
+    end: rubyLine.indexOf("@@instances") + 11,
+  });
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("$stdout")), {
+    name: "$stdout",
+    start: rubyLine.indexOf("$stdout"),
+    end: rubyLine.indexOf("$stdout") + 7,
+  });
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("valid?") + 5), {
+    name: "valid?",
+    start: rubyLine.indexOf("valid?"),
+    end: rubyLine.indexOf("valid?") + 6,
+  });
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("save!") + 4), {
+    name: "save!",
+    start: rubyLine.indexOf("save!"),
+    end: rubyLine.indexOf("save!") + 5,
+  });
+  // Optional chaining `obj?.prop` does NOT attach `?` to `obj`
+  assert.deepEqual(identifierAt(rubyLine, rubyLine.indexOf("obj?.prop")), {
+    name: "obj",
+    start: rubyLine.indexOf("obj?.prop"),
+    end: rubyLine.indexOf("obj?.prop") + 3,
+  });
 });

@@ -17,6 +17,7 @@ import {
   type MatchSpan,
   type SearchQuery,
 } from "@purr/search-query";
+import { findUsesQuery } from "@purr/symbols";
 import { grepPatternArgs, prefilterFor } from "./searchPrefilter.ts";
 
 /** Thrown for a bad `q` (one `queryProblem` names), `mode`, or `ctx` — mapped to an HTTP 400. */
@@ -211,6 +212,28 @@ export const searchRepo = async (
     },
   );
   return { results, total };
+};
+
+const ASCII_WORD_EDGES_RE = /^[A-Za-z0-9_](?:[\s\S]*[A-Za-z0-9_])?$/;
+
+/**
+ * Whole-tree prefilter for definition lookup (§4): runs `git grep -l -w <name>`
+ * at `rev` using `prefilterFor` + `grepPatternArgs` so only files containing
+ * the identifier as a word are inspected.
+ */
+export const grepFilesWithWord = async (
+  name: string,
+  { rev, dir, paths, signal }: RepoSearchScope,
+): Promise<string[]> => {
+  if (!name) return [];
+  const patternArgs = grepPatternArgs(prefilterFor(parseSearchQuery(findUsesQuery(name))));
+  return git.grepFilesAtRev(rev, patternArgs, {
+    ignoreCase: false,
+    wordRegexp: ASCII_WORD_EDGES_RE.test(name),
+    ...(dir !== undefined ? { dir } : {}),
+    ...(paths !== undefined ? { paths } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  });
 };
 
 /**

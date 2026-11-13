@@ -18,6 +18,19 @@ import { escapeHtml, languageForFence, type RoleClass } from "@purr/highlight";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
+  buildScopeTree,
+  localsQueryForGrammar,
+  proveModuleBinding,
+  proveModuleExport,
+  resolveAstTokenOnly,
+  resolveAt,
+  SCOPE_GRAMMAR_TABLES,
+  scopeGrammarForLanguage,
+  type ScopeGrammarId,
+  type ScopeResolveQuery,
+  type ScopeResolveResult,
+} from "../symbols/scopes.ts";
+import {
   grammarForLanguage,
   MAX_HIGHLIGHT_CHARS,
   MAX_HIGHLIGHT_LINE,
@@ -54,6 +67,13 @@ export interface HighlightEngine {
     onLines: (lines: string[] | null) => void | Promise<void>,
   ): Promise<OutlineWithBindings | null>;
   extractOutline(text: string, language: string | null): Promise<OutlineWithBindings | null>;
+  resolve(
+    text: string,
+    language: string | null,
+    line: number,
+    column: number,
+    query?: ScopeResolveQuery,
+  ): Promise<ScopeResolveResult | null>;
   loadedGrammars(): GrammarId[];
   warmGrammars(ids: readonly GrammarId[]): Promise<void>;
 }
@@ -79,6 +99,7 @@ interface LoadedGrammar {
   query: Query;
   injectionsQuery?: Query;
   outlineQuery?: Query | null;
+  localsQuery?: Query | null;
 }
 
 const createParseCallback =
@@ -471,6 +492,22 @@ const prepareInput = (
   return { raw, inputLines, input, long };
 };
 
+const getLocalsQuery = (grammar: LoadedGrammar, scopeId: ScopeGrammarId): Query | null => {
+  if (grammar.localsQuery !== undefined) return grammar.localsQuery;
+  const localsSource = localsQueryForGrammar(scopeId);
+  if (!localsSource) {
+    grammar.localsQuery = null;
+    return null;
+  }
+  try {
+    grammar.localsQuery = new Query(grammar.lang, localsSource);
+    return grammar.localsQuery;
+  } catch {
+    grammar.localsQuery = null;
+    return null;
+  }
+};
+
 export const createEngine = ({
   grammarsDir,
   runtimeWasm,
@@ -830,6 +867,77 @@ export const createEngine = ({
       if (!tree) return null;
       try {
         return extractOutlineFromRoot(hostGrammar, tree.rootNode, long !== null);
+      } finally {
+        tree.delete();
+      }
+    },
+    resolve: async (
+      text: string,
+      language: string | null,
+      line: number,
+      column: number,
+      query?: ScopeResolveQuery,
+    ): Promise<ScopeResolveResult | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      const grammarId = grammarForLanguage(language);
+      if (!grammarId || grammarId === "markdown_inline") {
+        return null;
+      }
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const { input, long } = prepareInput(text);
+      const parser = await getParser();
+      parser.setLanguage(hostGrammar.lang);
+      const tree = parser.parse(createParseCallback(input));
+      if (!tree) return null;
+      try {
+        const scopeId = scopeGrammarForLanguage(language);
+        if (scopeId) {
+          const localsQuery = getLocalsQuery(hostGrammar, scopeId);
+          if (localsQuery) {
+            const matches = localsQuery.matches(tree.rootNode);
+            const scopeTree = buildScopeTree(tree.rootNode, matches, SCOPE_GRAMMAR_TABLES[scopeId]);
+            const resolveOpts = long !== null ? { hasBlankedLines: true } : undefined;
+            if (query?.exportedName !== undefined) {
+              const exportResolution = proveModuleExport(
+                scopeTree,
+                query.exportedName,
+                query.position ?? "value",
+                resolveOpts,
+              );
+              return {
+                identifier: query.exportedName,
+                chain: [query.exportedName],
+                position: query.position ?? "value",
+                binding: { kind: "unresolved" },
+                exportResolution,
+              };
+            }
+            if (query?.moduleBindingName !== undefined) {
+              const moduleBinding = proveModuleBinding(
+                scopeTree,
+                query.moduleBindingName,
+                query.position ?? "value",
+                {
+                  ...resolveOpts,
+                  ...(query.requireConstForChain ? { requireConstForChain: true } : {}),
+                },
+              );
+              return {
+                identifier: query.moduleBindingName,
+                chain: [query.moduleBindingName],
+                position: query.position ?? "value",
+                binding: { kind: "unresolved" },
+                moduleBinding,
+              };
+            }
+            return resolveAt(scopeTree, { line, column }, resolveOpts);
+          }
+        }
+        if (query?.exportedName !== undefined || query?.moduleBindingName !== undefined) {
+          return null;
+        }
+        return resolveAstTokenOnly(tree.rootNode, { line, column });
       } finally {
         tree.delete();
       }

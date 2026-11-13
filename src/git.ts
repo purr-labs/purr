@@ -2944,6 +2944,108 @@ export const grepAtRev = (
     });
   });
 
+/**
+ * `git grep -l -w -F` at a rev: returns the repo-relative paths of non-binary
+ * files at `rev` matching `patternArgs`. `-l -z` prints `<rev>:<path>\0` per
+ * matching file and stops scanning each file after its first match. Exit 1
+ * means no matches and resolves to `[]`.
+ */
+export const grepFilesAtRev = (
+  rev: string,
+  patternArgs: readonly string[],
+  {
+    ignoreCase = false,
+    wordRegexp = true,
+    dir,
+    paths,
+    signal,
+  }: {
+    ignoreCase?: boolean;
+    wordRegexp?: boolean;
+    dir?: string;
+    paths?: readonly string[];
+    signal?: AbortSignal;
+  } = {},
+): Promise<string[]> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const args = inDir(dir, [
+      "grep",
+      "-l",
+      ...(wordRegexp ? ["-w"] : []),
+      "-I",
+      ...(ignoreCase ? ["-i"] : []),
+      "-z",
+      "-F",
+      ...patternArgs,
+      rev,
+      ...(paths && paths.length > 0 ? ["--", ...paths.map(literalPathspec)] : []),
+    ]);
+    const env = { ...gitEnv(), LC_ALL: "C" };
+    const child = spawnGit(args, { env, stdio: "pipe" });
+    const { stdout, stderr } = child;
+    if (!stdout || !stderr) {
+      child.kill();
+      reject(new GrepError("git grep: launched without stdout and stderr pipes"));
+      return;
+    }
+    const prefix = `${rev}:`;
+    const files: string[] = [];
+    let parts: Buffer[] = [];
+    let failed: { reason: unknown } | null = null;
+    const stop = (reason: unknown): void => {
+      if (failed) return;
+      failed = { reason };
+      child.kill();
+    };
+    const emitRecord = (): void => {
+      const buf = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
+      parts = [];
+      const raw = buf.toString("utf8").replace(/^\n+/, "");
+      if (raw.startsWith(prefix)) {
+        const path = raw.slice(prefix.length);
+        if (path) files.push(path);
+      }
+    };
+    stdout.on("data", (chunk: Buffer) => {
+      let from = 0;
+      while (from < chunk.length) {
+        if (failed) return;
+        const at = chunk.indexOf(0x00, from);
+        if (at === -1) {
+          parts.push(chunk.subarray(from));
+          return;
+        }
+        parts.push(chunk.subarray(from, at));
+        from = at + 1;
+        emitRecord();
+      }
+    });
+    let errText = "";
+    stderr.on("data", (chunk: Buffer) => {
+      if (errText.length < GREP_STDERR_CAP) errText += chunk.toString("utf8");
+    });
+    const onAbort = (): void => stop(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.on("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new GrepError(`git grep failed to run: ${error.message}`));
+    });
+    child.on("close", (status) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (failed) {
+        reject(failed.reason);
+        return;
+      }
+      if (parts.length > 0) emitRecord();
+      if (status === 0 || status === 1) resolve(files);
+      else reject(new GrepError(errText.trim() || `git grep exited with ${String(status)}`));
+    });
+  });
+
 /** One `git blame --line-porcelain` line, resolved against the requested rev. */
 export interface BlameLine {
   /** The line number in the file AS IT EXISTS AT the requested rev (porcelain's 3rd header field). */

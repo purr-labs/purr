@@ -1,5 +1,6 @@
 // Verification and sanity capture runner for built @purr-labs/purr-grammars outputs.
 // Usage: bun grammars/verify.ts [outDir]
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -221,16 +222,13 @@ export const computeExpectedOutputFiles = (
  * the sorted list of relative file paths that npm would pack.
  */
 export const listNpmPackedFiles = (outDir: string): string[] => {
-  const packProc = Bun.spawnSync(
-    ["npm", "pack", "--dry-run", "--json", "--ignore-scripts", outDir],
-    { stdout: "pipe", stderr: "pipe" },
-  );
-  if (packProc.exitCode !== 0) {
-    throw new Error(
-      `npm pack --dry-run failed for ${outDir}: ${packProc.stderr.toString().trim()}`,
-    );
+  const packProc = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts", outDir], {
+    encoding: "utf8",
+  });
+  if (packProc.status !== 0) {
+    throw new Error(`npm pack --dry-run failed for ${outDir}: ${(packProc.stderr ?? "").trim()}`);
   }
-  const packJson: unknown = JSON.parse(packProc.stdout.toString("utf8"));
+  const packJson: unknown = JSON.parse(packProc.stdout ?? "");
   if (
     !Array.isArray(packJson) ||
     packJson.length === 0 ||

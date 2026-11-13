@@ -92,6 +92,7 @@ export const SECTIONS: KeySection[] = [
       ["/", "filter files"],
       ["⇧⌘O", "changed symbols in this file"],
       ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],
+      ["⌘click / F12", "peek definition of an identifier"],
       ["⌘F", "find in the pane"],
       ["⌘G / ⇧⌘G", "next / previous match"],
     ],

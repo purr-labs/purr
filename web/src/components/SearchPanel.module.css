@@ -112,6 +112,13 @@
   gap: 10px;
 }
 
+.search-section-label {
+  font-size: var(--fs-small);
+  font-weight: var(--w-semibold);
+  color: var(--text-muted);
+  padding-top: var(--space-2, 4px);
+}
+
 .search-group {
   display: flex;
   flex-direction: column;

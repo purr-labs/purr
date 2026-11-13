@@ -1015,3 +1015,188 @@ export const hunkHiddenLeaves = (paths: readonly SymbolPath[]): SymbolPathSegmen
   if (paths.length <= MAX_HUNK_LABEL_LEAVES) return [];
   return deriveAncestorsAndLeaves(paths).allLeaves.slice(MAX_HUNK_LABEL_LEAVES);
 };
+
+export interface IdentifierSpan {
+  name: string;
+  /** 0-based UTF-16 start index (inclusive). */
+  start: number;
+  /** 0-based UTF-16 end index (exclusive). */
+  end: number;
+}
+
+const IDENTIFIER_CHAR_RE = /[\p{L}\p{N}_$]/u;
+const DIGIT_START_RE = /^[0-9]/;
+
+const codePointBefore = (text: string, index: number): { cp: string; step: number } | null => {
+  if (index <= 0 || index > text.length) return null;
+  const low = text.charCodeAt(index - 1);
+  if (low >= 0xdc00 && low <= 0xdfff && index >= 2) {
+    const high = text.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) {
+      return { cp: text.slice(index - 2, index), step: 2 };
+    }
+  }
+  return { cp: text[index - 1]!, step: 1 };
+};
+
+const codePointAt = (text: string, index: number): { cp: string; step: number } | null => {
+  if (index < 0 || index >= text.length) return null;
+  const high = text.charCodeAt(index);
+  if (high >= 0xd800 && high <= 0xdbff && index + 1 < text.length) {
+    const low = text.charCodeAt(index + 1);
+    if (low >= 0xdc00 && low <= 0xdfff) {
+      return { cp: text.slice(index, index + 2), step: 2 };
+    }
+  }
+  return { cp: text[index]!, step: 1 };
+};
+
+const isPrivateHashAt = (lineText: string, hashIndex: number): boolean => {
+  if (hashIndex < 0 || hashIndex >= lineText.length || lineText[hashIndex] !== "#") {
+    return false;
+  }
+  if (hashIndex > 0) {
+    if (lineText[hashIndex - 1] === "#") return false;
+    const before = codePointBefore(lineText, hashIndex);
+    if (before && IDENTIFIER_CHAR_RE.test(before.cp)) return false;
+  }
+  const after = codePointAt(lineText, hashIndex + 1);
+  if (!after || !IDENTIFIER_CHAR_RE.test(after.cp) || DIGIT_START_RE.test(after.cp)) {
+    return false;
+  }
+  return true;
+};
+
+const isLeadingAtAt = (lineText: string, atIndex: number): { prefixLen: number } | null => {
+  if (atIndex < 0 || atIndex >= lineText.length || lineText[atIndex] !== "@") {
+    return null;
+  }
+  let firstAt = atIndex;
+  if (firstAt > 0 && lineText[firstAt - 1] === "@") {
+    firstAt -= 1;
+  }
+  if (firstAt > 0) {
+    if (lineText[firstAt - 1] === "@") return null;
+    const before = codePointBefore(lineText, firstAt);
+    if (before && IDENTIFIER_CHAR_RE.test(before.cp)) return null;
+  }
+  const prefixLen = lineText[firstAt + 1] === "@" ? 2 : 1;
+  const after = codePointAt(lineText, firstAt + prefixLen);
+  if (!after || !IDENTIFIER_CHAR_RE.test(after.cp) || DIGIT_START_RE.test(after.cp)) {
+    return null;
+  }
+  return { prefixLen: firstAt + prefixLen - atIndex };
+};
+
+const isRubySuffixAt = (lineText: string, suffixIndex: number): boolean => {
+  if (suffixIndex <= 0 || suffixIndex >= lineText.length) return false;
+  const ch = lineText[suffixIndex];
+  if (ch !== "?" && ch !== "!") return false;
+  const before = codePointBefore(lineText, suffixIndex);
+  if (!before || !IDENTIFIER_CHAR_RE.test(before.cp) || DIGIT_START_RE.test(before.cp)) {
+    return false;
+  }
+  const next = lineText[suffixIndex + 1];
+  if (next === "." || next === ":" || next === "=" || next === "?" || next === "!") {
+    return false;
+  }
+  const after = codePointAt(lineText, suffixIndex + 1);
+  if (after && IDENTIFIER_CHAR_RE.test(after.cp)) {
+    return false;
+  }
+  return true;
+};
+
+/**
+ * Identifies the identifier token covering `column` (0-based UTF-16 code unit
+ * index) in `lineText` for client-side UI hit-testing (§3.9): supports JS/TS
+ * `#name` private property identifiers, `$` identifiers, `@ivar` / `@@cvar`
+ * prefixes, and Ruby `?` / `!` method suffixes.
+ * Returns `null` when `column` is out of bounds, sits on non-identifier text,
+ * or lands on a numeric literal (starts with an ASCII digit).
+ */
+export const identifierAt = (lineText: string, column: number): IdentifierSpan | null => {
+  if (!Number.isInteger(column) || column < 0 || column >= lineText.length) return null;
+  let pos = column;
+  if (lineText[pos] === "#" && isPrivateHashAt(lineText, pos)) {
+    pos += 1;
+  } else if (lineText[pos] === "@") {
+    const atPrefix = isLeadingAtAt(lineText, pos);
+    if (atPrefix) {
+      pos += atPrefix.prefixLen;
+    }
+  } else if ((lineText[pos] === "?" || lineText[pos] === "!") && isRubySuffixAt(lineText, pos)) {
+    pos -= 1;
+  }
+  const unit = lineText.charCodeAt(pos);
+  if (unit >= 0xdc00 && unit <= 0xdfff && pos > 0) {
+    const prev = lineText.charCodeAt(pos - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) pos -= 1;
+  }
+  const at = codePointAt(lineText, pos);
+  if (!at || !IDENTIFIER_CHAR_RE.test(at.cp)) return null;
+
+  let start = pos;
+  while (start > 0) {
+    const prev = codePointBefore(lineText, start);
+    if (!prev || !IDENTIFIER_CHAR_RE.test(prev.cp)) break;
+    start -= prev.step;
+  }
+
+  let end = pos + at.step;
+  while (end < lineText.length) {
+    const next = codePointAt(lineText, end);
+    if (!next || !IDENTIFIER_CHAR_RE.test(next.cp)) break;
+    end += next.step;
+  }
+
+  const rawName = lineText.slice(start, end);
+  if (rawName.length === 0 || DIGIT_START_RE.test(rawName)) return null;
+  if (start > 0 && isPrivateHashAt(lineText, start - 1)) {
+    start -= 1;
+  } else if (start > 0 && lineText[start - 1] === "@" && isLeadingAtAt(lineText, start - 1)) {
+    start -= 1;
+    if (start > 0 && lineText[start - 1] === "@" && isLeadingAtAt(lineText, start - 1)) {
+      start -= 1;
+    }
+  }
+  if (end < lineText.length && isRubySuffixAt(lineText, end)) {
+    end += 1;
+  }
+  const name = lineText.slice(start, end);
+  return { name, start, end };
+};
+
+/** Escapes `text` for inclusion inside a `/regex/` literal. */
+export const escapeRegexLiteral = (text: string): string =>
+  text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+
+const ASCII_WORD_CHAR_RE = /^[A-Za-z0-9_]$/;
+const LOOKBEHIND_ASCII_IDENT = "(?<![\\w$])";
+const LOOKAHEAD_ASCII_IDENT = "(?![\\w$])";
+const LOOKBEHIND_UNICODE_IDENT = "(?<![\\w$\\u0080-\\uffff])";
+const LOOKAHEAD_UNICODE_IDENT = "(?![\\w$\\u0080-\\uffff])";
+
+/**
+ * Whole-word regex query (`/\bname\b/`) for "Find uses" (§4).
+ * Uses `\b` on edges that are ASCII word characters (`[A-Za-z0-9_]`), compact
+ * `(?<![\w$])` / `(?![\w$])` lookarounds on `$` edges, and `\u0080-\uffff`
+ * lookarounds on non-ASCII edges (since `@purr/search-query` compiles regexes
+ * without the `u` flag and `\b` only recognizes ASCII `\w`).
+ */
+export const findUsesQuery = (name: string): string => {
+  if (name.length === 0) return "//";
+  const first = name[0]!;
+  const last = name[name.length - 1]!;
+  const left = ASCII_WORD_CHAR_RE.test(first)
+    ? "\\b"
+    : first.charCodeAt(0) < 0x80
+      ? LOOKBEHIND_ASCII_IDENT
+      : LOOKBEHIND_UNICODE_IDENT;
+  const right = ASCII_WORD_CHAR_RE.test(last)
+    ? "\\b"
+    : last.charCodeAt(0) < 0x80
+      ? LOOKAHEAD_ASCII_IDENT
+      : LOOKAHEAD_UNICODE_IDENT;
+  return `/${left}${escapeRegexLiteral(name)}${right}/`;
+};

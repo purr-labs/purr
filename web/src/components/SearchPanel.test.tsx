@@ -18,7 +18,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { openSearchSheet, useUi } from "../store.ts";
+import { openFindUses, openSearchSheet, useUi } from "../store.ts";
 import { resultLineHtml, SearchPanel } from "./SearchPanel.tsx";
 
 /**
@@ -1559,6 +1559,78 @@ describe("SearchPanel", () => {
       expect(rows.map((row) => row.getAttribute("data-kind"))).toEqual(["add", "repo"]);
       expect(rows[0]!.textContent).toContain("+");
       expect(rows[1]!.textContent).not.toContain("+");
+    });
+
+    it("groups whole-tree results on SearchResult.inDiff into 'Changed in this scope' and 'Not in this scope', and openFindUses pre-fills /\\bname\\b/", () => {
+      resetUi({
+        pr: fixtureRef,
+        searchPanelOpen: false,
+        scope: "head",
+        path: "src/widget.ts",
+        dir: null,
+        searchMode: "diff",
+      });
+      const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
+      const client = renderPanel(session);
+
+      act(() => {
+        openFindUses("SchedulerOptions");
+      });
+
+      expect(useUi.getState().searchPanelOpen).toBe(true);
+      expect(useUi.getState().searchMode).toBe("repo");
+      expect(input().value).toBe(String.raw`/\bSchedulerOptions\b/`);
+
+      client.setQueryData(
+        searchKey(fixtureRef, "unbound", {
+          q: String.raw`/\bSchedulerOptions\b/`,
+          mode: "repo",
+          ctx: 3,
+          scope: "head",
+          path: null,
+          hideWhitespace: false,
+        }),
+        makeSearchResponse([
+          makeSearchResult({
+            path: "src/app/boot.ts",
+            line: 1,
+            side: undefined,
+            text: "import { SchedulerOptions } from '../review/scheduler';",
+            kind: "repo",
+            inDiff: false,
+          }),
+          makeSearchResult({
+            path: "src/widget.ts",
+            line: 20,
+            side: undefined,
+            text: "export interface SchedulerOptions {",
+            kind: "repo",
+            inDiff: true,
+            added: true,
+          }),
+        ]),
+      );
+
+      settle();
+
+      const sections = Array.from(document.querySelectorAll<HTMLElement>("[data-search-section]"));
+      expect(sections.map((s) => s.textContent)).toEqual([
+        "Changed in this scope · 1 file",
+        "Not in this scope · 1 file",
+      ]);
+
+      // Changed-in-this-scope group renders before Not-in-this-scope group, and keyboard order matches
+      const groupPaths = Array.from(
+        document.querySelectorAll<HTMLElement>("[data-group-path]"),
+      ).map((g) => g.getAttribute("data-group-path"));
+      expect(groupPaths).toEqual(["src/widget.ts", "src/app/boot.ts"]);
+
+      const resultButtons = Array.from(
+        document.querySelectorAll<HTMLButtonElement>("button[data-kind]"),
+      );
+      expect(resultButtons[0]?.className).toContain("active");
+      fireEvent.keyDown(input(), { key: "ArrowDown" });
+      expect(resultButtons[1]?.className).toContain("active");
     });
 
     it("highlights a del result in a renamed file using oldPath at revs.left while grouping under path", () => {

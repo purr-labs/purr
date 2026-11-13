@@ -92,6 +92,7 @@ import {
   type SearchParams,
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
+import { definitionQuery } from "./definition.ts";
 import {
   dequeueFromMergeQueue,
   disableAutoMerge,
@@ -297,6 +298,18 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         name: "searchQuery",
         route: "GET search",
         def: searchQuery(fixtureRef, "snap-1", defaultSearchParams),
+      },
+      {
+        name: "definitionQuery",
+        route: "GET definition",
+        def: definitionQuery(fixtureRef, "snap-1", {
+          commit: "head",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/file.ts",
+          line: 1,
+          column: 0,
+        }),
       },
       {
         name: "checkAnnotationsQuery",

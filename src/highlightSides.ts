@@ -15,6 +15,7 @@ import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated, resolveRev } from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
 import type { ServerBlobOutline } from "./symbols/extract.ts";
+import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 
@@ -113,6 +114,14 @@ export interface Highlighter {
     load: () => Promise<string | null>,
     priority?: HighlightPriority,
   ) => Promise<ServerBlobOutline | null>;
+  resolve?: (
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    line: number,
+    column: number,
+    query?: ScopeResolveQuery,
+  ) => Promise<ScopeResolveResult | null>;
 }
 
 export interface HighlightSidesOptions {
@@ -138,6 +147,15 @@ export const createHighlightSides = (
     priority?: HighlightPriority,
     knownRevs?: HighlightKnownRevs,
   ) => Promise<(ServerBlobOutline | null)[]>;
+  /** Resolves the binding and member chain at `(line, column)` on `side` at foreground priority (§3.1). */
+  resolve: (
+    dir: string,
+    side: HighlightSide,
+    line: number,
+    column: number,
+    knownRevs?: HighlightKnownRevs,
+    query?: ScopeResolveQuery,
+  ) => Promise<ScopeResolveResult | null>;
   /** Records blob oids and/or generated flags already computed for immutable revs. */
   remember: (dir: string, entries: readonly HighlightRememberedSide[]) => void;
   /** Records right-side blobs and generated flags (and left-side generated flags when .gitattributes is unchanged) from a span's file shape. */
@@ -448,6 +466,29 @@ export const createHighlightSides = (
             priority,
           );
         }),
+      );
+    },
+    resolve: async (dir, side, line, column, knownRevs, query) => {
+      if (!service.resolve) return null;
+      const resolveFn = service.resolve.bind(service);
+      const [resolvedSide] = await resolveRevs(dir, [side], knownRevs);
+      if (!resolvedSide) return null;
+      await resolve(dir, [resolvedSide]);
+      const blob = resolved.peek(keyOf(dir, resolvedSide))?.value;
+      const oid = blob?.oid;
+      if (!oid) return null;
+      const language = languageFor(resolvedSide.path);
+      if (!language || blob.generated) return null;
+      return resolveFn(
+        oid,
+        language,
+        async () => {
+          const text = await deps.blobContent(oid, dir);
+          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+        },
+        line,
+        column,
+        query,
       );
     },
   };

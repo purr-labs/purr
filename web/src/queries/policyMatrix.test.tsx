@@ -70,6 +70,7 @@ import { rawQuery } from "./raw.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { reviewQuery } from "./review.ts";
 import { searchQuery } from "./search.ts";
+import { definitionDisabledQuery, definitionQuery } from "./definition.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
 import { storageQuery } from "./storage.ts";
@@ -239,6 +240,21 @@ const rows: PolicyRow[] = [
     name: "searchQuery",
     route: "GET search",
     def: searchQuery(fixtureRef, "snap-1", defaultSearchParams),
+  },
+  {
+    name: "definitionQuery",
+    route: "GET definition",
+    def: definitionQuery(fixtureRef, "snap-1", {
+      commit: "head",
+      scope: "head",
+      path: "src/file.ts",
+      line: 1,
+      column: 0,
+    }),
+  },
+  {
+    name: "definitionDisabledQuery",
+    def: definitionDisabledQuery(),
   },
   {
     name: "checkAnnotationsQuery",

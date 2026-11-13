@@ -7751,6 +7751,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   };
 
   const findOpen = useUi((s) => !!s.find[pane]?.open);
+  const definitionPeek = useDefinitionPeek(container, active);
 
   return (
     <PanelIdContext.Provider value={panelId}>
@@ -7791,6 +7792,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         {/* One failing pane shows its error; the app (and every other pane) stays up. */}
         <PaneErrorBoundary resetKey={navKey}>
           <PaneLineActions pane={container} active={active} />
+          {definitionPeek}
           <DiffScrollerContext.Provider value={container}>
             <ReaderPlaceContext.Provider value={readerHold}>
               <PaneWidthContext.Provider value={reader.paneWidthRef}>
@@ -7830,6 +7832,7 @@ import {
   type SymbolFoldInfo,
 } from "../lib/symbolExpand.ts";
 import { toggleSymbolFold } from "../store.ts";
+import { useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
 import {
   FileSymbolsContext,

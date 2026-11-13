@@ -896,6 +896,33 @@ describe("Files & diff bindings", () => {
     expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
   });
 
+  it("⌘click / F12 opens the definition peek on an identifier in the diff", async () => {
+    covers("⌘click / F12");
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      RANGE_DIFF,
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByText("two"), { metaKey: true });
+    expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(document.querySelector("[data-definition-peek]")).toBeNull();
+    useUi.setState({ focusLine: "RIGHT:3" });
+    fireEvent.keyDown(document, { key: "F12" });
+    expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
+  });
+
   it("⌘F opens the find bar", async () => {
     covers("⌘F");
     await bootApp();

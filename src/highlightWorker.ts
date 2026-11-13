@@ -9,6 +9,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { createEngine, type HighlightEngine } from "./highlight/engine.ts";
 import type { GrammarId } from "./highlight/policy.ts";
 import type { OutlineExport, OutlineImport, ServerOutlineSymbol } from "./symbols/extract.ts";
+import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 
 /**
  * WebAssembly linear memory grows to a file's peak and never shrinks (§4.5).
@@ -43,7 +44,21 @@ export interface HighlightOutlineJob {
   language: string;
 }
 
-export type HighlightJob = HighlightLinesJob | HighlightSnippetJob | HighlightOutlineJob;
+export interface HighlightResolveJob {
+  id: number;
+  kind: "resolve";
+  text: string;
+  language: string;
+  line: number;
+  column: number;
+  query?: ScopeResolveQuery;
+}
+
+export type HighlightJob =
+  | HighlightLinesJob
+  | HighlightSnippetJob
+  | HighlightOutlineJob
+  | HighlightResolveJob;
 
 export interface HighlightWarmMessage {
   type: "warm";
@@ -64,6 +79,7 @@ export interface HighlightResult {
   imports?: OutlineImport[];
   exports?: OutlineExport[];
   outlinePending?: boolean;
+  resolved?: ScopeResolveResult | null;
   error?: string;
   retire?: boolean;
   loadedGrammars?: GrammarId[];
@@ -199,6 +215,17 @@ export const handleJob = async (
   let linesPosted = false;
   try {
     const eng = injectedEngine ?? getEngine();
+    if (job.kind === "resolve") {
+      const resolved = await eng.resolve(job.text, job.language, job.line, job.column, job.query);
+      const loadedGrammars = eng.loadedGrammars();
+      const result: HighlightResult =
+        resolved !== null && job.text.length > retireThresholdChars
+          ? { id: job.id, resolved, retire: true, loadedGrammars }
+          : { id: job.id, resolved, loadedGrammars };
+      postReply(result);
+      return;
+    }
+
     if (job.kind === "outline") {
       const outline = await eng.extractOutline(job.text, job.language);
       const loadedGrammars = eng.loadedGrammars();

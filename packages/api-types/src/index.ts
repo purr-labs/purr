@@ -3540,19 +3540,28 @@ export interface FileSymbolsPayload {
   formattingOnlyRuns: LineRun[];
 }
 
+export type DefinitionMatchKind = "scope" | "import" | "member" | "name";
+export type DefinitionCandidateKind = SymbolKind | "variable" | "parameter";
+
 export interface DefinitionCandidate {
   path: string;
   line: number;
-  kind: SymbolKind;
+  kind: DefinitionCandidateKind;
   name: string;
   /** Relative to the current scope's diff. */
   prStatus: "added" | "modified" | "none";
+  /** How this candidate was matched (§4). */
+  match?: DefinitionMatchKind;
 }
 
 export interface DefinitionPayload {
   name: string;
   candidates: DefinitionCandidate[];
   complete: boolean;
+  /** True when the 40-file grep inspection cap was hit. */
+  filesCapped?: boolean;
+  /** True when transient outline errors occurred during cross-file candidate resolution. */
+  transient?: true;
 }
 
 /**
@@ -4272,6 +4281,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET commit/next",
   "GET commit/diff",
   "GET search",
+  "GET definition",
   "GET notes",
   "GET annotations",
   "GET dependencies",

@@ -34,6 +34,7 @@ import { createHash } from "node:crypto";
 import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
 import pkg from "../package.json" with { type: "json" };
@@ -159,9 +160,20 @@ export const copyGrammars = async (outdir: string): Promise<void> => {
   const sourceGrammarsDir = resolveGrammarsDir();
   const runtimeWasmPath = resolveRuntimeWasm();
   const targetGrammarsDir = join(outdir, "grammars");
-  await mkdir(targetGrammarsDir, { recursive: true });
+  const targetLicensesDir = join(targetGrammarsDir, "LICENSES");
+  await mkdir(targetLicensesDir, { recursive: true });
+  const sourceLicensesDir = join(sourceGrammarsDir, "LICENSES");
+  const localsLicensePath = fileURLToPath(
+    new URL("../src/symbols/queries/locals/LICENSE", import.meta.url),
+  );
   await Promise.all([
     copyFile(runtimeWasmPath, join(targetGrammarsDir, "web-tree-sitter.wasm")),
+    ...(existsSync(sourceLicensesDir)
+      ? [cp(sourceLicensesDir, targetLicensesDir, { recursive: true })]
+      : []),
+    ...(existsSync(localsLicensePath)
+      ? [copyFile(localsLicensePath, join(targetLicensesDir, "locals-queries.LICENSE"))]
+      : []),
     ...GRAMMAR_IDS.map((id) =>
       cp(join(sourceGrammarsDir, id), join(targetGrammarsDir, id), { recursive: true }),
     ),

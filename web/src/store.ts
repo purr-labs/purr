@@ -29,6 +29,7 @@ import type {
   SearchMode,
   Side,
 } from "@purr/api-types";
+import { findUsesQuery } from "@purr/symbols";
 
 import type { LastSeenMark } from "./lib/activity.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
@@ -2928,6 +2929,19 @@ export const openSearchSheet = (prefill: { query: string; path: string | null })
   useUi.setState({
     searchMode: "context",
     searchPrefill: prefill,
+    searchPanelOpen: true,
+  });
+};
+
+/**
+ * Opens the whole-tree search panel pre-filled with `/\bname\b/` (escaped)
+ * across all files in the current scope ("Find uses", spec §4).
+ */
+export const openFindUses = (name: string): void => {
+  persistGlobal({ searchMode: "repo" });
+  useUi.setState({
+    searchMode: "repo",
+    searchPrefill: { query: findUsesQuery(name), path: null },
     searchPanelOpen: true,
   });
 };

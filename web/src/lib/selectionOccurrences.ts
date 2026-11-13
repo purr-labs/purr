@@ -509,6 +509,44 @@ export const restoreSelectionInCell = (
 
 /** The `<td data-code-cell>` where the latest selection settled, for O(1) layout-effect restore. */
 let settledCell: HTMLElement | null = null;
+let liveSettledSelection: OccurrenceState | null = null;
+const settledSelectionListeners: Array<(settled: OccurrenceState | null) => void> = [];
+
+const sameSettledOccurrence = (a: OccurrenceState | null, b: OccurrenceState | null): boolean => {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  if (a.slotKey !== b.slotKey) return false;
+  if (a.at === b.at) return true;
+  if (a.at === null || b.at === null) return false;
+  return (
+    sameCell(a.at, b.at) &&
+    a.at.textLength === b.at.textLength &&
+    a.at.anchorOffset === b.at.anchorOffset &&
+    a.at.focusOffset === b.at.focusOffset
+  );
+};
+
+const notifySettledSelection = (next: OccurrenceState | null): void => {
+  if (sameSettledOccurrence(liveSettledSelection, next)) return;
+  liveSettledSelection = next;
+  for (const listener of settledSelectionListeners) {
+    listener(next);
+  }
+};
+
+/** Returns the most recently settled selection state (or `null` when the live selection did not qualify). */
+export const getSettledSelection = (): OccurrenceState | null => liveSettledSelection;
+
+/** Subscribes to selection-settle outcomes (including `null` when a live selection ceases to qualify). */
+export const subscribeSettledSelection = (
+  listener: (settled: OccurrenceState | null) => void,
+): (() => void) => {
+  settledSelectionListeners.push(listener);
+  return () => {
+    const idx = settledSelectionListeners.indexOf(listener);
+    if (idx !== -1) settledSelectionListeners.splice(idx, 1);
+  };
+};
 
 const findCellInDom = (at: OccurrenceAt): HTMLElement | null => {
   if (typeof document === "undefined") return null;
@@ -619,6 +657,9 @@ export interface SelectionOccurrencesOptions {
   readonly debounceMs?: number;
 }
 
+const isInsideSelectionActions = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest("[data-selection-actions]") !== null;
+
 /**
  * Wires selection-settle listeners for the document and returns a cleanup
  * function that removes all listeners, timers, and active occurrence state.
@@ -649,6 +690,7 @@ export const setupSelectionOccurrences = (
   const clear = (): void => {
     cancelPendingTimers();
     settledCell = null;
+    notifySettledSelection(null);
     setOccurrence(null);
   };
 
@@ -664,19 +706,21 @@ export const setupSelectionOccurrences = (
     }
     const settled = readSettledSelection();
     if (settled === null) {
+      notifySettledSelection(null);
       return;
     }
+    notifySettledSelection(settled);
     setOccurrence(settled);
   };
 
   const onMouseDown = (event: MouseEvent): void => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || isInsideSelectionActions(event.target)) return;
     isMouseDown = true;
     cancelPendingTimers();
   };
 
   const onMouseUp = (event: MouseEvent): void => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || isInsideSelectionActions(event.target)) return;
     isMouseDown = false;
     cancelPendingTimers();
     mouseUpFrame = requestAnimationFrame(() => {
@@ -728,6 +772,7 @@ export const setupSelectionOccurrences = (
       cell &&
       isSelectionInCellAt(cell, currentOcc.at.anchorOffset, currentOcc.at.focusOffset)
     ) {
+      notifySettledSelection(null);
       setOccurrence({ term: "", wholeWord: false, slotKey: "", at: currentOcc.at });
     } else {
       clear();
