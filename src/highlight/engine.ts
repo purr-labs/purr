@@ -12,9 +12,10 @@ import {
   type Range,
 } from "web-tree-sitter";
 
-import type { OutlineSymbol } from "@purr/api-types";
+import type { LineRun, OutlineSymbol } from "@purr/api-types";
 import { escapeHtml, languageForFence, type RoleClass } from "@purr/highlight";
 
+import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
@@ -74,6 +75,12 @@ export interface HighlightEngine {
     column: number,
     query?: ScopeResolveQuery,
   ): Promise<ScopeResolveResult | null>;
+  classifyFormatting?(
+    oldText: string,
+    newText: string,
+    language: string | null,
+    runs: readonly LineRun[],
+  ): Promise<LineRun[] | null>;
   loadedGrammars(): GrammarId[];
   warmGrammars(ids: readonly GrammarId[]): Promise<void>;
 }
@@ -512,7 +519,7 @@ export const createEngine = ({
   grammarsDir,
   runtimeWasm,
   outlineQueries,
-}: EngineOptions): HighlightEngine => {
+}: EngineOptions): Required<HighlightEngine> => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: loaded tree-sitter grammars for this worker
   const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: in-flight grammar load promises for this worker
@@ -940,6 +947,51 @@ export const createEngine = ({
         return resolveAstTokenOnly(tree.rootNode, { line, column });
       } finally {
         tree.delete();
+      }
+    },
+    classifyFormatting: async (
+      oldText: string,
+      newText: string,
+      language: string | null,
+      runs: readonly LineRun[],
+    ): Promise<LineRun[] | null> => {
+      if (
+        !language ||
+        oldText.length > MAX_HIGHLIGHT_CHARS ||
+        newText.length > MAX_HIGHLIGHT_CHARS
+      ) {
+        return null;
+      }
+      const grammarId = formattingGrammarForLanguage(language);
+      if (!grammarId) return null;
+      if (runs.length === 0) return [];
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const { input: oldInput, long: oldLong } = prepareInput(oldText);
+      const { input: newInput, long: newLong } = prepareInput(newText);
+      const parser = await getParser();
+      parser.setLanguage(hostGrammar.lang);
+      const oldTree = parser.parse(createParseCallback(oldInput));
+      if (!oldTree) return null;
+      try {
+        const newTree = parser.parse(createParseCallback(newInput));
+        if (!newTree) return null;
+        try {
+          return classifyFormattingRuns(
+            oldInput,
+            oldTree.rootNode,
+            newInput,
+            newTree.rootNode,
+            grammarId,
+            runs,
+            oldLong,
+            newLong,
+          );
+        } finally {
+          newTree.delete();
+        }
+      } finally {
+        oldTree.delete();
       }
     },
   };

@@ -7,16 +7,18 @@
 // only when the highlight cache (keyed by blob oid) misses: a cache hit costs
 // no git at all.
 // See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §3.
-import type { DiffResponse, HighlightPayload } from "@purr/api-types";
+import type { DiffResponse, HighlightPayload, LineRun } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { isOid } from "@purr/scope";
 
+import { isFormattingLanguage } from "./highlight/formatting.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated, resolveRev } from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
 import type { ServerBlobOutline } from "./symbols/extract.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import { whitespaceSignificant } from "./whitespace.ts";
 import { createCache, type DisposerScope } from "./cache.ts";
 
 /** Resolutions kept (oldest out): a big PR's files at each of its revs. */
@@ -122,6 +124,16 @@ export interface Highlighter {
     column: number,
     query?: ScopeResolveQuery,
   ) => Promise<ScopeResolveResult | null>;
+  formatting?: (
+    oldBlob: string,
+    newBlob: string,
+    language: string,
+    runs: readonly LineRun[],
+    loadOld: () => Promise<string | null>,
+    loadNew: () => Promise<string | null>,
+    priority?: HighlightPriority,
+    onBackgroundComplete?: (runs: LineRun[]) => void,
+  ) => Promise<LineRun[]>;
 }
 
 export interface HighlightSidesOptions {
@@ -156,6 +168,16 @@ export const createHighlightSides = (
     knownRevs?: HighlightKnownRevs,
     query?: ScopeResolveQuery,
   ) => Promise<ScopeResolveResult | null>;
+  /** Formatting-only line runs among `runs` between `oldSide` and `newSide` (§6). */
+  formatting: (
+    dir: string,
+    oldSide: HighlightSide,
+    newSide: HighlightSide,
+    runs: readonly LineRun[],
+    priority?: HighlightPriority,
+    knownRevs?: HighlightKnownRevs,
+    onBackgroundComplete?: (runs: LineRun[]) => void,
+  ) => Promise<LineRun[]>;
   /** Records blob oids and/or generated flags already computed for immutable revs. */
   remember: (dir: string, entries: readonly HighlightRememberedSide[]) => void;
   /** Records right-side blobs and generated flags (and left-side generated flags when .gitattributes is unchanged) from a span's file shape. */
@@ -489,6 +511,51 @@ export const createHighlightSides = (
         line,
         column,
         query,
+      );
+    },
+    formatting: async (
+      dir,
+      oldSide,
+      newSide,
+      runs,
+      priority = "background",
+      knownRevs,
+      onBackgroundComplete,
+    ) => {
+      if (!service.formatting || runs.length === 0) return [];
+      if (whitespaceSignificant(oldSide.path) || whitespaceSignificant(newSide.path)) {
+        return [];
+      }
+      const language = languageFor(newSide.path) ?? languageFor(oldSide.path);
+      if (!language || !isFormattingLanguage(language)) return [];
+      const formattingFn = service.formatting.bind(service);
+      const resolvedSides = await resolveRevs(dir, [oldSide, newSide], knownRevs);
+      await resolve(dir, resolvedSides);
+      const resolvedOld = resolvedSides[0];
+      const resolvedNew = resolvedSides[1];
+      if (!resolvedOld || !resolvedNew) return [];
+      const oldBlob = resolved.peek(keyOf(dir, resolvedOld))?.value;
+      const newBlob = resolved.peek(keyOf(dir, resolvedNew))?.value;
+      const oldOid = oldBlob?.oid;
+      const newOid = newBlob?.oid;
+      if (!oldOid || !newOid || oldBlob?.generated || newBlob?.generated) {
+        return [];
+      }
+      return formattingFn(
+        oldOid,
+        newOid,
+        language,
+        runs,
+        async () => {
+          const text = await deps.blobContent(oldOid, dir);
+          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+        },
+        async () => {
+          const text = await deps.blobContent(newOid, dir);
+          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+        },
+        priority,
+        onBackgroundComplete,
       );
     },
   };

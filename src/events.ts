@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   CheckAnnotationsUpdatedEvent,
+  FormattingUpdatedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
   ReviewChangedEvent,
@@ -32,6 +33,7 @@ export const BOOT_ID = randomUUID();
 export type PurrEventPayloadMap = {
   "merge-operation": MergeOperationEvent;
   "move-index-updated": MoveIndexUpdatedEvent;
+  "formatting-updated": FormattingUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
   "review-records-updated": ReviewRecordsUpdatedEvent;
   "scope-baseline-changed": ScopeBaselineChangedEvent;
@@ -185,6 +187,10 @@ export class EventBroker {
     this.broadcast("move-index-updated", event);
   }
 
+  publishFormattingUpdated(event: FormattingUpdatedEvent): void {
+    this.broadcast("formatting-updated", event);
+  }
+
   publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
     this.broadcast("check-annotations-updated", event);
   }
@@ -250,6 +256,13 @@ export function broadcastEvent<K extends PurrEventName>(
  */
 export function publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
   broadcastEvent("move-index-updated", event);
+}
+
+/**
+ * Publish a `formatting-updated` event to all active SSE streams across all running brokers.
+ */
+export function publishFormattingUpdated(event: FormattingUpdatedEvent): void {
+  broadcastEvent("formatting-updated", event);
 }
 
 /**

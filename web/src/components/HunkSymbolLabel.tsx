@@ -2,7 +2,6 @@ import {
   createContext,
   Fragment,
   useContext,
-  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -15,6 +14,7 @@ import type {
   BlobOutline,
   DiffFile,
   DiffHunk,
+  LineRun,
   OutlineSymbol,
   SessionPayload,
   SymbolPath,
@@ -27,6 +27,7 @@ import {
   hunkHiddenLeaves,
   hunkLabel,
   hunkLabelSegments,
+  isFormattingOnlyHunk,
   symbolSegmentId,
   type SymbolCorrespondence,
 } from "@purr/symbols";
@@ -62,6 +63,7 @@ export const isNarrowHunkWidth = (widthPx: number | null | undefined): boolean =
 const EMPTY_SYMBOL_PATHS: readonly SymbolPath[] = [];
 const EMPTY_STRING_ARRAY: readonly string[] = [];
 const EMPTY_OUTLINE_SYMBOLS: readonly OutlineSymbol[] = [];
+const EMPTY_FORMATTING_RUNS: readonly LineRun[] = [];
 
 export interface FileSymbolsContextValue {
   oldOutline: BlobOutline | null;
@@ -78,6 +80,7 @@ export interface FileSymbolsContextValue {
   failedSymbols?: readonly OutlineSymbol[];
   pinnedLineKeys?: ReadonlySet<string>;
   coverageIndex?: SymbolCoverageIndex;
+  formattingOnlyRuns?: readonly LineRun[];
 }
 
 export const DEFAULT_FILE_SYMBOLS_CONTEXT: FileSymbolsContextValue = {
@@ -86,6 +89,7 @@ export const DEFAULT_FILE_SYMBOLS_CONTEXT: FileSymbolsContextValue = {
   correspondence: null,
   loaded: false,
   narrow: false,
+  formattingOnlyRuns: EMPTY_FORMATTING_RUNS,
 };
 
 export const FileSymbolsContext = createContext<FileSymbolsContextValue>(
@@ -202,61 +206,68 @@ export const useDiffFileSymbols = (
   const oldOutline = !placeholder ? matchesSideBlob(data?.oldOutline, file?.oldBlob) : null;
   const newOutline = !placeholder ? matchesSideBlob(data?.newOutline, file?.newBlob) : null;
   const loaded = !placeholder && data !== undefined && (oldOutline !== null || newOutline !== null);
-
-  const targetKey = `${scope}\0${path}\0${file?.oldBlob ?? ""}\0${file?.newBlob ?? ""}`;
-  const current = useMemo(
-    () => ({ targetKey, oldOutline, newOutline, loaded }),
-    [targetKey, oldOutline, newOutline, loaded],
-  );
-  const deferred = useDeferredValue(current);
-  const settled = deferred.targetKey === targetKey ? deferred : current;
+  const payloadOldBlob = data?.oldBlob ?? data?.oldOutline?.blob ?? null;
+  const payloadNewBlob = data?.newBlob ?? data?.newOutline?.blob ?? null;
+  const blobsMatch =
+    (!file?.oldBlob || payloadOldBlob === file.oldBlob) &&
+    (!file?.newBlob || payloadNewBlob === file.newBlob);
+  const formattingOnlyRuns =
+    !placeholder && data !== undefined && blobsMatch
+      ? data.formattingOnlyRuns
+      : EMPTY_FORMATTING_RUNS;
 
   const correspondence = useMemo(
-    () => (settled.loaded ? correspond(settled.oldOutline, settled.newOutline) : null),
-    [settled.loaded, settled.oldOutline, settled.newOutline],
+    () => (loaded ? correspond(oldOutline, newOutline) : null),
+    [loaded, oldOutline, newOutline],
   );
 
   const coverageIndex = useMemo(
     () =>
-      baseHunks && settled.newOutline
+      baseHunks && newOutline
         ? getSymbolCoverageIndex({
             hunks: baseHunks,
-            newOutline: settled.newOutline,
+            newOutline,
             correspondence,
             pinnedLineKeys,
           })
         : undefined,
-    [baseHunks, settled.newOutline, correspondence, pinnedLineKeys],
+    [baseHunks, newOutline, correspondence, pinnedLineKeys],
   );
+
+  const highlightedRightLinesRef = useRef(highlightedRightLines);
+  highlightedRightLinesRef.current = highlightedRightLines;
 
   return useMemo(
     () => ({
-      oldOutline: settled.oldOutline,
-      newOutline: settled.newOutline,
+      oldOutline,
+      newOutline,
       correspondence,
-      loaded: settled.loaded,
+      loaded,
       narrow,
       path: path || undefined,
       baseHunks,
-      highlightedRightLines,
+      get highlightedRightLines() {
+        return highlightedRightLinesRef.current;
+      },
       splicedSymbols,
       failedSymbols,
       pinnedLineKeys,
       coverageIndex,
+      formattingOnlyRuns,
     }),
     [
-      settled.oldOutline,
-      settled.newOutline,
+      oldOutline,
+      newOutline,
       correspondence,
-      settled.loaded,
+      loaded,
       narrow,
       path,
       baseHunks,
-      highlightedRightLines,
       splicedSymbols,
       failedSymbols,
       pinnedLineKeys,
       coverageIndex,
+      formattingOnlyRuns,
     ],
   );
 };
@@ -845,7 +856,24 @@ export const HunkHeaderContent = ({
   path?: string;
 }): ReactNode => {
   const ctx = useContext(FileSymbolsContext);
-  if (hideHeaderText) return null;
+  if (hideHeaderText) {
+    return hunk.expanded ? (
+      <span className="hunk-head-note">context expanded around a comment</span>
+    ) : null;
+  }
+  if (
+    !ctx.loaded &&
+    (ctx.splicedSymbols === undefined || ctx.splicedSymbols.length === 0) &&
+    (!ctx.failedSymbols || ctx.failedSymbols.length === 0) &&
+    (!ctx.formattingOnlyRuns || ctx.formattingOnlyRuns.length === 0)
+  ) {
+    return (
+      <span className="hunk-head-text">
+        {`@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`}
+        {hunk.expanded && <span className="hunk-head-note">context expanded around a comment</span>}
+      </span>
+    );
+  }
   if (ctx.splicedSymbols === undefined) {
     return <HunkHeaderStandaloneContent hunk={hunk} path={path} />;
   }
@@ -915,6 +943,7 @@ const HunkHeaderVisibleContent = ({
     correspondence,
     pinnedLineKeys,
     coverageIndex: ctxCoverageIndex,
+    formattingOnlyRuns = EMPTY_FORMATTING_RUNS,
   } = useContext(FileSymbolsContext);
 
   const coverageIndex = useMemo(
@@ -958,9 +987,59 @@ const HunkHeaderVisibleContent = ({
 
   const segments = useMemo(() => hunkLabelSegments(labelPaths), [labelPaths]);
 
+  const formattingOnly = useMemo(
+    () => isFormattingOnlyHunk(hunk.lines, formattingOnlyRuns),
+    [hunk.lines, formattingOnlyRuns],
+  );
+
+  const hasNote = formattingOnly || expandedInHunk.length > 0 || Boolean(hunk.expanded);
+  const note = hasNote ? (
+    <span
+      className="hunk-head-note"
+      data-testid={expandedInHunk.length > 0 ? "hunk-expanded-symbol-note" : undefined}
+    >
+      {formattingOnly && "formatting only"}
+      {formattingOnly && expandedInHunk.length > 0 && " · "}
+      {expandedInHunk.length > 0 && (
+        <>
+          {"context expanded to "}
+          {expandedInHunk.map((sym, index) => (
+            <Fragment key={sym.id}>
+              {index > 0 && ", "}
+              <HunkRightSymbolSegment
+                seg={{
+                  side: "RIGHT",
+                  kind: sym.kind,
+                  name: sym.name,
+                  startLine: sym.startLine,
+                }}
+                sym={sym}
+                path={effectivePath}
+                newOutline={newOutline}
+                isExpanded={true}
+                expandedIdSet={expandedIdSet}
+                coverageIndex={coverageIndex}
+                highlightedRightLines={highlightedRightLines}
+                hunk={hunk}
+                label={formatExpandedSymbolName(sym)}
+                ariaLabel={formatSymbolHoverAction(sym, true, 0)}
+                hoverScope="note"
+              />
+            </Fragment>
+          ))}
+        </>
+      )}
+      {(formattingOnly || expandedInHunk.length > 0) && hunk.expanded && " · "}
+      {hunk.expanded && "context expanded around a comment"}
+    </span>
+  ) : null;
+
   if (!loaded || segments.leaves.length === 0) {
     return (
-      <span className="hunk-head-text">{`@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`}</span>
+      <span className="hunk-head-text">
+        {`@@ -${hunk.oldStart} +${hunk.newStart} @@ ${hunk.header}`}
+        {note}
+      </span>
     );
   }
 
@@ -1032,35 +1111,7 @@ const HunkHeaderVisibleContent = ({
             />
           )}
         </span>
-        {expandedInHunk.length > 0 && (
-          <span className="hunk-head-note" data-testid="hunk-expanded-symbol-note">
-            {"context expanded to "}
-            {expandedInHunk.map((sym, index) => (
-              <Fragment key={sym.id}>
-                {index > 0 && ", "}
-                <HunkRightSymbolSegment
-                  seg={{
-                    side: "RIGHT",
-                    kind: sym.kind,
-                    name: sym.name,
-                    startLine: sym.startLine,
-                  }}
-                  sym={sym}
-                  path={effectivePath}
-                  newOutline={newOutline}
-                  isExpanded={true}
-                  expandedIdSet={expandedIdSet}
-                  coverageIndex={coverageIndex}
-                  highlightedRightLines={highlightedRightLines}
-                  hunk={hunk}
-                  label={formatExpandedSymbolName(sym)}
-                  ariaLabel={formatSymbolHoverAction(sym, true, 0)}
-                  hoverScope="note"
-                />
-              </Fragment>
-            ))}
-          </span>
-        )}
+        {note}
       </span>
       {failedInHunk.length > 0 && (
         <span

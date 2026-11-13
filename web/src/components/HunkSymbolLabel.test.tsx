@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BlobOutline,
@@ -15,7 +15,11 @@ import { queryClient } from "../queryClient.ts";
 import { diffQuery, nextEpoch, sessionQuery } from "../queries.ts";
 import { symbolsKey } from "../queries/keys.ts";
 import { symbolsQuery } from "../queries/symbols.ts";
-import { handleMoveIndexUpdated, handleWhitespaceModeChanged } from "../lib/events.ts";
+import {
+  handleFormattingUpdated,
+  handleMoveIndexUpdated,
+  handleWhitespaceModeChanged,
+} from "../lib/events.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { FileDiffBody, HunkHead, PaneWidthContext } from "./DiffPane.tsx";
@@ -1222,5 +1226,316 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     const clsMenuItem = await screen.findByRole("menuitem", { name: "Collapse JobScheduler" });
     expect(clsMenuItem.getAttribute("data-expanded")).toBe("true");
     expect(clsMenuItem.textContent).toContain("Collapse");
+  });
+
+  it("shows a muted 'formatting only' note when every changed row of the rendered hunk falls inside formattingOnlyRuns, without hiding rows or altering review counts (§6)", async () => {
+    const snapshotHunk: DiffHunk = {
+      header: "export class ReviewScheduler {",
+      oldStart: 76,
+      newStart: 83,
+      lines: [
+        { type: "context", oldNumber: 76, newNumber: 83, text: "  }" },
+        { type: "context", oldNumber: 77, newNumber: 84, text: "" },
+        {
+          type: "context",
+          oldNumber: 78,
+          newNumber: 85,
+          text: "  snapshot(): { queued: number[]; running: number } {",
+        },
+        { type: "del", oldNumber: 79, newNumber: null, text: "    return {" },
+        {
+          type: "del",
+          oldNumber: 80,
+          newNumber: null,
+          text: "      queued: this.queue.map((job) => job.pr),",
+        },
+        { type: "del", oldNumber: 81, newNumber: null, text: "      running: this.running," },
+        { type: "del", oldNumber: 82, newNumber: null, text: "    };" },
+        {
+          type: "add",
+          oldNumber: null,
+          newNumber: 86,
+          text: "    return { queued: this.queue.map((job) => job.pr), running: this.running };",
+        },
+        { type: "context", oldNumber: 83, newNumber: 87, text: "  }" },
+      ],
+    };
+
+    const mixedHunk: DiffHunk = {
+      header: "export class ReviewScheduler {",
+      oldStart: 92,
+      newStart: 96,
+      lines: [
+        { type: "context", oldNumber: 92, newNumber: 96, text: "  }" },
+        { type: "del", oldNumber: 93, newNumber: null, text: "  return 1;" },
+        { type: "add", oldNumber: null, newNumber: 97, text: "  return 2;" },
+      ],
+    };
+
+    const session = makeSession({
+      snapshotId: "snap-fmt",
+      headFiles: [
+        {
+          path: "src/review/scheduler.ts",
+          oldPath: "src/review/scheduler.ts",
+          status: "modified",
+          blob: "new-blob",
+          reviewed: false,
+          additions: 2,
+          deletions: 5,
+          generated: false,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, session);
+
+    const diffFile: DiffFile = {
+      path: "src/review/scheduler.ts",
+      oldPath: "src/review/scheduler.ts",
+      displayPath: "src/review/scheduler.ts",
+      oldBlob: "old-blob",
+      newBlob: "new-blob",
+      status: "modified",
+      binary: false,
+      additions: 2,
+      deletions: 5,
+      hunks: [snapshotHunk, mixedHunk],
+    };
+    queryClient.setQueryData(
+      diffQuery(fixtureRef, "snap-fmt", "head", "src/review/scheduler.ts", 3, false).queryKey,
+      {
+        revs: { left: session.base, right: session.head },
+        files: [diffFile],
+        whitespaceOnly: false,
+      },
+    );
+
+    const symbolsPayload: FileSymbolsPayload = {
+      oldOutline: makeOutline(
+        [
+          sym("class", "ReviewScheduler", 1, 100, [
+            sym("method", "snapshot", 78, 83),
+            sym("method", "isRetryable", 90, 99),
+          ]),
+        ],
+        "old-blob",
+      ),
+      newOutline: makeOutline(
+        [
+          sym("class", "ReviewScheduler", 1, 100, [
+            sym("method", "snapshot", 85, 87),
+            sym("method", "isRetryable", 94, 99),
+          ]),
+        ],
+        "new-blob",
+      ),
+      changed: [],
+      formattingOnlyRuns: [{ oldStart: 79, oldEnd: 82, newStart: 86, newEnd: 86 }],
+    };
+    queryClient.setQueryData(
+      symbolsQuery(fixtureRef, "snap-fmt", "head", "src/review/scheduler.ts", "shown").queryKey,
+      symbolsPayload,
+    );
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <PaneWidthContext.Provider value={{ current: 900 }}>
+          <FileDiffBody path="src/review/scheduler.ts" targetAnchor={null} loading={null} />
+        </PaneWidthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const heads = await waitFor(() => {
+      const found = container.querySelectorAll("tr.hunk-head");
+      expect(found).toHaveLength(2);
+      return found;
+    });
+
+    // First hunk (snapshot): every changed row (79..82 -> 86) falls in formattingOnlyRuns
+    const firstHead = heads[0]!;
+    expect(firstHead.querySelector(".hunk-symbol-label")?.textContent).toBe(
+      "ReviewScheduler › snapshot",
+    );
+    const firstNote = firstHead.querySelector(".hunk-head-note");
+    expect(firstNote?.textContent).toBe("formatting only");
+    expect(firstHead.querySelector(".hunk-progress")?.textContent).toBe("5 left");
+
+    // Second hunk (isRetryable): changed rows (93 -> 97) are outside formattingOnlyRuns
+    const secondHead = heads[1]!;
+    expect(secondHead.querySelector(".hunk-symbol-label")?.textContent).toBe(
+      "ReviewScheduler › isRetryable",
+    );
+    expect(secondHead.querySelector(".hunk-head-note")).toBeNull();
+
+    // formatting-updated event invalidates the symbols query
+    const key = symbolsKey(fixtureRef, "snap-fmt", "head", "src/review/scheduler.ts", "shown");
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+    act(() => {
+      handleFormattingUpdated(
+        JSON.stringify({
+          owner: fixtureRef.owner,
+          repo: fixtureRef.repo,
+          number: fixtureRef.number,
+          scope: "head",
+          path: "src/review/scheduler.ts",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    });
+  });
+
+  it("joins 'formatting only' and 'context expanded around a comment' with ' · ' and rejects stale formattingOnlyRuns when blobs differ and outlines are null", async () => {
+    const expandedFormattingHunk: DiffHunk = {
+      header: "",
+      oldStart: 1,
+      newStart: 1,
+      expanded: true,
+      lines: [
+        { type: "del", oldNumber: 1, newNumber: null, text: '{"a":1}' },
+        { type: "add", oldNumber: null, newNumber: 1, text: "{\n" },
+        { type: "add", oldNumber: null, newNumber: 2, text: '  "a": 1\n' },
+        { type: "add", oldNumber: null, newNumber: 3, text: "}" },
+      ],
+    };
+
+    const session = makeSession({
+      snapshotId: "snap-json",
+      headFiles: [
+        {
+          path: "config.json",
+          oldPath: "config.json",
+          status: "modified",
+          blob: "json-new-2",
+          reviewed: false,
+          additions: 3,
+          deletions: 1,
+          generated: false,
+        },
+      ],
+    });
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, session);
+
+    const diffFile: DiffFile = {
+      path: "config.json",
+      oldPath: "config.json",
+      displayPath: "config.json",
+      oldBlob: "json-old-2",
+      newBlob: "json-new-2",
+      status: "modified",
+      binary: false,
+      additions: 3,
+      deletions: 1,
+      hunks: [expandedFormattingHunk],
+    };
+    queryClient.setQueryData(
+      diffQuery(fixtureRef, "snap-json", "head", "config.json", 3, false).queryKey,
+      {
+        revs: { left: session.base, right: session.head },
+        files: [diffFile],
+        whitespaceOnly: false,
+      },
+    );
+
+    // 1. Stale payload with mismatched oldBlob/newBlob and null outlines must NOT mark the hunk formatting-only
+    const key = symbolsKey(fixtureRef, "snap-json", "head", "config.json", "shown");
+    queryClient.setQueryData<FileSymbolsPayload>(key, {
+      oldBlob: "json-old-1",
+      newBlob: "json-new-1",
+      oldOutline: null,
+      newOutline: null,
+      changed: [],
+      formattingOnlyRuns: [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 3 }],
+    });
+
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <PaneWidthContext.Provider value={{ current: 900 }}>
+          <FileDiffBody path="config.json" targetAnchor={null} loading={null} />
+        </PaneWidthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      const notes = container.querySelectorAll("tr.hunk-head .hunk-head-note");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.textContent).toBe("context expanded around a comment");
+    });
+
+    // 2. Matching oldBlob/newBlob marks the hunk formatting-only and joins with " · "
+    act(() => {
+      queryClient.setQueryData<FileSymbolsPayload>(key, {
+        oldBlob: "json-old-2",
+        newBlob: "json-new-2",
+        oldOutline: null,
+        newOutline: null,
+        changed: [],
+        formattingOnlyRuns: [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 3 }],
+      });
+    });
+
+    await waitFor(() => {
+      const notes = container.querySelectorAll("tr.hunk-head .hunk-head-note");
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.textContent).toBe("formatting only · context expanded around a comment");
+    });
+  });
+
+  it("cancels an in-flight symbols request and refetches when formatting-updated arrives before the first response resolves", async () => {
+    queryClient.setQueryData(
+      sessionQuery(fixtureRef).queryKey,
+      makeSession({ snapshotId: "fmt-race" }),
+    );
+
+    let resolveFirst!: (value: FileSymbolsPayload) => void;
+    let calls = 0;
+    const pending = new Promise<FileSymbolsPayload>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    const observer = new QueryObserver(queryClient, {
+      ...symbolsQuery(fixtureRef, "fmt-race", "head", "f.ts", "shown"),
+      queryFn: () => {
+        calls++;
+        return calls === 1
+          ? pending
+          : Promise.resolve({
+              oldBlob: "o1",
+              newBlob: "n1",
+              oldOutline: null,
+              newOutline: null,
+              changed: [],
+              formattingOnlyRuns: [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 2 }],
+            });
+      },
+    });
+    const unsub = observer.subscribe(() => {});
+    try {
+      await Promise.resolve();
+      expect(calls).toBe(1);
+
+      const handled = handleFormattingUpdated(
+        JSON.stringify({ ...fixtureRef, scope: "head", path: "f.ts" }),
+      );
+      expect(handled).toBe(true);
+
+      resolveFirst({
+        oldBlob: "o1",
+        newBlob: "n1",
+        oldOutline: null,
+        newOutline: null,
+        changed: [],
+        formattingOnlyRuns: [],
+      });
+      await pending;
+
+      await waitFor(() => {
+        expect(calls).toBe(2);
+        expect(observer.getCurrentResult().data?.formattingOnlyRuns).toHaveLength(1);
+      });
+    } finally {
+      unsub();
+    }
   });
 });

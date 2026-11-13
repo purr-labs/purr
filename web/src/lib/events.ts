@@ -2,6 +2,7 @@ import { isArea, keyPr, statusKey, symbolsPrefix } from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
+  formattingUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
   lastReviewChangedEventSchema,
   reviewChangedEventSchema,
@@ -216,6 +217,33 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
     inv?.();
   }, COALESCE_WINDOW_MS);
 
+  return true;
+};
+
+/**
+ * Handles incoming `formatting-updated` event by invalidating the current
+ * scope's symbols queries so formatting-only hunk notes refresh once the
+ * background worker job lands.
+ */
+export const handleFormattingUpdated = (data: string): boolean => {
+  const payload = parseEvent(formattingUpdatedEventSchema, data);
+  if (!payload) return false;
+
+  const { pr, scope } = useUi.getState();
+  if (!pr) return false;
+  if (payload.owner !== pr.owner || payload.repo !== pr.repo || payload.number !== pr.number) {
+    return false;
+  }
+  if (!sameScope(payload.scope, scope)) {
+    return false;
+  }
+
+  const session = getSessionData(pr);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const queryKey = symbolsPrefix(pr, snapshotId, scope, payload.path);
+  void queryClient
+    .cancelQueries({ queryKey })
+    .then(() => queryClient.invalidateQueries({ queryKey }));
   return true;
 };
 
@@ -695,6 +723,12 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       }
     };
 
+    const onFormattingUpdatedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleFormattingUpdated(e.data);
+      }
+    };
+
     const onAnnotationsMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleCheckAnnotationsUpdated(e.data);
@@ -756,6 +790,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("merge-operation", onMergeOperation);
     es.addEventListener("snapshot-changed", onSnapshotChangedMessage);
     es.addEventListener("move-index-updated", onMessage);
+    es.addEventListener("formatting-updated", onFormattingUpdatedMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("review-records-updated", onRecordsMessage);
     es.addEventListener("review-published", onReviewPublished);
@@ -772,6 +807,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("merge-operation", onMergeOperation);
       es.removeEventListener("snapshot-changed", onSnapshotChangedMessage);
       es.removeEventListener("move-index-updated", onMessage);
+      es.removeEventListener("formatting-updated", onFormattingUpdatedMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("review-records-updated", onRecordsMessage);
       es.removeEventListener("review-published", onReviewPublished);

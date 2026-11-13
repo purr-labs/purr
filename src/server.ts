@@ -9,7 +9,7 @@ import {
   type PrOwners,
 } from "./prOwners.ts";
 import { formatScope } from "@purr/scope";
-import { changedSymbols } from "@purr/symbols";
+import { changedSymbols, extractChangeBlocks } from "@purr/symbols";
 import {
   dueScopes,
   ensureScope,
@@ -221,6 +221,7 @@ import {
   BOOT_ID,
   EventBroker,
   publishCheckAnnotationsUpdated,
+  publishFormattingUpdated,
   publishMoveIndexUpdated,
 } from "./events.ts";
 export { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated };
@@ -261,6 +262,7 @@ import type {
   RebaseStackResultPayload,
   UpdateBranchResultPayload,
   FileSymbolsPayload,
+  LineRun,
   GcResult,
   HighlightPayload,
   HistoryPayload,
@@ -5955,7 +5957,7 @@ export const startServer = async ({
       opts,
     ): Promise<HighlightSnippetsPayload> => highlightSnippetsRoute(body, opts?.signal),
 
-    "GET symbols": async (entry, _ref, url, _body, scopes): Promise<FileSymbolsPayload> => {
+    "GET symbols": async (entry, ref, url, _body, scopes): Promise<FileSymbolsPayload> => {
       const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
       const path = requireRepoPath(url.searchParams.get("path"));
       const resolved = scopeFor(entry.session, scopes, "query.commit");
@@ -5984,6 +5986,11 @@ export const startServer = async ({
       const oldPath = diffFile ? (diffFile.oldPath ?? diffFile.path ?? path) : path;
       const newPath = diffFile ? (diffFile.path ?? diffFile.oldPath ?? path) : path;
       const knownRevs = knownHighlightRevs(entry.session);
+      const runs: LineRun[] =
+        diffFile && !diffFile.binary && diffFile.hunks.length > 0
+          ? extractChangeBlocks(diffFile.hunks)
+          : [];
+      const scopeParam = scopes.raw["query.commit"] ?? "head";
 
       const warmSides: { rev: string; path: string }[] = [];
       if (diffFile?.status !== "added" && oldPath) {
@@ -6003,9 +6010,29 @@ export const startServer = async ({
           .outline(entry.session.dir, [{ rev, path: sidePath }], "background", knownRevs)
           .then(([out]) => out ?? null)
           .catch(() => null);
-      const [oldOutline, newOutline, movesRes] = await Promise.all([
+      const [oldOutline, newOutline, formattingOnlyRuns, movesRes] = await Promise.all([
         sideOutline(resolved.left, oldPath),
         sideOutline(resolved.right, newPath),
+        highlightSides
+          .formatting(
+            entry.session.dir,
+            { rev: resolved.left, path: oldPath },
+            { rev: resolved.right, path: newPath },
+            runs,
+            "background",
+            knownRevs,
+            (formattingRuns) => {
+              if (formattingRuns.length === 0) return;
+              publishFormattingUpdated({
+                owner: ref.owner,
+                repo: ref.repo,
+                number: ref.number,
+                scope: scopeParam,
+                path,
+              });
+            },
+          )
+          .catch(() => []),
         moveService.peek(
           {
             repoDir: entry.session.dir,
@@ -6023,12 +6050,25 @@ export const startServer = async ({
               moves: movesRes?.moves,
               oldPath: diffFile ? diffFile.oldPath : oldPath,
               newPath: diffFile ? diffFile.path : newPath,
+              formattingOnlyRuns,
             });
+      const oldBlob =
+        diffFile?.oldBlob && diffFile.oldBlob !== store.ABSENT_BLOB
+          ? diffFile.oldBlob
+          : (oldOutline?.blob ?? null);
+      const newBlob =
+        diffFile?.newBlob && diffFile.newBlob !== store.ABSENT_BLOB
+          ? diffFile.newBlob
+          : diffFile?.blob && diffFile.blob !== store.ABSENT_BLOB
+            ? diffFile.blob
+            : (newOutline?.blob ?? null);
       return {
+        oldBlob,
+        newBlob,
         oldOutline: toWireBlobOutline(oldOutline),
         newOutline: toWireBlobOutline(newOutline),
         changed,
-        formattingOnlyRuns: [],
+        formattingOnlyRuns,
       };
     },
 

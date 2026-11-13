@@ -5,12 +5,14 @@ import {
   changedLeafCount,
   changedSymbols,
   correspond,
+  extractChangeBlocks,
   findOutlineSymbol,
   firstChangedLine,
   hunkHiddenLeaves,
   hunkLabel,
   hunkLabelSegments,
   identifierAt,
+  isFormattingOnlyHunk,
   symbolSegmentId,
   unchangedSymbols,
 } from "@purr/symbols";
@@ -1007,4 +1009,77 @@ void test("identifierAt handles private #identifiers, @ivar/@@cvar, $identifiers
     start: rubyLine.indexOf("obj?.prop"),
     end: rubyLine.indexOf("obj?.prop") + 3,
   });
+});
+
+void test("extractChangeBlocks and isFormattingOnlyHunk handle del+add, pure-del, pure-add, and multi-block hunks (§6)", () => {
+  const blocks = extractChangeBlocks([
+    {
+      oldStart: 10,
+      newStart: 10,
+      lines: [
+        ctxRow(10, 10),
+        delRow(11),
+        delRow(12),
+        addRow(11),
+        ctxRow(13, 12),
+        delRow(14),
+        ctxRow(15, 13),
+        addRow(14),
+      ],
+    },
+  ]);
+
+  assert.deepEqual(blocks, [
+    { oldStart: 11, oldEnd: 12, newStart: 11, newEnd: 11 },
+    { oldStart: 14, oldEnd: 14, newStart: 13, newEnd: 12 },
+    { oldStart: 16, oldEnd: 15, newStart: 14, newEnd: 14 },
+  ]);
+
+  const rows = [ctxRow(78, 85), delRow(79), delRow(80), delRow(81), delRow(82), addRow(86)];
+  assert.equal(
+    isFormattingOnlyHunk(rows, [{ oldStart: 79, oldEnd: 82, newStart: 86, newEnd: 86 }]),
+    true,
+  );
+  assert.equal(
+    isFormattingOnlyHunk(rows, [{ oldStart: 79, oldEnd: 81, newStart: 86, newEnd: 86 }]),
+    false,
+  );
+  assert.equal(
+    isFormattingOnlyHunk(rows, [{ oldStart: 79, oldEnd: 82, newStart: 87, newEnd: 87 }]),
+    false,
+  );
+  assert.equal(
+    isFormattingOnlyHunk([ctxRow(10, 10)], [{ oldStart: 1, oldEnd: 20, newStart: 1, newEnd: 20 }]),
+    false,
+  );
+
+  // changedSymbols sets status: "formattingOnly" when all changedOld and changedNew ranges of a modified symbol are covered by formattingOnlyRuns
+  const oldOut = outline([
+    sym("class", "ReviewScheduler", 1, 20, [
+      sym("method", "reflowed", 2, 6),
+      sym("method", "edited", 10, 15),
+    ]),
+  ]);
+  const newOut = outline([
+    sym("class", "ReviewScheduler", 1, 18, [
+      sym("method", "reflowed", 2, 4),
+      sym("method", "edited", 8, 13),
+    ]),
+  ]);
+  const fmtChanged = changedSymbols(
+    oldOut,
+    newOut,
+    [delRow(3), delRow(4), delRow(5), addRow(3), delRow(12), addRow(10)],
+    {
+      formattingOnlyRuns: [{ oldStart: 3, oldEnd: 5, newStart: 3, newEnd: 3 }],
+    },
+  );
+  assert.deepEqual(
+    fmtChanged.map((c) => ({ name: c.path[c.path.length - 1]!.name, status: c.status })),
+    [
+      { name: "ReviewScheduler", status: "modified" },
+      { name: "reflowed", status: "formattingOnly" },
+      { name: "edited", status: "modified" },
+    ],
+  );
 });

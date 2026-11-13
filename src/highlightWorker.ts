@@ -6,6 +6,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 
+import type { LineRun } from "@purr/api-types";
 import { createEngine, type HighlightEngine } from "./highlight/engine.ts";
 import type { GrammarId } from "./highlight/policy.ts";
 import type { OutlineExport, OutlineImport, ServerOutlineSymbol } from "./symbols/extract.ts";
@@ -54,11 +55,21 @@ export interface HighlightResolveJob {
   query?: ScopeResolveQuery;
 }
 
+export interface HighlightFormattingJob {
+  id: number;
+  kind: "formatting";
+  text: string;
+  newText: string;
+  language: string;
+  runs: LineRun[];
+}
+
 export type HighlightJob =
   | HighlightLinesJob
   | HighlightSnippetJob
   | HighlightOutlineJob
-  | HighlightResolveJob;
+  | HighlightResolveJob
+  | HighlightFormattingJob;
 
 export interface HighlightWarmMessage {
   type: "warm";
@@ -80,6 +91,7 @@ export interface HighlightResult {
   exports?: OutlineExport[];
   outlinePending?: boolean;
   resolved?: ScopeResolveResult | null;
+  formattingOnlyRuns?: LineRun[] | null;
   error?: string;
   retire?: boolean;
   loadedGrammars?: GrammarId[];
@@ -213,6 +225,8 @@ export const handleJob = async (
   postReply: (reply: HighlightWorkerReply) => void = defaultPostReply,
 ): Promise<void> => {
   let linesPosted = false;
+  const jobChars =
+    job.kind === "formatting" ? Math.max(job.text.length, job.newText.length) : job.text.length;
   try {
     const eng = injectedEngine ?? getEngine();
     if (job.kind === "resolve") {
@@ -226,11 +240,23 @@ export const handleJob = async (
       return;
     }
 
+    if (job.kind === "formatting") {
+      const formattingOnlyRuns = eng.classifyFormatting
+        ? await eng.classifyFormatting(job.text, job.newText, job.language, job.runs)
+        : null;
+      const loadedGrammars = eng.loadedGrammars();
+      const result: HighlightResult =
+        formattingOnlyRuns !== null && jobChars > retireThresholdChars
+          ? { id: job.id, formattingOnlyRuns, retire: true, loadedGrammars }
+          : { id: job.id, formattingOnlyRuns, loadedGrammars };
+      postReply(result);
+      return;
+    }
     if (job.kind === "outline") {
       const outline = await eng.extractOutline(job.text, job.language);
       const loadedGrammars = eng.loadedGrammars();
       const result: HighlightResult =
-        outline !== null && job.text.length > retireThresholdChars
+        outline !== null && jobChars > retireThresholdChars
           ? {
               id: job.id,
               outline,
@@ -254,7 +280,7 @@ export const handleJob = async (
       const outline = await eng.highlightAndOutline(job.text, job.language, async (lines) => {
         const loadedGrammars = eng.loadedGrammars();
         const firstResult: HighlightResult =
-          lines !== null && job.text.length > retireThresholdChars
+          lines !== null && jobChars > retireThresholdChars
             ? { id: job.id, lines, outlinePending: true, retire: true, loadedGrammars }
             : { id: job.id, lines, outlinePending: true, loadedGrammars };
         linesPosted = true;
@@ -273,7 +299,7 @@ export const handleJob = async (
     const lines = await eng.highlightLines(job.text, job.language);
     const loadedGrammars = eng.loadedGrammars();
     const result: HighlightResult =
-      lines !== null && job.text.length > retireThresholdChars
+      lines !== null && jobChars > retireThresholdChars
         ? { id: job.id, lines, retire: true, loadedGrammars }
         : { id: job.id, lines, loadedGrammars };
     postReply(result);
@@ -285,7 +311,7 @@ export const handleJob = async (
     const message = err instanceof Error ? err.message : String(err);
     const loadedGrammars = engine?.loadedGrammars() ?? [];
     const result: HighlightResult =
-      job.text.length > retireThresholdChars
+      jobChars > retireThresholdChars
         ? { id: job.id, error: message, retire: true, loadedGrammars }
         : { id: job.id, error: message, loadedGrammars };
     postReply(result);

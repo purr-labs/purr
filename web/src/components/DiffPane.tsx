@@ -3819,13 +3819,13 @@ const HunkHead = ({
             </button>
           </span>
         )}
-        {!hideHeaderText && <HunkHeaderContent hunk={hunk} path={path} />}
-        {hunk.expanded && (
-          // Rows git's diff did not include, shown because a comment sits on
-          // one of them (see lib/threadPlacement.ts `spliceContext`) — including
-          // when they were merged INTO this real hunk, which drops `synthetic`
-          // but keeps `expanded`.
-          <span className="hunk-head-note">context expanded around a comment</span>
+        {/* Comment-expanded rows (lib/threadPlacement.ts `spliceContext`) are rendered by
+            `HunkHeaderContent` so "formatting only" and "context expanded around a comment"
+            join with " · " into a single `.hunk-head-note` span. */}
+        {hideHeaderText ? (
+          hunk.expanded && <span className="hunk-head-note">context expanded around a comment</span>
+        ) : (
+          <HunkHeaderContent hunk={hunk} path={path} />
         )}
       </td>
     </tr>

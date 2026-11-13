@@ -11,7 +11,11 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 
-import { MAX_HIGHLIGHT_SNIPPET_CHARS, type HighlightSnippetResult } from "@purr/api-types";
+import {
+  MAX_HIGHLIGHT_SNIPPET_CHARS,
+  type HighlightSnippetResult,
+  type LineRun,
+} from "@purr/api-types";
 import { languageForFence } from "@purr/highlight";
 
 import {
@@ -21,6 +25,7 @@ import {
   writeFileAtomic,
   type DiskCacheDeps,
 } from "./diskCache.ts";
+import { FORMATTING_VERSION } from "./highlight/formatting.ts";
 import {
   grammarForLanguage,
   HIGHLIGHTER_VERSION,
@@ -38,6 +43,7 @@ import { hasOutlineForLanguage } from "./symbols/queries.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type {
+  HighlightFormattingJob,
   HighlightJob,
   HighlightLinesJob,
   HighlightResolveJob,
@@ -60,6 +66,12 @@ const OUTLINE_MEMORY_ENTRIES = 200;
 const DEFAULT_OUTLINE_MEMORY_BYTES = 16 * 1024 * 1024;
 /** The outline disk cache's cap (`cacheDir()/outline/`). */
 const DEFAULT_OUTLINE_DISK_BYTES = 50 * 1024 * 1024;
+/** Entries kept in formatting memory LRU. */
+const FORMATTING_MEMORY_ENTRIES = 200;
+/** Memory kept for formatting-only runs, measured as its JSON's length. */
+const DEFAULT_FORMATTING_MEMORY_BYTES = 8 * 1024 * 1024;
+/** The formatting disk cache's cap (`cacheDir()/formatting/`). */
+const DEFAULT_FORMATTING_DISK_BYTES = 25 * 1024 * 1024;
 /** At most one disk sweep per this long, run after a write. */
 const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
 /** Settled snippet results kept in memory. */
@@ -72,14 +84,14 @@ const SNIPPET_CACHE_ENTRIES = 500;
 const RECYCLE_IDLE_MS = 250;
 /**
  * Quiet time after foreground work before non-highlight background jobs
- * (outlines) start on a multi-worker pool, so a file switch right after colour
- * lands finds all workers warm and free.
+ * (outlines, formatting classification) start on a multi-worker pool, so a
+ * file switch right after colour lands finds all workers warm and free.
  */
 export const BACKGROUND_IDLE_MS = 150;
 /**
  * Maximum number of job dispatches that may skip a waiting non-highlight
- * background job (`outline`) before it becomes due and takes the next
- * available worker slot ahead of foreground and background highlight work.
+ * background job (`outline`, `formatting`) before it becomes due and takes the
+ * next available worker slot ahead of foreground and background highlight work.
  */
 export const MAX_BACKGROUND_SKIPS = 8;
 /**
@@ -137,6 +149,11 @@ interface WorkerResolveOutcome {
   failed: boolean;
 }
 
+interface WorkerFormattingOutcome {
+  formattingOnlyRuns: LineRun[] | null;
+  failed: boolean;
+}
+
 interface QueuedBlobJob {
   job: HighlightJob;
   outlineKey?: string;
@@ -144,6 +161,7 @@ interface QueuedBlobJob {
   resolve?: (outcome: WorkerJobOutcome) => void;
   resolveOutline?: (outcome: WorkerOutlineOutcome) => void;
   resolveResolve?: (outcome: WorkerResolveOutcome) => void;
+  resolveFormatting?: (outcome: WorkerFormattingOutcome) => void;
 }
 
 interface InFlightBlobJob {
@@ -165,6 +183,20 @@ interface InFlightOutlineJob {
   fromHighlight?: boolean;
 }
 
+type FormattingVerdicts = Record<string, boolean>;
+
+interface FormattingJobResult {
+  verdicts: FormattingVerdicts | null;
+  stored: boolean;
+}
+
+interface InFlightFormattingJob {
+  priority: HighlightPriority;
+  promise: Promise<FormattingJobResult>;
+  loading?: boolean;
+  queued?: QueuedBlobJob;
+}
+
 interface OutlineState {
   memory: Map<string, { symbols: ServerOutlineSymbol[] | null; bytes: number }>;
   memoryBytes: number;
@@ -183,9 +215,51 @@ function initOutlineState(): OutlineState {
   };
 }
 
+interface FormattingState {
+  memory: Map<string, { verdicts: FormattingVerdicts | null; bytes: number }>;
+  memoryBytes: number;
+  lastSweep: number;
+  inFlight: Map<string, InFlightFormattingJob>;
+  waiting: Map<number, (outcome: WorkerFormattingOutcome) => void>;
+}
+
+function initFormattingState(): FormattingState {
+  return {
+    memory: new Map(),
+    memoryBytes: 0,
+    lastSweep: Number.NEGATIVE_INFINITY,
+    inFlight: new Map(),
+    waiting: new Map(),
+  };
+}
+
 export const outlineCacheKey = (blob: string, language: string): string =>
   `${blob}-${language}-${HIGHLIGHTER_VERSION}-${OUTLINE_VERSION}`;
 
+export const formattingCacheKey = (oldBlob: string, newBlob: string, language: string): string =>
+  `${oldBlob}-${newBlob}-${language}-${HIGHLIGHTER_VERSION}-${FORMATTING_VERSION}`;
+
+const runKeyOf = (r: LineRun): string => `${r.oldStart}:${r.oldEnd}:${r.newStart}:${r.newEnd}`;
+
+const isFormattingVerdicts = (val: unknown): val is FormattingVerdicts =>
+  typeof val === "object" &&
+  val !== null &&
+  !Array.isArray(val) &&
+  Object.values(val).every((v) => typeof v === "boolean");
+
+const missingRunsOf = (
+  runs: readonly LineRun[],
+  verdicts: FormattingVerdicts | undefined,
+): LineRun[] =>
+  verdicts === undefined ? [...runs] : runs.filter((r) => !Object.hasOwn(verdicts, runKeyOf(r)));
+
+const filterRunsByVerdicts = (
+  runs: readonly LineRun[],
+  verdicts: FormattingVerdicts | null | undefined,
+): LineRun[] => {
+  if (!verdicts) return [];
+  return runs.filter((r) => verdicts[runKeyOf(r)] === true);
+};
 const toBlobOutline = (
   blob: string,
   language: string,
@@ -256,6 +330,7 @@ interface Slot {
 export class HighlightService {
   private readonly dir: string;
   private readonly outlineDir: string;
+  private readonly formattingDir: string;
   private readonly workerUrl: URL;
   private readonly createWorker: (url: URL) => HighlightWorkerInstance;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: byte-budgeted LRU syntax highlighting memory
@@ -265,7 +340,10 @@ export class HighlightService {
   private readonly maxDiskBytes: number;
   private readonly maxOutlineMemoryBytes: number;
   private readonly maxOutlineDiskBytes: number;
+  private readonly maxFormattingMemoryBytes: number;
+  private readonly maxFormattingDiskBytes: number;
   private readonly outlineState: OutlineState;
+  private readonly formattingState: FormattingState;
   private readonly sweepIntervalMs: number;
   private readonly diskDeps: DiskCacheDeps;
   private lastSweep = Number.NEGATIVE_INFINITY;
@@ -308,6 +386,8 @@ export class HighlightService {
       maxDiskBytes?: number;
       maxOutlineMemoryBytes?: number;
       maxOutlineDiskBytes?: number;
+      maxFormattingMemoryBytes?: number;
+      maxFormattingDiskBytes?: number;
       sweepIntervalMs?: number;
       diskDeps?: DiskCacheDeps;
       scope?: DisposerScope;
@@ -327,11 +407,16 @@ export class HighlightService {
     const baseCacheDir = options.cacheDir ?? defaultCacheDir();
     this.dir = join(baseCacheDir, "highlight");
     this.outlineDir = join(baseCacheDir, "outline");
+    this.formattingDir = join(baseCacheDir, "formatting");
     this.maxMemoryBytes = options.maxMemoryBytes ?? DEFAULT_MEMORY_BYTES;
     this.maxDiskBytes = options.maxDiskBytes ?? DEFAULT_DISK_BYTES;
     this.maxOutlineMemoryBytes = options.maxOutlineMemoryBytes ?? DEFAULT_OUTLINE_MEMORY_BYTES;
     this.maxOutlineDiskBytes = options.maxOutlineDiskBytes ?? DEFAULT_OUTLINE_DISK_BYTES;
+    this.maxFormattingMemoryBytes =
+      options.maxFormattingMemoryBytes ?? DEFAULT_FORMATTING_MEMORY_BYTES;
+    this.maxFormattingDiskBytes = options.maxFormattingDiskBytes ?? DEFAULT_FORMATTING_DISK_BYTES;
     this.outlineState = initOutlineState();
+    this.formattingState = initFormattingState();
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.diskDeps = options.diskDeps ?? defaultDiskCacheDeps;
     this.maxSnippetQueueChars = options.maxSnippetQueueChars ?? MAX_SNIPPET_QUEUE_CHARS;
@@ -365,6 +450,8 @@ export class HighlightService {
         this.memory.clear();
         this.outlineState.memory.clear();
         this.outlineState.memoryBytes = 0;
+        this.formattingState.memory.clear();
+        this.formattingState.memoryBytes = 0;
       });
     }
   }
@@ -378,6 +465,22 @@ export class HighlightService {
     kind: "highlight" | "outline" | "snippet",
   ): HighlightJob {
     return { id: this.nextId++, kind, text, language };
+  }
+
+  private makeFormattingJob(
+    oldText: string,
+    newText: string,
+    language: string,
+    runs: readonly LineRun[],
+  ): HighlightFormattingJob {
+    return {
+      id: this.nextId++,
+      kind: "formatting",
+      text: oldText,
+      newText,
+      language,
+      runs: [...runs],
+    };
   }
 
   /**
@@ -426,6 +529,11 @@ export class HighlightService {
           this.resolveWaiting.delete(slot.jobId);
           resolveWaiter({ resolved: null, failed: true });
         }
+        const resolveFormatting = this.formattingState.waiting.get(slot.jobId);
+        if (resolveFormatting) {
+          this.formattingState.waiting.delete(slot.jobId);
+          resolveFormatting({ formattingOnlyRuns: null, failed: true });
+        }
         slot.jobId = undefined;
       }
       slot.busy = false;
@@ -468,6 +576,36 @@ export class HighlightService {
           this.waiting.delete(result.id);
           resolve({ lines: result.lines ?? null, failed: false });
         }
+        return;
+      }
+
+      if ("formattingOnlyRuns" in result) {
+        slot.jobId = undefined;
+        slot.pendingRetire = false;
+        const formattingOutcome: WorkerFormattingOutcome = {
+          formattingOnlyRuns: failed ? null : (result.formattingOnlyRuns ?? null),
+          failed,
+        };
+        const resolveFormatting = this.formattingState.waiting.get(result.id);
+        if (result.retire && slot.retireDue) {
+          this.retireSlot(slot, worker);
+          if (resolveFormatting) {
+            this.formattingState.waiting.delete(result.id);
+            resolveFormatting(formattingOutcome);
+          }
+          return;
+        }
+        if (result.retire) slot.retireDue = true;
+        slot.busy = false;
+        slot.foreground = false;
+        slot.background = false;
+        worker.unref();
+        if (resolveFormatting) {
+          this.formattingState.waiting.delete(result.id);
+          resolveFormatting(formattingOutcome);
+        }
+        this.pump();
+        this.scheduleRecycle();
         return;
       }
 
@@ -552,6 +690,11 @@ export class HighlightService {
         this.resolveWaiting.delete(result.id);
         staleResolveWaiter({ resolved: null, failed: true });
       }
+      const staleFormattingResolve = this.formattingState.waiting.get(result.id);
+      if (staleFormattingResolve) {
+        this.formattingState.waiting.delete(result.id);
+        staleFormattingResolve({ formattingOnlyRuns: null, failed: true });
+      }
 
       // §4.5: a worker that has highlighted a file over the threshold is due
       // for replacement. It keeps serving work until the pool is idle; a due
@@ -628,6 +771,9 @@ export class HighlightService {
       if (job.loading) return true;
     }
     for (const job of this.outlineState.inFlight.values()) {
+      if (job.priority === "foreground" && job.loading) return true;
+    }
+    for (const job of this.formattingState.inFlight.values()) {
       if (job.priority === "foreground" && job.loading) return true;
     }
     return false;
@@ -789,7 +935,7 @@ export class HighlightService {
     this.inFlight.set(key, entry);
     // The quiet window is reset when a highlight job actually needs a worker
     // (compute), not here: a disk-cache hit never dispatches, and resetting on
-    // every probe would starve waiting outline jobs.
+    // every probe would starve waiting outline/formatting jobs.
     // The caller handles the job's own rejection; this derived promise must not
     // become an unhandled rejection that takes the server down.
     void job
@@ -1017,6 +1163,152 @@ export class HighlightService {
   }
 
   /**
+   * Classifies which change blocks in `runs` between `oldBlob` and `newBlob`
+   * are formatting-only (`§6`). Cached in memory and on disk under
+   * `cacheDir()/formatting/` keyed by
+   * `(oldBlob, newBlob, language, HIGHLIGHTER_VERSION, FORMATTING_VERSION)` as
+   * per-run verdicts (`runKey -> boolean`). Runs at background priority by
+   * default so it never delays highlight output. When `onBackgroundComplete`
+   * is provided and a worker job is needed, starts the background job,
+   * answers `[]` immediately, and calls `onBackgroundComplete` when it lands.
+   */
+  formatting(
+    oldBlob: string,
+    newBlob: string,
+    language: string,
+    runs: readonly LineRun[],
+    loadOld: () => Promise<string | null>,
+    loadNew: () => Promise<string | null>,
+    priority: HighlightPriority = "background",
+    onBackgroundComplete?: (runs: LineRun[]) => void,
+  ): Promise<LineRun[]> {
+    if (this.stopping || runs.length === 0) {
+      return Promise.resolve([]);
+    }
+    const key = formattingCacheKey(oldBlob, newBlob, language);
+    const remembered = this.formattingState.memory.get(key);
+    if (remembered !== undefined) {
+      if (remembered.verdicts === null) {
+        this.rememberFormatting(key, null, remembered.bytes);
+        return Promise.resolve([]);
+      }
+      if (missingRunsOf(runs, remembered.verdicts).length === 0) {
+        this.rememberFormatting(key, remembered.verdicts, remembered.bytes);
+        return Promise.resolve(filterRunsByVerdicts(runs, remembered.verdicts));
+      }
+    }
+
+    return (async (): Promise<LineRun[]> => {
+      if (remembered === undefined) {
+        const diskVerdicts = await this.fromFormattingDisk(key);
+        if (diskVerdicts === null) {
+          return [];
+        }
+        if (diskVerdicts !== undefined && missingRunsOf(runs, diskVerdicts).length === 0) {
+          return filterRunsByVerdicts(runs, diskVerdicts);
+        }
+      }
+
+      const jobPromise = this.runFormattingJob(key, language, runs, loadOld, loadNew, priority);
+
+      if (onBackgroundComplete) {
+        void jobPromise
+          .then(({ verdicts, stored }) => {
+            if (stored && !this.stopping) {
+              onBackgroundComplete(filterRunsByVerdicts(runs, verdicts));
+            }
+          })
+          .catch(() => undefined);
+        return [];
+      }
+
+      return jobPromise.then(({ verdicts }) => filterRunsByVerdicts(runs, verdicts));
+    })();
+  }
+
+  private runFormattingJob(
+    key: string,
+    language: string,
+    runs: readonly LineRun[],
+    loadOld: () => Promise<string | null>,
+    loadNew: () => Promise<string | null>,
+    priority: HighlightPriority,
+  ): Promise<FormattingJobResult> {
+    const pending = this.formattingState.inFlight.get(key);
+    if (pending && priority === "foreground" && pending.priority === "background") {
+      pending.priority = "foreground";
+      this.promoteJob(pending.queued);
+    }
+
+    const entry: InFlightFormattingJob = {
+      priority,
+      promise: Promise.resolve({ verdicts: null, stored: false }),
+      loading: true,
+    };
+
+    const job = (async (): Promise<FormattingJobResult> => {
+      try {
+        if (pending) {
+          await pending.promise.catch(() => undefined);
+        }
+        const afterWait = this.formattingState.memory.get(key);
+        if (afterWait?.verdicts === null) {
+          this.rememberFormatting(key, null, afterWait.bytes);
+          return { verdicts: null, stored: true };
+        }
+        const baseVerdicts = afterWait?.verdicts;
+        const missing = missingRunsOf(runs, baseVerdicts);
+        if (missing.length === 0 && baseVerdicts !== undefined) {
+          this.rememberFormatting(key, baseVerdicts, afterWait!.bytes);
+          return { verdicts: baseVerdicts, stored: true };
+        }
+
+        const [oldText, newText] = await Promise.all([
+          loadOld().catch(() => null),
+          loadNew().catch(() => null),
+        ]);
+        entry.loading = false;
+        if (oldText === null || newText === null) {
+          return { verdicts: baseVerdicts ?? null, stored: false };
+        }
+        if (oldText.length > MAX_HIGHLIGHT_CHARS || newText.length > MAX_HIGHLIGHT_CHARS) {
+          return { verdicts: this.storeFormatting(key, null), stored: true };
+        }
+        const outcome = await this.computeFormatting(oldText, newText, language, missing, entry);
+        if (outcome.failed) return { verdicts: baseVerdicts ?? null, stored: false };
+        if (outcome.formattingOnlyRuns === null) {
+          return { verdicts: this.storeFormatting(key, null), stored: true };
+        }
+        const latestBase = this.formattingState.memory.get(key)?.verdicts ?? baseVerdicts ?? {};
+        const positive = new Set(outcome.formattingOnlyRuns.map(runKeyOf));
+        const merged: FormattingVerdicts = { ...latestBase };
+        for (const r of missing) {
+          merged[runKeyOf(r)] = positive.has(runKeyOf(r));
+        }
+        return { verdicts: this.storeFormatting(key, merged), stored: true };
+      } finally {
+        entry.loading = false;
+      }
+    })();
+
+    entry.promise = job;
+    this.formattingState.inFlight.set(key, entry);
+    if (priority === "foreground") {
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+    }
+    void job
+      .finally(() => {
+        if (this.formattingState.inFlight.get(key) === entry) {
+          this.formattingState.inFlight.delete(key);
+        }
+        this.pump();
+      })
+      .catch(() => undefined);
+    return job;
+  }
+
+  /**
    * Highlights Markdown code fences in order. Snippet jobs queue behind blob
    * jobs; a snippet that would push the snippet queue past `maxSnippetQueueChars`
    * answers `busy` without queuing. Aborting `signal` removes any of this
@@ -1099,12 +1391,14 @@ export class HighlightService {
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
+      item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
     }
     while (this.backgroundQueue.length > 0) {
       const item = this.backgroundQueue.shift();
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
+      item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
       const entry = this.snippetQueue.shift();
@@ -1129,10 +1423,16 @@ export class HighlightService {
       this.resolveWaiting.delete(id);
       resolveWaiter({ resolved: null, failed: true });
     }
+    for (const [id, resolveFormatting] of this.formattingState.waiting) {
+      this.formattingState.waiting.delete(id);
+      resolveFormatting({ formattingOnlyRuns: null, failed: true });
+    }
     this.snippetQueueChars = 0;
     this.memory.clear();
     this.outlineState.memory.clear();
     this.outlineState.memoryBytes = 0;
+    this.formattingState.memory.clear();
+    this.formattingState.memoryBytes = 0;
     this.snippetCache.clear();
     this.ownScope?.dispose();
     await Promise.all(
@@ -1194,6 +1494,25 @@ export class HighlightService {
     return undefined;
   }
 
+  private async fromFormattingDisk(key: string): Promise<FormattingVerdicts | null | undefined> {
+    try {
+      const file = join(this.formattingDir, `${key}.json`);
+      const raw = await readFile(file, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || isFormattingVerdicts(parsed)) {
+        touchEntry(file, this.diskDeps);
+        this.rememberFormatting(key, parsed, raw.length);
+        return parsed;
+      }
+    } catch (err) {
+      if (typeof err === "object" && err !== null && "code" in err && err.code === "ENOENT") {
+        return undefined;
+      }
+      /* unreadable or corrupt cache entry: recompute */
+    }
+    return undefined;
+  }
+
   private store(key: string, lines: string[] | null): string[] | null {
     const json = JSON.stringify(lines);
     this.remember(key, lines, json.length);
@@ -1233,6 +1552,23 @@ export class HighlightService {
     return outline;
   }
 
+  private storeFormatting(
+    key: string,
+    verdicts: FormattingVerdicts | null,
+  ): FormattingVerdicts | null {
+    const json = JSON.stringify(verdicts);
+    this.rememberFormatting(key, verdicts, json.length);
+    if (!this.stopping) {
+      try {
+        writeFileAtomic(join(this.formattingDir, `${key}.json`), json, this.diskDeps);
+      } catch {
+        /* an unwritable cache directory: the memory cache still serves this process */
+      }
+      this.sweepFormattingSoon();
+    }
+    return verdicts;
+  }
+
   /** Keeps the disk cache under its cap: after a write, at most once per interval. */
   private sweepSoon(): void {
     const now = Date.now();
@@ -1246,6 +1582,13 @@ export class HighlightService {
     if (now - this.outlineState.lastSweep < this.sweepIntervalMs) return;
     this.outlineState.lastSweep = now;
     sweepCacheDir(this.outlineDir, this.maxOutlineDiskBytes, this.diskDeps);
+  }
+
+  private sweepFormattingSoon(): void {
+    const now = Date.now();
+    if (now - this.formattingState.lastSweep < this.sweepIntervalMs) return;
+    this.formattingState.lastSweep = now;
+    sweepCacheDir(this.formattingDir, this.maxFormattingDiskBytes, this.diskDeps);
   }
 
   /** Stores result into memory cache front, evicting oldest if exceeding entry or byte cap. */
@@ -1287,6 +1630,32 @@ export class HighlightService {
       const oldest = mem.keys().next();
       if (oldest.done) break;
       this.outlineState.memoryBytes -= mem.get(oldest.value)?.bytes ?? 0;
+      mem.delete(oldest.value);
+    }
+  }
+
+  private rememberFormatting(
+    key: string,
+    verdicts: FormattingVerdicts | null,
+    bytes: number,
+  ): void {
+    const mem = this.formattingState.memory;
+    const previous = mem.get(key);
+    if (previous) {
+      mem.delete(key);
+      this.formattingState.memoryBytes -= previous.bytes;
+    }
+    mem.set(key, { verdicts, bytes });
+    this.formattingState.memoryBytes += bytes;
+
+    while (
+      mem.size > 1 &&
+      (mem.size > FORMATTING_MEMORY_ENTRIES ||
+        this.formattingState.memoryBytes > this.maxFormattingMemoryBytes)
+    ) {
+      const oldest = mem.keys().next();
+      if (oldest.done) break;
+      this.formattingState.memoryBytes -= mem.get(oldest.value)?.bytes ?? 0;
       mem.delete(oldest.value);
     }
   }
@@ -1450,6 +1819,35 @@ export class HighlightService {
     });
   }
 
+  private computeFormatting(
+    oldText: string,
+    newText: string,
+    language: string,
+    runs: readonly LineRun[],
+    entry: InFlightFormattingJob,
+  ): Promise<WorkerFormattingOutcome> {
+    if (this.stopping) return Promise.resolve({ formattingOnlyRuns: null, failed: true });
+    return new Promise((resolve) => {
+      const queued: QueuedBlobJob = {
+        job: this.makeFormattingJob(oldText, newText, language, runs),
+        skipCount: 0,
+        resolveFormatting: (outcome) => {
+          entry.queued = undefined;
+          resolve(outcome);
+        },
+      };
+      entry.queued = queued;
+      if (entry.priority === "foreground") {
+        this.backgroundReady = false;
+        this.cancelBackgroundTimer();
+        this.queue.push(queued);
+      } else {
+        this.backgroundQueue.push(queued);
+      }
+      this.pump();
+    });
+  }
+
   private isAdoptingOutline(q: QueuedBlobJob): boolean {
     return (
       q.job.kind === "outline" &&
@@ -1558,6 +1956,11 @@ export class HighlightService {
         if (dispatchedBlob.resolveResolve) {
           this.resolveWaiting.set(dispatchedBlob.job.id, (outcome) =>
             dispatchedBlob.resolveResolve?.(outcome),
+          );
+        }
+        if (dispatchedBlob.resolveFormatting) {
+          this.formattingState.waiting.set(dispatchedBlob.job.id, (outcome) =>
+            dispatchedBlob.resolveFormatting?.(outcome),
           );
         }
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin

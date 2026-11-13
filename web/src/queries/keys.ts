@@ -1066,16 +1066,30 @@ export const symbolsKey = (
     ws ?? "shown",
   ] as const;
 
-export const symbolsPrefix = (ref: PrRefPayload | string, snapshotId?: string, scope?: string) =>
+export const symbolsPrefix = (
+  ref: PrRefPayload | string,
+  snapshotId?: string,
+  scope?: string,
+  path?: string,
+) =>
   snapshotId !== undefined
     ? scope !== undefined
-      ? ([
-          "pr",
-          typeof ref === "string" ? ref : prKey(ref),
-          "symbols",
-          snapshotId,
-          scope || "head",
-        ] as const)
+      ? path !== undefined
+        ? ([
+            "pr",
+            typeof ref === "string" ? ref : prKey(ref),
+            "symbols",
+            snapshotId,
+            scope || "head",
+            path,
+          ] as const)
+        : ([
+            "pr",
+            typeof ref === "string" ? ref : prKey(ref),
+            "symbols",
+            snapshotId,
+            scope || "head",
+          ] as const)
       : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "symbols"] as const);
 

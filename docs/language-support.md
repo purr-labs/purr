@@ -165,3 +165,40 @@ declarations.
 Tests: add one move case for the language to
 `test/symbolMoves.test.ts`: a small function moved unchanged between
 two files is a move, and the same function edited is not.
+
+## Tier 4: formatting-only
+
+The classifier is generic. A language joins by adding an entry to
+`FORMATTING_GRAMMARS` (`src/highlight/formatting.ts`):
+
+- optional separators: tokens, and the parents where they may be
+  added or dropped;
+- statement terminators that must match;
+- reject rules for node types such as preprocessor lines;
+- strict-adjacency parents, where adding or removing whitespace
+  between tokens changes meaning.
+
+Bump `FORMATTING_VERSION` and its hash.
+
+**Before adding a language, check the grammar against the
+language's real rules:**
+
+- Do newlines or indentation carry meaning? If so the language is
+  out (Python, YAML, Go, Kotlin, Ruby).
+- Does the grammar accept code the compiler rejects? An example is a
+  missing mandatory comma in Go.
+- Does whitespace between tokens change meaning? Examples are CSS
+  `calc(a+b)` and Sass `$x -$y`.
+
+If any answer is yes and can't be expressed as table data, leave
+the language out and add it to the documented exclusions in
+`formatting.ts`. A wrong "formatting only" note is the failure that
+matters.
+
+Tests: in `test/formattingClassify.test.ts`, add reflows that must
+classify as formatting-only and near misses that must not (a changed
+token, a meaningful separator, a moved line break). Remove the
+entry's separator rule and the positive cases must fail.
+
+Done when: an adversarial review can't find a meaningful change that
+is classified as formatting only.

@@ -335,15 +335,256 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   assert.equal(degradedPayload.newOutline?.symbols[0]?.name, "ReviewScheduler");
 
   // 8. GET symbols warmed foreground highlighting for both sides of src/scheduler.ts in memory
-  const oldBlob = modPayload.oldOutline?.blob;
-  const newBlob = modPayload.newOutline?.blob;
-  assert.ok(oldBlob && newBlob);
-  const warmedOldLines = await highlightService.highlight(oldBlob, "typescript", async () => {
-    throw new Error("oldBlob highlight should already be warmed in memory by GET symbols");
-  });
-  const warmedNewLines = await highlightService.highlight(newBlob, "typescript", async () => {
-    throw new Error("newBlob highlight should already be warmed in memory by GET symbols");
-  });
+  assert.ok(modPayload.oldBlob && modPayload.newBlob);
+  const warmedOldLines = await highlightService.highlight(
+    modPayload.oldBlob,
+    "typescript",
+    async () => {
+      throw new Error("oldBlob highlight should already be warmed in memory by GET symbols");
+    },
+  );
+  const warmedNewLines = await highlightService.highlight(
+    modPayload.newBlob,
+    "typescript",
+    async () => {
+      throw new Error("newBlob highlight should already be warmed in memory by GET symbols");
+    },
+  );
   assert.ok(Array.isArray(warmedOldLines) && warmedOldLines.length > 0);
   assert.ok(Array.isArray(warmedNewLines) && warmedNewLines.length > 0);
+});
+
+void test("GET .../symbols computes formattingOnlyRuns per change block for the requested whitespace mode (§6)", async (t) => {
+  const root = tmpDir(t, "purr-symbols-fmt-route-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "fmtsmoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+  mkdirSync(join(cloneDir, "src"));
+
+  // Base files:
+  // 1. src/reflow.ts: has a pure-indentation block (line 3), a multi-line reflow block (lines 12..15), and a real code change (line 23)
+  writeFileSync(
+    join(cloneDir, "src/reflow.ts"),
+    [
+      "export class ReviewScheduler {", // 1
+      "  prune(): number {", // 2
+      "    return 0;", // 3
+      "  }", // 4
+      "  keepContextA(): void {}", // 5
+      "  keepContextB(): void {}", // 6
+      "  keepContextC(): void {}", // 7
+      "  keepContextD(): void {}", // 8
+      "  keepContextE(): void {}", // 9
+      "  keepContextF(): void {}", // 10
+      "  snapshot(): { queued: number[]; running: number } {", // 11
+      "    return {", // 12
+      "      queued: this.queue.map((job) => job.pr),", // 13
+      "      running: this.running,", // 14
+      "    };", // 15
+      "  }", // 16
+      "  keepContextG(): void {}", // 17
+      "  keepContextH(): void {}", // 18
+      "  keepContextI(): void {}", // 19
+      "  keepContextJ(): void {}", // 20
+      "  keepContextK(): void {}", // 21
+      "  drain(): number {", // 22
+      "    return 1;", // 23
+      "  }", // 24
+      "}", // 25
+      "",
+    ].join("\n"),
+  );
+  // 2. config.json: formatting-only JSON reflow
+  writeFileSync(join(cloneDir, "config.json"), '{"a":1,"b":2}\n');
+  // 3. script.py: whitespaceSignificant -> never classified as formatting-only
+  writeFileSync(join(cloneDir, "script.py"), "def run():\n    return 1\n");
+
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+
+  writeFileSync(
+    join(cloneDir, "src/reflow.ts"),
+    [
+      "export class ReviewScheduler {", // 1
+      "  prune(): number {", // 2
+      "      return 0;", // 3 (indentation-only change)
+      "  }", // 4
+      "  keepContextA(): void {}", // 5
+      "  keepContextB(): void {}", // 6
+      "  keepContextC(): void {}", // 7
+      "  keepContextD(): void {}", // 8
+      "  keepContextE(): void {}", // 9
+      "  keepContextF(): void {}", // 10
+      "  snapshot(): { queued: number[]; running: number } {", // 11
+      "    return { queued: this.queue.map((job) => job.pr), running: this.running };", // 12 (reflowed 12..15 -> 12)
+      "  }", // 13
+      "  keepContextG(): void {}", // 14
+      "  keepContextH(): void {}", // 15
+      "  keepContextI(): void {}", // 16
+      "  keepContextJ(): void {}", // 17
+      "  keepContextK(): void {}", // 18
+      "  drain(): number {", // 19
+      "    return 2;", // 20 (real token change: 1 -> 2)
+      "  }", // 21
+      "}", // 22
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(cloneDir, "config.json"), '{\n  "a": 1,\n  "b": 2\n}\n');
+  writeFileSync(join(cloneDir, "script.py"), "def run():\n    return (1)\n");
+
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "reflow and edit");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+
+  writeStateFile(stateDir, "octo/fmtsmoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/fmtsmoke/1`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_fmtsmoke1",
+      number: 1,
+      title: "Formatting-only smoke PR",
+      body: "",
+      url: "https://github.com/octo/fmtsmoke/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 8,
+      deletions: 8,
+      changedFiles: 3,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "reflow and edit",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [
+        { path: "src/reflow.ts", additions: 3, deletions: 6 },
+        { path: "config.json", additions: 4, deletions: 1 },
+        { path: "script.py", additions: 1, deletions: 1 },
+      ],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+
+  const opened = await fetch(`${pr}/session`);
+  assert.equal(opened.status, 200, await opened.clone().text());
+
+  const fetchSettledSymbols = async (url: string): Promise<FileSymbolsPayload> => {
+    const first = await readJson(await fetch(url));
+    if (first.formattingOnlyRuns.length > 0) return first;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      const next = await readJson(await fetch(url));
+      if (next.formattingOnlyRuns.length > 0) return next;
+    }
+    return readJson(await fetch(url));
+  };
+
+  // 1. Cold request returns outlines immediately without waiting for background formatting,
+  //    then once the background formatting job settles, refetch returns the cached formattingOnlyRuns.
+  const firstShownRes = await fetch(`${pr}/symbols?path=src%2Freflow.ts`);
+  assert.equal(firstShownRes.status, 200);
+  const firstShownPayload = await readJson(firstShownRes);
+  assert.equal(firstShownPayload.oldOutline?.language, "typescript");
+  assert.equal(firstShownPayload.newOutline?.language, "typescript");
+
+  const shownPayload =
+    firstShownPayload.formattingOnlyRuns.length > 0
+      ? firstShownPayload
+      : await fetchSettledSymbols(`${pr}/symbols?path=src%2Freflow.ts`);
+  assert.deepEqual(shownPayload.formattingOnlyRuns, [
+    { oldStart: 3, oldEnd: 3, newStart: 3, newEnd: 3 },
+    { oldStart: 12, oldEnd: 15, newStart: 12, newEnd: 12 },
+  ]);
+  assert.deepEqual(
+    shownPayload.changed.map((c) => ({ name: c.path[c.path.length - 1]!.name, status: c.status })),
+    [
+      { name: "ReviewScheduler", status: "modified" },
+      { name: "prune", status: "formattingOnly" },
+      { name: "snapshot", status: "formattingOnly" },
+      { name: "drain", status: "modified" },
+    ],
+  );
+
+  // 2. In hidden whitespace mode (?ws=hide), git diff -w already omits line 3, so formattingOnlyRuns contains the multi-line reflow block (12..15 -> 12..12).
+  const hiddenPayload = await fetchSettledSymbols(`${pr}/symbols?path=src%2Freflow.ts&ws=hide`);
+  assert.deepEqual(hiddenPayload.formattingOnlyRuns, [
+    { oldStart: 12, oldEnd: 15, newStart: 12, newEnd: 12 },
+  ]);
+  assert.deepEqual(
+    hiddenPayload.changed.map((c) => ({ name: c.path[c.path.length - 1]!.name, status: c.status })),
+    [
+      { name: "ReviewScheduler", status: "modified" },
+      { name: "snapshot", status: "formattingOnly" },
+      { name: "drain", status: "modified" },
+    ],
+  );
+
+  // 3. JSON file reflow is classified as formatting-only and carries oldBlob/newBlob
+  const jsonPayload = await fetchSettledSymbols(`${pr}/symbols?path=config.json`);
+  assert.ok(typeof jsonPayload.oldBlob === "string" && jsonPayload.oldBlob.length > 0);
+  assert.ok(typeof jsonPayload.newBlob === "string" && jsonPayload.newBlob.length > 0);
+  assert.deepEqual(jsonPayload.formattingOnlyRuns, [
+    { oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 4 },
+  ]);
+  assert.ok(jsonPayload.changed.every((c) => c.status === "formattingOnly"));
+
+  // 4. Python file (whitespaceSignificant) is never classified as formatting-only
+  const pyRes = await fetch(`${pr}/symbols?path=script.py`);
+  assert.equal(pyRes.status, 200);
+  const pyPayload = await readJson(pyRes);
+  assert.deepEqual(pyPayload.formattingOnlyRuns, []);
 });

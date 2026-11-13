@@ -3533,6 +3533,10 @@ export interface ChangedSymbol {
 }
 
 export interface FileSymbolsPayload {
+  /** Resolved pre-image blob oid (`null` when added or absent). */
+  oldBlob?: string | null;
+  /** Resolved post-image blob oid (`null` when removed or absent). */
+  newBlob?: string | null;
   /** null: unsupported / failed / too large / no such side. */
   oldOutline: BlobOutline | null;
   newOutline: BlobOutline | null;
@@ -3573,6 +3577,7 @@ export interface DefinitionPayload {
 export type PurrEventName =
   | "merge-operation"
   | "move-index-updated"
+  | "formatting-updated"
   | "check-annotations-updated"
   | "review-records-updated"
   | "scope-baseline-changed"
@@ -3582,6 +3587,23 @@ export type PurrEventName =
   | "status-changed"
   | "whitespace-mode"
   | "snapshot-changed";
+
+/** Payload of `formatting-updated`: which file's formatting-only classification settled. */
+export interface FormattingUpdatedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  scope: string;
+  path: string;
+}
+
+export const formattingUpdatedEventSchema: z.ZodType<FormattingUpdatedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  scope: z.string(),
+  path: z.string(),
+});
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {

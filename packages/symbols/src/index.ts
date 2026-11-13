@@ -9,6 +9,7 @@ import type {
   ChangedSymbolStatus,
   CodeMove,
   DiffLine,
+  LineRun,
   MoveLocation,
   OutlineSymbol,
   Side,
@@ -595,7 +596,32 @@ export interface ChangedSymbolsOptions {
   oldPath?: string | null;
   /** New-side repo-relative path of the file (for matching `CodeMove.target.path`). */
   newPath?: string | null;
+  /** Change blocks in this file classified as formatting-only (§2, §6). */
+  formattingOnlyRuns?: readonly LineRun[] | null;
 }
+
+const isRangeCoveredByRuns = (
+  start: number,
+  end: number,
+  runs: readonly LineRun[],
+  side: "old" | "new",
+): boolean => {
+  let cursor = start;
+  while (cursor <= end) {
+    let advanced = false;
+    for (const run of runs) {
+      const rStart = side === "old" ? run.oldStart : run.newStart;
+      const rEnd = side === "old" ? run.oldEnd : run.newEnd;
+      if (rEnd >= rStart && rStart <= cursor && cursor <= rEnd) {
+        cursor = rEnd + 1;
+        advanced = true;
+        break;
+      }
+    }
+    if (!advanced) return false;
+  }
+  return true;
+};
 
 const lowerBound = (sorted: readonly number[], target: number): number => {
   let lo = 0;
@@ -785,6 +811,7 @@ export const changedSymbols = (
   const moves = options?.moves ?? undefined;
   const oldPath = options?.oldPath ?? undefined;
   const newPath = options?.newPath ?? undefined;
+  const formattingOnlyRuns = options?.formattingOnlyRuns ?? undefined;
 
   const corr = correspond(oldSyms, newSyms);
   const out: ChangedSymbol[] = [];
@@ -812,6 +839,14 @@ export const changedSymbols = (
     let movedFrom: { path: string; line: number } | undefined;
 
     if (
+      status === "modified" &&
+      formattingOnlyRuns &&
+      formattingOnlyRuns.length > 0 &&
+      changedOld.every(([s, e]) => isRangeCoveredByRuns(s, e, formattingOnlyRuns, "old")) &&
+      changedNew.every(([s, e]) => isRangeCoveredByRuns(s, e, formattingOnlyRuns, "new"))
+    ) {
+      status = "formattingOnly";
+    } else if (
       status === "removed" &&
       changedOld.length > 0 &&
       changedNew.length === 0 &&
@@ -1199,4 +1234,95 @@ export const findUsesQuery = (name: string): string => {
       ? LOOKAHEAD_ASCII_IDENT
       : LOOKAHEAD_UNICODE_IDENT;
   return `/${left}${escapeRegexLiteral(name)}${right}/`;
+};
+
+export interface DiffHunkInput {
+  oldStart: number;
+  newStart: number;
+  lines: readonly HunkRowInput[];
+}
+
+/**
+ * Extracts every change block (contiguous run of `del` and `add` rows) across
+ * `hunks` as a 1-based inclusive `LineRun` (`end = start - 1` on a 0-length side).
+ */
+export const extractChangeBlocks = (hunks: readonly DiffHunkInput[]): LineRun[] => {
+  const runs: LineRun[] = [];
+  for (const hunk of hunks) {
+    let lastOld = Math.max(0, hunk.oldStart - 1);
+    let lastNew = Math.max(0, hunk.newStart - 1);
+    let oldStart: number | null = null;
+    let oldEnd: number | null = null;
+    let newStart: number | null = null;
+    let newEnd: number | null = null;
+    let inBlock = false;
+
+    const flush = (): void => {
+      if (!inBlock) return;
+      const os = oldStart ?? lastOld + 1;
+      const oe = oldEnd ?? lastOld;
+      const ns = newStart ?? lastNew + 1;
+      const ne = newEnd ?? lastNew;
+      runs.push({ oldStart: os, oldEnd: oe, newStart: ns, newEnd: ne });
+      oldStart = null;
+      oldEnd = null;
+      newStart = null;
+      newEnd = null;
+      inBlock = false;
+    };
+
+    for (const row of hunk.lines) {
+      if (row.type === "del") {
+        inBlock = true;
+        if (row.oldNumber !== null) {
+          if (oldStart === null) oldStart = row.oldNumber;
+          oldEnd = row.oldNumber;
+          lastOld = row.oldNumber;
+        }
+      } else if (row.type === "add") {
+        inBlock = true;
+        if (row.newNumber !== null) {
+          if (newStart === null) newStart = row.newNumber;
+          newEnd = row.newNumber;
+          lastNew = row.newNumber;
+        }
+      } else {
+        flush();
+        if (row.oldNumber !== null) lastOld = row.oldNumber;
+        if (row.newNumber !== null) lastNew = row.newNumber;
+      }
+    }
+    flush();
+  }
+  return runs;
+};
+
+/**
+ * Returns `true` when `rows` has at least one changed row (`del` or `add`) and
+ * every changed row falls inside `formattingOnlyRuns` (§6).
+ */
+export const isFormattingOnlyHunk = (
+  rows: readonly HunkRowInput[],
+  formattingOnlyRuns: readonly LineRun[],
+): boolean => {
+  if (formattingOnlyRuns.length === 0 || rows.length === 0) return false;
+  let changedCount = 0;
+  for (const row of rows) {
+    if (row.type === "del") {
+      if (row.oldNumber === null) return false;
+      changedCount++;
+      const line = row.oldNumber;
+      if (!formattingOnlyRuns.some((r) => r.oldStart <= line && line <= r.oldEnd)) {
+        return false;
+      }
+    } else if (row.type === "add") {
+      if (row.newNumber === null) return false;
+      changedCount++;
+      const line = row.newNumber;
+      if (!formattingOnlyRuns.some((r) => r.newStart <= line && line <= r.newEnd)) {
+        return false;
+      }
+    }
+  }
+  return changedCount > 0;
 };

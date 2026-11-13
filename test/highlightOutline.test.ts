@@ -49,6 +49,27 @@ class FakeWorker extends EventEmitter implements HighlightWorkerInstance {
       "language" in value &&
       typeof value.language === "string"
     ) {
+      if (
+        "kind" in value &&
+        value.kind === "formatting" &&
+        "newText" in value &&
+        typeof value.newText === "string" &&
+        "runs" in value &&
+        Array.isArray(value.runs)
+      ) {
+        this.onPost(
+          {
+            id: value.id,
+            kind: "formatting",
+            text: value.text,
+            newText: value.newText,
+            language: value.language,
+            runs: value.runs,
+          },
+          this,
+        );
+        return;
+      }
       const kind =
         "kind" in value &&
         (value.kind === "highlight" || value.kind === "outline" || value.kind === "snippet")
@@ -279,6 +300,7 @@ void test("two-message protocol: handleJob posts the lines reply inside onLines 
     highlightLines: async () => ["<span>plain</span>"],
     extractOutline: async () => [],
     resolve: async () => null,
+    classifyFormatting: async () => null,
     highlightAndOutline: async (_text, _language, onLines) => {
       await onLines(["<span>first</span>"]);
       // At this exact point inside highlightAndOutline, onLines has completed
@@ -995,7 +1017,7 @@ void test("multi-worker pool: background outlines keep one slot free for foregro
   );
 });
 
-void test("count-based background fairness: 601 sustained foreground or background highlights with a never-empty queue dispatch outline jobs within K dispatches on 1- and 2-worker pools without timer spin", async (t) => {
+void test("count-based background fairness: 601 sustained foreground or background highlights with a never-empty queue dispatch outline and formatting jobs within K dispatches on 1- and 2-worker pools without timer spin", async (t) => {
   for (const poolSize of [1, 2] as const) {
     for (const hlPriority of ["foreground", "background"] as const) {
       const cacheDir = tmpDir(t, `purr-starve-${poolSize}-${hlPriority}-`);
@@ -1035,6 +1057,10 @@ void test("count-based background fairness: 601 sustained foreground or backgrou
             if (job.kind === "highlight") {
               fake.sendReply({ id: job.id, lines: ["<span>hl</span>"], outlinePending: true });
               fake.sendReply({ id: job.id, outline: [] });
+              return;
+            }
+            if (job.kind === "formatting") {
+              fake.sendReply({ id: job.id, formattingOnlyRuns: job.runs });
               return;
             }
             fake.sendReply({
@@ -1090,10 +1116,10 @@ void test("count-based background fairness: 601 sustained foreground or backgrou
         `poolSize=${poolSize} hlPriority=${hlPriority}: workers should be busy with initial highlights`,
       );
 
-      // Phase 1: Queue two outline jobs while 15 - poolSize highlights remain queued.
+      // Phase 1: Queue outline first, then formatting, while 15 - poolSize highlights remain queued.
       const dispatchesAtOutlineEnqueue = dispatchedKinds.length;
       const outLoaded = Promise.withResolvers<void>();
-      const out2Loaded = Promise.withResolvers<void>();
+      const fmtLoaded = Promise.withResolvers<void>();
       const pOutline = service.outline(
         "bg-out-target",
         "typescript",
@@ -1106,37 +1132,44 @@ void test("count-based background fairness: 601 sustained foreground or backgrou
       await outLoaded.promise;
       await new Promise((r) => setImmediate(r));
 
-      const pOutline2 = service.outline(
-        "bg-out-target-2",
+      const pFormatting = service.formatting(
+        "fmt-old",
+        "fmt-new",
         "typescript",
+        [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 1 }],
+        async () => "const a = 1;\n",
         async () => {
-          out2Loaded.resolve();
-          return "outline-target-2";
+          fmtLoaded.resolve();
+          return "  const a = 1;\n";
         },
         "background",
       );
-      await out2Loaded.promise;
+      await fmtLoaded.promise;
       await new Promise((r) => setImmediate(r));
 
-      // Stream highlights up to 600, enqueueing each new highlight BEFORE completing
+      // Stream highlights up to 300, enqueueing each new highlight BEFORE completing
       // one running worker job so the highlight queue never empties.
-      let out3EnqueuedAt = -1;
-      let pOutline3: Promise<unknown> | undefined;
+      let fmt2EnqueuedAt = -1;
+      let pFormattingFirst: Promise<unknown> | undefined;
       for (let i = windowSize; i <= 600; i++) {
         if (i === 100) {
-          // Phase 2: Queue a third outline job alone while the highlight queue is still non-empty.
-          out3EnqueuedAt = dispatchedKinds.length;
-          const out3Loaded = Promise.withResolvers<void>();
-          pOutline3 = service.outline(
-            "bg-out-target-3",
+          // Phase 2: Queue a formatting job alone while the highlight queue is still non-empty
+          // to verify formatting itself dispatches within K dispatches.
+          fmt2EnqueuedAt = dispatchedKinds.length;
+          const fmt2Loaded = Promise.withResolvers<void>();
+          pFormattingFirst = service.formatting(
+            "fmt2-old",
+            "fmt2-new",
             "typescript",
+            [{ oldStart: 1, oldEnd: 1, newStart: 1, newEnd: 1 }],
+            async () => "const b = 1;\n",
             async () => {
-              out3Loaded.resolve();
-              return "outline-target-3";
+              fmt2Loaded.resolve();
+              return "  const b = 1;\n";
             },
             "background",
           );
-          await out3Loaded.promise;
+          await fmt2Loaded.promise;
           await new Promise((r) => setImmediate(r));
         }
 
@@ -1177,18 +1210,16 @@ void test("count-based background fairness: 601 sustained foreground or backgrou
         pendingReplies.shift()?.();
       }
 
-      const [outRes, out2Res] = await Promise.all([pOutline, pOutline2, pOutline3]);
+      const [outRes, fmtRes] = await Promise.all([pOutline, pFormatting, pFormattingFirst]);
       assert.equal(outRes?.symbols[0]?.name, "out");
-      assert.equal(out2Res?.symbols[0]?.name, "out");
+      assert.equal(fmtRes.length, 1);
 
-      const outlineIdx = dispatchedKinds.findIndex(
-        (d) => d.kind === "outline" && d.blob === "outline-target",
+      const outlineIdx = dispatchedKinds.findIndex((d) => d.kind === "outline");
+      const formattingIdx = dispatchedKinds.findIndex(
+        (d) => d.kind === "formatting" && d.blob === "const a = 1;\n",
       );
-      const outline2Idx = dispatchedKinds.findIndex(
-        (d) => d.kind === "outline" && d.blob === "outline-target-2",
-      );
-      const outline3Idx = dispatchedKinds.findIndex(
-        (d) => d.kind === "outline" && d.blob === "outline-target-3",
+      const formatting2Idx = dispatchedKinds.findIndex(
+        (d) => d.kind === "formatting" && d.blob === "const b = 1;\n",
       );
 
       assert.ok(
@@ -1196,12 +1227,12 @@ void test("count-based background fairness: 601 sustained foreground or backgrou
         `poolSize=${poolSize} hlPriority=${hlPriority}: expected outline within K=${MAX_BACKGROUND_SKIPS} dispatches, got ${outlineIdx - dispatchesAtOutlineEnqueue}`,
       );
       assert.ok(
-        outline2Idx !== -1 && outline2Idx - outlineIdx <= poolSize,
-        `poolSize=${poolSize} hlPriority=${hlPriority}: expected second due job on next background slot after first outline, got delta ${outline2Idx - outlineIdx}`,
+        formattingIdx !== -1 && formattingIdx - outlineIdx <= poolSize,
+        `poolSize=${poolSize} hlPriority=${hlPriority}: expected second due job (formatting) on next background slot after outline, got delta ${formattingIdx - outlineIdx}`,
       );
       assert.ok(
-        outline3Idx !== -1 && outline3Idx - out3EnqueuedAt <= MAX_BACKGROUND_SKIPS,
-        `poolSize=${poolSize} hlPriority=${hlPriority}: expected standalone outline within K=${MAX_BACKGROUND_SKIPS} dispatches, got ${outline3Idx - out3EnqueuedAt}`,
+        formatting2Idx !== -1 && formatting2Idx - fmt2EnqueuedAt <= MAX_BACKGROUND_SKIPS,
+        `poolSize=${poolSize} hlPriority=${hlPriority}: expected standalone formatting within K=${MAX_BACKGROUND_SKIPS} dispatches, got ${formatting2Idx - fmt2EnqueuedAt}`,
       );
       assert.equal(
         callbacksWithoutProgress,
