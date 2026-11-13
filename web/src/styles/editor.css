@@ -39,6 +39,7 @@
   width: 100%;
   box-sizing: border-box;
   border-radius: 6px;
+  min-height: 68px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
@@ -49,6 +50,23 @@
 .md-editor-preview-empty {
   color: var(--text-muted);
   font-style: italic;
+}
+
+/* Base surface for every MarkdownEditor textarea: `:where()` keeps specificity
+   at (0, 0, 1) so per-surface rules (`.reply-box textarea`, `.comment-card
+   textarea`, `.drawer textarea`, `.overview-description-editor textarea`) win
+   regardless of stylesheet import order, while any standalone `<MarkdownEditor>`
+   still gets a full-width, themed input instead of a tiny UA-default box. */
+:where(.md-editor-body) textarea {
+  width: 100%;
+  min-height: 68px;
+  font: inherit;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: var(--space-3) var(--space-4);
+  resize: vertical;
 }
 
 .md-editor-body textarea.md-editor-hidden {

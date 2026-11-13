@@ -530,8 +530,33 @@ td.num {
   margin-bottom: var(--space-5);
 }
 
+.overview-description-editor textarea {
+  width: 100%;
+  min-height: 160px;
+  font: inherit;
+  border-radius: var(--r-control);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  padding: var(--space-3) var(--space-4);
+  resize: vertical;
+}
+
+.overview-description-editor .md-editor-preview {
+  min-height: 160px;
+}
+
 .overview-description-editor .btn-row {
   margin-top: var(--space-3);
+}
+
+.timeline-event .md-editor,
+.timeline-event > .btn-row {
+  margin: var(--space-3) 0 0 20px;
+}
+
+.timeline-event .md-editor-preview {
+  margin: 0;
 }
 
 .comment-image-error-box {

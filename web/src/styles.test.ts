@@ -2447,4 +2447,50 @@ describe("button styling and action row fixes", () => {
       expect(ruleBody(".menu-layer", controlsCss)).toMatch(/z-index:\s*var\(--z-popover-layer\)/);
     });
   });
+
+  describe("markdown editor base textarea surface and PR description editor sizing", () => {
+    it("gives every MarkdownEditor textarea and preview a full-width themed base surface at zero wrapper specificity", () => {
+      const editor = read("styles/editor.css");
+      const baseTextarea = ruleBody(":where(.md-editor-body) textarea", editor);
+      expect(baseTextarea).toMatch(/width:\s*100%/);
+      expect(baseTextarea).toMatch(/min-height:\s*68px/);
+      expect(baseTextarea).toMatch(/font:\s*inherit/);
+      expect(baseTextarea).toMatch(/border-radius:\s*var\(--r-control\)/);
+      expect(baseTextarea).toMatch(/border:\s*1px solid var\(--border\)/);
+      expect(baseTextarea).toMatch(/background:\s*var\(--bg\)/);
+      expect(baseTextarea).toMatch(/color:\s*var\(--text\)/);
+      expect(baseTextarea).toMatch(/padding:\s*var\(--space-3\) var\(--space-4\)/);
+      expect(baseTextarea).toMatch(/resize:\s*vertical/);
+
+      const preview = ruleBody(".md-editor-preview", editor);
+      expect(preview).toMatch(/min-height:\s*68px/);
+    });
+
+    it("sizes the PR description editor and its preview full-width with a comfortable multi-line min-height", () => {
+      const convo = read("styles/conversation.css");
+      const textarea = ruleBody(".overview-description-editor textarea", convo);
+      expect(textarea).toMatch(/width:\s*100%/);
+      expect(textarea).toMatch(/min-height:\s*160px/);
+      expect(textarea).toMatch(/font:\s*inherit/);
+      expect(textarea).toMatch(/border-radius:\s*var\(--r-control\)/);
+      expect(textarea).toMatch(/border:\s*1px solid var\(--border\)/);
+      expect(textarea).toMatch(/background:\s*var\(--bg\)/);
+      expect(textarea).toMatch(/color:\s*var\(--text\)/);
+      expect(textarea).toMatch(/padding:\s*var\(--space-3\) var\(--space-4\)/);
+      expect(textarea).toMatch(/resize:\s*vertical/);
+
+      const preview = ruleBody(".overview-description-editor .md-editor-preview", convo);
+      expect(preview).toMatch(/min-height:\s*160px/);
+    });
+
+    it("indents timeline review editors cleanly without double-indenting the preview box", () => {
+      const convo = read("styles/conversation.css");
+      const timelineEditor = ruleBody(
+        ".timeline-event .md-editor,\n.timeline-event > .btn-row",
+        convo,
+      );
+      expect(timelineEditor).toMatch(/margin:\s*var\(--space-3\) 0 0 20px/);
+      expect(ruleBody(".timeline-event .md-editor-preview", convo)).toMatch(/margin:\s*0/);
+    });
+  });
 });
