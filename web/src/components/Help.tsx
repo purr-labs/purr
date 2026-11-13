@@ -88,6 +88,7 @@ export const SECTIONS: KeySection[] = [
       ["w", "hide / show whitespace-only changes"],
       ["h", "collapse every comment thread / expand the unresolved ones"],
       ["x", "cycle diff context (3 / 12 / all lines)"],
+      ["X", "expand or collapse the focused hunk's symbol"],
       ["/", "filter files"],
       ["⇧⌘O", "changed symbols in this file"],
       ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],

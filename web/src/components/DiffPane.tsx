@@ -287,6 +287,7 @@ import {
   threadsAt,
   annotationsAt,
   type AnnotationPlacements,
+  type FilledRegion,
   type PlacedAnnotationItem,
   type UnplacedAnnotation,
   type Placement,
@@ -1948,6 +1949,45 @@ export type PlacementFile = Pick<DiffFile, "path" | "oldPath" | "displayPath"> &
 
 const NO_REGIONS: BlobLinesRequest[] = [];
 
+const useSettledBlobLines = (
+  lineRequests: readonly BlobLinesRequest[],
+  rightBlob: { rev: string; path: string } | null,
+): {
+  linesFor: ReturnType<typeof useBlobLines>;
+  filled: readonly FilledRegion[];
+} => {
+  const linesFor = useBlobLines(lineRequests);
+  const loaded = useMemo(
+    () =>
+      lineRequests.flatMap((request) => {
+        const state = linesFor(request);
+        return state.status === "loaded"
+          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          : [];
+      }),
+    [lineRequests, linesFor],
+  );
+  // Spliced rows are a change to the file's code-row model, which the reader
+  // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
+  // drag) wait until it ends: nothing is committed under a moving reader, and
+  // the session that holds their place opens once the reader has stopped. A
+  // splice from another blob (a new scope) is not held back.
+  const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
+  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
+  const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
+  useEffect(() => {
+    if (settled.key === loadedKey) return undefined;
+    const adopt = (): void => setSettled({ key: loadedKey, source, filled: loaded });
+    if (!isGestureActive()) {
+      adopt();
+      return undefined;
+    }
+    return onGestureIdle(adopt);
+  }, [settled.key, loadedKey, source, loaded]);
+  const filled = settled.source === source ? settled.filled : loaded;
+  return { linesFor, filled };
+};
+
 export const useThreadPlacements = <F extends PlacementFile>(
   file: F,
   scope: string,
@@ -2014,35 +2054,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       to: region.to,
     }));
   }, [expandable, hunks, rightBlob, first.hidden]);
-  const linesFor = useBlobLines(lineRequests);
-  const loaded = useMemo(
-    () =>
-      lineRequests.flatMap((request) => {
-        const state = linesFor(request);
-        return state.status === "loaded"
-          ? [{ from: state.payload.from, lines: state.payload.lines }]
-          : [];
-      }),
-    [lineRequests, linesFor],
-  );
-  // Spliced rows are a change to the file's code-row model, which the reader
-  // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
-  // drag) wait until it ends: nothing is committed under a moving reader, and
-  // the session that holds their place opens once the reader has stopped. A
-  // splice from another blob (a new scope) is not held back.
-  const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
-  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
-  const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
-  useEffect(() => {
-    if (settled.key === loadedKey) return undefined;
-    const adopt = (): void => setSettled({ key: loadedKey, source, filled: loaded });
-    if (!isGestureActive()) {
-      adopt();
-      return undefined;
-    }
-    return onGestureIdle(adopt);
-  }, [settled.key, loadedKey, source, loaded]);
-  const filled = settled.source === source ? settled.filled : loaded;
+  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
     return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
@@ -2320,24 +2332,21 @@ const DependencyItemsContext =
 
 /**
  * Computes `file`'s thread placements for the tab's scope, provides them to
- * the rows (and thread cards) below, and renders the unplaced block above
- * them. One provider per `FileDiffBody`, so the folder view's many sections
- * each place their own file's threads.
+ * the rows (and thread cards) below, and renders the unplaced block above.
  */
 const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
+  noteGroups,
   children,
 }: {
   file: F;
-  /** The revs of the diff response `file` came from: see `diffSides`. */
   revs: DiffResponse["revs"] | null;
-  /** Static children, or a render prop receiving the file WITH its expanded context rows. */
+  noteGroups?: ReadonlyMap<string, NotePayload[]>;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
-  const scope = useUi((state) => state.scope);
-  const { placements, file: shown } = useThreadPlacements(file, scope, revs);
-  const annotationPlacements = useAnnotationPlacements(shown, scope, revs);
+  const { scope, placements, shown, symbolMeta, annotationPlacements, expansionMount } =
+    usePlacementsWithSymbols(file, revs, noteGroups, typeof children === "function");
   const matching = useDependencyItemsFor(file.displayPath ?? "");
   const dependencyItemsMap = useMemo(() => {
     if (!matching || matching.length === 0) return NO_DEPENDENCY_ITEMS;
@@ -2355,17 +2364,20 @@ const PlacementsProvider = <F extends PlacementFile>({
     <PlacementsContext.Provider value={placements}>
       <AnnotationsContext.Provider value={annotationPlacements}>
         <DependencyItemsContext.Provider value={dependencyItemsMap}>
-          <PlaceBlock>
-            <UnplacedThreadsBlock placements={placements} scope={scope} />
-          </PlaceBlock>
-          <PlaceBlock>
-            <UnplacedAnnotationsBlock
-              placements={annotationPlacements}
-              scope={scope}
-              shown={shown}
-            />
-          </PlaceBlock>
-          {typeof children === "function" ? children(shown) : children}
+          <SymbolMetaContext.Provider value={symbolMeta}>
+            {expansionMount}
+            <PlaceBlock>
+              <UnplacedThreadsBlock placements={placements} scope={scope} />
+            </PlaceBlock>
+            <PlaceBlock>
+              <UnplacedAnnotationsBlock
+                placements={annotationPlacements}
+                scope={scope}
+                shown={shown}
+              />
+            </PlaceBlock>
+            {typeof children === "function" ? children(shown) : children}
+          </SymbolMetaContext.Provider>
         </DependencyItemsContext.Provider>
       </AnnotationsContext.Provider>
     </PlacementsContext.Provider>
@@ -3630,7 +3642,7 @@ const actionHostProps = (action: { side: Side; line: number; changed: boolean } 
  * generates no box (`display: contents`), so it changes nothing about the
  * cell's layout.
  */
-const ActionSlot = (): ReactNode => <span className="line-actions-slot" data-action-slot="" />;
+const ACTION_SLOT_ELEMENT = <span className="line-actions-slot" data-action-slot="" />;
 
 const GutterCell = ({
   path,
@@ -3660,17 +3672,22 @@ const GutterCell = ({
   action?: { side: Side; line: number; changed: boolean };
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
-  const selected = useUi(
-    (state) => line !== null && inSelection(state.lineSelection, path, side, line),
-  );
   const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
-  const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
   // Head blame, by head line number: only a RIGHT cell's line is one (see `BlameGutterCell`).
   const blameLine =
     blameGutterOpen && side === "RIGHT" && line !== null ? blameMap?.get(line) : undefined;
-  const isHoveredCommit = Boolean(
-    blameLine && hoveredBlameOid && blameLine.oid === hoveredBlameOid,
-  );
+  const cellFlags = useUi((state) => {
+    const sel = line !== null && inSelection(state.lineSelection, path, side, line) ? 1 : 0;
+    const hov =
+      blameLine !== undefined &&
+      state.hoveredBlameOid !== null &&
+      blameLine.oid === state.hoveredBlameOid
+        ? 2
+        : 0;
+    return sel | hov;
+  });
+  const selected = (cellFlags & 1) !== 0;
+  const isHoveredCommit = (cellFlags & 2) !== 0;
 
   const stripe = blameLine ? (
     <span
@@ -3687,8 +3704,15 @@ const GutterCell = ({
 
   if (line === null || display === null) {
     return (
-      <td className={`num ${tone}${className}`} data-side={side} {...actionHostProps(action)}>
-        {action && <ActionSlot />}
+      <td
+        className={`num ${tone}${className}`}
+        data-side={side}
+        data-action-host={action ? "" : undefined}
+        data-action-side={action?.side}
+        data-action-line={action?.line}
+        data-action-changed={action ? (action.changed ? "true" : "false") : undefined}
+      >
+        {action && ACTION_SLOT_ELEMENT}
       </td>
     );
   }
@@ -3701,12 +3725,15 @@ const GutterCell = ({
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
       data-reviewed={reviewed ? "true" : undefined}
-      {...actionHostProps(action)}
+      data-action-host={action ? "" : undefined}
+      data-action-side={action?.side}
+      data-action-line={action?.line}
+      data-action-changed={action ? (action.changed ? "true" : "false") : undefined}
       {...gutterGestureProps(path, side, line, { panelId })}
     >
       {stripe}
       {display}
-      {action && <ActionSlot />}
+      {action && ACTION_SLOT_ELEMENT}
     </td>
   );
 };
@@ -3792,7 +3819,7 @@ const HunkHead = ({
             </button>
           </span>
         )}
-        <HunkHeaderContent hunk={hunk} path={path} hideHeaderText={hideHeaderText} />
+        {!hideHeaderText && <HunkHeaderContent hunk={hunk} path={path} />}
         {hunk.expanded && (
           // Rows git's diff did not include, shown because a comment sits on
           // one of them (see lib/threadPlacement.ts `spliceContext`) — including
@@ -3918,6 +3945,7 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements,
   noteGroups,
   oneSided,
+  fold,
 }: {
   path: string;
   line: DiffLine;
@@ -3928,6 +3956,7 @@ const UnifiedRow = memo(function UnifiedRow({
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
+  fold?: SymbolFoldInfo;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
@@ -3940,6 +3969,7 @@ const UnifiedRow = memo(function UnifiedRow({
   const marksKey = useUi((s) => diffCellMarksKey(s, pane, path, side, number, line.text));
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
+  const isFolded = Boolean(fold && fold.folded !== false);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
   // A unified context row stands for BOTH sides of the line: existing
   // LEFT-side threads (and notes) must render here — they have no
@@ -4126,14 +4156,17 @@ const UnifiedRow = memo(function UnifiedRow({
     <>
       <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
-        className={`${line.type}${moveClass} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
+        data-fold-symbol-id={fold?.symbolId}
+        tabIndex={fold ? -1 : undefined}
         data-reviewed={isCovered ? "true" : undefined}
         data-pin={focused || flashed || hasFindCurrent(marksKey) || undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number, path, panelId);
         }}
+        onKeyDown={fold ? (event) => handleFoldRowKeyDown(event, path, fold.symbolId) : undefined}
         onMouseEnter={(event) => {
           if (isGutterCaptureElement(event.currentTarget) || isGutterCaptureElement(event.target)) {
             return;
@@ -4165,7 +4198,7 @@ const UnifiedRow = memo(function UnifiedRow({
             onMouseEnter={onUnifiedGutterEnter}
           >
             {line.oldNumber}
-            {number !== null && <ActionSlot />}
+            {number !== null && ACTION_SLOT_ELEMENT}
           </td>
         ) : oneSided === "added" ? (
           <td
@@ -4183,7 +4216,7 @@ const UnifiedRow = memo(function UnifiedRow({
             onMouseEnter={onUnifiedGutterEnter}
           >
             {line.newNumber}
-            {number !== null && <ActionSlot />}
+            {number !== null && ACTION_SLOT_ELEMENT}
           </td>
         ) : (
           <>
@@ -4211,7 +4244,7 @@ const UnifiedRow = memo(function UnifiedRow({
               onMouseEnter={onUnifiedGutterEnter}
             >
               {line.newNumber}
-              {number !== null && <ActionSlot />}
+              {number !== null && ACTION_SLOT_ELEMENT}
             </td>
           </>
         )}
@@ -4231,8 +4264,13 @@ const UnifiedRow = memo(function UnifiedRow({
               the cell — the gutter-hosted `.line-actions` sits outside it, so
               it's never clipped by the scrollport. */}
           <div className="code-body">
-            <span className="marker">{marker}</span>
+            {fold ? (
+              <SymbolFoldMarkerButton fold={fold} path={path} />
+            ) : (
+              <span className="marker">{marker}</span>
+            )}
             <CodeHtml html={html} />
+            {isFolded && fold && <SymbolFoldPill fold={fold} path={path} lineText={line.text} />}
             {hasOccurrenceMark(marksKey) && number !== null && (
               <RestoreSelection
                 cell={{ kind: "diff", pane, path, side, line: number }}
@@ -4488,11 +4526,7 @@ const UnifiedRows = memo(function UnifiedRows({
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const paneWidth = useContext(PaneWidthContext);
-  const fileSymbols = useDiffFileSymbols(
-    file,
-    placeholder,
-    narrow ?? isNarrowHunkWidth(paneWidth.current),
-  );
+  const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   // Each line's intraline marks, from the same per-hunk layout split view
@@ -4520,6 +4554,7 @@ const UnifiedRows = memo(function UnifiedRows({
   }, [file]);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = (oneSided ? 2 : 3) + (blameGutterOpen ? 1 : 0);
+  const hasFolds = foldsByRightLine.size > 0;
   const row = (line: DiffLine, hunkIndex: number, key: number, prevLine?: DiffLine): ReactNode => (
     <UnifiedRow
       key={key}
@@ -4531,23 +4566,39 @@ const UnifiedRows = memo(function UnifiedRows({
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       oneSided={oneSided}
+      fold={
+        hasFolds && line.type === "context" && line.newNumber !== null
+          ? foldsByRightLine.get(line.newNumber)
+          : undefined
+      }
     />
   );
   const wrapChars = useContext(WrapCharsContext);
+  const estimateLineLines = (line: DiffLine): number =>
+    hasFolds &&
+    line.type === "context" &&
+    line.newNumber !== null &&
+    foldsByRightLine.get(line.newNumber)?.folded !== false &&
+    foldsByRightLine.has(line.newNumber)
+      ? 1
+      : unifiedRowLines(line, wrapChars);
   const seedPx = chunkSeedPx();
   const blockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
   const heightScope = useBlockScope();
   return (
-    <FileSymbolsContext.Provider value={fileSymbols}>
+    <FileSymbolsProvider
+      file={file}
+      placeholder={placeholder}
+      narrow={narrow ?? isNarrowHunkWidth(paneWidth.current)}
+      highlightedRightLines={highlighted.right}
+    >
       <BlobHighlightContext.Provider value={highlighted}>
         {chunks.map((chunk) => (
           <RowChunk
             key={chunk.key}
             path={path}
             columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, (line) =>
-              unifiedRowLines(line, wrapChars),
-            )}
+            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimateLineLines)}
             ranges={chunk.ranges}
             id={chunkId(heightScope, path, chunk.key)}
             layout={blockLayout}
@@ -4569,7 +4620,7 @@ const UnifiedRows = memo(function UnifiedRows({
           />
         ))}
       </BlobHighlightContext.Provider>
-    </FileSymbolsContext.Provider>
+    </FileSymbolsProvider>
   );
 });
 
@@ -4582,6 +4633,8 @@ const SplitCell = ({
   html,
   hasOccurrence,
   annotationLevel,
+  fold,
+  foldRow,
 }: {
   path: string;
   line: DiffLine | null;
@@ -4592,6 +4645,8 @@ const SplitCell = ({
   html: string | null;
   hasOccurrence?: boolean;
   annotationLevel?: CheckAnnotationLevel;
+  fold?: SymbolFoldInfo;
+  foldRow?: boolean;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
@@ -4621,6 +4676,7 @@ const SplitCell = ({
     (side === "RIGHT" ? line.type === "add" : line.type === "del") &&
     isLineCovered(line, { coveredNew, coveredOld });
   const provenance = isCovered ? (side === "RIGHT" ? titlesNew : titlesOld).get(number) : undefined;
+  const isFolded = Boolean(fold && fold.folded !== false);
   return (
     <>
       {side === "RIGHT" && (
@@ -4636,13 +4692,15 @@ const SplitCell = ({
         side={side}
         line={number}
         tone={tone}
-        className={moveClass}
+        className={`${moveClass}${isFolded || foldRow ? " symbol-fold-cell" : ""}`}
         reviewed={isCovered}
         action={number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined}
       />
       <td
         data-code-cell
         className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}${
+          isFolded || foldRow ? " symbol-fold-cell" : ""
+        }${fold ? " symbol-fold-marker-cell" : ""}${
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
         }`}
         data-side={side}
@@ -4657,7 +4715,9 @@ const SplitCell = ({
       >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
+          {fold && <SymbolFoldMarkerButton fold={fold} path={path} />}
           <CodeHtml html={html ?? escapeHtml(line.text)} />
+          {isFolded && fold && <SymbolFoldPill fold={fold} path={path} lineText={line.text} />}
           {hasOccurrence && number !== null && (
             <RestoreSelection
               cell={{ kind: "diff", pane: panelId ?? "main", path, side, line: number }}
@@ -4714,6 +4774,7 @@ const SplitRow = memo(function SplitRow({
   placements,
   annotationPlacements,
   noteGroups,
+  rightFold,
 }: {
   path: string;
   left: DiffLine | null;
@@ -4725,6 +4786,7 @@ const SplitRow = memo(function SplitRow({
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
+  rightFold?: SymbolFoldInfo;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
@@ -4800,6 +4862,8 @@ const SplitRow = memo(function SplitRow({
       )
     : null;
 
+  const isRightFolded = Boolean(rightFold && rightFold.folded !== false);
+
   return (
     <>
       <MoveUI.SplitMoveMarkers
@@ -4809,9 +4873,11 @@ const SplitRow = memo(function SplitRow({
         rightColumns={layout.right.length}
       />
       <tr
-        className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${isRightFolded ? "symbol-fold-row " : ""}${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
+        data-fold-symbol-id={rightFold?.symbolId}
+        tabIndex={rightFold ? -1 : undefined}
         data-pin={
           focused ||
           flashed ||
@@ -4823,6 +4889,9 @@ const SplitRow = memo(function SplitRow({
           if (anchor !== null) focusOn("RIGHT", anchor, path, panelId);
           else if (leftAnchor !== null) focusOn("LEFT", leftAnchor, path, panelId);
         }}
+        onKeyDown={
+          rightFold ? (event) => handleFoldRowKeyDown(event, path, rightFold.symbolId) : undefined
+        }
       >
         <SplitCell
           path={path}
@@ -4832,6 +4901,7 @@ const SplitRow = memo(function SplitRow({
           html={leftHtml}
           hasOccurrence={hasOccurrenceMark(leftMarksKey)}
           annotationLevel={rowAnnotations.left}
+          foldRow={isRightFolded}
         />
         <SplitCell
           path={path}
@@ -4842,6 +4912,8 @@ const SplitRow = memo(function SplitRow({
           html={rightHtml}
           hasOccurrence={hasOccurrenceMark(rightMarksKey)}
           annotationLevel={rowAnnotations.right}
+          fold={rightFold}
+          foldRow={isRightFolded}
         />
       </tr>
       <SplitCommentRow
@@ -4883,11 +4955,7 @@ const SplitRows = memo(function SplitRows({
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const paneWidth = useContext(PaneWidthContext);
-  const fileSymbols = useDiffFileSymbols(
-    file,
-    placeholder,
-    narrow ?? isNarrowHunkWidth(paneWidth.current),
-  );
+  const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
@@ -4915,6 +4983,7 @@ const SplitRows = memo(function SplitRows({
     }
     return built;
   }, [file, pairsByHunk]);
+  const hasFolds = foldsByRightLine.size > 0;
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
     hunkIndex: number,
@@ -4932,23 +5001,39 @@ const SplitRows = memo(function SplitRows({
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
+      rightFold={
+        hasFolds && pair.right?.type === "context" && pair.right.newNumber !== null
+          ? foldsByRightLine.get(pair.right.newNumber)
+          : undefined
+      }
     />
   );
   const wrapChars = useContext(WrapCharsContext);
+  const estimatePairLines = (pair: { left: DiffLine | null; right: DiffLine | null }): number =>
+    hasFolds &&
+    pair.right?.type === "context" &&
+    pair.right.newNumber !== null &&
+    foldsByRightLine.get(pair.right.newNumber)?.folded !== false &&
+    foldsByRightLine.has(pair.right.newNumber)
+      ? 1
+      : splitRowLines(pair, wrapChars);
   const seedPx = chunkSeedPx();
   const blockLayout = useRowPrefsKey("split", splitRatio);
   const heightScope = useBlockScope();
   return (
-    <FileSymbolsContext.Provider value={fileSymbols}>
+    <FileSymbolsProvider
+      file={file}
+      placeholder={placeholder}
+      narrow={narrow ?? isNarrowHunkWidth(paneWidth.current)}
+      highlightedRightLines={highlighted.right}
+    >
       <BlobHighlightContext.Provider value={highlighted}>
         {chunks.map((chunk) => (
           <RowChunk
             key={chunk.key}
             path={path}
             columns={totalCols}
-            estimate={chunkEstimate(chunk.rows, chunk.head !== null, (pair) =>
-              splitRowLines(pair, wrapChars),
-            )}
+            estimate={chunkEstimate(chunk.rows, chunk.head !== null, estimatePairLines)}
             ranges={chunk.ranges}
             id={chunkId(heightScope, path, chunk.key)}
             layout={blockLayout}
@@ -4970,7 +5055,7 @@ const SplitRows = memo(function SplitRows({
           />
         ))}
       </BlobHighlightContext.Provider>
-    </FileSymbolsContext.Provider>
+    </FileSymbolsProvider>
   );
 });
 
@@ -6556,7 +6641,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   return (
     <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
-        <PlacementsProvider file={activeFile} revs={diffRevs}>
+        <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
               <RowRevsContext.Provider value={rowIdentity}>
@@ -7011,6 +7096,14 @@ export const DiffTableWithMarks = ({
   // Every review write and the pane's hover strip read the rows and their
   // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
   const panelId = useContext(PanelIdContext);
+  const symbolMeta = useContext(SymbolMetaContext);
+  const splicedSymbolIds = useMemo(
+    () =>
+      symbolMeta.splicedSymbols && symbolMeta.splicedSymbols.length > 0
+        ? new Set(symbolMeta.splicedSymbols.map((sym) => sym.id))
+        : undefined,
+    [symbolMeta.splicedSymbols],
+  );
   useEffect(
     () =>
       publishReviewModel(panelId, {
@@ -7021,9 +7114,27 @@ export const DiffTableWithMarks = ({
         titlesNew,
         titlesOld,
         ...(source ? { source } : {}),
+        ...(splicedSymbolIds ? { splicedSymbolIds } : {}),
+        ...(symbolMeta.pinnedLineKeys ? { pinnedLineKeys: symbolMeta.pinnedLineKeys } : {}),
+        ...(symbolMeta.foldsByRightLine && symbolMeta.foldsByRightLine.size > 0
+          ? { foldsByRightLine: symbolMeta.foldsByRightLine }
+          : {}),
         ...renderedModel,
       }),
-    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld, source, renderedModel],
+    [
+      panelId,
+      tablePath,
+      revs,
+      shown.hunks,
+      effective,
+      titlesNew,
+      titlesOld,
+      source,
+      splicedSymbolIds,
+      symbolMeta.pinnedLineKeys,
+      symbolMeta.foldsByRightLine,
+      renderedModel,
+    ],
   );
 
   return (
@@ -7705,9 +7816,20 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
 };
 
+import type { OutlineSymbol } from "@purr/api-types";
 import { isMarkdownFilename } from "../lib/diff.ts";
 import { queryLineElement } from "../lib/panels.ts";
 import type { ReviewModel } from "../lib/reviewModels.ts";
+import {
+  applySymbolExpansion,
+  EMPTY_SYMBOL_FOLDS,
+  failedExpandedSymbols,
+  presentRightLineSet,
+  resolveEffectiveExpandedSymbols,
+  symbolContextRequests,
+  type SymbolFoldInfo,
+} from "../lib/symbolExpand.ts";
+import { toggleSymbolFold } from "../store.ts";
 import { MarkdownDiffView } from "./MarkdownDiffView.tsx";
 import {
   FileSymbolsContext,
@@ -7715,6 +7837,526 @@ import {
   isNarrowHunkWidth,
   useDiffFileSymbols,
 } from "./HunkSymbolLabel.tsx";
+
+const EMPTY_SYMBOL_IDS: readonly string[] = [];
+const EMPTY_EXPANDED_SYMBOLS: readonly OutlineSymbol[] = [];
+const EMPTY_PINNED_KEYS: ReadonlySet<string> = new Set();
+
+interface SymbolMetaContextValue {
+  readonly foldsByRightLine?: ReadonlyMap<number, SymbolFoldInfo>;
+  readonly baseHunks?: readonly DiffHunk[];
+  readonly splicedSymbols?: readonly OutlineSymbol[];
+  readonly failedSymbols?: readonly OutlineSymbol[];
+  readonly pinnedLineKeys?: ReadonlySet<string>;
+}
+
+const DEFAULT_SYMBOL_META: SymbolMetaContextValue = {};
+
+const SymbolMetaContext = createContext<SymbolMetaContextValue>(DEFAULT_SYMBOL_META);
+
+const handleFoldRowKeyDown = (
+  event: React.KeyboardEvent<HTMLElement>,
+  path: string,
+  symbolId: string,
+): void => {
+  if (
+    (event.key === "Enter" || event.key === " " || event.key === "X") &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey
+  ) {
+    const targetEl = event.target instanceof HTMLElement ? event.target : null;
+    if (
+      targetEl &&
+      targetEl !== event.currentTarget &&
+      targetEl.closest("input, textarea, select, [contenteditable]")
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    toggleSymbolFold(path, symbolId);
+  }
+};
+
+const SymbolFoldMarkerButton = ({
+  fold,
+  path,
+}: {
+  fold: SymbolFoldInfo;
+  path: string;
+}): ReactNode => {
+  const isFolded = fold.folded !== false;
+  return (
+    <button
+      type="button"
+      className="marker symbol-fold-marker"
+      data-testid="symbol-fold-marker"
+      data-symbol-id={fold.symbolId}
+      aria-label={isFolded ? `Unfold ${fold.symbolName}` : `Fold ${fold.symbolName}`}
+      aria-expanded={!isFolded}
+      onClick={(event) => {
+        event.stopPropagation();
+        toggleSymbolFold(path, fold.symbolId);
+      }}
+    >
+      {isFolded ? "▸" : "▾"}
+    </button>
+  );
+};
+
+const SymbolFoldPill = ({
+  fold,
+  path,
+  lineText,
+}: {
+  fold: SymbolFoldInfo;
+  path: string;
+  lineText: string;
+}): ReactNode => {
+  const hasOpeningBrace = lineText.trimEnd().endsWith("{");
+  return (
+    <button
+      type="button"
+      className="symbol-fold-pill"
+      data-testid="symbol-fold-pill"
+      data-symbol-id={fold.symbolId}
+      aria-label={`Unfold ${fold.symbolName} (${fold.hiddenCount} unchanged ${
+        fold.hiddenCount === 1 ? "line" : "lines"
+      })`}
+      onClick={(event) => {
+        event.stopPropagation();
+        toggleSymbolFold(path, fold.symbolId);
+      }}
+    >
+      <span className="symbol-fold-braces">{hasOpeningBrace ? "⋯ }" : "{ ⋯ }"}</span>
+      {"  "}
+      <span className="symbol-fold-count">
+        {`${fold.hiddenCount} unchanged ${fold.hiddenCount === 1 ? "line" : "lines"}`}
+      </span>
+    </button>
+  );
+};
+
+const EMPTY_RIGHT_LINES: ReadonlySet<number> = new Set();
+
+const FileSymbolsProvider = ({
+  file,
+  placeholder,
+  narrow,
+  highlightedRightLines,
+  children,
+}: {
+  file: DiffFile;
+  placeholder: boolean;
+  narrow: boolean;
+  highlightedRightLines?: readonly string[] | null;
+  children: ReactNode;
+}): ReactNode => {
+  const symbolMeta = useContext(SymbolMetaContext);
+  const fileSymbols = useDiffFileSymbols(
+    file,
+    placeholder,
+    narrow,
+    undefined,
+    highlightedRightLines,
+    symbolMeta.baseHunks ?? file.hunks,
+    symbolMeta.splicedSymbols ?? EMPTY_EXPANDED_SYMBOLS,
+    symbolMeta.failedSymbols,
+    symbolMeta.pinnedLineKeys,
+  );
+  return <FileSymbolsContext.Provider value={fileSymbols}>{children}</FileSymbolsContext.Provider>;
+};
+
+const collectPinnedLineKeys = (
+  placements: ThreadPlacements,
+  annotationPlacements: AnnotationPlacements,
+  noteGroups: ReadonlyMap<string, NotePayload[]> | undefined,
+  composer: ComposerTarget | null,
+  noteForm: { side: Side; line: number } | null,
+): ReadonlySet<string> => {
+  const keys = new Set<string>();
+  for (const k of placements.groups.keys()) keys.add(k);
+  for (const k of placements.ranges) keys.add(k);
+  for (const k of annotationPlacements.groups.keys()) keys.add(k);
+  for (const k of annotationPlacements.ranges.keys()) keys.add(k);
+  if (noteGroups) {
+    for (const k of noteGroups.keys()) keys.add(k);
+  }
+  if (composer) {
+    const lo = Math.min(composer.startLine ?? composer.line, composer.line);
+    const hi = Math.max(composer.startLine ?? composer.line, composer.line);
+    for (let line = lo; line <= hi; line++) {
+      keys.add(`${composer.side}:${line}`);
+      if (composer.startSide && composer.startSide !== composer.side) {
+        keys.add(`${composer.startSide}:${line}`);
+      }
+    }
+  }
+  if (noteForm) {
+    keys.add(`${noteForm.side}:${noteForm.line}`);
+  }
+  return keys.size > 0 ? keys : EMPTY_PINNED_KEYS;
+};
+
+const SymbolExpansionMount = <F extends PlacementFile>({
+  file,
+  scope,
+  revs,
+  placements,
+  noteGroups,
+  onUpdate,
+}: {
+  file: F;
+  scope: string;
+  revs: DiffResponse["revs"] | null;
+  placements: ThreadPlacements;
+  noteGroups?: ReadonlyMap<string, NotePayload[]>;
+  onUpdate: (state: {
+    baseFile: F;
+    file: F;
+    symbolMeta: SymbolMetaContextValue;
+    annotationPlacements: AnnotationPlacements;
+  }) => void;
+}): ReactNode => {
+  const {
+    file: shown,
+    symbolMeta,
+    annotationPlacements,
+  } = useSymbolExpansion(file, scope, revs, placements, noteGroups);
+  useLayoutEffect(() => {
+    onUpdate({
+      baseFile: file,
+      file: shown,
+      symbolMeta,
+      annotationPlacements,
+    });
+  }, [file, shown, symbolMeta, annotationPlacements, onUpdate]);
+  const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
+  const foldsByRightLine = symbolMeta.foldsByRightLine;
+  useEffect(() => {
+    if (!path || !foldsByRightLine || foldsByRightLine.size === 0) return undefined;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (
+        (event.key !== "Enter" && event.key !== " " && event.key !== "X") ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      if (event.shiftKey && event.key !== "X") return;
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        targetEl?.closest(
+          "button, a, input, textarea, select, summary, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [contenteditable]",
+        )
+      ) {
+        return;
+      }
+      const ui = useUi.getState();
+      if (ui.activeModal !== null || ui.searchPanelOpen) return;
+      if (ui.dir !== null && ui.path !== path) return;
+      if (ui.dir === null && ui.path !== path) return;
+      if (!ui.focusLine) return;
+      const [side, lineStr] = ui.focusLine.split(":");
+      const lineNum = Number(lineStr);
+      if (!Number.isFinite(lineNum)) return;
+      let rightLine: number | null = side === "RIGHT" ? lineNum : null;
+      if (rightLine === null && shown.hunks) {
+        for (const hunk of shown.hunks) {
+          const matched = hunk.lines.find(
+            (l: DiffLine) => l.oldNumber === lineNum && l.newNumber !== null,
+          );
+          if (matched?.newNumber != null) {
+            rightLine = matched.newNumber;
+            break;
+          }
+        }
+      }
+      if (rightLine === null) return;
+      const fold = foldsByRightLine.get(rightLine);
+      if (!fold) return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleSymbolFold(path, fold.symbolId);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [path, foldsByRightLine, shown.hunks]);
+  return null;
+};
+
+const usePlacementsWithSymbols = <F extends PlacementFile>(
+  file: F,
+  revs: DiffResponse["revs"] | null,
+  noteGroups: ReadonlyMap<string, NotePayload[]> | undefined,
+  hasRenderPropChildren: boolean,
+): {
+  scope: string;
+  placements: ThreadPlacements;
+  shown: F;
+  symbolMeta: SymbolMetaContextValue;
+  annotationPlacements: AnnotationPlacements;
+  expansionMount: ReactNode;
+} => {
+  const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
+  const canExpandSymbols = Boolean(
+    hasRenderPropChildren &&
+    file.hunks &&
+    file.hunks.length > 0 &&
+    !file.binary &&
+    !file.present &&
+    path !== "" &&
+    !isMarkdownFilename(path) &&
+    !isSvgFilename(path),
+  );
+  const stateKey = useUi((state) => {
+    if (!canExpandSymbols) return state.scope;
+    const sv = state.symbolView[path];
+    const expLen = sv?.expanded.length ?? 0;
+    const c = state.composer;
+    const hasComposer =
+      c !== null && (state.dir === null || c.path === undefined || c.path === path);
+    const nf = state.noteForm;
+    const hasNoteForm = nf !== null && (state.dir === null || state.path === path);
+    if (expLen === 0 && !hasComposer && !hasNoteForm) {
+      return state.scope;
+    }
+    return `${state.scope}\0${expLen > 0 ? "1" : "0"}\0${
+      hasComposer ? `${c.side}:${c.line}:${c.startSide ?? ""}:${c.startLine ?? ""}` : ""
+    }\0${hasNoteForm ? `${nf.side}:${nf.line}` : ""}`;
+  });
+  const nulIdx = stateKey.indexOf("\0");
+  const scope = nulIdx === -1 ? stateKey : stateKey.slice(0, nulIdx);
+  const hasExpandedSymbols = nulIdx !== -1 && stateKey[nulIdx + 1] === "1";
+
+  const { placements, file: threadShown } = useThreadPlacements(file, scope, revs);
+  const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
+
+  const unexpandedSymbolMeta = useMemo((): SymbolMetaContextValue => {
+    if (!canExpandSymbols || hasExpandedSymbols) return DEFAULT_SYMBOL_META;
+    const ui = useUi.getState();
+    const c =
+      ui.composer !== null &&
+      (ui.dir === null || ui.composer.path === undefined || ui.composer.path === path)
+        ? ui.composer
+        : null;
+    const nf = ui.noteForm !== null && (ui.dir === null || ui.path === path) ? ui.noteForm : null;
+    if (
+      placements.groups.size === 0 &&
+      placements.ranges.size === 0 &&
+      annotationPlacements.groups.size === 0 &&
+      annotationPlacements.ranges.size === 0 &&
+      (noteGroups?.size ?? 0) === 0 &&
+      c === null &&
+      nf === null
+    ) {
+      return DEFAULT_SYMBOL_META;
+    }
+    const pinnedLineKeys = collectPinnedLineKeys(
+      placements,
+      annotationPlacements,
+      noteGroups,
+      c,
+      nf,
+    );
+    return pinnedLineKeys.size > 0 ? { pinnedLineKeys } : DEFAULT_SYMBOL_META;
+  }, [
+    canExpandSymbols,
+    hasExpandedSymbols,
+    path,
+    placements,
+    annotationPlacements,
+    noteGroups,
+    stateKey,
+  ]);
+
+  const [expansionState, setExpansionState] = useState<{
+    baseFile: F;
+    file: F;
+    symbolMeta: SymbolMetaContextValue;
+    annotationPlacements: AnnotationPlacements;
+  } | null>(null);
+
+  const activeExpansion =
+    hasExpandedSymbols && expansionState !== null && expansionState.baseFile === threadShown
+      ? expansionState
+      : null;
+
+  return {
+    scope,
+    placements,
+    shown: activeExpansion ? activeExpansion.file : threadShown,
+    symbolMeta: activeExpansion ? activeExpansion.symbolMeta : unexpandedSymbolMeta,
+    annotationPlacements: activeExpansion
+      ? activeExpansion.annotationPlacements
+      : annotationPlacements,
+    expansionMount: hasExpandedSymbols ? (
+      <SymbolExpansionMount
+        file={threadShown}
+        scope={scope}
+        revs={revs}
+        placements={placements}
+        noteGroups={noteGroups}
+        onUpdate={setExpansionState}
+      />
+    ) : null,
+  };
+};
+
+const useSymbolExpansion = <F extends PlacementFile>(
+  file: F,
+  scope: string,
+  revs: DiffResponse["revs"] | null,
+  placements: ThreadPlacements,
+  noteGroupsProp?: ReadonlyMap<string, NotePayload[]>,
+): {
+  file: F;
+  symbolMeta: SymbolMetaContextValue;
+  annotationPlacements: AnnotationPlacements;
+} => {
+  const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
+  const session = useConsumerSession();
+  const parentSymbols = useContext(FileSymbolsContext);
+  const fetchedSymbols = useDiffFileSymbols(file.hunks ? file : null, false, false);
+  const newOutline = fetchedSymbols.loaded ? fetchedSymbols.newOutline : parentSymbols.newOutline;
+  const correspondence = fetchedSymbols.loaded
+    ? fetchedSymbols.correspondence
+    : parentSymbols.correspondence;
+
+  const symbolView = useUi((state) => (path ? state.symbolView[path] : undefined));
+  const unfoldedIds = symbolView?.unfolded ?? EMPTY_SYMBOL_IDS;
+
+  const effectiveExpandedSymbols = useMemo(
+    () =>
+      resolveEffectiveExpandedSymbols({
+        symbolView,
+        newOutline,
+        baseHunks: file.hunks ?? [],
+        correspondence,
+      }),
+    [symbolView, newOutline, file.hunks, correspondence],
+  );
+
+  // F3: Only walk `file.hunks` to build `basePresentRightLines` when a symbol is expanded.
+  const basePresentRightLines = useMemo(
+    () =>
+      effectiveExpandedSymbols.length > 0 && file.hunks
+        ? presentRightLineSet(file.hunks)
+        : EMPTY_RIGHT_LINES,
+    [effectiveExpandedSymbols.length, file.hunks],
+  );
+
+  const sides = useMemo(() => diffSides(revs, file), [revs, file]);
+  const rightBlob = sides?.right ?? null;
+  const binary = file.binary ?? false;
+
+  const lineRequests = useMemo((): BlobLinesRequest[] => {
+    if (binary || !file.hunks || !rightBlob || effectiveExpandedSymbols.length === 0) {
+      return NO_REGIONS;
+    }
+    return symbolContextRequests(
+      effectiveExpandedSymbols,
+      basePresentRightLines,
+      rightBlob.rev,
+      rightBlob.path,
+    );
+  }, [binary, file.hunks, rightBlob, effectiveExpandedSymbols, basePresentRightLines]);
+
+  const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
+
+  const failedSymbols = useMemo(
+    () =>
+      rightBlob && effectiveExpandedSymbols.length > 0
+        ? failedExpandedSymbols(
+            effectiveExpandedSymbols,
+            basePresentRightLines,
+            rightBlob.rev,
+            rightBlob.path,
+            linesFor,
+          )
+        : EMPTY_EXPANDED_SYMBOLS,
+    [rightBlob, effectiveExpandedSymbols, basePresentRightLines, linesFor],
+  );
+
+  // Splice context lines before running `useAnnotationPlacements` so annotations
+  // on newly spliced lines inside an expanded container are placed and prevent
+  // folding their enclosing member symbol (B1).
+  const splicedUnfoldedFile = useMemo((): F => {
+    if (effectiveExpandedSymbols.length === 0 || !file.hunks || filled.length === 0) {
+      return file;
+    }
+    return spliceContext({ ...file, hunks: file.hunks }, filled);
+  }, [file, effectiveExpandedSymbols.length, filled]);
+
+  const annotationPlacements = useAnnotationPlacements(splicedUnfoldedFile, scope, revs);
+  const fallbackNoteGroups = useNoteGroups(
+    noteGroupsProp === undefined ? path : "",
+    session ?? undefined,
+  );
+  const noteGroups = noteGroupsProp ?? fallbackNoteGroups;
+  const composer = useUi((state) => {
+    const c = state.composer;
+    if (!c) return null;
+    if (state.dir !== null && c.path !== undefined && c.path !== path) return null;
+    return c;
+  });
+  const noteForm = useUi((state) => {
+    if (state.dir !== null && state.path !== path) return null;
+    return state.noteForm;
+  });
+
+  const pinnedLineKeys = useMemo(
+    (): ReadonlySet<string> =>
+      collectPinnedLineKeys(placements, annotationPlacements, noteGroups, composer, noteForm),
+    [placements, annotationPlacements, noteGroups, composer, noteForm],
+  );
+
+  const unfoldedSet = useMemo(() => new Set(unfoldedIds), [unfoldedIds]);
+
+  const expandedResult = useMemo(() => {
+    if (effectiveExpandedSymbols.length === 0 || !file.hunks) {
+      return {
+        file,
+        foldsByRightLine: EMPTY_SYMBOL_FOLDS,
+        splicedSymbols: EMPTY_EXPANDED_SYMBOLS,
+      };
+    }
+    return applySymbolExpansion(
+      { ...file, hunks: file.hunks },
+      filled,
+      effectiveExpandedSymbols,
+      unfoldedSet,
+      correspondence,
+      pinnedLineKeys,
+    );
+  }, [file, filled, effectiveExpandedSymbols, unfoldedSet, correspondence, pinnedLineKeys]);
+
+  const symbolMeta = useMemo(
+    (): SymbolMetaContextValue => ({
+      foldsByRightLine: expandedResult.foldsByRightLine,
+      baseHunks: file.hunks,
+      splicedSymbols: expandedResult.splicedSymbols,
+      failedSymbols,
+      pinnedLineKeys: pinnedLineKeys.size > 0 ? pinnedLineKeys : undefined,
+    }),
+    [
+      expandedResult.foldsByRightLine,
+      file.hunks,
+      expandedResult.splicedSymbols,
+      failedSymbols,
+      pinnedLineKeys,
+    ],
+  );
+
+  return {
+    file: expandedResult.file,
+    symbolMeta,
+    annotationPlacements,
+  };
+};
 
 const isCrossSideTarget = (target: ComposerTarget): boolean =>
   target.startSide !== undefined && target.startSide !== target.side;

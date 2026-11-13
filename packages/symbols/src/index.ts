@@ -377,6 +377,11 @@ export type HunkRowInput = Pick<DiffLine, "type" | "oldNumber" | "newNumber">;
 
 const EMPTY_SYMBOL_SET: ReadonlySet<OutlineSymbol> = new Set();
 
+const hunkLabelCache = new WeakMap<
+  readonly OutlineSymbol[],
+  WeakMap<readonly OutlineSymbol[], WeakMap<readonly HunkRowInput[], SymbolPath[]>>
+>();
+
 /**
  * Computes the innermost symbols containing a hunk's changed rows (added rows
  * against RIGHT, removed rows against LEFT), outermost first (§1.4).
@@ -385,6 +390,7 @@ const EMPTY_SYMBOL_SET: ReadonlySet<OutlineSymbol> = new Set();
  * emitted as RIGHT. Container paths that are strict prefixes of another path in
  * the same hunk (e.g. a blank line inside a class between two modified methods)
  * are subsumed by their member paths. Rows outside any symbol add nothing.
+ * Memoised per `(oldSymbols, newSymbols, rows)` tuple.
  */
 export const hunkLabel = (
   oldOutline: OutlineInput,
@@ -395,6 +401,24 @@ export const hunkLabel = (
   const newSyms = symbolsOf(newOutline);
   if (oldSyms.length === 0 && newSyms.length === 0) return [];
   if (rows.length === 0) return [];
+
+  let byNew = hunkLabelCache.get(oldSyms);
+  let byRows = byNew?.get(newSyms);
+  const cached = byRows?.get(rows);
+  if (cached) return cached;
+
+  const remember = (result: SymbolPath[]): SymbolPath[] => {
+    if (!byNew) {
+      byNew = new WeakMap();
+      hunkLabelCache.set(oldSyms, byNew);
+    }
+    if (!byRows) {
+      byRows = new WeakMap();
+      byNew.set(newSyms, byRows);
+    }
+    byRows.set(rows, result);
+    return result;
+  };
 
   const rawRemovedRanges: Array<[number, number]> = [];
   const rawAddedRanges: Array<[number, number]> = [];
@@ -408,7 +432,7 @@ export const hunkLabel = (
       if (!addLineToRanges(rawAddedRanges, row.newNumber)) addedMonotonic = false;
     }
   }
-  if (rawRemovedRanges.length === 0 && rawAddedRanges.length === 0) return [];
+  if (rawRemovedRanges.length === 0 && rawAddedRanges.length === 0) return remember([]);
 
   const removedRanges = normalizeRanges(rawRemovedRanges, removedMonotonic);
   const addedRanges = normalizeRanges(rawAddedRanges, addedMonotonic);
@@ -471,7 +495,7 @@ export const hunkLabel = (
     }
   }
 
-  if (rawPaths.length <= 1) return rawPaths;
+  if (rawPaths.length <= 1) return remember(rawPaths);
 
   const strictPrefixKeys = new Set<string>();
   for (const path of rawPaths) {
@@ -484,8 +508,8 @@ export const hunkLabel = (
     }
   }
 
-  if (strictPrefixKeys.size === 0) return rawPaths;
-  return rawPaths.filter((_, idx) => !strictPrefixKeys.has(rawKeys[idx]!));
+  if (strictPrefixKeys.size === 0) return remember(rawPaths);
+  return remember(rawPaths.filter((_, idx) => !strictPrefixKeys.has(rawKeys[idx]!)));
 };
 
 export const MAX_HUNK_LABEL_LEAVES = 3;
@@ -499,21 +523,16 @@ export interface HunkLabelRenderSegments {
   hiddenCount: number;
 }
 
-/**
- * Folds the `SymbolPath[]` returned by `hunkLabel` into shared outer ancestor
- * segments and a merged final segment of leaves (`ReviewScheduler › pump, nextRunnable`),
- * qualifying non-sibling leaves by their diverging container (`A.m1, B.m2`)
- * and capping visible leaves at `MAX_HUNK_LABEL_LEAVES`.
- */
-export const hunkLabelSegments = (paths: readonly SymbolPath[]): HunkLabelRenderSegments => {
-  if (paths.length === 0) return { ancestors: [], leaves: [], hiddenCount: 0 };
+const deriveAncestorsAndLeaves = (
+  paths: readonly SymbolPath[],
+): { ancestors: SymbolPathSegment[]; allLeaves: SymbolPathSegment[] } => {
+  if (paths.length === 0) return { ancestors: [], allLeaves: [] };
   const first = paths[0]!;
   if (paths.length === 1) {
-    if (first.length === 0) return { ancestors: [], leaves: [], hiddenCount: 0 };
+    if (first.length === 0) return { ancestors: [], allLeaves: [] };
     return {
       ancestors: first.slice(0, -1),
-      leaves: [first[first.length - 1]!],
-      hiddenCount: 0,
+      allLeaves: [first[first.length - 1]!],
     };
   }
 
@@ -551,7 +570,17 @@ export const hunkLabelSegments = (paths: readonly SymbolPath[]): HunkLabelRender
       allLeaves.push(leaf);
     }
   }
+  return { ancestors, allLeaves };
+};
 
+/**
+ * Folds the `SymbolPath[]` returned by `hunkLabel` into shared outer ancestor
+ * segments and a merged final segment of leaves (`ReviewScheduler › pump, nextRunnable`),
+ * qualifying non-sibling leaves by their diverging container (`A.m1, B.m2`)
+ * and capping visible leaves at `MAX_HUNK_LABEL_LEAVES`.
+ */
+export const hunkLabelSegments = (paths: readonly SymbolPath[]): HunkLabelRenderSegments => {
+  const { ancestors, allLeaves } = deriveAncestorsAndLeaves(paths);
   return {
     ancestors,
     leaves: allLeaves.slice(0, MAX_HUNK_LABEL_LEAVES),
@@ -910,4 +939,79 @@ export const firstChangedLine = (
     }
   }
   return { side: "RIGHT", line: firstAdd };
+};
+
+/** Returns the stable `OutlineSymbol.id` key for a `SymbolPathSegment`. */
+export const symbolSegmentId = (
+  seg: Pick<SymbolPathSegment, "startLine" | "kind" | "name">,
+): string => `${seg.startLine}:${seg.kind}:${seg.name}`;
+
+interface OutlineLookupIndex {
+  byId: Map<string, OutlineSymbol>;
+  byLineAndKind: Map<string, OutlineSymbol[]>;
+}
+
+const outlineIndexCache = new WeakMap<readonly OutlineSymbol[], OutlineLookupIndex>();
+
+const getOutlineIndex = (symbols: readonly OutlineSymbol[]): OutlineLookupIndex => {
+  const cached = outlineIndexCache.get(symbols);
+  if (cached) return cached;
+  const byId = new Map<string, OutlineSymbol>();
+  const byLineAndKind = new Map<string, OutlineSymbol[]>();
+  const stack: OutlineSymbol[] = [...symbols];
+  while (stack.length > 0) {
+    const sym = stack.pop()!;
+    byId.set(sym.id, sym);
+    const lk = `${sym.startLine}:${sym.kind}`;
+    let list = byLineAndKind.get(lk);
+    if (!list) {
+      list = [];
+      byLineAndKind.set(lk, list);
+    }
+    list.push(sym);
+    for (let i = sym.children.length - 1; i >= 0; i--) {
+      stack.push(sym.children[i]!);
+    }
+  }
+  const index = { byId, byLineAndKind };
+  outlineIndexCache.set(symbols, index);
+  return index;
+};
+
+/**
+ * Finds an `OutlineSymbol` in `outline` by its `id` (`${startLine}:${kind}:${name}`)
+ * or by a matching `{ startLine, kind, name }` segment (including container-qualified
+ * leaf names such as `"A.m1"`). Memoised per outline symbol array.
+ */
+export const findOutlineSymbol = (
+  outline: OutlineInput,
+  target: string | Pick<SymbolPathSegment, "startLine" | "kind" | "name">,
+): OutlineSymbol | null => {
+  const root = symbolsOf(outline);
+  if (root.length === 0) return null;
+  const index = getOutlineIndex(root);
+  const id = typeof target === "string" ? target : symbolSegmentId(target);
+  const exact = index.byId.get(id);
+  if (exact) return exact;
+
+  // Handle container-qualified leaf segment names (`A.m1` -> `m1` at startLine/kind)
+  const firstColon = id.indexOf(":");
+  const secondColon = firstColon !== -1 ? id.indexOf(":", firstColon + 1) : -1;
+  if (secondColon === -1) return null;
+  const lk = id.slice(0, secondColon);
+  const name = id.slice(secondColon + 1);
+  const candidates = index.byLineAndKind.get(lk);
+  if (!candidates || candidates.length === 0) return null;
+  return (
+    candidates.find((c) => c.name === name || name.endsWith(`.${c.name}`)) ?? candidates[0] ?? null
+  );
+};
+
+/**
+ * Returns the overflow leaf segments beyond `MAX_HUNK_LABEL_LEAVES` for a hunk's
+ * `SymbolPath[]` (the symbols behind `+k more`).
+ */
+export const hunkHiddenLeaves = (paths: readonly SymbolPath[]): SymbolPathSegment[] => {
+  if (paths.length <= MAX_HUNK_LABEL_LEAVES) return [];
+  return deriveAncestorsAndLeaves(paths).allLeaves.slice(MAX_HUNK_LABEL_LEAVES);
 };

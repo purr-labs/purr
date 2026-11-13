@@ -262,11 +262,16 @@ import {
   setView,
   setWrap,
   toast,
+  toggleExpandedSymbol,
+  toggleSymbolFold,
   type ToastAction,
   useUi,
   type CommitTab,
   type UiState,
 } from "./store.ts";
+import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
+import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
+import { symbolsQuery } from "./queries/symbols.ts";
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -5017,6 +5022,126 @@ export const toggleWhitespace = (): void => {
 
 export const toggleWrap = (): void => {
   setWrap(!useUi.getState().wrap);
+};
+
+export const toggleFocusedRowSymbolFold = (): boolean => {
+  const { pr, path, scope, focusLine, hideWhitespace } = useUi.getState();
+  if (!pr || !path) return false;
+
+  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const mode = hideWhitespace ? "hidden" : "shown";
+  const cachedSymbols = queryClient.getQueryData(
+    symbolsQuery(pr, snapshotId, scope, path, mode).queryKey,
+  );
+  const newOutline = cachedSymbols?.newOutline ?? null;
+
+  const activeEl =
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+  const domFoldRow = activeEl?.closest<HTMLElement>("[data-fold-symbol-id]");
+  const domSymbolId = domFoldRow?.getAttribute("data-fold-symbol-id");
+  if (domSymbolId) {
+    const rowPath =
+      domFoldRow?.closest<HTMLElement>("[data-section-path]")?.getAttribute("data-section-path") ||
+      path;
+    toggleSymbolFold(rowPath, domSymbolId, newOutline);
+    return true;
+  }
+
+  if (!focusLine) return false;
+  const [side, lineStr] = focusLine.split(":");
+  const lineNum = Number(lineStr);
+  if (!Number.isFinite(lineNum)) return false;
+
+  const model = displayedModel(undefined, path);
+  if (model?.foldsByRightLine && model.foldsByRightLine.size > 0) {
+    let rightLine: number | null = side === "RIGHT" ? lineNum : null;
+    if (rightLine === null) {
+      for (const hunk of model.hunks) {
+        const matched = hunk.lines.find(
+          (l: DiffLine) => l.oldNumber === lineNum && l.newNumber !== null,
+        );
+        if (matched?.newNumber != null) {
+          rightLine = matched.newNumber;
+          break;
+        }
+      }
+    }
+    if (rightLine !== null) {
+      const fold = model.foldsByRightLine.get(rightLine);
+      if (fold) {
+        toggleSymbolFold(path, fold.symbolId, newOutline);
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
+export const toggleFocusedHunkSymbol = (): void => {
+  if (toggleFocusedRowSymbolFold()) return;
+  const { pr, path, scope, focusLine, hideWhitespace, symbolView } = useUi.getState();
+  if (!pr || !path) return;
+
+  const model = displayedModel(undefined, path);
+  if (!model || model.hunks.length === 0) return;
+
+  let targetHunk: DiffHunk | undefined;
+  if (focusLine) {
+    const [side, lineStr] = focusLine.split(":");
+    const lineNum = Number(lineStr);
+    targetHunk = model.hunks.find((h: DiffHunk) =>
+      h.lines.some(
+        (l: DiffLine) =>
+          (side === "LEFT" && l.oldNumber === lineNum) ||
+          (side === "RIGHT" && l.newNumber === lineNum),
+      ),
+    );
+  }
+  targetHunk ??= model.hunks[0];
+  if (!targetHunk) return;
+
+  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const mode = hideWhitespace ? "hidden" : "shown";
+  const cachedSymbols = queryClient.getQueryData(
+    symbolsQuery(pr, snapshotId, scope, path, mode).queryKey,
+  );
+  const oldOutline = cachedSymbols?.oldOutline ?? null;
+  const newOutline = cachedSymbols?.newOutline ?? null;
+  if (!newOutline) return;
+
+  const displayedIds =
+    model.splicedSymbolIds && model.splicedSymbolIds.size > 0 ? model.splicedSymbolIds : undefined;
+  const fileSymbolView = symbolView[path];
+  const fallbackExpandedIds =
+    fileSymbolView &&
+    (!fileSymbolView.blob || !newOutline.blob || fileSymbolView.blob === newOutline.blob)
+      ? fileSymbolView.expanded
+      : [];
+  const activeIds = new Set([...fallbackExpandedIds, ...(displayedIds ?? [])]);
+  const expandedSymbols = [...activeIds].flatMap((id) => {
+    const sym = findOutlineSymbol(newOutline, id);
+    return sym ? [sym] : [];
+  });
+
+  const labelPaths = hunkLabel(oldOutline, newOutline, targetHunk.lines);
+  const targetSymbolId = pickFocusedHunkSymbolId({
+    hunk: targetHunk,
+    labelPaths,
+    newOutline,
+    expandedSymbols,
+    focusLine,
+    baseHunks: model.hunks,
+    correspondence: oldOutline && newOutline ? correspond(oldOutline, newOutline) : null,
+    pinnedLineKeys: model.pinnedLineKeys,
+  });
+  if (!targetSymbolId) return;
+
+  toggleExpandedSymbol(path, targetSymbolId, newOutline, displayedIds);
 };
 
 export { acknowledgeMergeOperation };

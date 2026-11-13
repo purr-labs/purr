@@ -21,7 +21,14 @@
 // ---------------------------------------------------------------------------
 
 import { create } from "zustand";
-import type { CommitRefPayload, PrIdentity, PrRefPayload, SearchMode, Side } from "@purr/api-types";
+import type {
+  BlobOutline,
+  CommitRefPayload,
+  PrIdentity,
+  PrRefPayload,
+  SearchMode,
+  Side,
+} from "@purr/api-types";
 
 import type { LastSeenMark } from "./lib/activity.ts";
 import { FOCUSABLE } from "./lib/focusTrap.ts";
@@ -82,6 +89,7 @@ import {
   type CommentsMode,
 } from "./lib/threadCollapse.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
+import { nextSymbolFoldState, nextSymbolViewState } from "./lib/symbolExpand.ts";
 import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
@@ -263,6 +271,10 @@ export interface PrSnapshot {
    * Defaults to "rendered".
    */
   svgDiffMode: Readonly<Record<string, SvgDiffViewMode>>;
+  /**
+   * Per-file symbol expansion and fold state (§3). Session UI state per tab.
+   */
+  symbolView: Readonly<Record<string, SymbolFileViewState>>;
   /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
   visits: VisitList;
   /**
@@ -274,6 +286,15 @@ export interface PrSnapshot {
 }
 
 export type SvgDiffViewMode = "rendered" | "raw";
+
+export interface SymbolFileViewState {
+  /** The RIGHT blob (`newOutline.blob`) these symbol IDs belong to (B2). */
+  readonly blob?: string | null;
+  /** Expanded RIGHT symbol IDs (`${startLine}:${kind}:${name}`). */
+  readonly expanded: readonly string[];
+  /** Unfolded RIGHT member symbol IDs (`${startLine}:${kind}:${name}`). */
+  readonly unfolded: readonly string[];
+}
 
 /** Where review navigation last landed (see `PrSnapshot.navCursor`). */
 export interface NavCursor {
@@ -376,6 +397,7 @@ export const freshSnapshot = (): PrSnapshot => {
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
     svgDiffMode: {},
+    symbolView: {},
     visits: EMPTY_VISITS,
     navCursor: null,
   };
@@ -420,6 +442,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
   svgDiffMode: state.svgDiffMode,
+  symbolView: state.symbolView,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
   // and the next press after a return starts from the reader's own place.
@@ -2956,6 +2979,51 @@ export const toggleSvgMode = (path: string): void => {
     return {
       svgDiffMode: {
         ...state.svgDiffMode,
+        [path]: next,
+      },
+    };
+  });
+};
+
+const EMPTY_SYMBOL_FILE_VIEW: SymbolFileViewState = { expanded: [], unfolded: [] };
+
+/**
+ * Toggles expanding/collapsing `symbolId` (`${startLine}:${kind}:${name}`) for `path` (§3).
+ */
+export const toggleExpandedSymbol = (
+  path: string,
+  symbolId: string,
+  outline?: BlobOutline | null,
+  displayedSymbolIds?: ReadonlySet<string>,
+): void => {
+  if (!path || !symbolId) return;
+  useUi.setState((state) => {
+    const current = state.symbolView[path] ?? EMPTY_SYMBOL_FILE_VIEW;
+    const next = nextSymbolViewState(current, symbolId, outline, displayedSymbolIds);
+    return {
+      symbolView: {
+        ...state.symbolView,
+        [path]: next,
+      },
+    };
+  });
+};
+
+/**
+ * Toggles unfolding a folded member `symbolId` inside an expanded container in `path` (§3).
+ */
+export const toggleSymbolFold = (
+  path: string,
+  symbolId: string,
+  outline?: BlobOutline | null,
+): void => {
+  if (!path || !symbolId) return;
+  useUi.setState((state) => {
+    const current = state.symbolView[path] ?? EMPTY_SYMBOL_FILE_VIEW;
+    const next = nextSymbolFoldState(current, symbolId, outline);
+    return {
+      symbolView: {
+        ...state.symbolView,
         [path]: next,
       },
     };

@@ -68,6 +68,12 @@ export interface ReviewModel {
   };
   renderedFind?: RenderedFindModel;
   renderedNav?: RenderedNavModel;
+  /** Confirmed displayed symbol expansion IDs (`splicedSymbols`) for this table (§3). */
+  splicedSymbolIds?: ReadonlySet<string>;
+  /** Lines pinned by placed threads, notes, annotations, composer or note form. */
+  pinnedLineKeys?: ReadonlySet<string>;
+  /** Foldable member header lines (`RIGHT` line -> `SymbolFoldInfo`) for this table (§3). */
+  foldsByRightLine?: ReadonlyMap<number, { readonly symbolId: string; readonly folded?: boolean }>;
 }
 
 const models = new Map<string, ReviewModel>();

@@ -15,21 +15,41 @@ import type {
   BlobOutline,
   DiffFile,
   DiffHunk,
+  OutlineSymbol,
   SessionPayload,
-  Side,
   SymbolPath,
   SymbolPathSegment,
 } from "@purr/api-types";
-import { correspond, formatHunkSymbolName, hunkLabel, hunkLabelSegments } from "@purr/symbols";
+import {
+  correspond,
+  findOutlineSymbol,
+  formatHunkSymbolName,
+  hunkHiddenLeaves,
+  hunkLabel,
+  hunkLabelSegments,
+  symbolSegmentId,
+  type SymbolCorrespondence,
+} from "@purr/symbols";
+import { escapeHtml } from "@purr/highlight";
 
-import { focusAndFlash, selectFile } from "../actions.ts";
-import { FULL_CONTEXT, isMarkdownFilename, isSvgFilename } from "../lib/diff.ts";
+import { retryThreadPlacement } from "../actions.ts";
+import { isMarkdownFilename, isSvgFilename } from "../lib/diff.ts";
 import { fileInScope } from "../lib/files.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import {
+  activeExpandedSymbols,
+  formatExpandedSymbolName,
+  formatSymbolHoverAction,
+  getSymbolCoverageIndex,
+  hunkExpandedSymbols,
+  type SymbolCoverageIndex,
+} from "../lib/symbolExpand.ts";
+import { queryClient } from "../queryClient.ts";
 import { prKey } from "../queries/keys.ts";
-import { extractSessionContext, SessionContext } from "../queries/session.ts";
+import { extractSessionContext, SessionContext, sessionQuery } from "../queries/session.ts";
 import { useFileSymbols } from "../queries/symbols.ts";
-import { useUi } from "../store.ts";
+import { toggleExpandedSymbol, useUi } from "../store.ts";
+import { HOVER_CLOSE_GRACE_MS, HOVER_OPEN_DELAY_MS, HoverSurface } from "./Hovercard.tsx";
 import jb from "./JumpBar.module.css";
 import searchStyles from "./SearchCrumbMenu.module.css";
 
@@ -40,17 +60,30 @@ export const isNarrowHunkWidth = (widthPx: number | null | undefined): boolean =
   widthPx !== null && widthPx !== undefined && widthPx > 0 && widthPx < NARROW_HUNK_LABEL_WIDTH_PX;
 
 const EMPTY_SYMBOL_PATHS: readonly SymbolPath[] = [];
+const EMPTY_STRING_ARRAY: readonly string[] = [];
+const EMPTY_OUTLINE_SYMBOLS: readonly OutlineSymbol[] = [];
 
 export interface FileSymbolsContextValue {
   oldOutline: BlobOutline | null;
   newOutline: BlobOutline | null;
+  correspondence?: SymbolCorrespondence | null;
   loaded: boolean;
   narrow: boolean;
+  path?: string;
+  baseHunks?: readonly DiffHunk[];
+  highlightedRightLines?: readonly string[] | null;
+  /** Symbols whose full RIGHT range was actually spliced into the diff (B3, B4). */
+  splicedSymbols?: readonly OutlineSymbol[];
+  /** Symbols whose `/lines` request failed with an error (B4). */
+  failedSymbols?: readonly OutlineSymbol[];
+  pinnedLineKeys?: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
 }
 
 export const DEFAULT_FILE_SYMBOLS_CONTEXT: FileSymbolsContextValue = {
   oldOutline: null,
   newOutline: null,
+  correspondence: null,
   loaded: false,
   narrow: false,
 };
@@ -58,14 +91,6 @@ export const DEFAULT_FILE_SYMBOLS_CONTEXT: FileSymbolsContextValue = {
 export const FileSymbolsContext = createContext<FileSymbolsContextValue>(
   DEFAULT_FILE_SYMBOLS_CONTEXT,
 );
-
-export const jumpToSymbolAncestor = (path: string, side: Side, line: number): void => {
-  useUi.setState({ contextOverride: FULL_CONTEXT });
-  if (path !== "" && useUi.getState().path !== path) {
-    selectFile(path);
-  }
-  focusAndFlash(side, line);
-};
 
 const matchesSideBlob = (
   outline: BlobOutline | null | undefined,
@@ -76,19 +101,92 @@ const matchesSideBlob = (
   return outline;
 };
 
+/**
+ * Strips common leading space/tab indentation across HTML lines while keeping
+ * syntax-highlighting `<span>` tags intact.
+ */
+const stripLeadingHtmlIndent = (htmlLines: readonly string[]): string[] => {
+  if (htmlLines.length === 0) return [];
+  const plainLines = htmlLines.map((html) => html.replace(/<[^>]*>/g, ""));
+  let minIndent = Infinity;
+  for (const plain of plainLines) {
+    if (plain.trim().length === 0) continue;
+    const match = /^[ \t]*/.exec(plain);
+    const indent = match ? match[0].length : 0;
+    if (indent < minIndent) minIndent = indent;
+  }
+  if (!Number.isFinite(minIndent) || minIndent <= 0) return [...htmlLines];
+
+  return htmlLines.map((html) => {
+    let remaining = minIndent;
+    let i = 0;
+    let out = "";
+    while (i < html.length && remaining > 0) {
+      if (html[i] === "<") {
+        const close = html.indexOf(">", i);
+        if (close === -1) break;
+        out += html.slice(i, close + 1);
+        i = close + 1;
+      } else if (html[i] === " " || html[i] === "\t") {
+        remaining--;
+        i++;
+      } else {
+        break;
+      }
+    }
+    return out + html.slice(i);
+  });
+};
+
+const signatureHtmlLines = (
+  sym: OutlineSymbol,
+  highlightedRightLines: readonly string[] | null | undefined,
+  hunk: DiffHunk,
+): string[] => {
+  const start = Math.max(1, sym.startLine);
+  const end = Math.max(start, sym.headerEndLine);
+  const raw: string[] = [];
+
+  for (let lineNum = start; lineNum <= end; lineNum++) {
+    const highlighted = highlightedRightLines?.[lineNum - 1];
+    if (highlighted !== undefined) {
+      raw.push(highlighted);
+      continue;
+    }
+    const hunkLine = hunk.lines.find((l) => l.type !== "del" && l.newNumber === lineNum);
+    if (hunkLine) {
+      raw.push(escapeHtml(hunkLine.text));
+    }
+  }
+
+  if (raw.length === 0) {
+    return [escapeHtml(formatExpandedSymbolName(sym))];
+  }
+  return stripLeadingHtmlIndent(raw);
+};
+
 export const useDiffFileSymbols = (
-  file: DiffFile | null | undefined,
+  file:
+    | Partial<Pick<DiffFile, "displayPath" | "path" | "oldPath" | "oldBlob" | "newBlob">>
+    | null
+    | undefined,
   placeholder: boolean,
   narrow: boolean,
   sessionProp?: SessionPayload,
+  highlightedRightLines?: readonly string[] | null,
+  baseHunks?: readonly DiffHunk[],
+  splicedSymbols?: readonly OutlineSymbol[],
+  failedSymbols?: readonly OutlineSymbol[],
+  pinnedLineKeys?: ReadonlySet<string>,
 ): FileSymbolsContextValue => {
-  const pr = useUi((state) => state.pr);
-  const scope = useUi((state) => state.scope);
+  const { pr, scope } = useUi.getState();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
-  const session = sessionProp ?? (isMatch ? ctxSession : undefined);
+  const session =
+    sessionProp ??
+    (isMatch ? ctxSession : pr ? queryClient.getQueryData(sessionQuery(pr).queryKey) : undefined);
 
   const path = file?.displayPath ?? file?.path ?? file?.oldPath ?? "";
   const unsupportedFile = path !== "" && (isMarkdownFilename(path) || isSvgFilename(path));
@@ -113,36 +211,159 @@ export const useDiffFileSymbols = (
   const deferred = useDeferredValue(current);
   const settled = deferred.targetKey === targetKey ? deferred : current;
 
-  return useMemo(() => {
-    if (settled.loaded) {
-      correspond(settled.oldOutline, settled.newOutline);
-    }
-    return {
+  const correspondence = useMemo(
+    () => (settled.loaded ? correspond(settled.oldOutline, settled.newOutline) : null),
+    [settled.loaded, settled.oldOutline, settled.newOutline],
+  );
+
+  const coverageIndex = useMemo(
+    () =>
+      baseHunks && settled.newOutline
+        ? getSymbolCoverageIndex({
+            hunks: baseHunks,
+            newOutline: settled.newOutline,
+            correspondence,
+            pinnedLineKeys,
+          })
+        : undefined,
+    [baseHunks, settled.newOutline, correspondence, pinnedLineKeys],
+  );
+
+  return useMemo(
+    () => ({
       oldOutline: settled.oldOutline,
       newOutline: settled.newOutline,
+      correspondence,
       loaded: settled.loaded,
       narrow,
-    };
-  }, [settled.oldOutline, settled.newOutline, settled.loaded, narrow]);
+      path: path || undefined,
+      baseHunks,
+      highlightedRightLines,
+      splicedSymbols,
+      failedSymbols,
+      pinnedLineKeys,
+      coverageIndex,
+    }),
+    [
+      settled.oldOutline,
+      settled.newOutline,
+      correspondence,
+      settled.loaded,
+      narrow,
+      path,
+      baseHunks,
+      highlightedRightLines,
+      splicedSymbols,
+      failedSymbols,
+      pinnedLineKeys,
+      coverageIndex,
+    ],
+  );
+};
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+const encodeDomIdPart = (raw: string): string =>
+  raw.replace(/[^A-Za-z0-9-]/g, (ch) => `_${ch.codePointAt(0)!.toString(16)}_`);
+
+const buildHoverId = (path: string, newStart: number, symId: string): string =>
+  `sym-hover-${encodeDomIdPart(path)}-${newStart}-${encodeDomIdPart(symId)}`;
+
+const HunkAncestorsMenuContent = ({
+  ancestors,
+  path,
+  newOutline,
+  expandedIdSet,
+  coverageIndex,
+  triggerRef,
+  onClose,
+}: {
+  ancestors: readonly SymbolPathSegment[];
+  path: string;
+  newOutline: BlobOutline | null;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}): ReactNode => {
+  useEffect(
+    () =>
+      pushDismissible(() => {
+        onClose();
+        triggerRef.current?.focus();
+      }),
+    [onClose, triggerRef],
+  );
+
+  return (
+    <Menu.Portal>
+      <Menu.Positioner
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className={searchStyles["search-menu-layer"]}
+      >
+        <Menu.Popup
+          className={jb["jb-menu"]}
+          onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
+            if (event.key === "Tab") {
+              event.preventDefault();
+              onClose();
+              triggerRef.current?.focus();
+            }
+          }}
+        >
+          <div className={jb["jb-menu-lbl"]}>Inside</div>
+          {ancestors.map((anc, index) => {
+            const sym = anc.side === "RIGHT" ? findOutlineSymbol(newOutline, anc) : null;
+            const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
+            const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
+            const isInteractive = isExpanded || canExpand;
+            return (
+              <Menu.Item
+                key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}
+                className={
+                  isExpanded ? `${jb["jb-menu-item"]} ${jb["checked"]}` : jb["jb-menu-item"]
+                }
+                data-checked={isExpanded ? "" : undefined}
+                data-expanded={isExpanded ? "true" : undefined}
+                aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
+                disabled={!sym || !isInteractive}
+                onClick={() => {
+                  onClose();
+                  if (sym && path) {
+                    toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+                  }
+                }}
+              >
+                <span className="content-path">{formatHunkSymbolName(anc)}</span>
+                <span className={jb["jb-menu-count"]}>
+                  {isExpanded ? `Collapse · :${anc.startLine}` : `:${anc.startLine}`}
+                </span>
+              </Menu.Item>
+            );
+          })}
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>
+  );
 };
 
 const HunkAncestorsCrumbMenu = ({
   ancestors,
   path,
+  newOutline,
+  expandedIdSet,
+  coverageIndex,
 }: {
   ancestors: readonly SymbolPathSegment[];
   path: string;
+  newOutline: BlobOutline | null;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    return pushDismissible(() => {
-      setOpen(false);
-      triggerRef.current?.focus();
-    });
-  }, [open]);
 
   return (
     <Menu.Root open={open} onOpenChange={setOpen}>
@@ -156,65 +377,579 @@ const HunkAncestorsCrumbMenu = ({
       >
         …
       </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner
-          side="bottom"
-          align="start"
-          sideOffset={4}
-          className={searchStyles["search-menu-layer"]}
+      {open && (
+        <HunkAncestorsMenuContent
+          ancestors={ancestors}
+          path={path}
+          newOutline={newOutline}
+          expandedIdSet={expandedIdSet}
+          coverageIndex={coverageIndex}
+          triggerRef={triggerRef}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </Menu.Root>
+  );
+};
+
+const HunkMoreLeavesMenuContent = ({
+  labelPaths,
+  path,
+  newOutline,
+  expandedIdSet,
+  coverageIndex,
+  triggerRef,
+  onClose,
+}: {
+  labelPaths: readonly SymbolPath[];
+  path: string;
+  newOutline: BlobOutline | null;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}): ReactNode => {
+  const hiddenLeaves = useMemo((): readonly SymbolPathSegment[] => {
+    const leaves = hunkHiddenLeaves(labelPaths);
+    if (expandedIdSet.size === 0 || !newOutline) return leaves;
+    const { ancestors: sharedAncestors, leaves: visibleLeaves } = hunkLabelSegments(labelPaths);
+    const representedIds = new Set<string>();
+    for (const seg of [...sharedAncestors, ...visibleLeaves, ...leaves]) {
+      if (seg.side !== "RIGHT") continue;
+      const s = findOutlineSymbol(newOutline, seg);
+      if (s) representedIds.add(s.id);
+    }
+    const extraExpanded: SymbolPathSegment[] = [];
+    for (const p of labelPaths) {
+      for (let i = sharedAncestors.length; i < p.length - 1; i++) {
+        const seg = p[i]!;
+        if (seg.side !== "RIGHT") continue;
+        const s = findOutlineSymbol(newOutline, seg);
+        if (s && expandedIdSet.has(s.id) && !representedIds.has(s.id)) {
+          representedIds.add(s.id);
+          extraExpanded.push(seg);
+        }
+      }
+    }
+    return extraExpanded.length > 0 ? [...extraExpanded, ...leaves] : leaves;
+  }, [labelPaths, expandedIdSet, newOutline]);
+
+  useEffect(
+    () =>
+      pushDismissible(() => {
+        onClose();
+        triggerRef.current?.focus();
+      }),
+    [onClose, triggerRef],
+  );
+
+  return (
+    <Menu.Portal>
+      <Menu.Positioner
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className={searchStyles["search-menu-layer"]}
+      >
+        <Menu.Popup
+          className={jb["jb-menu"]}
+          onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
+            if (event.key === "Tab") {
+              event.preventDefault();
+              onClose();
+              triggerRef.current?.focus();
+            }
+          }}
         >
-          <Menu.Popup
-            className={jb["jb-menu"]}
-            onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
-              if (event.key === "Tab") {
-                event.preventDefault();
-                setOpen(false);
-                triggerRef.current?.focus();
-              }
-            }}
-          >
-            <div className={jb["jb-menu-lbl"]}>Inside</div>
-            {ancestors.map((anc, index) => (
+          <div className={jb["jb-menu-lbl"]}>More symbols</div>
+          {hiddenLeaves.map((leaf, index) => {
+            const sym = leaf.side === "RIGHT" ? findOutlineSymbol(newOutline, leaf) : null;
+            const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
+            const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
+            const isInteractive = isExpanded || canExpand;
+            return (
               <Menu.Item
-                key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}
-                className={jb["jb-menu-item"]}
+                key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}
+                className={
+                  isExpanded ? `${jb["jb-menu-item"]} ${jb["checked"]}` : jb["jb-menu-item"]
+                }
+                data-checked={isExpanded ? "" : undefined}
+                data-expanded={isExpanded ? "true" : undefined}
+                aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
+                disabled={!sym || !isInteractive}
                 onClick={() => {
-                  setOpen(false);
-                  jumpToSymbolAncestor(path, anc.side, anc.startLine);
+                  onClose();
+                  if (sym && path) {
+                    toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+                  }
                 }}
               >
-                <span className="content-path">{formatHunkSymbolName(anc)}</span>
-                <span className={jb["jb-menu-count"]}>{`:${anc.startLine}`}</span>
+                <span className="content-path">{formatHunkSymbolName(leaf)}</span>
+                <span className={jb["jb-menu-count"]}>
+                  {isExpanded ? `Collapse · :${leaf.startLine}` : `:${leaf.startLine}`}
+                </span>
               </Menu.Item>
-            ))}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+            );
+          })}
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>
+  );
+};
+
+const HunkMoreLeavesMenu = ({
+  labelPaths,
+  hiddenCount,
+  path,
+  newOutline,
+  expandedIdSet,
+  coverageIndex,
+}: {
+  labelPaths: readonly SymbolPath[];
+  hiddenCount: number;
+  path: string;
+  newOutline: BlobOutline | null;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
+}): ReactNode => {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  return (
+    <>
+      <span className="hunk-symbol-comma">{", "}</span>
+      <Menu.Root open={open} onOpenChange={setOpen}>
+        <Menu.Trigger
+          ref={triggerRef}
+          className="btn btn-quiet hunk-symbol-fold-btn hunk-symbol-more"
+          aria-label={`${hiddenCount} more symbols`}
+          onClick={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          {`+${hiddenCount} more`}
+        </Menu.Trigger>
+        {open && (
+          <HunkMoreLeavesMenuContent
+            labelPaths={labelPaths}
+            path={path}
+            newOutline={newOutline}
+            expandedIdSet={expandedIdSet}
+            coverageIndex={coverageIndex}
+            triggerRef={triggerRef}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </Menu.Root>
+    </>
+  );
+};
+
+const HunkSymbolOpenHovercard = ({
+  hoverId,
+  trigger,
+  sigHtml,
+  isInteractive,
+  sym,
+  isExpanded,
+  moreLines,
+  onToggle,
+  onCancelClose,
+  onScheduleClose,
+  onCloseNow,
+}: {
+  hoverId: string;
+  trigger: HTMLElement;
+  sigHtml: readonly string[];
+  isInteractive: boolean;
+  sym: OutlineSymbol;
+  isExpanded: boolean;
+  moreLines: number;
+  onToggle: () => void;
+  onCancelClose: () => void;
+  onScheduleClose: () => void;
+  onCloseNow: () => void;
+}): ReactNode => {
+  useEffect(() => pushDismissible(onCloseNow), [onCloseNow]);
+  return (
+    <HoverSurface
+      id={hoverId}
+      trigger={trigger}
+      className="hunk-symbol-hovercard"
+      onPointerEnter={onCancelClose}
+      onPointerLeave={onScheduleClose}
+    >
+      <pre className="hunk-symbol-hovercard-sig" data-testid="hunk-symbol-hovercard-sig">
+        {sigHtml.map((lineHtml, idx) => (
+          <Fragment key={idx}>
+            {idx > 0 && "\n"}
+            <code dangerouslySetInnerHTML={{ __html: lineHtml }} />
+          </Fragment>
+        ))}
+      </pre>
+      {isInteractive ? (
+        <button
+          type="button"
+          className="hunk-symbol-hovercard-action"
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          <span>{formatSymbolHoverAction(sym, isExpanded, moreLines)}</span>
+          <kbd className="hunk-symbol-hovercard-kbd">X</kbd>
+        </button>
+      ) : (
+        <div className="hunk-symbol-hovercard-status" data-testid="hunk-symbol-hovercard-status">
+          Shown in full
+        </div>
+      )}
+    </HoverSurface>
+  );
+};
+
+const HunkRightSymbolSegment = ({
+  seg,
+  sym,
+  path,
+  newOutline,
+  isExpanded,
+  expandedIdSet,
+  coverageIndex,
+  highlightedRightLines,
+  hunk,
+  label,
+  ariaLabel,
+  hoverScope,
+}: {
+  seg: SymbolPathSegment;
+  sym: OutlineSymbol;
+  path: string;
+  newOutline: BlobOutline | null;
+  isExpanded: boolean;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
+  highlightedRightLines: readonly string[] | null | undefined;
+  hunk: DiffHunk;
+  label?: string;
+  ariaLabel?: string;
+  hoverScope?: string;
+}): ReactNode => {
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const timersRef = useRef<{
+    open: ReturnType<typeof setTimeout> | null;
+    close: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const [hoverTrigger, setHoverTrigger] = useState<HTMLElement | null>(null);
+
+  const canExpand = coverageIndex ? coverageIndex.canExpand(sym) : false;
+  const isInteractive = isExpanded || canExpand;
+
+  const clearTimers = (): void => {
+    const t = timersRef.current;
+    if (!t) return;
+    if (t.open !== null) {
+      clearTimeout(t.open);
+      t.open = null;
+    }
+    if (t.close !== null) {
+      clearTimeout(t.close);
+      t.close = null;
+    }
+  };
+
+  const closeNow = (): void => {
+    clearTimers();
+    setHoverTrigger(null);
+  };
+
+  const openHover = (immediate: boolean): void => {
+    const node = triggerRef.current;
+    if (!node) return;
+    clearTimers();
+    if (immediate) {
+      setHoverTrigger(node);
+      return;
+    }
+    const t = (timersRef.current ??= { open: null, close: null });
+    t.open = setTimeout(() => {
+      t.open = null;
+      if (!node.isConnected) return;
+      setHoverTrigger(node);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const scheduleClose = (): void => {
+    const t = (timersRef.current ??= { open: null, close: null });
+    if (t.open !== null) {
+      clearTimeout(t.open);
+      t.open = null;
+    }
+    if (t.close !== null) {
+      clearTimeout(t.close);
+    }
+    t.close = setTimeout(() => {
+      t.close = null;
+      setHoverTrigger(null);
+    }, HOVER_CLOSE_GRACE_MS);
+  };
+
+  const cancelClose = (): void => {
+    const t = timersRef.current;
+    if (t && t.close !== null) {
+      clearTimeout(t.close);
+      t.close = null;
+    }
+  };
+
+  const handleToggle = (): void => {
+    closeNow();
+    if (path) {
+      toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+    }
+  };
+
+  const handleMouseEnter = (): void => {
+    openHover(false);
+  };
+
+  const handleFocus = (): void => {
+    openHover(true);
+  };
+
+  const hoverId = hoverTrigger
+    ? buildHoverId(path, hunk.newStart, hoverScope ? `${hoverScope}-${sym.id}` : sym.id)
+    : undefined;
+  const sigHtml = hoverTrigger ? signatureHtmlLines(sym, highlightedRightLines, hunk) : null;
+  const moreLines = hoverTrigger && coverageIndex ? coverageIndex.countMissingLines(sym) : 0;
+  const displayLabel = label ?? formatHunkSymbolName(seg);
+
+  return (
+    <>
+      {isInteractive ? (
+        <button
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          ref={triggerRef as React.RefObject<HTMLButtonElement | null>}
+          type="button"
+          className={`hunk-symbol-seg clickable${isExpanded ? " expanded" : ""}`}
+          aria-pressed={isExpanded}
+          aria-label={ariaLabel}
+          aria-describedby={hoverId}
+          data-symbol-side={seg.side}
+          data-symbol-kind={seg.kind}
+          data-symbol-line={seg.startLine}
+          data-expanded={isExpanded ? "true" : undefined}
+          onClick={(event) => {
+            event.stopPropagation();
+            handleToggle();
+          }}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={scheduleClose}
+          onFocus={handleFocus}
+          onBlur={scheduleClose}
+        >
+          {displayLabel}
+        </button>
+      ) : (
+        <span
+          ref={triggerRef}
+          className="hunk-symbol-seg"
+          aria-describedby={hoverId}
+          data-symbol-side={seg.side}
+          data-symbol-kind={seg.kind}
+          data-symbol-line={seg.startLine}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={scheduleClose}
+        >
+          {displayLabel}
+        </span>
+      )}
+      {hoverTrigger && hoverId && sigHtml && (
+        <HunkSymbolOpenHovercard
+          hoverId={hoverId}
+          trigger={hoverTrigger}
+          sigHtml={sigHtml}
+          isInteractive={isInteractive}
+          sym={sym}
+          isExpanded={isExpanded}
+          moreLines={moreLines}
+          onToggle={handleToggle}
+          onCancelClose={cancelClose}
+          onScheduleClose={scheduleClose}
+          onCloseNow={closeNow}
+        />
+      )}
+    </>
+  );
+};
+
+const HunkSymbolSegment = ({
+  seg,
+  path,
+  newOutline,
+  isExpanded,
+  expandedIdSet,
+  coverageIndex,
+  highlightedRightLines,
+  hunk,
+}: {
+  seg: SymbolPathSegment;
+  path: string;
+  newOutline: BlobOutline | null;
+  isExpanded: boolean;
+  expandedIdSet: ReadonlySet<string>;
+  coverageIndex?: SymbolCoverageIndex;
+  highlightedRightLines: readonly string[] | null | undefined;
+  hunk: DiffHunk;
+}): ReactNode => {
+  const sym = useMemo(
+    () => (seg.side === "RIGHT" ? findOutlineSymbol(newOutline, seg) : null),
+    [seg, newOutline],
+  );
+
+  if (seg.side === "LEFT" || !sym) {
+    return (
+      <span
+        className={seg.side === "LEFT" ? "hunk-symbol-seg muted" : "hunk-symbol-seg"}
+        data-symbol-side={seg.side}
+        data-symbol-kind={seg.kind}
+        data-symbol-line={seg.startLine}
+      >
+        {formatHunkSymbolName(seg)}
+      </span>
+    );
+  }
+
+  return (
+    <HunkRightSymbolSegment
+      seg={seg}
+      sym={sym}
+      path={path}
+      newOutline={newOutline}
+      isExpanded={isExpanded}
+      expandedIdSet={expandedIdSet}
+      coverageIndex={coverageIndex}
+      highlightedRightLines={highlightedRightLines}
+      hunk={hunk}
+    />
   );
 };
 
 export const HunkHeaderContent = ({
   hunk,
-  path = "",
   hideHeaderText,
+  path,
+}: {
+  hunk: DiffHunk;
+  hideHeaderText?: boolean;
+  path?: string;
+}): ReactNode => {
+  const ctx = useContext(FileSymbolsContext);
+  if (hideHeaderText) return null;
+  if (ctx.splicedSymbols === undefined) {
+    return <HunkHeaderStandaloneContent hunk={hunk} path={path} />;
+  }
+  return (
+    <HunkHeaderVisibleContent
+      hunk={hunk}
+      effectivePath={path ?? ctx.path ?? ""}
+      activeSymbols={ctx.splicedSymbols}
+    />
+  );
+};
+
+const HunkHeaderStandaloneContent = ({
+  hunk,
+  path: pathProp,
 }: {
   hunk: DiffHunk;
   path?: string;
-  hideHeaderText?: boolean;
 }): ReactNode => {
-  if (hideHeaderText) return null;
-  return <HunkHeaderVisibleContent hunk={hunk} path={path} />;
+  const { newOutline, path: ctxPath } = useContext(FileSymbolsContext);
+  const hasExplicitPath = Boolean(pathProp || ctxPath);
+  const storePath = useUi((state) => (hasExplicitPath ? null : state.path));
+  const effectivePath = pathProp ?? ctxPath ?? storePath ?? "";
+  const symbolView = useUi((state) =>
+    !effectivePath ? undefined : state.symbolView[effectivePath],
+  );
+  const rawExpandedIds =
+    symbolView && (!symbolView.blob || !newOutline?.blob || symbolView.blob === newOutline.blob)
+      ? symbolView.expanded
+      : EMPTY_STRING_ARRAY;
+  const activeSymbols = useMemo((): readonly OutlineSymbol[] => {
+    if (!newOutline || rawExpandedIds.length === 0) return EMPTY_OUTLINE_SYMBOLS;
+    const result: OutlineSymbol[] = [];
+    for (const id of rawExpandedIds) {
+      const sym = findOutlineSymbol(newOutline, id);
+      if (sym) result.push(sym);
+    }
+    return activeExpandedSymbols(result);
+  }, [newOutline, rawExpandedIds]);
+
+  return (
+    <HunkHeaderVisibleContent
+      hunk={hunk}
+      effectivePath={effectivePath}
+      activeSymbols={activeSymbols}
+    />
+  );
 };
 
 const HunkHeaderVisibleContent = ({
   hunk,
-  path = "",
+  effectivePath,
+  activeSymbols,
 }: {
   hunk: DiffHunk;
-  path?: string;
+  effectivePath: string;
+  activeSymbols: readonly OutlineSymbol[];
 }): ReactNode => {
-  const { oldOutline, newOutline, loaded, narrow } = useContext(FileSymbolsContext);
+  const {
+    oldOutline,
+    newOutline,
+    loaded,
+    narrow,
+    baseHunks,
+    highlightedRightLines,
+    failedSymbols,
+    correspondence,
+    pinnedLineKeys,
+    coverageIndex: ctxCoverageIndex,
+  } = useContext(FileSymbolsContext);
+
+  const coverageIndex = useMemo(
+    () =>
+      ctxCoverageIndex ??
+      (loaded && newOutline
+        ? getSymbolCoverageIndex({
+            hunks: baseHunks ?? [hunk],
+            newOutline,
+            correspondence,
+            pinnedLineKeys,
+          })
+        : undefined),
+    [ctxCoverageIndex, loaded, baseHunks, hunk, newOutline, correspondence, pinnedLineKeys],
+  );
+
+  const expandedIdSet = useMemo(
+    () =>
+      activeSymbols.length > 0 ? new Set(activeSymbols.map((sym) => sym.id)) : EMPTY_STRING_SET,
+    [activeSymbols],
+  );
+
+  const expandedInHunk = useMemo(
+    () =>
+      activeSymbols.length > 0 ? hunkExpandedSymbols(hunk, activeSymbols) : EMPTY_OUTLINE_SYMBOLS,
+    [hunk, activeSymbols],
+  );
+
+  const failedInHunk = useMemo(
+    () =>
+      failedSymbols && failedSymbols.length > 0
+        ? hunkExpandedSymbols(hunk, failedSymbols)
+        : EMPTY_OUTLINE_SYMBOLS,
+    [hunk, failedSymbols],
+  );
 
   const labelPaths = useMemo(
     () => (loaded ? hunkLabel(oldOutline, newOutline, hunk.lines) : EMPTY_SYMBOL_PATHS),
@@ -230,51 +965,123 @@ const HunkHeaderVisibleContent = ({
   }
 
   return (
-    <span className="hunk-head-text">
-      {`@@ -${hunk.oldStart} +${hunk.newStart} @@ `}
-      <span className="hunk-symbol-label" data-testid="hunk-symbol-label">
-        {segments.ancestors.length > 0 &&
-          (narrow ? (
-            <>
-              <HunkAncestorsCrumbMenu ancestors={segments.ancestors} path={path} />
-              <span className="hunk-symbol-sep" aria-hidden="true">
-                {" › "}
-              </span>
-            </>
-          ) : (
-            segments.ancestors.map((anc, index) => (
-              <Fragment key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}>
-                <span
-                  className={anc.side === "LEFT" ? "hunk-symbol-seg muted" : "hunk-symbol-seg"}
-                  data-symbol-side={anc.side}
-                  data-symbol-kind={anc.kind}
-                  data-symbol-line={anc.startLine}
-                >
-                  {formatHunkSymbolName(anc)}
-                </span>
+    <span className={failedInHunk.length > 0 ? "hunk-head-text has-failure" : "hunk-head-text"}>
+      <span className="hunk-head-main">
+        {`@@ -${hunk.oldStart} +${hunk.newStart} @@ `}
+        <span className="hunk-symbol-label" data-testid="hunk-symbol-label">
+          {segments.ancestors.length > 0 &&
+            (narrow ? (
+              <>
+                <HunkAncestorsCrumbMenu
+                  ancestors={segments.ancestors}
+                  path={effectivePath}
+                  newOutline={newOutline}
+                  expandedIdSet={expandedIdSet}
+                  coverageIndex={coverageIndex}
+                />
                 <span className="hunk-symbol-sep" aria-hidden="true">
                   {" › "}
                 </span>
+              </>
+            ) : (
+              segments.ancestors.map((anc, index) => (
+                <Fragment key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}>
+                  <HunkSymbolSegment
+                    seg={anc}
+                    path={effectivePath}
+                    newOutline={newOutline}
+                    isExpanded={anc.side === "RIGHT" && expandedIdSet.has(symbolSegmentId(anc))}
+                    expandedIdSet={expandedIdSet}
+                    coverageIndex={coverageIndex}
+                    highlightedRightLines={highlightedRightLines}
+                    hunk={hunk}
+                  />
+                  <span className="hunk-symbol-sep" aria-hidden="true">
+                    {" › "}
+                  </span>
+                </Fragment>
+              ))
+            ))}
+          {segments.leaves.map((leaf, index) => {
+            const leafSym = leaf.side === "RIGHT" ? findOutlineSymbol(newOutline, leaf) : null;
+            const leafId = leafSym ? leafSym.id : symbolSegmentId(leaf);
+            return (
+              <Fragment key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}>
+                {index > 0 && <span className="hunk-symbol-comma">{", "}</span>}
+                <HunkSymbolSegment
+                  seg={leaf}
+                  path={effectivePath}
+                  newOutline={newOutline}
+                  isExpanded={leaf.side === "RIGHT" && expandedIdSet.has(leafId)}
+                  expandedIdSet={expandedIdSet}
+                  coverageIndex={coverageIndex}
+                  highlightedRightLines={highlightedRightLines}
+                  hunk={hunk}
+                />
               </Fragment>
-            ))
-          ))}
-        {segments.leaves.map((leaf, index) => (
-          <Fragment key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}>
-            {index > 0 && <span className="hunk-symbol-comma">{", "}</span>}
-            <span
-              className={leaf.side === "LEFT" ? "hunk-symbol-seg muted" : "hunk-symbol-seg"}
-              data-symbol-side={leaf.side}
-              data-symbol-kind={leaf.kind}
-              data-symbol-line={leaf.startLine}
-            >
-              {formatHunkSymbolName(leaf)}
-            </span>
-          </Fragment>
-        ))}
-        {segments.hiddenCount > 0 && (
-          <span className="hunk-symbol-more">{`, +${segments.hiddenCount} more`}</span>
+            );
+          })}
+          {segments.hiddenCount > 0 && (
+            <HunkMoreLeavesMenu
+              labelPaths={labelPaths}
+              hiddenCount={segments.hiddenCount}
+              path={effectivePath}
+              newOutline={newOutline}
+              expandedIdSet={expandedIdSet}
+              coverageIndex={coverageIndex}
+            />
+          )}
+        </span>
+        {expandedInHunk.length > 0 && (
+          <span className="hunk-head-note" data-testid="hunk-expanded-symbol-note">
+            {"context expanded to "}
+            {expandedInHunk.map((sym, index) => (
+              <Fragment key={sym.id}>
+                {index > 0 && ", "}
+                <HunkRightSymbolSegment
+                  seg={{
+                    side: "RIGHT",
+                    kind: sym.kind,
+                    name: sym.name,
+                    startLine: sym.startLine,
+                  }}
+                  sym={sym}
+                  path={effectivePath}
+                  newOutline={newOutline}
+                  isExpanded={true}
+                  expandedIdSet={expandedIdSet}
+                  coverageIndex={coverageIndex}
+                  highlightedRightLines={highlightedRightLines}
+                  hunk={hunk}
+                  label={formatExpandedSymbolName(sym)}
+                  ariaLabel={formatSymbolHoverAction(sym, true, 0)}
+                  hoverScope="note"
+                />
+              </Fragment>
+            ))}
+          </span>
         )}
       </span>
+      {failedInHunk.length > 0 && (
+        <span
+          className="hunk-head-note hunk-head-note-failed"
+          data-testid="hunk-expanded-symbol-failed"
+          role="status"
+          aria-live="polite"
+        >
+          {"couldn't load · "}
+          <button
+            type="button"
+            className="hunk-retry-btn"
+            onClick={(event) => {
+              event.stopPropagation();
+              void retryThreadPlacement();
+            }}
+          >
+            Retry
+          </button>
+        </span>
+      )}
     </span>
   );
 };

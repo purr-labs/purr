@@ -5,9 +5,12 @@ import {
   changedLeafCount,
   changedSymbols,
   correspond,
+  findOutlineSymbol,
   firstChangedLine,
+  hunkHiddenLeaves,
   hunkLabel,
   hunkLabelSegments,
+  symbolSegmentId,
   unchangedSymbols,
 } from "@purr/symbols";
 
@@ -392,6 +395,8 @@ void test("hunkLabelSegments: qualifies non-sibling leaves by diverging containe
     ["m1", "m2", "m3"],
   );
   assert.equal(capped.hiddenCount, 9);
+  assert.equal(hunkHiddenLeaves(twelvePaths).length, 9);
+  assert.equal(hunkHiddenLeaves(twelvePaths)[0]?.name, "m4");
 });
 
 void test("hunkLabel & correspond performance: 20,000-line added file with 5,000 symbols labels under budget", () => {
@@ -930,4 +935,23 @@ void test("changedSymbols: column-bounded CodeMove does not count as covering pa
     changedSymbols(null, newOut, addRows, { moves: [widerColMove], newPath: "b.ts" })[0]?.status,
     "movedHere",
   );
+});
+
+void test("findOutlineSymbol and symbolSegmentId", () => {
+  const inner = sym("method", "run", 38, 68);
+  const cls = sym("class", "ReviewScheduler", 1, 75, [inner]);
+  const out = outline([cls]);
+
+  assert.equal(symbolSegmentId({ kind: "method", name: "run", startLine: 38 }), "38:method:run");
+  assert.equal(findOutlineSymbol(out, "38:method:run"), inner);
+  assert.equal(
+    findOutlineSymbol(out, { kind: "method", name: "ReviewScheduler.run", startLine: 38 }),
+    inner,
+  );
+  assert.equal(
+    findOutlineSymbol(out, { kind: "class", name: "ReviewScheduler", startLine: 1 }),
+    cls,
+  );
+  assert.equal(findOutlineSymbol(out, "99:method:missing"), null);
+  assert.equal(findOutlineSymbol(null, "38:method:run"), null);
 });

@@ -54,6 +54,7 @@ import {
   sessionKey,
   symbolsKey,
 } from "../queries.ts";
+import { symbolsQuery } from "../queries/symbols.ts";
 import { queryClient } from "../queryClient.ts";
 import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
@@ -719,6 +720,99 @@ describe("Files & diff bindings", () => {
     const before = useUi.getState().context;
     fireEvent.keyDown(document.body, { key: "x" });
     expect(useUi.getState().context).not.toBe(before);
+  });
+
+  it("X expands and collapses the focused hunk's symbol", async () => {
+    covers("X");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/lines?")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                rev: "head-sha",
+                path: "a.ts",
+                from: 7,
+                to: 10,
+                lines: ["  const y = 2;", "  const z = 3;", "  return x + y;", "}"],
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+        return new Promise(() => {});
+      }),
+    );
+    const diff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [
+        {
+          path: "a.ts",
+          oldPath: "a.ts",
+          oldBlob: "old-b",
+          newBlob: "new-b",
+          status: "modified",
+          binary: false,
+          displayPath: "a.ts",
+          additions: 1,
+          deletions: 0,
+          hunks: [
+            {
+              header: "function run()",
+              oldStart: 5,
+              newStart: 5,
+              lines: [
+                { type: "context", oldNumber: 5, newNumber: 5, text: "  const x = 1;" },
+                { type: "add", oldNumber: null, newNumber: 6, text: "  return x;" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    await bootApp(makeSession({ headFiles: [makeFile("a.ts", { additions: 1 })] }), (client) => {
+      for (const ws of [true, false]) {
+        client.setQueryData(
+          diffQueryOptions(fixtureRef, "unbound", "head", "a.ts", 3, ws).queryKey,
+          diff,
+        );
+      }
+      client.setQueryData(symbolsQuery(fixtureRef, "unbound", "head", "a.ts", "shown").queryKey, {
+        oldOutline: null,
+        newOutline: {
+          blob: "new-b",
+          language: "typescript",
+          symbols: [
+            {
+              id: "5:function:run",
+              kind: "function",
+              name: "run",
+              startLine: 5,
+              endLine: 10,
+              headerEndLine: 5,
+              children: [],
+            },
+          ],
+        },
+        changed: [],
+        formattingOnlyRuns: [],
+      });
+    });
+    act(() => setActivePanelPath("a.ts"));
+    await screen.findByRole("button", { name: "run" });
+    fireEvent.keyDown(document.body, { key: "X", shiftKey: true });
+    await screen.findByText("const y = 2;");
+    await waitFor(() =>
+      expect(useUi.getState().symbolView["a.ts"]?.expanded).toEqual(["5:function:run"]),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "run" }).getAttribute("aria-pressed")).toBe("true"),
+    );
+    fireEvent.keyDown(document.body, { key: "X", shiftKey: true });
+    await waitFor(() => expect(useUi.getState().symbolView["a.ts"]?.expanded).toEqual([]));
+    await waitFor(() => expect(screen.queryByText("const y = 2;")).toBeNull());
   });
 
   it("/ focuses the file filter", async () => {

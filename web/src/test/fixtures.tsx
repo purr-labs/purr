@@ -788,6 +788,7 @@ const initialUi = (): Partial<UiState> => ({
   // large diff another test had expanded still counting as loaded.
   loadedLargeDiffs: new Set(),
   svgDiffMode: {},
+  symbolView: {},
   // Review navigation's per-tab history and cursor, and its transient requests.
   visits: EMPTY_VISITS,
   navCursor: null,

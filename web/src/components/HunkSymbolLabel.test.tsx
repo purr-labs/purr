@@ -27,13 +27,14 @@ const sym = (
   startLine: number,
   endLine: number,
   children: OutlineSymbol[] = [],
+  headerEndLine = startLine,
 ): OutlineSymbol => ({
   id: `${startLine}:${kind}:${name}`,
   kind,
   name,
   startLine,
   endLine,
-  headerEndLine: startLine,
+  headerEndLine,
   children,
 });
 
@@ -360,7 +361,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     expect(segs[2]?.classList.contains("muted")).toBe(false);
   });
 
-  it("clips hunk headers on the cell in wrap mode and split mode while keeping nowrap unified cells unclipped for sticky .hunk-lead, and caps sibling leaves at 3 with '+k more'", () => {
+  it("clips hunk headers on the cell in wrap mode and split mode while keeping nowrap unified cells unclipped for sticky .hunk-lead, and caps sibling leaves at 3 with '+k more'", async () => {
     const diffCss = readFileSync(join(dirname(__filename), "..", "styles", "diff.css"), "utf-8");
     const tdRuleMatch = /^tr\.hunk-head\s+td\s*\{([^}]*)\}/m.exec(diffCss);
     expect(tdRuleMatch?.[1]).toMatch(/white-space:\s*nowrap/);
@@ -415,9 +416,15 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
     const label = screen.getByTestId("hunk-symbol-label");
     expect(label.textContent).toBe("BigWidget › method1, method2, method3, +9 more");
+
+    // Hidden leaves behind `+9 more` can be expanded from the menu
+    fireEvent.click(screen.getByRole("button", { name: "9 more symbols" }));
+    const m4Item = await screen.findByText("method4");
+    fireEvent.click(m4Item);
+    expect(useUi.getState().symbolView["src/app/Big.tsx"]?.expanded).toEqual(["20:method:method4"]);
   });
 
-  it("quotes describe/it test titles, folds outer ancestors into the … crumb menu in a narrow pane, and jumps on click", async () => {
+  it("quotes describe/it test titles, folds outer ancestors into the … crumb menu in a narrow pane, and expands on click", async () => {
     const oldOutline = makeOutline([
       sym("test", "ReviewScheduler", 6, 23, [sym("test", "retries", 7, 22)]),
     ]);
@@ -475,9 +482,144 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     expect(item2.classList.contains("content-path")).toBe(true);
     expect(screen.getByText(":7")).toBeTruthy();
 
-    // Clicking an ancestor jumps to its startLine
+    // Clicking an ancestor in the narrow-pane menu expands that symbol
     fireEvent.click(item1);
-    expect(useUi.getState().focusLine).toBe("RIGHT:6");
+    expect(useUi.getState().symbolView["src/review/scheduler.test.ts"]?.expanded).toEqual([
+      "6:test:ReviewScheduler",
+    ]);
+  });
+
+  it("crumb menus: ArrowDown opens both the … ancestors menu and the +N more leaves menu, and Tab after open returns focus to the trigger", async () => {
+    const methods = Array.from({ length: 6 }, (_, i) =>
+      sym("method", `method${i + 1}`, (i + 1) * 5, (i + 1) * 5 + 3),
+    );
+    const outline = makeOutline([sym("class", "BigWidget", 1, 50, methods)]);
+    const multiHunk: DiffHunk = {
+      header: "export class BigWidget {",
+      oldStart: 1,
+      newStart: 1,
+      lines: methods.map((_, i) => ({
+        type: "add" as const,
+        oldNumber: null,
+        newNumber: (i + 1) * 5 + 1,
+        text: "  return;",
+      })),
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FileSymbolsContext.Provider
+          value={{ oldOutline: outline, newOutline: outline, loaded: true, narrow: true }}
+        >
+          <table>
+            <tbody>
+              <HunkHead hunk={multiHunk} columns={3} path="src/app/Big.tsx" />
+            </tbody>
+          </table>
+        </FileSymbolsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    // 1. Ancestors crumb menu (`…`)
+    const ancestorsTrigger = screen.getByRole("button", { name: "Enclosing symbols" });
+    ancestorsTrigger.focus();
+    expect(document.activeElement).toBe(ancestorsTrigger);
+
+    // ArrowDown on focused trigger opens the ancestors menu
+    fireEvent.keyDown(ancestorsTrigger, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(screen.getByText("Inside")).toBeTruthy();
+    });
+
+    // Pressing Tab inside the open menu closes it and restores focus to the same trigger element
+    fireEvent.keyDown(screen.getByText("Inside"), { key: "Tab" });
+    await waitFor(() => {
+      expect(screen.queryByText("Inside")).toBeNull();
+    });
+    expect(document.activeElement).toBe(ancestorsTrigger);
+
+    // Opening with click and pressing Tab also restores focus to the trigger
+    fireEvent.click(ancestorsTrigger);
+    await waitFor(() => {
+      expect(screen.getByText("Inside")).toBeTruthy();
+    });
+    fireEvent.keyDown(screen.getByText("Inside"), { key: "Tab" });
+    await waitFor(() => {
+      expect(screen.queryByText("Inside")).toBeNull();
+    });
+    expect(document.activeElement).toBe(ancestorsTrigger);
+
+    // 2. More-leaves menu (`+3 more`)
+    const moreTrigger = screen.getByRole("button", { name: "3 more symbols" });
+    moreTrigger.focus();
+    expect(document.activeElement).toBe(moreTrigger);
+
+    // ArrowDown on focused trigger opens the more-leaves menu
+    fireEvent.keyDown(moreTrigger, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(screen.getByText("More symbols")).toBeTruthy();
+    });
+
+    // Pressing Tab inside the open menu closes it and restores focus to the trigger
+    fireEvent.keyDown(screen.getByText("More symbols"), { key: "Tab" });
+    await waitFor(() => {
+      expect(screen.queryByText("More symbols")).toBeNull();
+    });
+    expect(document.activeElement).toBe(moreTrigger);
+
+    // Opening with click and pressing Tab also restores focus to the trigger
+    fireEvent.click(moreTrigger);
+    await waitFor(() => {
+      expect(screen.getByText("More symbols")).toBeTruthy();
+    });
+    fireEvent.keyDown(screen.getByText("More symbols"), { key: "Tab" });
+    await waitFor(() => {
+      expect(screen.queryByText("More symbols")).toBeNull();
+    });
+    expect(document.activeElement).toBe(moreTrigger);
+  });
+
+  it("hovercard aria-describedby: a path or symbol name with spaces produces a valid single whitespace-free id that points at the tooltip", () => {
+    vi.useFakeTimers();
+    try {
+      const outline = makeOutline([sym("test", "when the job is aborted", 20, 30)], "new-blob");
+      render(
+        <QueryClientProvider client={queryClient}>
+          <FileSymbolsContext.Provider
+            value={{
+              oldOutline: outline,
+              newOutline: outline,
+              loaded: true,
+              narrow: false,
+              path: "src/my file.test.ts",
+            }}
+          >
+            <table>
+              <tbody>
+                <HunkHead hunk={testHunk} columns={3} path="src/my file.test.ts" />
+              </tbody>
+            </table>
+          </FileSymbolsContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      const segBtn = screen.getByRole("button", { name: '"when the job is aborted"' });
+      fireEvent.mouseEnter(segBtn);
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+
+      const describedBy = segBtn.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      expect(describedBy).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(describedBy).not.toMatch(/\s/);
+
+      const tooltipEl = document.getElementById(describedBy!);
+      expect(tooltipEl).not.toBeNull();
+      expect(tooltipEl?.textContent).toContain('"when the job is aborted"');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("integrates with FileDiffBody and refetches symbols on whitespace-mode and move-index-updated events", async () => {
@@ -673,5 +815,412 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
         '… › "when the job is aborted"',
       );
     });
+  });
+
+  it("shows a hovercard with signature lines (startLine..headerEndLine) and 'Show all of run() · N more lines' on RIGHT segments, and keeps LEFT-only segments non-clickable (§3)", async () => {
+    vi.useFakeTimers();
+    try {
+      const oldOutline = makeOutline(
+        [
+          sym("class", "ReviewScheduler", 1, 70, [
+            sym("method", "pump", 28, 30),
+            sym("method", "run", 45, 65, [], 46),
+          ]),
+        ],
+        "old-blob",
+      );
+      const newOutline = makeOutline(
+        [sym("class", "ReviewScheduler", 1, 75, [sym("method", "run", 53, 70, [], 54)])],
+        "new-blob",
+      );
+
+      const hunk: DiffHunk = {
+        header: "export class ReviewScheduler {",
+        oldStart: 47,
+        newStart: 60,
+        lines: [
+          { type: "del", oldNumber: 28, newNumber: null, text: "  private pump() {}" },
+          { type: "context", oldNumber: 47, newNumber: 60, text: "    return result;" },
+          { type: "add", oldNumber: null, newNumber: 61, text: "    attempt += 1;" },
+          { type: "context", oldNumber: 48, newNumber: 62, text: "  }" },
+        ],
+      };
+
+      const highlightedRight = Array.from({ length: 75 }, (_, i) => `<span>line ${i + 1}</span>`);
+      highlightedRight[52] =
+        '    <span class="hl-kw">private</span> <span class="hl-fn">run</span>(';
+      highlightedRight[53] = "      job: Job,";
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <FileSymbolsContext.Provider
+            value={{
+              oldOutline,
+              newOutline,
+              loaded: true,
+              narrow: false,
+              path: "src/review/scheduler.ts",
+              highlightedRightLines: highlightedRight,
+            }}
+          >
+            <table>
+              <tbody>
+                <HunkHead hunk={hunk} columns={3} path="src/review/scheduler.ts" />
+              </tbody>
+            </table>
+          </FileSymbolsContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      const pumpSeg = screen.getByText("pump");
+      expect(pumpSeg.tagName).toBe("SPAN");
+      expect(pumpSeg.classList.contains("muted")).toBe(true);
+      fireEvent.click(pumpSeg);
+      expect(useUi.getState().symbolView["src/review/scheduler.ts"]).toBeUndefined();
+
+      const runBtn = screen.getByRole("button", { name: "run" });
+      fireEvent.mouseEnter(runBtn);
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+
+      const sig = screen.getByTestId("hunk-symbol-hovercard-sig");
+      expect(sig.textContent).toBe("private run(\n  job: Job,");
+      // run spans 53..70 (18 lines), hunk has 60, 61, 62 (3 lines) -> 15 more lines
+      expect(screen.getByText("Show all of run() · 15 more lines")).toBeTruthy();
+      expect(screen.getByText("X")).toBeTruthy();
+
+      // Clicking `run` expands it, lights the segment, and shows "context expanded to run()"
+      fireEvent.click(runBtn);
+      expect(useUi.getState().symbolView["src/review/scheduler.ts"]?.expanded).toEqual([
+        "53:method:run",
+      ]);
+      expect(runBtn.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTestId("hunk-expanded-symbol-note").textContent).toBe(
+        "context expanded to run()",
+      );
+
+      // Hovering `run` while expanded shows "Collapse run()" (F4)
+      fireEvent.mouseEnter(runBtn);
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(screen.getByText("Collapse run()")).toBeTruthy();
+
+      // Clicking `run` again collapses it
+      fireEvent.click(runBtn);
+      expect(useUi.getState().symbolView["src/review/scheduler.ts"]?.expanded).toEqual([]);
+      expect(runBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(screen.queryByTestId("hunk-expanded-symbol-note")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders a fully visible function segment as plain text (not a button) with 'Shown in full' hovercard, while partially visible functions and foldable classes stay interactive", async () => {
+    vi.useFakeTimers();
+    try {
+      const constructorSym = sym("method", "constructor", 2, 5, [], 2);
+      const saveSym = sym("method", "save", 6, 8, [], 6);
+      const settingsCls = sym("class", "Settings", 1, 9, [constructorSym, saveSym], 1);
+      const retryPolicySym = sym("function", "retryPolicy", 10, 15);
+      const cachePolicySym = sym("function", "cachePolicy", 20, 30);
+
+      const outline = makeOutline([settingsCls, retryPolicySym, cachePolicySym], "b-test");
+
+      // Hunk 1: retryPolicy is fully visible (10..15)
+      const fullFnHunk: DiffHunk = {
+        header: "export function retryPolicy() {",
+        oldStart: 10,
+        newStart: 10,
+        lines: [
+          {
+            type: "context",
+            oldNumber: 10,
+            newNumber: 10,
+            text: "export function retryPolicy() {",
+          },
+          { type: "context", oldNumber: 11, newNumber: 11, text: "  const max = 3;" },
+          { type: "del", oldNumber: 12, newNumber: null, text: "  return max * 1;" },
+          { type: "add", oldNumber: null, newNumber: 12, text: "  return max * 2;" },
+          { type: "context", oldNumber: 13, newNumber: 13, text: "}" },
+          { type: "context", oldNumber: 14, newNumber: 14, text: "" },
+          { type: "context", oldNumber: 15, newNumber: 15, text: "" },
+        ],
+      };
+
+      // Hunk 2: cachePolicy is partially visible (only 22..25 present out of 20..30)
+      const partialFnHunk: DiffHunk = {
+        header: "export function cachePolicy() {",
+        oldStart: 22,
+        newStart: 22,
+        lines: [
+          { type: "context", oldNumber: 22, newNumber: 22, text: "  const ttl = 60;" },
+          { type: "add", oldNumber: null, newNumber: 23, text: "  const fresh = true;" },
+          { type: "context", oldNumber: 24, newNumber: 24, text: "  return ttl;" },
+          { type: "context", oldNumber: 25, newNumber: 25, text: "}" },
+        ],
+      };
+
+      // Hunk 3: Settings is fully visible (1..9) and has unchanged constructor (2..5)
+      const fullClsHunk: DiffHunk = {
+        header: "export class Settings {",
+        oldStart: 1,
+        newStart: 1,
+        lines: [
+          { type: "context", oldNumber: 1, newNumber: 1, text: "export class Settings {" },
+          { type: "context", oldNumber: 2, newNumber: 2, text: "  constructor() {" },
+          { type: "context", oldNumber: 3, newNumber: 3, text: "    this.ready = true;" },
+          { type: "context", oldNumber: 4, newNumber: 4, text: "  }" },
+          { type: "context", oldNumber: 5, newNumber: 5, text: "" },
+          { type: "del", oldNumber: 6, newNumber: null, text: "  save() { return 0; }" },
+          { type: "add", oldNumber: null, newNumber: 6, text: "  save() { return 1; }" },
+          { type: "context", oldNumber: 7, newNumber: 7, text: "  }" },
+          { type: "context", oldNumber: 8, newNumber: 8, text: "}" },
+          { type: "context", oldNumber: 9, newNumber: 9, text: "" },
+        ],
+      };
+
+      // Render Hunk 1 (fully visible function)
+      const { rerender } = render(
+        <QueryClientProvider client={queryClient}>
+          <FileSymbolsContext.Provider
+            value={{
+              oldOutline: outline,
+              newOutline: outline,
+              loaded: true,
+              narrow: false,
+              baseHunks: [fullFnHunk],
+            }}
+          >
+            <table>
+              <tbody>
+                <HunkHead hunk={fullFnHunk} columns={3} path="src/settings.ts" />
+              </tbody>
+            </table>
+          </FileSymbolsContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      // Fully visible function: NOT a button
+      expect(screen.queryByRole("button", { name: "retryPolicy" })).toBeNull();
+      const retrySpan = screen.getByText("retryPolicy");
+      expect(retrySpan.tagName).toBe("SPAN");
+      expect(retrySpan.classList.contains("hunk-symbol-seg")).toBe(true);
+      expect(retrySpan.classList.contains("clickable")).toBe(false);
+
+      // Hovering fully visible function: hovercard shows sig and "Shown in full", no action button
+      fireEvent.mouseEnter(retrySpan);
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+
+      expect(screen.getByTestId("hunk-symbol-hovercard-sig")).toBeTruthy();
+      expect(screen.getByTestId("hunk-symbol-hovercard-status").textContent).toBe("Shown in full");
+      expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+      expect(screen.queryByText("X")).toBeNull();
+
+      fireEvent.mouseLeave(retrySpan);
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+
+      // Render Hunk 2 (partially visible function)
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <FileSymbolsContext.Provider
+            value={{
+              oldOutline: outline,
+              newOutline: outline,
+              loaded: true,
+              narrow: false,
+              baseHunks: [partialFnHunk],
+            }}
+          >
+            <table>
+              <tbody>
+                <HunkHead hunk={partialFnHunk} columns={3} path="src/settings.ts" />
+              </tbody>
+            </table>
+          </FileSymbolsContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      // Partially visible function: IS a button
+      const cacheBtn = screen.getByRole("button", { name: "cachePolicy" });
+      expect(cacheBtn.classList.contains("clickable")).toBe(true);
+
+      // Render Hunk 3 (fully visible class with unchanged members)
+      rerender(
+        <QueryClientProvider client={queryClient}>
+          <FileSymbolsContext.Provider
+            value={{
+              oldOutline: outline,
+              newOutline: outline,
+              loaded: true,
+              narrow: false,
+              baseHunks: [fullClsHunk],
+            }}
+          >
+            <table>
+              <tbody>
+                <HunkHead hunk={fullClsHunk} columns={3} path="src/settings.ts" />
+              </tbody>
+            </table>
+          </FileSymbolsContext.Provider>
+        </QueryClientProvider>,
+      );
+
+      // Fully visible class with unchanged constructor: IS a button (stays interactive for folding)
+      const settingsBtn = screen.getByRole("button", { name: "Settings" });
+      expect(settingsBtn.classList.contains("clickable")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders a fully visible class as plain text (not a button) when its unchanged members are pinned", () => {
+    const constructorSym = sym("method", "constructor", 2, 5, [], 2);
+    const saveSym = sym("method", "save", 6, 8, [], 6);
+    const settingsCls = sym("class", "Settings", 1, 9, [constructorSym, saveSym], 1);
+    const outline = makeOutline([settingsCls], "b-test");
+
+    const fullClsHunk: DiffHunk = {
+      header: "export class Settings {",
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: "context", oldNumber: 1, newNumber: 1, text: "export class Settings {" },
+        { type: "context", oldNumber: 2, newNumber: 2, text: "  constructor() {" },
+        { type: "context", oldNumber: 3, newNumber: 3, text: "    this.ready = true;" },
+        { type: "context", oldNumber: 4, newNumber: 4, text: "  }" },
+        { type: "context", oldNumber: 5, newNumber: 5, text: "" },
+        { type: "del", oldNumber: 6, newNumber: null, text: "  save() { return 0; }" },
+        { type: "add", oldNumber: null, newNumber: 6, text: "  save() { return 1; }" },
+        { type: "context", oldNumber: 7, newNumber: 7, text: "  }" },
+        { type: "context", oldNumber: 8, newNumber: 8, text: "}" },
+        { type: "context", oldNumber: 9, newNumber: 9, text: "" },
+      ],
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FileSymbolsContext.Provider
+          value={{
+            oldOutline: outline,
+            newOutline: outline,
+            loaded: true,
+            narrow: false,
+            baseHunks: [fullClsHunk],
+            pinnedLineKeys: new Set(["RIGHT:3"]),
+          }}
+        >
+          <table>
+            <tbody>
+              <HunkHead hunk={fullClsHunk} columns={3} path="src/settings.ts" />
+            </tbody>
+          </table>
+        </FileSymbolsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    // Because line 3 is pinned, constructor cannot fold -> Settings is inert (not a button):
+    expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
+    const settingsSpan = screen.getByText("Settings");
+    expect(settingsSpan.tagName).toBe("SPAN");
+    expect(settingsSpan.classList.contains("clickable")).toBe(false);
+  });
+
+  it("renders expanded symbol names in 'context expanded to A, B' as interactive buttons with hovercards, and offers Collapse in +N more and … crumb menus", async () => {
+    const methods = Array.from({ length: 6 }, (_, i) =>
+      sym("method", `method${i + 1}`, (i + 1) * 10, (i + 1) * 10 + 6, [], (i + 1) * 10),
+    );
+    const cls = sym("class", "JobScheduler", 5, 80, methods, 5);
+    const outline = makeOutline([cls], "b-exp");
+    const hunk: DiffHunk = {
+      header: "export class JobScheduler {",
+      oldStart: 10,
+      newStart: 10,
+      lines: methods.map((_, i) => ({
+        type: "add" as const,
+        oldNumber: null,
+        newNumber: (i + 1) * 10 + 1,
+        text: "  return;",
+      })),
+    };
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <FileSymbolsContext.Provider
+          value={{
+            oldOutline: outline,
+            newOutline: outline,
+            loaded: true,
+            narrow: false,
+            path: "src/review/scheduler.ts",
+            baseHunks: [hunk],
+            splicedSymbols: [cls, methods[3]!],
+          }}
+        >
+          <table>
+            <tbody>
+              <HunkHead hunk={hunk} columns={3} path="src/review/scheduler.ts" />
+            </tbody>
+          </table>
+        </FileSymbolsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    const note = screen.getByTestId("hunk-expanded-symbol-note");
+    expect(note.textContent).toBe("context expanded to JobScheduler, method4()");
+
+    const collapseClsBtn = screen.getByRole("button", { name: "Collapse JobScheduler" });
+    const collapseM4Btn = screen.getByRole("button", { name: "Collapse method4()" });
+    expect(collapseClsBtn.classList.contains("hunk-symbol-seg")).toBe(true);
+    expect(collapseClsBtn.classList.contains("clickable")).toBe(true);
+    expect(collapseClsBtn.classList.contains("expanded")).toBe(true);
+    expect(collapseClsBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(collapseM4Btn.getAttribute("aria-pressed")).toBe("true");
+
+    // Keyboard focus on the note button opens the hovercard offering "Collapse JobScheduler"
+    fireEvent.focus(collapseClsBtn);
+    const hoverAction = await screen.findByText("Collapse JobScheduler");
+    expect(hoverAction.closest("button")?.className).toContain("hunk-symbol-hovercard-action");
+    fireEvent.blur(collapseClsBtn);
+
+    // +3 more menu offers Collapse for expanded method4
+    fireEvent.click(screen.getByRole("button", { name: "3 more symbols" }));
+    const m4MenuItem = await screen.findByRole("menuitem", { name: "Collapse method4()" });
+    expect(m4MenuItem.getAttribute("data-expanded")).toBe("true");
+    expect(m4MenuItem.textContent).toContain("Collapse");
+    fireEvent.click(m4MenuItem);
+
+    // Narrow mode `…` ancestors menu offers Collapse for expanded JobScheduler
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <FileSymbolsContext.Provider
+          value={{
+            oldOutline: outline,
+            newOutline: outline,
+            loaded: true,
+            narrow: true,
+            path: "src/review/scheduler.ts",
+            baseHunks: [hunk],
+            splicedSymbols: [cls],
+          }}
+        >
+          <table>
+            <tbody>
+              <HunkHead hunk={hunk} columns={3} path="src/review/scheduler.ts" />
+            </tbody>
+          </table>
+        </FileSymbolsContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Enclosing symbols" }));
+    const clsMenuItem = await screen.findByRole("menuitem", { name: "Collapse JobScheduler" });
+    expect(clsMenuItem.getAttribute("data-expanded")).toBe("true");
+    expect(clsMenuItem.textContent).toContain("Collapse");
   });
 });
