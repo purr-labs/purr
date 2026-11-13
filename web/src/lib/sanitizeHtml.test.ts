@@ -77,6 +77,28 @@ describe("sanitizeHtml", () => {
       const host = parse('<p style="background:url(https://evil.test/x)">t</p>');
       expect(host.querySelector("p")?.hasAttribute("style")).toBe(false);
     });
+
+    it("preserves canonical empty span.color-swatch style and strips any spoofed swatch style or class", () => {
+      const valid = parse(
+        '<code><span class="color-swatch" style="--swatch-color:#ff0055"></span>#ff0055</code>' +
+          '<code><span class="color-swatch" style="--swatch-color:#0969da80"></span>rgba(9, 105, 218, 0.5)</code>',
+      );
+      const swatches = valid.querySelectorAll("span.color-swatch");
+      expect(swatches).toHaveLength(2);
+      expect(swatches[0]?.getAttribute("style")).toBe("--swatch-color:#ff0055");
+      expect(swatches[1]?.getAttribute("style")).toBe("--swatch-color:#0969da80");
+
+      const spoofed = parse(
+        '<span class="color-swatch" style="background:url(https://evil.test/x)"></span>' +
+          '<span class="color-swatch" style="--swatch-color:#ff0055">text</span>' +
+          '<span class="color-swatch" style="--swatch-color:#ff0055" title="spoof"></span>' +
+          '<div class="color-swatch" style="--swatch-color:#ff0055"></div>' +
+          '<span class="color-swatch hl-fn" style="--swatch-color:#ff0055"></span>' +
+          '<span class="color-swatch"></span>',
+      );
+      expect(spoofed.querySelectorAll("[style]")).toHaveLength(0);
+      expect(spoofed.querySelectorAll(".color-swatch")).toHaveLength(0);
+    });
   });
 
   describe("URL schemes", () => {

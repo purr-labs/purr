@@ -17,6 +17,11 @@
 
 import type { MarkdownIt, StateCore, Token } from "markdown-it";
 
+const linkedTextTokens = new WeakSet<Token>();
+
+/** True when `token` is a `text` token inside a Markdown or autolinked `<a>` element. */
+export const isLinkedTextToken = (token: Token): boolean => linkedTextTokens.has(token);
+
 /**
  * Options configuring repository context and actor mention resolution.
  */
@@ -298,6 +303,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         // Inside autolinks (e.g. `https://x.test/page#123` or `<https://x.test>`):
         // Neither emojis nor issue references nor mentions may apply.
         if (autolinkDepth > 0) {
+          linkedTextTokens.add(token);
           newChildren.push(token);
           continue;
         }
@@ -306,6 +312,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         // Mentions and issue numbers cannot form nested <a> tags, but emoji shortcodes still apply.
         if (linkDepth > 0) {
           token.content = replaceEmojis(token.content);
+          linkedTextTokens.add(token);
           newChildren.push(token);
           continue;
         }
@@ -363,6 +370,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = email;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);
@@ -399,6 +407,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = trimmed;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);
@@ -426,6 +435,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = linkText;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);
@@ -445,6 +455,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = linkText;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);
@@ -462,6 +473,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = linkText;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);
@@ -479,6 +491,7 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const content = new state.Token("text", "", 0);
             content.content = linkText;
             content.level = token.level + 1;
+            linkedTextTokens.add(content);
             newChildren.push(content);
 
             const close = new state.Token("link_close", "a", -1);

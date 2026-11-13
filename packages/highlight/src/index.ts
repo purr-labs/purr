@@ -13,6 +13,7 @@ const LANGUAGES: Record<string, string> = {
   html: "html",
   htm: "html",
   xml: "xml",
+  svg: "xml",
   md: "markdown",
   py: "python",
   rb: "ruby",
@@ -41,6 +42,7 @@ const LANGUAGES: Record<string, string> = {
   sql: "sql",
   graphql: "graphql",
   toml: "toml",
+  ini: "ini",
 };
 
 export const ROLE_CLASSES = [
@@ -133,29 +135,9 @@ export const isDockerfile = (path: string): boolean => {
   );
 };
 
-const HTML_ESCAPE_TEST = /[&<>"']/;
-const HTML_ESCAPE_REPLACE = /[&<>"']/g;
+import { escapeHtml } from "./escape.ts";
 
-const escapeHtmlChar = (char: string): string => {
-  switch (char) {
-    case "&":
-      return "&amp;";
-    case "<":
-      return "&lt;";
-    case ">":
-      return "&gt;";
-    case '"':
-      return "&quot;";
-    case "'":
-      return "&#39;";
-    default:
-      return char;
-  }
-};
-
-/** Escapes markup-significant characters. */
-export const escapeHtml = (text: string): string =>
-  HTML_ESCAPE_TEST.test(text) ? text.replace(HTML_ESCAPE_REPLACE, escapeHtmlChar) : text;
+export { escapeHtml };
 
 export const languageFor = (path: string | null): string | null => {
   if (!path) return null;
@@ -179,3 +161,14 @@ export const languageForFence = (info: string): string | null => {
   if (!token) return null;
   return Object.hasOwn(FENCE_ALIASES, token) ? (FENCE_ALIASES[token] ?? null) : null;
 };
+
+export {
+  escapeHtmlWithSwatches,
+  hasColorCandidate,
+  scanLineColors,
+  SWATCH_CLASS,
+  SWATCH_STYLE_RE,
+  swatchSpanHtml,
+  type ColorMatch,
+  type LineColorAstContext,
+} from "./colors.ts";

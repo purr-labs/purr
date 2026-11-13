@@ -1,5 +1,5 @@
 import type { Token } from "markdown-it";
-import { escapeHtml, languageForFence } from "@purr/highlight";
+import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import type { DiffFile, DiffHunk, DiffLine, Side } from "@purr/api-types";
 import {
   createMarkdownFileRenderer,
@@ -8,7 +8,7 @@ import {
 } from "../markdown.ts";
 import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
 import { whitespaceMarks } from "./diff.ts";
-import { findTagEnd, markRanges, sliceHtml } from "./markRanges.ts";
+import { decodeHtmlText, markRanges, sliceHtml } from "./markRanges.ts";
 import type { Coverage, WriteBounds } from "./reviewProgress.ts";
 import { isLineCovered } from "./reviewProgress.ts";
 import { sanitizeHtml } from "./sanitizeHtml.ts";
@@ -189,55 +189,7 @@ export interface MarkdownDiffModel {
 
 const sanitizeFileHtml = (html: string): string => sanitizeHtml(html, undefined, { mode: "file" });
 
-const ENTITY_RE = /&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/y;
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: "\u00a0",
-};
-
-/**
- * Decodes an HTML fragment into plain text using the exact same tag-skipping and
- * entity-advancing rules as `markRanges` and `sliceHtml`, so `decodeHtmlText(h).length`
- * is always equal to `htmlTextLength(h)`.
- */
-export const decodeHtmlText = (html: string): string => {
-  let out = "";
-  let idx = 0;
-  const n = html.length;
-  while (idx < n) {
-    const ch = html[idx]!;
-    if (ch === "<") {
-      const close = findTagEnd(html, idx);
-      idx = close === -1 ? n : close + 1;
-      continue;
-    }
-    if (ch === "&") {
-      ENTITY_RE.lastIndex = idx;
-      const match = ENTITY_RE.exec(html);
-      if (match) {
-        idx += match[0].length;
-        if (match[1] !== undefined) {
-          const code = Number.parseInt(match[1], 10);
-          out += code > 0 && code <= 0xffff ? String.fromCharCode(code) : "\uFFFD";
-        } else if (match[2] !== undefined) {
-          const code = Number.parseInt(match[2], 16);
-          out += code > 0 && code <= 0xffff ? String.fromCharCode(code) : "\uFFFD";
-        } else if (match[3] !== undefined) {
-          out += NAMED_ENTITIES[match[3].toLowerCase()] ?? "\uFFFD";
-        }
-        continue;
-      }
-    }
-    out += ch;
-    idx += 1;
-  }
-  return out;
-};
+export { decodeHtmlText };
 
 export const tableRowFindText = (cells: readonly { html: string }[]): string =>
   cells.map((cell) => decodeHtmlText(cell.html)).join("\n");
@@ -958,7 +910,7 @@ const parseSideBlocks = (
             const ln = Math.min(end1, start1 + idx + 1);
             lineRange = [ln, ln];
           }
-          const escaped = escapeHtml(codeText);
+          const escaped = escapeHtmlWithSwatches(codeText);
           const wrapOpen = '<pre><code class="hl-fence">';
           const wrapClose = "</code></pre>";
           return {

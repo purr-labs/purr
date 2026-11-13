@@ -14,7 +14,7 @@ import {
 } from "react";
 import { Circle, Square } from "lucide-react";
 import { useQueries } from "@tanstack/react-query";
-import { escapeHtml } from "@purr/highlight";
+import { escapeHtmlWithSwatches } from "@purr/highlight";
 import type { DiffFile, DiffResponse, MarksPayload, NotePayload, Side } from "@purr/api-types";
 import { chunkId } from "../lib/blockHeights.ts";
 import { effectiveView, whitespaceMarks } from "../lib/diff.ts";
@@ -481,8 +481,8 @@ const renderFenceLineHtml = (
     const rightHl = rightLines?.[fm.fenceLineIndex];
     if (leftHl !== undefined || rightHl !== undefined) {
       return composeIntralineHtml(
-        leftHl ?? escapeHtml(fm.leftCodeText ?? ""),
-        rightHl ?? escapeHtml(fm.codeText),
+        leftHl ?? escapeHtmlWithSwatches(fm.leftCodeText ?? ""),
+        rightHl ?? escapeHtmlWithSwatches(fm.codeText),
         whitespaceMarks(file),
         {
           leftOpen: '<pre><code class="hl-fence">',

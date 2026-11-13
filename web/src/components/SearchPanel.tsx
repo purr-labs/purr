@@ -11,7 +11,7 @@ import {
 } from "react";
 import { X } from "lucide-react";
 import type { SearchMode, SearchResponse, SearchResult, SessionPayload } from "@purr/api-types";
-import { escapeHtml, languageFor } from "@purr/highlight";
+import { escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { queryProblem, type QueryProblem } from "@purr/search-query";
 
 import { jumpToSearchResult } from "../actions.ts";
@@ -75,7 +75,8 @@ export const resultLineHtml = (
   result: Pick<SearchResult, "line" | "text" | "matchStart" | "matchEnd">,
 ): string => {
   const serverLine = result.line >= 1 ? lines?.[result.line - 1] : undefined;
-  const baseHtml = serverLine !== undefined ? sanitizeHtml(serverLine) : escapeHtml(result.text);
+  const baseHtml =
+    serverLine !== undefined ? sanitizeHtml(serverLine) : escapeHtmlWithSwatches(result.text);
   const markedHtml =
     result.matchStart !== undefined &&
     result.matchEnd !== undefined &&

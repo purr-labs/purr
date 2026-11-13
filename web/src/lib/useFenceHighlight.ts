@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { escapeHtmlWithSwatches } from "@purr/highlight";
 import { useQuery } from "@tanstack/react-query";
 import type { MarkdownFence } from "../markdown.ts";
 import {
@@ -97,7 +98,7 @@ const FenceHighlighter = ({
     element.innerHTML = verifiedHtml;
     return () => {
       if (element.isConnected && element.textContent === text) {
-        element.textContent = text;
+        element.innerHTML = sanitizeHtml(escapeHtmlWithSwatches(text));
       }
     };
   }, [element, verifiedHtml, text]);

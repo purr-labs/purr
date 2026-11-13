@@ -14,7 +14,55 @@ const normalizeSegments = (segments: readonly Segment[]): Segment[] => {
   return merged;
 };
 
-const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
+const ENTITY_RE = /&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/y;
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+
+/**
+ * Decodes an HTML fragment into plain text using the exact same tag-skipping and
+ * entity-advancing rules as `markRanges` and `sliceHtml`, so `decodeHtmlText(h).length`
+ * is always equal to `htmlTextLength(h)`.
+ */
+export const decodeHtmlText = (html: string): string => {
+  let out = "";
+  let idx = 0;
+  const n = html.length;
+  while (idx < n) {
+    const ch = html[idx]!;
+    if (ch === "<") {
+      const close = findTagEnd(html, idx);
+      idx = close === -1 ? n : close + 1;
+      continue;
+    }
+    if (ch === "&") {
+      ENTITY_RE.lastIndex = idx;
+      const match = ENTITY_RE.exec(html);
+      if (match) {
+        idx += match[0].length;
+        if (match[1] !== undefined) {
+          const code = Number.parseInt(match[1], 10);
+          out += code > 0 && code <= 0xffff ? String.fromCharCode(code) : "\uFFFD";
+        } else if (match[2] !== undefined) {
+          const code = Number.parseInt(match[2], 16);
+          out += code > 0 && code <= 0xffff ? String.fromCharCode(code) : "\uFFFD";
+        } else if (match[3] !== undefined) {
+          out += NAMED_ENTITIES[match[3].toLowerCase()] ?? "\uFFFD";
+        }
+        continue;
+      }
+    }
+    out += ch;
+    idx += 1;
+  }
+  return out;
+};
 
 const VOID_TAGS = new Set([
   "area",
@@ -227,6 +275,17 @@ export const sliceHtml = (html: string, start: number, end: number): string => {
         const top = openStack.pop();
         if (top?.emitted) {
           out += top.closeTag;
+        } else if (
+          top &&
+          top.openTag.includes('class="color-swatch"') &&
+          start <= textPos &&
+          textPos < end
+        ) {
+          // Empty `<span class="color-swatch" ...></span>` precedes the color
+          // literal starting at `textPos` (`@purr/highlight`), so it belongs to
+          // whichever slice contains `textPos`.
+          emitAncestors();
+          out += top.openTag + top.closeTag;
         }
       } else if (rawTag.startsWith("<!")) {
         if (textPos >= start && textPos < end) {

@@ -18,7 +18,7 @@
 //     or `danger-zone`) to spoof host UI chrome in rendered comment bodies.
 //   - Inputs are restricted to task-list checkboxes: any non-checkbox input is dropped.
 
-import { ROLE_CLASSES } from "@purr/highlight";
+import { ROLE_CLASSES, SWATCH_CLASS, SWATCH_STYLE_RE } from "@purr/highlight";
 import DOMPurify from "dompurify";
 import type {
   Config,
@@ -86,9 +86,9 @@ const ALLOWED_TAGS: string[] = [
 /**
  * Permitted attributes across all elements.
  *
- * Event handlers (onerror, onload, onclick, etc.) and the `style` attribute
- * (which can exfiltrate data or trigger styling attacks via url()) are strictly
- * excluded.
+ * Event handlers (onerror, onload, onclick, etc.) are strictly excluded.
+ * `style` is rejected for all elements except empty `<span class="color-swatch">`
+ * nodes carrying a canonical `--swatch-color:#rrggbb[aa]` value (`SWATCH_STYLE_RE`).
  */
 const ALLOWED_ATTR: string[] = [
   "align",
@@ -106,6 +106,7 @@ const ALLOWED_ATTR: string[] = [
   "rowspan",
   "src",
   "srcset",
+  "style",
   "title",
   "type",
   "width",
@@ -131,6 +132,7 @@ const ADD_URI_SAFE_ATTR: string[] = [
   "media",
   "open",
   "rowspan",
+  "style",
   "type",
   "width",
 ];
@@ -148,6 +150,7 @@ const ADD_URI_SAFE_ATTR: string[] = [
  * the mention resolver.
  */
 const ALLOWED_EXACT_CLASSES = new Set<string>([
+  SWATCH_CLASS,
   "comment-image",
   "task-list-item",
   "task-list-item-checkbox",
@@ -219,6 +222,13 @@ const purify =
     : typeof window !== "undefined"
       ? DOMPurify(window)
       : DOMPurify;
+
+const isCanonicalColorSwatch = (node: Element): boolean =>
+  node.tagName.toLowerCase() === "span" &&
+  node.childNodes.length === 0 &&
+  node.attributes.length === 2 &&
+  node.getAttribute("class") === SWATCH_CLASS &&
+  SWATCH_STYLE_RE.test(node.getAttribute("style") ?? "");
 
 // Attribute hook: enforces URL scheme restrictions and class token allowlists.
 purify.addHook(
@@ -344,6 +354,17 @@ let activeMode: "comment" | "file" = "comment";
 
 purify.addHook("afterSanitizeAttributes", (node: Node) => {
   if (!(node instanceof Element)) return;
+  // Post-condition on `style` and `.color-swatch`: only an empty `<span class="color-swatch"
+  // style="--swatch-color:#rrggbb[aa]">` with no other attributes may keep either.
+  if (node.hasAttribute("style") || node.classList.contains(SWATCH_CLASS)) {
+    if (!isCanonicalColorSwatch(node)) {
+      node.removeAttribute("style");
+      node.classList.remove(SWATCH_CLASS);
+      if (node.classList.length === 0) {
+        node.removeAttribute("class");
+      }
+    }
+  }
   // The decorator runs first so a class it adds sits before target/rel.
   activeDecorator?.(node);
   // The sanitizer is the sole owner of link and image safety attributes.

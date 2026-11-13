@@ -44,7 +44,7 @@ void test("HIGHLIGHTER_VERSION embeds the installed web-tree-sitter version and 
       typeof wtsPkg.version === "string",
   );
   assert.equal(wtsPkg.version, "0.27.1");
-  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.1.0-roles-1`);
+  assert.equal(HIGHLIGHTER_VERSION, `ts-${wtsPkg.version}-grammars-0.1.0-roles-2`);
 });
 
 void test("only src/highlightWorker.ts in src/ imports src/highlight/engine.ts, and @purr/highlight is pure", () => {
@@ -133,7 +133,9 @@ void test("languageFor knows C, C++, C#, Swift, PHP and the extra JS/TS/HTML/she
     ["a.cts", "typescript"],
     ["page.htm", "html"],
     ["page.html", "html"],
+    ["icon.svg", "xml"],
     ["Cargo.toml", "toml"],
+    ["settings.ini", "ini"],
     ["run.bash", "bash"],
   ];
   for (const [path, language] of cases) assert.equal(languageFor(path), language, path);

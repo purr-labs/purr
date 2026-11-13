@@ -115,7 +115,6 @@ import {
   switchScope,
   updateComment,
 } from "../actions.ts";
-import { escapeHtml } from "@purr/highlight";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -125,7 +124,7 @@ import {
   isReviewLine,
   progressLabel,
 } from "../lib/reviewProgress.ts";
-import { useFileHighlight } from "../lib/useBlobHighlight.ts";
+import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
 import { DependencyChip } from "./DependencyChip.tsx";
@@ -3848,10 +3847,6 @@ const CodeHtml = memo(function CodeHtml({ html }: { html: string }): ReactNode {
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
-/** A line's HTML on one side: the server's highlighting when loaded, else escaped text. */
-const lineHtml = (lines: readonly string[] | null, number: number | null, text: string): string =>
-  (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
-
 /**
  * Combined per-cell selector for find + occurrence marks: returns `""` immediately
  * when neither find nor occurrence is active (zero allocations while scrolling).
@@ -4716,7 +4711,7 @@ const SplitCell = ({
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           {fold && <SymbolFoldMarkerButton fold={fold} path={path} />}
-          <CodeHtml html={html ?? escapeHtml(line.text)} />
+          <CodeHtml html={html ?? lineHtml(null, null, line.text)} />
           {isFolded && fold && <SymbolFoldPill fold={fold} path={path} lineText={line.text} />}
           {hasOccurrence && number !== null && (
             <RestoreSelection

@@ -36,8 +36,8 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-import { escapeHtml, languageForFence } from "@purr/highlight";
-import { githubPipeline } from "./lib/githubPipeline.ts";
+import { escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
+import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
 
@@ -235,7 +235,10 @@ const fenceRule: RendererRule = (tokens, idx, _options, env) => {
   if (isRenderEnv(env) && env.fences) {
     env.fences.push({ language, text: token.content });
   }
-  return `<pre><code class="hl-fence">${escapeHtml(token.content)}</code></pre>\n`;
+  // Renders optimistic plain-text swatches immediately (including for plain
+  // fences and offline/unrouted renders); when `useFenceHighlight` resolves
+  // for a supported language, server AST-highlighted markup replaces this.
+  return `<pre><code class="hl-fence">${escapeHtmlWithSwatches(token.content)}</code></pre>\n`;
 };
 
 /**
@@ -796,7 +799,16 @@ export const createMarkdownParser = (options: MarkdownParserOptions): MarkdownIt
 
   // Code inline rule: use purr's escapeHtml to escape quotes to &quot;
   md.renderer.rules.code_inline = (tokens, idx) =>
-    `<code>${escapeHtml(tokens[idx]!.content)}</code>`;
+    `<code>${escapeHtmlWithSwatches(tokens[idx]!.content)}</code>`;
+
+  // Prose text: decorate color literals outside links while keeping markdown-it's quote escaping
+  md.renderer.rules.text = (tokens, idx) => {
+    const token = tokens[idx]!;
+    if (isLinkedTextToken(token)) {
+      return md.utils.escapeHtml(token.content);
+    }
+    return escapeHtmlWithSwatches(token.content, md.utils.escapeHtml);
+  };
 
   // Lists: compact tags without internal newlines
   md.renderer.rules.bullet_list_open = () => "<ul>";

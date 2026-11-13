@@ -36,7 +36,7 @@
 // pending or offline-outbox comment, which github.com couldn't act on either).
 
 import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
-import { escapeHtml, languageFor } from "@purr/highlight";
+import { escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 
 import { markdown } from "../markdown.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
@@ -175,7 +175,7 @@ export const SuggestionDiff = ({
     () =>
       added.map((text, index) => {
         const raw = addedLines?.[index];
-        return sanitizeHtml(raw ?? escapeHtml(text));
+        return sanitizeHtml(raw ?? escapeHtmlWithSwatches(text));
       }),
     [added, addedLines],
   );

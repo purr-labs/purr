@@ -467,14 +467,17 @@ const GOLDEN_SNIPPETS: Record<
       [1, /\.<span class="hl-attr">diff-row<\/span>:<span class="hl-attr">hover<\/span>/],
       [
         2,
-        /<span class="hl-attr">color<\/span>: <span class="hl-fn">var<\/span>\(<span class="hl-attr">--fg<\/span>, #<span class="hl-string">1e293b<\/span>\);/,
+        /<span class="hl-attr">color<\/span>: <span class="hl-fn">var<\/span>\(<span class="hl-attr">--fg<\/span>, <span class="color-swatch" style="--swatch-color:#1e293b"><\/span>#<span class="hl-string">1e293b<\/span>\);/,
       ],
     ],
   },
   scss: {
     code: "$primary: #3b82f6;\n@mixin card($r: 6px) {\n  display: flex;\n  border-radius: $r;\n}\na[data-state=open] { @include card(8px); }\n",
     expected: [
-      [0, /<span class="hl-attr">\$primary<\/span>: #<span class="hl-string">3b82f6<\/span>;/],
+      [
+        0,
+        /<span class="hl-attr">\$primary<\/span>: <span class="color-swatch" style="--swatch-color:#3b82f6"><\/span>#<span class="hl-string">3b82f6<\/span>;/,
+      ],
       [
         1,
         /<span class="hl-keyword">@mixin<\/span> <span class="hl-fn">card<\/span>\(<span class="hl-attr">\$r<\/span>: <span class="hl-attr">6px<\/span>\)/,
@@ -1009,7 +1012,7 @@ void test("injections: Markdown inline, fenced TS, unknown-language fence, TS ht
   const jsLines = (await sharedEngine.highlightLines(jsCss, "javascript"))!;
   assert.equal(
     jsLines[0],
-    '<span class="hl-keyword">const</span> s = <span class="hl-fn">css</span><span class="hl-string">`</span>.<span class="hl-attr">btn</span> { <span class="hl-attr">color</span>: #<span class="hl-string">ff0055</span>; <span class="hl-attr">display</span>: flex; }<span class="hl-string">`</span>;',
+    '<span class="hl-keyword">const</span> s = <span class="hl-fn">css</span><span class="hl-string">`</span>.<span class="hl-attr">btn</span> { <span class="hl-attr">color</span>: <span class="color-swatch" style="--swatch-color:#ff0055"></span>#<span class="hl-string">ff0055</span>; <span class="hl-attr">display</span>: flex; }<span class="hl-string">`</span>;',
   );
 
   // 4. HTML <style> and <script>
@@ -1021,7 +1024,7 @@ void test("injections: Markdown inline, fenced TS, unknown-language fence, TS ht
   const htmlLines = (await sharedEngine.highlightLines(htmlDoc, "html"))!;
   assert.equal(
     htmlLines[0],
-    '&lt;<span class="hl-tag">style</span>&gt;.<span class="hl-attr">hero</span> { <span class="hl-attr">color</span>: #<span class="hl-string">10b981</span>; }&lt;/<span class="hl-tag">style</span>&gt;',
+    '&lt;<span class="hl-tag">style</span>&gt;.<span class="hl-attr">hero</span> { <span class="hl-attr">color</span>: <span class="color-swatch" style="--swatch-color:#10b981"></span>#<span class="hl-string">10b981</span>; }&lt;/<span class="hl-tag">style</span>&gt;',
   );
   assert.equal(
     htmlLines[1],
@@ -1703,4 +1706,121 @@ void test("multi-paragraph Markdown block quotes emit a linear number of spans a
   const dedupSpans = dedupCollector.lineSpans.reduce((sum, row) => sum + row.length, 0);
   // 2 lines from single parent block_quote expansion + 2 captures on block_quote_marker + 1 capture on block_continuation = 5 spans (would be 7 without parent.id deduplication)
   assert.equal(dedupSpans, 5);
+});
+
+void test("AST-driven color swatches cover CSS, SVG, TOML, YAML, INI, and TS while excluding private fields and selectors", async () => {
+  // CSS: `color_value` (including non-repeated 3-digit `#123`) and `rgb(a)` get swatches;
+  // `id_selector` (`#bed`, `#cab:hover`) does not.
+  const cssLines = (await sharedEngine.highlightLines(
+    [
+      "#bed, #cab:hover {",
+      "  --demo-bg: #ffffff;",
+      "  color: #123;",
+      "  background: rgba(9, 105, 218, 0.5);",
+      "}",
+      "",
+    ].join("\n"),
+    "css",
+  ))!;
+  assert.doesNotMatch(cssLines[0]!, /color-swatch/);
+  assert.match(cssLines[1]!, /style="--swatch-color:#ffffff"/);
+  assert.match(cssLines[2]!, /style="--swatch-color:#112233"/);
+  assert.match(cssLines[3]!, /style="--swatch-color:#0969da80"/);
+
+  // TypeScript: private fields in declarations, member access, and `in` expressions
+  // (`#fade in x`) are `private_property_identifier` AST nodes and never get swatches,
+  // while quoted strings get swatches outside the quotes and stay flat.
+  const tsLines = (await sharedEngine.highlightLines(
+    [
+      "class PaletteTransition {",
+      "  #fade = 180;",
+      "  has(x: object) { return #fade in x && this.#fade > 0; }",
+      '  accent = "#10b981";',
+      '  border = "1px solid #333";',
+      '  notes = "Tracked in PR #153, #252, and Stack #131";',
+      "}",
+      "",
+    ].join("\n"),
+    "typescript",
+  ))!;
+  assert.doesNotMatch(tsLines[1]!, /color-swatch/);
+  assert.doesNotMatch(tsLines[2]!, /color-swatch/);
+  assert.match(
+    tsLines[3]!,
+    /<span class="color-swatch" style="--swatch-color:#10b981"><\/span><span class="hl-string">&quot;#10b981&quot;<\/span>/,
+  );
+  assert.match(
+    tsLines[4]!,
+    /<span class="hl-string">&quot;1px solid <\/span><span class="color-swatch" style="--swatch-color:#333333"><\/span><span class="hl-string">#333&quot;<\/span>/,
+  );
+  assert.doesNotMatch(tsLines[5]!, /color-swatch/);
+  for (const line of tsLines) {
+    assert.doesNotMatch(line, /<span [^>]*>[^<]*<span /);
+  }
+
+  // SVG (via xml), TOML, YAML, INI, Bash, and Python comments
+  const svgLines = (await sharedEngine.highlightLines(
+    '<svg><rect fill="#10b981" stroke="rgb(9 105 218 / 50%)"/></svg>\n',
+    languageFor("icon.svg"),
+  ))!;
+  assert.match(
+    svgLines[0]!,
+    /fill<\/span>=<span class="color-swatch" style="--swatch-color:#10b981"><\/span>&quot;/,
+  );
+  assert.match(svgLines[0]!, /style="--swatch-color:#0969da80"/);
+
+  const tomlLines = (await sharedEngine.highlightLines(
+    'accent = "#10b981"\n#fade comment\n',
+    "toml",
+  ))!;
+  assert.match(tomlLines[0]!, /style="--swatch-color:#10b981"/);
+  assert.doesNotMatch(tomlLines[1]!, /color-swatch/);
+
+  const yamlLines = (await sharedEngine.highlightLines(
+    "accent: '#0af'\nring: rgb(16, 185, 129)\n",
+    "yaml",
+  ))!;
+  assert.match(yamlLines[0]!, /style="--swatch-color:#00aaff"/);
+  assert.match(yamlLines[1]!, /style="--swatch-color:#10b981"/);
+
+  const iniLines = (await sharedEngine.highlightLines(
+    "[theme]\nprimary = #10b981\n",
+    languageFor("app.ini"),
+  ))!;
+  assert.match(iniLines[1]!, /style="--swatch-color:#10b981"/);
+
+  const bashLines = (await sharedEngine.highlightLines("echo ${#fade}\nCOLOR=#10b981\n", "bash"))!;
+  assert.doesNotMatch(bashLines[0]!, /color-swatch/);
+  assert.match(bashLines[1]!, /style="--swatch-color:#10b981"/);
+
+  // Positive AST allowlist across C, C#, Rust, and SQL: `#define` string literals
+  // get swatches while `#param` stringification, `#region`, Rust macro tokens, and
+  // SQL `#temp` tables do not.
+  const cLines = (await sharedEngine.highlightLines(
+    '#define ACCENT "#10b981"\n#define STR(fade) #fade\n',
+    "c",
+  ))!;
+  assert.match(cLines[0]!, /style="--swatch-color:#10b981"/);
+  assert.doesNotMatch(cLines[1]!, /color-swatch/);
+
+  const csLines = (await sharedEngine.highlightLines(
+    '#region #fade\nstring s = "#10b981";\n#endregion\n',
+    "csharp",
+  ))!;
+  assert.doesNotMatch(csLines[0]!, /color-swatch/);
+  assert.match(csLines[1]!, /style="--swatch-color:#10b981"/);
+
+  const rustLines = (await sharedEngine.highlightLines(
+    'macro_rules! m { () => { ( #cafe ) }; }\nlet s = r#"#10b981"#;\n',
+    "rust",
+  ))!;
+  assert.doesNotMatch(rustLines[0]!, /color-swatch/);
+  assert.match(rustLines[1]!, /style="--swatch-color:#10b981"/);
+
+  const sqlLines = (await sharedEngine.highlightLines(
+    "SELECT * FROM #fade WHERE c = '#10b981';\n",
+    "sql",
+  ))!;
+  assert.equal((sqlLines[0]!.match(/color-swatch/g) ?? []).length, 1);
+  assert.match(sqlLines[0]!, /style="--swatch-color:#10b981"/);
 });

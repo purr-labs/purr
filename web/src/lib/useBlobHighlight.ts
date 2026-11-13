@@ -7,7 +7,7 @@
 // Rows render escaped text until it arrives; the swap changes colour only,
 // never height.
 import type { DiffFile, DiffResponse, HighlightPayload, SessionPayload } from "@purr/api-types";
-import { escapeHtml } from "@purr/highlight";
+import { escapeHtmlWithSwatches } from "@purr/highlight";
 import { useQuery, type NotifyOnChangeProps, type UseQueryOptions } from "@tanstack/react-query";
 import { useContext, useDeferredValue, useMemo } from "react";
 
@@ -42,12 +42,16 @@ export interface HighlightRepoRef {
   generated?: boolean;
 }
 
-/** A line's HTML on one side: the server's highlighting when loaded, else escaped text. */
+/**
+ * A line's HTML on one side: the server's AST-highlighted (and swatch-annotated)
+ * line when loaded, else escaped text with plain-text color swatches (covering
+ * `.txt` / unindexed extensions and avoiding cold-load shift on `#rrggbb`/`rgb()`).
+ */
 export const lineHtml = (
   lines: readonly string[] | null,
   number: number | null,
   text: string,
-): string => (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
+): string => (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtmlWithSwatches(text);
 
 export const useBlobHighlight = (
   side: HighlightSide | null,

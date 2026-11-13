@@ -13,7 +13,15 @@ import {
 } from "web-tree-sitter";
 
 import type { LineRun, OutlineSymbol } from "@purr/api-types";
-import { escapeHtml, languageForFence, type RoleClass } from "@purr/highlight";
+import {
+  escapeHtml,
+  hasColorCandidate,
+  languageForFence,
+  scanLineColors,
+  swatchSpanHtml,
+  type ColorMatch,
+  type RoleClass,
+} from "@purr/highlight";
 
 import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
@@ -225,17 +233,195 @@ const numHeapPop = (heap: number[]): void => {
   heap[idx] = last;
 };
 
+const EMPTY_COLOR_MATCHES: readonly ColorMatch[] = [];
+const HASH_HEX_CANDIDATE_RE = /#[0-9a-fA-F]{3,}/g;
+
+type HashAstKind = "exclude" | "css-color" | "allow";
+
+const isCssGrammar = (id: GrammarId): boolean => id === "css" || id === "scss";
+
+const isMarkupOrConfigGrammar = (id: GrammarId): boolean => {
+  switch (id) {
+    case "html":
+    case "xml":
+    case "json":
+    case "yaml":
+    case "toml":
+    case "ini":
+    case "bash":
+    case "dockerfile":
+    case "make":
+    case "markdown":
+    case "markdown_inline":
+      return true;
+    default:
+      return false;
+  }
+};
+const COMMENT_NODE_RE = /comment/i;
+const STRING_OR_TEXT_NODE_RE = /string|str_|literal|jsx_text/i;
+
+const findCommentAncestor = (node: Node): Node | null => {
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 3; depth++) {
+    if (COMMENT_NODE_RE.test(cur.type)) return cur;
+    cur = cur.parent;
+  }
+  return null;
+};
+
+const hasStringOrTextAncestor = (node: Node): boolean => {
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 4; depth++) {
+    if (STRING_OR_TEXT_NODE_RE.test(cur.type)) return true;
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const pointInRanges = (row: number, column: number, ranges: readonly Range[]): boolean => {
+  for (const r of ranges) {
+    const afterStart =
+      row > r.startPosition.row ||
+      (row === r.startPosition.row && column >= r.startPosition.column);
+    if (!afterStart) continue;
+    const beforeEnd =
+      row < r.endPosition.row || (row === r.endPosition.row && column < r.endPosition.column);
+    if (beforeEnd) return true;
+  }
+  return false;
+};
+
+const collectHashCandidateCols = (rawLines: readonly string[]): Map<number, number[]> | null => {
+  let byRow: Map<number, number[]> | null = null;
+  for (let r = 0; r < rawLines.length; r++) {
+    const line = rawLines[r]!;
+    if (line.length < 4 || !line.includes("#")) continue;
+    HASH_HEX_CANDIDATE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = HASH_HEX_CANDIDATE_RE.exec(line)) !== null) {
+      byRow ??= new Map();
+      let list = byRow.get(r);
+      if (!list) {
+        list = [];
+        byRow.set(r, list);
+      }
+      list.push(m.index);
+    }
+  }
+  return byRow;
+};
+
+const classifyHashAt = (
+  rootNode: Node,
+  grammarId: GrammarId,
+  row: number,
+  hashCol: number,
+  lineText: string,
+): HashAstKind => {
+  const node = rootNode.descendantForPosition(
+    { row, column: hashCol },
+    { row, column: hashCol + 1 },
+  );
+  if (!node) return "exclude";
+
+  const commentNode = findCommentAncestor(node);
+  if (commentNode) {
+    return commentNode.startPosition.row === row && commentNode.startPosition.column === hashCol
+      ? "exclude"
+      : "allow";
+  }
+
+  const type = node.type;
+  const parentType = node.parent?.type;
+
+  // Stylesheets (`css`, `scss`): positively allow `(color_value)` (including
+  // 3-digit `#123`) and strings; exclude selectors (`#bed {`, `#cab:hover`).
+  if (isCssGrammar(grammarId)) {
+    if (type === "color_value" || parentType === "color_value") return "css-color";
+    if (hasStringOrTextAncestor(node)) return "allow";
+    return "exclude";
+  }
+
+  // Markup, config, shell, and Markdown: allow attribute values, scalars, text,
+  // and env assignments while excluding Bash `${#var}` length expansions.
+  if (isMarkupOrConfigGrammar(grammarId)) {
+    if (grammarId === "bash" && parentType === "expansion") return "exclude";
+    return "allow";
+  }
+
+  // Programming languages: allow `#hex` exclusively inside string/template/JSX-text
+  // literals (plus quoted strings inside C/C++ `#define` values); bare code tokens
+  // (`#fade`, SQL `#temp`, Rust macro tokens, C `#param` stringification) are excluded.
+  if (hasStringOrTextAncestor(node)) return "allow";
+  if (
+    (grammarId === "c" || grammarId === "cpp") &&
+    type === "preproc_arg" &&
+    parentType === "preproc_def" &&
+    hashCol > 0 &&
+    (lineText[hashCol - 1] === '"' || lineText[hashCol - 1] === "'")
+  ) {
+    return "allow";
+  }
+
+  return "exclude";
+};
+
+const lineSwatchesFor = (
+  lineText: string,
+  rowHashKinds: ReadonlyMap<number, "exclude" | "css-color"> | undefined,
+): readonly ColorMatch[] => {
+  if (!hasColorCandidate(lineText)) return EMPTY_COLOR_MATCHES;
+  if (!rowHashKinds || rowHashKinds.size === 0) {
+    return scanLineColors(lineText);
+  }
+  let excludedHashCols: Set<number> | undefined;
+  let cssColorCols: Set<number> | undefined;
+  for (const [col, kind] of rowHashKinds) {
+    if (kind === "exclude") {
+      excludedHashCols ??= new Set();
+      excludedHashCols.add(col);
+    } else {
+      cssColorCols ??= new Set();
+      cssColorCols.add(col);
+    }
+  }
+  return scanLineColors(lineText, { excludedHashCols, cssColorCols });
+};
+
 /**
  * Resolves overlapping spans on a single line into flat `<span>` markup with
  * adjacent same-role spans merged, via an $O(N \log N)$ sweep over sorted
  * boundary coordinates.
  */
-export const renderLine = (lineText: string, spans: readonly HighlightSpan[]): string => {
+export const renderLine = (
+  lineText: string,
+  spans: readonly HighlightSpan[],
+  swatches: readonly ColorMatch[] = EMPTY_COLOR_MATCHES,
+): string => {
   const lineLen = lineText.length;
+  if (lineLen === 0) return "";
   const spanCount = spans.length;
-  if (spanCount === 0 || lineLen === 0) return escapeHtml(lineText);
+  const swatchCount = swatches.length;
+  if (spanCount === 0) {
+    if (swatchCount === 0) return escapeHtml(lineText);
+    let out = "";
+    let cursor = 0;
+    for (let i = 0; i < swatchCount; i++) {
+      const sw = swatches[i]!;
+      if (sw.insertAt > cursor) {
+        out += escapeHtml(lineText.slice(cursor, sw.insertAt));
+        cursor = sw.insertAt;
+      }
+      out += swatchSpanHtml(sw.cssHex);
+    }
+    if (cursor < lineLen) {
+      out += escapeHtml(lineText.slice(cursor));
+    }
+    return out;
+  }
 
-  const rawPoints = new Int32Array(spanCount * 2 + 2);
+  const rawPoints = new Int32Array(spanCount * 2 + swatchCount + 2);
   let rawLen = 0;
   rawPoints[rawLen++] = 0;
   rawPoints[rawLen++] = lineLen;
@@ -253,6 +439,10 @@ export const renderLine = (lineText: string, spans: readonly HighlightSpan[]): s
     if (s > 0 && s < lineLen) rawPoints[rawLen++] = s;
     if (e > 0 && e < lineLen) rawPoints[rawLen++] = e;
   }
+  for (let i = 0; i < swatchCount; i++) {
+    const pos = swatches[i]!.insertAt;
+    if (pos > 0 && pos < lineLen) rawPoints[rawLen++] = pos;
+  }
 
   const pointsSlice = rawPoints.subarray(0, rawLen);
   pointsSlice.sort();
@@ -263,6 +453,7 @@ export const renderLine = (lineText: string, spans: readonly HighlightSpan[]): s
   const injectedHeap: PriorityHeap = { spans: [], prios: [] };
   const resetEnds: number[] = [];
   let spanCursor = 0;
+  let swatchCursor = 0;
   let html = "";
   let openCls: RoleClass | null = null;
   let runStart = 0;
@@ -307,7 +498,24 @@ export const renderLine = (lineText: string, spans: readonly HighlightSpan[]): s
         : (allHeap.spans[0] ?? null);
     const activeCls = best?.cls ?? null;
 
-    if (activeCls !== openCls) {
+    if (swatchCursor < swatchCount && swatches[swatchCursor]!.insertAt === p1) {
+      if (p1 > runStart) {
+        html += escapeHtml(lineText.slice(runStart, p1));
+      }
+      if (openCls) {
+        html += "</span>";
+        openCls = null;
+      }
+      while (swatchCursor < swatchCount && swatches[swatchCursor]!.insertAt === p1) {
+        html += swatchSpanHtml(swatches[swatchCursor]!.cssHex);
+        swatchCursor++;
+      }
+      if (activeCls) {
+        html += `<span class="${activeCls}">`;
+        openCls = activeCls;
+      }
+      runStart = p1;
+    } else if (activeCls !== openCls) {
       if (p1 > runStart) {
         html += escapeHtml(lineText.slice(runStart, p1));
       }
@@ -670,6 +878,10 @@ export const createEngine = ({
 
     const combinedByLang = new Map<GrammarId, Range[]>();
     const singleInjections: { targetId: GrammarId; ranges: Range[] }[] = [];
+    const hashCandidates = options.warmup ? null : collectHashCandidateCols(rawLines);
+    const hashKindsByRow = hashCandidates
+      ? new Map<number, Map<number, "exclude" | "css-color">>()
+      : null;
 
     parser.setLanguage(hostGrammar.lang);
     const tree = parser.parse(parseInput);
@@ -679,6 +891,23 @@ export const createEngine = ({
       const captures = hostGrammar.query.captures(tree.rootNode);
       for (const c of captures) {
         applyCapture(c.name, c.node, hostGrammar.id);
+      }
+
+      if (hashCandidates && hashKindsByRow) {
+        for (const [row, cols] of hashCandidates) {
+          const lineText = rawLines[row]!;
+          for (const col of cols) {
+            const kind = classifyHashAt(tree.rootNode, hostGrammar.id, row, col, lineText);
+            if (kind !== "allow") {
+              let rowMap = hashKindsByRow.get(row);
+              if (!rowMap) {
+                rowMap = new Map();
+                hashKindsByRow.set(row, rowMap);
+              }
+              rowMap.set(col, kind);
+            }
+          }
+        }
       }
 
       if (!options.warmup && hostGrammar.injectionsQuery) {
@@ -772,13 +1001,38 @@ export const createEngine = ({
             for (const c of injCaptures) {
               applyCapture(c.name, c.node, targetId, ranges);
             }
+            if (hashCandidates && hashKindsByRow && targetId !== "markdown_inline") {
+              for (const [row, cols] of hashCandidates) {
+                const lineText = rawLines[row]!;
+                for (const col of cols) {
+                  if (!pointInRanges(row, col, ranges)) continue;
+                  const kind = classifyHashAt(injectedTree.rootNode, targetId, row, col, lineText);
+                  if (kind === "allow") {
+                    hashKindsByRow.get(row)?.delete(col);
+                  } else {
+                    let rowMap = hashKindsByRow.get(row);
+                    if (!rowMap) {
+                      rowMap = new Map();
+                      hashKindsByRow.set(row, rowMap);
+                    }
+                    rowMap.set(col, kind);
+                  }
+                }
+              }
+            }
           } finally {
             injectedTree.delete();
           }
         }
       }
 
-      const lines = rawLines.map((lineText, r) => renderLine(lineText, lineSpans[r] ?? []));
+      const lines = rawLines.map((lineText, r) =>
+        renderLine(
+          lineText,
+          lineSpans[r] ?? [],
+          options.warmup ? EMPTY_COLOR_MATCHES : lineSwatchesFor(lineText, hashKindsByRow?.get(r)),
+        ),
+      );
       if (long) {
         for (const index of long) {
           lines[index] = escapeHtml(rawOriginal[index]!);
