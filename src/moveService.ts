@@ -1270,19 +1270,23 @@ export class MoveService {
   /**
    * Peek the cached moves result for a revision pair from memory or disk without starting work.
    */
-  async peek(pair: {
-    repoDir: string;
-    baseRev: string;
-    headRev: string;
-  }): Promise<MovesResponse | null> {
+  async peek(
+    pair: {
+      repoDir: string;
+      baseRev: string;
+      headRev: string;
+    },
+    options?: { allowIncomplete?: boolean },
+  ): Promise<MovesResponse | null> {
+    const allowIncomplete = options?.allowIncomplete === true;
     const key = this.getCacheKey(pair.repoDir, pair.baseRev, pair.headRev);
     const mem = this.cache.peek(key)?.value;
-    if (mem && mem.complete) {
+    if (mem && (allowIncomplete || mem.complete)) {
       return mem;
     }
     const repo = await this.resolveRepoName(pair.repoDir);
     const disk = this.moveCache.read(repo, pair.baseRev, pair.headRev, DETECTOR_VERSION);
-    if (disk && disk.complete) {
+    if (disk && (allowIncomplete || disk.complete)) {
       const diskSeq = "seq" in disk && typeof disk.seq === "number" ? disk.seq : undefined;
       this.setMemoryCache(key, disk, diskSeq);
       return disk;

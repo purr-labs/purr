@@ -89,6 +89,7 @@ export const SECTIONS: KeySection[] = [
       ["h", "collapse every comment thread / expand the unresolved ones"],
       ["x", "cycle diff context (3 / 12 / all lines)"],
       ["/", "filter files"],
+      ["⇧⌘O", "changed symbols in this file"],
       ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],
       ["⌘F", "find in the pane"],
       ["⌘G / ⇧⌘G", "next / previous match"],

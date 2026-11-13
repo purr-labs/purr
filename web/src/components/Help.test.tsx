@@ -52,6 +52,7 @@ import {
   recentPrsKey,
   reviewKey,
   sessionKey,
+  symbolsKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
@@ -725,6 +726,44 @@ describe("Files & diff bindings", () => {
     await bootApp();
     fireEvent.keyDown(document.body, { key: "/" });
     expect(document.activeElement?.id).toBe("file-filter");
+  });
+
+  it("⇧⌘O opens the changed-symbols menu for the active file", async () => {
+    covers("⇧⌘O");
+    await bootApp(undefined, (c) => {
+      c.setQueryData(symbolsKey(fixtureRef, "unbound", "head", "a.ts", "shown"), {
+        oldOutline: null,
+        newOutline: {
+          blob: "b1",
+          language: "typescript",
+          symbols: [
+            {
+              id: "1:function:run",
+              kind: "function",
+              name: "run",
+              startLine: 1,
+              endLine: 5,
+              headerEndLine: 1,
+              children: [],
+            },
+          ],
+        },
+        changed: [
+          {
+            path: [{ kind: "function", name: "run", side: "RIGHT", startLine: 1 }],
+            status: "added",
+            additions: 5,
+            deletions: 0,
+            changedOld: [],
+            changedNew: [[1, 5]],
+          },
+        ],
+        formattingOnlyRuns: [],
+      });
+    });
+    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "O", metaKey: true, shiftKey: true });
+    expect(await screen.findByTestId("changed-symbols-menu")).toBeTruthy();
   });
 
   it("drag / ⇧click line numbers selects a range of lines", () => {

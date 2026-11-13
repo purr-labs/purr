@@ -2,10 +2,11 @@
 // the webview sees the key, so every accelerator here must be one the page
 // leaves alone. The page (web/src) handles, with ⌘ on macOS and Ctrl
 // elsewhere: K (PR finder), `,` (settings), F (find; also ⌃⌘F), G and ⇧G
-// (next/previous match), Enter (review bar, submit), B and I (comment
-// editor), ⌥⇧+arrows (sessions), Escape and many bare keys. W is reserved
-// for the page too. Hence no Close item and no predefined full screen item
-// (⌃⌘F) here, and nothing in `RESERVED` below may become an accelerator.
+// (next/previous match), ⇧O (changed symbols), Enter (review bar, submit),
+// B and I (comment editor), ⌥⇧+arrows (sessions), Escape and many bare keys.
+// W is reserved for the page too. Hence no Close item and no predefined full
+// screen item (⌃⌘F) here, and nothing in `RESERVED` below may become an
+// accelerator.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -96,12 +97,13 @@ const ALL: [&Item; 10] = [
 
 /// The chords the page handles; see the header.
 #[cfg(test)]
-const RESERVED: [&str; 10] = [
+const RESERVED: [&str; 11] = [
     "CmdOrCtrl+K",
     "CmdOrCtrl+,",
     "CmdOrCtrl+F",
     "CmdOrCtrl+G",
     "CmdOrCtrl+Shift+G",
+    "CmdOrCtrl+Shift+O",
     "CmdOrCtrl+Enter",
     "CmdOrCtrl+B",
     "CmdOrCtrl+I",

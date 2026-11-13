@@ -14,6 +14,7 @@ import {
   progressLabel,
   reviewWrite,
   rowOrder,
+  symbolProgress,
   targetKeys,
   toggleOn,
 } from "./reviewProgress.ts";
@@ -135,6 +136,33 @@ describe("hunkProgress and isLineCovered", () => {
       changed: 3,
       left: 1,
     });
+  });
+});
+
+describe("symbolProgress", () => {
+  const sym = {
+    changedOld: [[10, 12]] as Array<[number, number]>,
+    changedNew: [
+      [20, 21],
+      [25, 25],
+    ] as Array<[number, number]>,
+  };
+
+  it("counts changed and unreviewed lines across changedOld and changedNew against Coverage or fileCoverage", () => {
+    expect(symbolProgress(sym, NO_COVERAGE)).toEqual({ changed: 6, left: 6 });
+    expect(
+      symbolProgress(sym, {
+        coveredOld: new Set([10, 12]),
+        coveredNew: new Set([20, 25]),
+      }),
+    ).toEqual({ changed: 6, left: 2 });
+    expect(
+      symbolProgress(
+        sym,
+        fileCoverage(marks({ "a.ts": { oldLines: [11], newLines: [20, 21] } }), ["a.ts"], false),
+      ),
+    ).toEqual({ changed: 6, left: 3 });
+    expect(symbolProgress(sym, { kind: "all" })).toEqual({ changed: 6, left: 0 });
   });
 });
 

@@ -45,6 +45,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "the commit view's diff, to the line it was opened at",
   },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
+  "components/ChangedSymbolsMenu.tsx": {
+    writes: 1,
+    scrolls: "the changed-symbols menu list, to keep the arrow-key row visible",
+  },
 };
 
 const writesIn = (source: string): number =>

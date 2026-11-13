@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { resetUi } from "./test/fixtures.tsx";
+import { resetUi, fixtureRef } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
 import { useUi } from "./store.ts";
+import { symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
 
 describe("App find keyboard bindings", () => {
@@ -179,5 +181,124 @@ describe("App find keyboard bindings", () => {
       getSelectionSpy.mockRestore();
       table.remove();
     }
+  });
+});
+
+const seedChangedSymbols = (c: QueryClient): void => {
+  c.setQueryData(symbolsKey(fixtureRef, "unbound", "head", "a.ts", "shown"), {
+    oldOutline: null,
+    newOutline: {
+      blob: "b1",
+      language: "typescript",
+      symbols: [
+        {
+          id: "1:function:run",
+          kind: "function",
+          name: "run",
+          startLine: 1,
+          endLine: 5,
+          headerEndLine: 1,
+          children: [],
+        },
+      ],
+    },
+    changed: [
+      {
+        path: [{ kind: "function", name: "run", side: "RIGHT", startLine: 1 }],
+        status: "added",
+        additions: 5,
+        deletions: 0,
+        changedOld: [],
+        changedNew: [[1, 5]],
+      },
+    ],
+    formattingOnlyRuns: [],
+  });
+};
+
+describe("App changed-symbols shortcut (⇧⌘O)", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, booted: false, activeCommit: null });
+  });
+
+  it("⇧⌘O opens the changed-symbols menu and closes it when pressed again from inside the filter input", async () => {
+    await bootApp(undefined, seedChangedSymbols);
+    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+
+    const evOpen = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(evOpen);
+    expect(evOpen.defaultPrevented).toBe(true);
+    expect(await screen.findByTestId("changed-symbols-menu")).toBeTruthy();
+
+    const filterInput = screen.getByPlaceholderText("Filter symbols…");
+    filterInput.focus();
+    const evClose = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    filterInput.dispatchEvent(evClose);
+    expect(evClose.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+    });
+  });
+
+  it("⇧⌘O does not open when searchPanelOpen, activeModal, or an unrelated text input has focus", async () => {
+    await bootApp(undefined, seedChangedSymbols);
+
+    // 1. With searchPanelOpen
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+    const evSearch = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(evSearch);
+    expect(evSearch.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+
+    act(() => {
+      useUi.setState({ searchPanelOpen: false, activeModal: "selector" });
+    });
+
+    // 2. With activeModal set
+    const evModal = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(evModal);
+    expect(evModal.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+
+    act(() => {
+      useUi.setState({ activeModal: null });
+    });
+
+    // 3. When typing in an unrelated input (#file-filter)
+    const fileFilter = document.getElementById("file-filter")!;
+    fileFilter.focus();
+    const evTyping = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    fileFilter.dispatchEvent(evTyping);
+    expect(evTyping.defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
   });
 });

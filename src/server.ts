@@ -9,6 +9,7 @@ import {
   type PrOwners,
 } from "./prOwners.ts";
 import { formatScope } from "@purr/scope";
+import { changedSymbols } from "@purr/symbols";
 import {
   dueScopes,
   ensureScope,
@@ -5867,14 +5868,31 @@ export const startServer = async ({
           .outline(entry.session.dir, [{ rev, path: sidePath }], "background", knownRevs)
           .then(([out]) => out ?? null)
           .catch(() => null);
-      const [oldOutline, newOutline] = await Promise.all([
+      const [oldOutline, newOutline, movesRes] = await Promise.all([
         sideOutline(resolved.left, oldPath),
         sideOutline(resolved.right, newPath),
+        moveService.peek(
+          {
+            repoDir: entry.session.dir,
+            baseRev: resolved.left,
+            headRev: resolved.right,
+          },
+          { allowIncomplete: true },
+        ),
       ]);
+      const rows = diffFile ? diffFile.hunks.flatMap((h) => h.lines) : [];
+      const changed =
+        oldOutline === null && newOutline === null
+          ? []
+          : changedSymbols(oldOutline, newOutline, rows, {
+              moves: movesRes?.moves,
+              oldPath: diffFile ? diffFile.oldPath : oldPath,
+              newPath: diffFile ? diffFile.path : newPath,
+            });
       return {
         oldOutline: toWireBlobOutline(oldOutline),
         newOutline: toWireBlobOutline(newOutline),
-        changed: [],
+        changed,
         formattingOnlyRuns: [],
       };
     },

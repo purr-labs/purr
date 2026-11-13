@@ -154,6 +154,61 @@ export const hunkProgress = (
   return { changed, left };
 };
 
+/**
+ * How many lines to review a symbol's changed ranges (`changedOld` / `changedNew`)
+ * hold, and how many are still unreviewed (§2).
+ */
+export const symbolProgress = (
+  symbol: {
+    readonly changedOld: ReadonlyArray<readonly [number, number]>;
+    readonly changedNew: ReadonlyArray<readonly [number, number]>;
+  },
+  coverage:
+    | Coverage
+    | { readonly kind: "lines"; readonly lines: FileCoveragePayload }
+    | { readonly kind: "all" },
+): { changed: number; left: number } => {
+  let resolved: Coverage | null;
+  if ("kind" in coverage) {
+    if (coverage.kind === "all") {
+      resolved = null;
+    } else if (coverage.lines === NOTHING) {
+      resolved = NO_COVERAGE;
+    } else {
+      let ready = fromLines.get(coverage.lines);
+      if (!ready) {
+        ready = {
+          state: "ready",
+          coverage: {
+            coveredNew: new Set(coverage.lines.newLines),
+            coveredOld: new Set(coverage.lines.oldLines),
+          },
+        };
+        fromLines.set(coverage.lines, ready);
+      }
+      resolved = ready.coverage;
+    }
+  } else {
+    resolved = coverage;
+  }
+
+  let changed = 0;
+  let left = 0;
+  for (const [start, end] of symbol.changedOld) {
+    for (let line = start; line <= end; line++) {
+      changed++;
+      if (resolved !== null && !resolved.coveredOld.has(line)) left++;
+    }
+  }
+  for (const [start, end] of symbol.changedNew) {
+    for (let line = start; line <= end; line++) {
+      changed++;
+      if (resolved !== null && !resolved.coveredNew.has(line)) left++;
+    }
+  }
+  return { changed, left };
+};
+
 /** A write's extent on one side: the first and last line number it spans. */
 export interface WriteBounds {
   start: number;

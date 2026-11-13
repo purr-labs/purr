@@ -29,6 +29,7 @@ import {
   useUi,
 } from "../store.ts";
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
+import { ChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
@@ -256,6 +257,7 @@ export const JumpBar = (): ReactNode => {
           </Menu.Portal>
         </Menu.Root>
         {path && <CopyFileMenu file={file} path={path} />}
+        {path && <ChangedSymbolsMenu path={path} file={file} />}
         {dir === null && file?.status === "renamed" && (
           <span className={cx("chip", styles["jb-chip"])}>
             <span className={styles["jb-chip-text"]}>from {file.oldPath}</span>

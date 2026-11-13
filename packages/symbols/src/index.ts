@@ -5,7 +5,11 @@
 
 import type {
   BlobOutline,
+  ChangedSymbol,
+  ChangedSymbolStatus,
+  CodeMove,
   DiffLine,
+  MoveLocation,
   OutlineSymbol,
   Side,
   SymbolPath,
@@ -45,6 +49,40 @@ export interface SymbolCorrespondence {
  */
 export const formatHunkSymbolName = (seg: Pick<SymbolPathSegment, "kind" | "name">): string =>
   seg.kind === "test" && !seg.name.startsWith('"') ? `"${seg.name}"` : seg.name;
+
+const SYMBOL_KIND_LABELS: Record<SymbolPathSegment["kind"], string> = {
+  function: "function",
+  method: "method",
+  class: "class",
+  interface: "interface",
+  type: "type",
+  enum: "enum",
+  enumMember: "enum member",
+  constant: "constant",
+  field: "field",
+  property: "property",
+  namespace: "namespace",
+  module: "module",
+  test: "test",
+  heading: "heading",
+  key: "key",
+  section: "section",
+  selector: "selector",
+  target: "target",
+  stage: "stage",
+  element: "element",
+};
+
+const SYMBOL_KIND_LABEL_MAP: ReadonlyMap<string, string> = new Map(
+  Object.entries(SYMBOL_KIND_LABELS),
+);
+
+/**
+ * Formats a `SymbolKind` as a human-readable word for display in menus
+ * (e.g. `"enumMember"` -> `"enum member"`, falling back to the raw kind).
+ */
+export const formatSymbolKind = (kind: SymbolPathSegment["kind"] | (string & {})): string =>
+  SYMBOL_KIND_LABEL_MAP.get(kind) ?? kind;
 
 const EMPTY_SYMBOLS: readonly OutlineSymbol[] = [];
 
@@ -322,6 +360,14 @@ const enclosingChainAtLine = (
 const sameSegment = (a: SymbolPathSegment, b: SymbolPathSegment): boolean =>
   a.side === b.side && a.startLine === b.startLine && a.kind === b.kind && a.name === b.name;
 
+const isStrictPrefix = (prefix: SymbolPath, full: SymbolPath): boolean => {
+  if (prefix.length >= full.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (!sameSegment(prefix[i]!, full[i]!)) return false;
+  }
+  return true;
+};
+
 const segmentKey = (seg: SymbolPathSegment): string =>
   `${seg.side}:${seg.startLine}:${seg.kind}:${seg.name}`;
 
@@ -511,4 +557,357 @@ export const hunkLabelSegments = (paths: readonly SymbolPath[]): HunkLabelRender
     leaves: allLeaves.slice(0, MAX_HUNK_LABEL_LEAVES),
     hiddenCount: Math.max(0, allLeaves.length - MAX_HUNK_LABEL_LEAVES),
   };
+};
+
+export interface ChangedSymbolsOptions {
+  /** Current move index for the scope, if ready. */
+  moves?: readonly CodeMove[] | null;
+  /** Old-side repo-relative path of the file (for matching `CodeMove.source.path`). */
+  oldPath?: string | null;
+  /** New-side repo-relative path of the file (for matching `CodeMove.target.path`). */
+  newPath?: string | null;
+}
+
+const lowerBound = (sorted: readonly number[], target: number): number => {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid]! < target) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+};
+
+const rangesWithin = (
+  sortedLines: readonly number[],
+  startLine: number,
+  endLine: number,
+): { ranges: Array<[number, number]>; count: number } => {
+  if (endLine < startLine || sortedLines.length === 0) {
+    return { ranges: [], count: 0 };
+  }
+  const startIdx = lowerBound(sortedLines, startLine);
+  const ranges: Array<[number, number]> = [];
+  let count = 0;
+  for (let i = startIdx; i < sortedLines.length; i++) {
+    const line = sortedLines[i]!;
+    if (line > endLine) break;
+    count++;
+    const last = ranges[ranges.length - 1];
+    if (last && last[1] + 1 === line) {
+      last[1] = line;
+    } else {
+      ranges.push([line, line]);
+    }
+  }
+  return { ranges, count };
+};
+
+type WalkEntry =
+  | {
+      kind: "matched";
+      oldSymbol: OutlineSymbol;
+      newSymbol: OutlineSymbol;
+      path: SymbolPath;
+    }
+  | {
+      kind: "removed";
+      oldSymbol: OutlineSymbol;
+      path: SymbolPath;
+    }
+  | {
+      kind: "added";
+      newSymbol: OutlineSymbol;
+      path: SymbolPath;
+    };
+
+/**
+ * Walks `(oldSyms, newSyms)` in pre-order document traversal, merging matched
+ * pairs with unmatched LEFT (removed) and RIGHT (added) subtrees in source order.
+ */
+const walkOutlineCorrespondence = (
+  oldSyms: readonly OutlineSymbol[],
+  newSyms: readonly OutlineSymbol[],
+  corr: SymbolCorrespondence,
+  visit: (entry: WalkEntry) => void,
+): void => {
+  const visitRemovedSubtree = (oldSym: OutlineSymbol, parentPath: SymbolPath): void => {
+    const path: SymbolPath = [...parentPath, toSegment(oldSym, "LEFT")];
+    visit({ kind: "removed", oldSymbol: oldSym, path });
+    for (const child of oldSym.children) {
+      visitRemovedSubtree(child, path);
+    }
+  };
+
+  const visitAddedSubtree = (newSym: OutlineSymbol, parentPath: SymbolPath): void => {
+    const path: SymbolPath = [...parentPath, toSegment(newSym, "RIGHT")];
+    visit({ kind: "added", newSymbol: newSym, path });
+    for (const child of newSym.children) {
+      visitAddedSubtree(child, path);
+    }
+  };
+
+  const walkLevel = (
+    oldList: readonly OutlineSymbol[],
+    newList: readonly OutlineSymbol[],
+    parentPath: SymbolPath,
+  ): void => {
+    let oldIdx = 0;
+    const visitedOld = new Set<OutlineSymbol>();
+
+    for (const newSym of newList) {
+      const oldPartner = corr.newToOld.get(newSym);
+      if (oldPartner) {
+        while (oldIdx < oldList.length && oldList[oldIdx] !== oldPartner) {
+          const cand = oldList[oldIdx++]!;
+          if (!corr.oldToNew.has(cand) && !visitedOld.has(cand)) {
+            visitedOld.add(cand);
+            visitRemovedSubtree(cand, parentPath);
+          }
+        }
+        if (oldIdx < oldList.length && oldList[oldIdx] === oldPartner) {
+          visitedOld.add(oldPartner);
+          oldIdx++;
+        }
+        const path: SymbolPath = [...parentPath, toSegment(newSym, "RIGHT")];
+        visit({ kind: "matched", oldSymbol: oldPartner, newSymbol: newSym, path });
+        walkLevel(oldPartner.children, newSym.children, path);
+      } else {
+        while (
+          oldIdx < oldList.length &&
+          !corr.oldToNew.has(oldList[oldIdx]!) &&
+          oldList[oldIdx]!.startLine <= newSym.startLine
+        ) {
+          const cand = oldList[oldIdx++]!;
+          if (!visitedOld.has(cand)) {
+            visitedOld.add(cand);
+            visitRemovedSubtree(cand, parentPath);
+          }
+        }
+        visitAddedSubtree(newSym, parentPath);
+      }
+    }
+
+    while (oldIdx < oldList.length) {
+      const cand = oldList[oldIdx++]!;
+      if (!corr.oldToNew.has(cand) && !visitedOld.has(cand)) {
+        visitedOld.add(cand);
+        visitRemovedSubtree(cand, parentPath);
+      }
+    }
+  };
+
+  walkLevel(oldSyms, newSyms, []);
+};
+
+const coversWholeLineRange = (loc: MoveLocation, firstLine: number, lastLine: number): boolean => {
+  const effectiveStart = loc.startLine + (loc.startColumn !== undefined ? 1 : 0);
+  const effectiveEnd = loc.endLine - (loc.endColumn !== undefined ? 1 : 0);
+  return effectiveStart <= firstLine && lastLine <= effectiveEnd;
+};
+
+/**
+ * Computes `ChangedSymbol[]` for a file from its old and new outlines, diff
+ * rows, and optional move index (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §2).
+ *
+ * Sets status `added | removed | modified`, plus `movedAway | movedHere` when
+ * one `CodeMove` from the current move index covers every changed line of the
+ * symbol.
+ */
+export const changedSymbols = (
+  oldOutline: OutlineInput,
+  newOutline: OutlineInput,
+  rows: readonly HunkRowInput[],
+  options?: ChangedSymbolsOptions,
+): ChangedSymbol[] => {
+  const oldSyms = symbolsOf(oldOutline);
+  const newSyms = symbolsOf(newOutline);
+  if (oldSyms.length === 0 && newSyms.length === 0) return [];
+  if (rows.length === 0) return [];
+
+  const bothPathsExist =
+    options?.oldPath !== undefined &&
+    options.oldPath !== null &&
+    options?.newPath !== undefined &&
+    options.newPath !== null;
+  const oldExists = bothPathsExist || rows.some((r) => r.oldNumber !== null);
+  const newExists = bothPathsExist || rows.some((r) => r.newNumber !== null);
+  if ((oldOutline == null && oldExists) || (newOutline == null && newExists)) {
+    return [];
+  }
+
+  const delSet = new Set<number>();
+  const addSet = new Set<number>();
+  for (const row of rows) {
+    if (row.type === "del" && row.oldNumber !== null) {
+      delSet.add(row.oldNumber);
+    } else if (row.type === "add" && row.newNumber !== null) {
+      addSet.add(row.newNumber);
+    }
+  }
+  if (delSet.size === 0 && addSet.size === 0) return [];
+
+  const delLines = Array.from(delSet).toSorted((a, b) => a - b);
+  const addLines = Array.from(addSet).toSorted((a, b) => a - b);
+  const moves = options?.moves ?? undefined;
+  const oldPath = options?.oldPath ?? undefined;
+  const newPath = options?.newPath ?? undefined;
+
+  const corr = correspond(oldSyms, newSyms);
+  const out: ChangedSymbol[] = [];
+
+  walkOutlineCorrespondence(oldSyms, newSyms, corr, (entry) => {
+    const oldRange =
+      entry.kind === "matched" || entry.kind === "removed"
+        ? rangesWithin(delLines, entry.oldSymbol.startLine, entry.oldSymbol.endLine)
+        : { ranges: [], count: 0 };
+    const newRange =
+      entry.kind === "matched" || entry.kind === "added"
+        ? rangesWithin(addLines, entry.newSymbol.startLine, entry.newSymbol.endLine)
+        : { ranges: [], count: 0 };
+
+    const deletions = oldRange.count;
+    const additions = newRange.count;
+    if (additions === 0 && deletions === 0) return;
+
+    const changedOld = oldRange.ranges;
+    const changedNew = newRange.ranges;
+
+    let status: ChangedSymbolStatus =
+      entry.kind === "matched" ? "modified" : entry.kind === "added" ? "added" : "removed";
+    let movedTo: { path: string; line: number } | undefined;
+    let movedFrom: { path: string; line: number } | undefined;
+
+    if (
+      status === "removed" &&
+      changedOld.length > 0 &&
+      changedNew.length === 0 &&
+      moves &&
+      moves.length > 0
+    ) {
+      const firstOld = changedOld[0]![0];
+      const lastOld = changedOld[changedOld.length - 1]![1];
+      const coveringMove = moves.find(
+        (m) =>
+          (oldPath === undefined || m.source.path === oldPath) &&
+          coversWholeLineRange(m.source, firstOld, lastOld),
+      );
+      if (coveringMove) {
+        status = "movedAway";
+        const targetLine = Math.min(
+          coveringMove.target.endLine,
+          coveringMove.target.startLine + (firstOld - coveringMove.source.startLine),
+        );
+        movedTo = { path: coveringMove.target.path, line: targetLine };
+      }
+    } else if (
+      status === "added" &&
+      changedNew.length > 0 &&
+      changedOld.length === 0 &&
+      moves &&
+      moves.length > 0
+    ) {
+      const firstNew = changedNew[0]![0];
+      const lastNew = changedNew[changedNew.length - 1]![1];
+      const coveringMove = moves.find(
+        (m) =>
+          (newPath === undefined || m.target.path === newPath) &&
+          coversWholeLineRange(m.target, firstNew, lastNew),
+      );
+      if (coveringMove) {
+        status = "movedHere";
+        const sourceLine = Math.min(
+          coveringMove.source.endLine,
+          coveringMove.source.startLine + (firstNew - coveringMove.target.startLine),
+        );
+        movedFrom = { path: coveringMove.source.path, line: sourceLine };
+      }
+    }
+
+    out.push({
+      path: entry.path,
+      status,
+      ...(movedTo ? { movedTo } : {}),
+      ...(movedFrom ? { movedFrom } : {}),
+      additions,
+      deletions,
+      changedOld,
+      changedNew,
+    });
+  });
+
+  return out;
+};
+
+/**
+ * Counts changed leaf symbols in `changed` (excluding container entries that
+ * have a changed descendant in `changed`, which are listed for nesting).
+ */
+export const changedLeafCount = (changed: readonly Pick<ChangedSymbol, "path">[]): number =>
+  changed.filter(
+    (item, idx) =>
+      !changed.some((other, otherIdx) => idx !== otherIdx && isStrictPrefix(item.path, other.path)),
+  ).length;
+
+/**
+ * Returns the `SymbolPath`s of symbols in `(oldOutline, newOutline)` that are
+ * not in `changed`, in pre-order correspondence traversal (§2).
+ */
+export const unchangedSymbols = (
+  oldOutline: OutlineInput,
+  newOutline: OutlineInput,
+  changed: readonly Pick<ChangedSymbol, "path">[],
+): SymbolPath[] => {
+  const oldSyms = symbolsOf(oldOutline);
+  const newSyms = symbolsOf(newOutline);
+  if (oldSyms.length === 0 && newSyms.length === 0) return [];
+
+  const changedKeys = new Set(changed.map((c) => pathKey(c.path)));
+  const corr = correspond(oldSyms, newSyms);
+  const unchanged: SymbolPath[] = [];
+
+  walkOutlineCorrespondence(oldSyms, newSyms, corr, (entry) => {
+    if (!changedKeys.has(pathKey(entry.path))) {
+      unchanged.push(entry.path);
+    }
+  });
+
+  return unchanged;
+};
+
+/**
+ * Returns the first changed line (`{ side, line }`) of a `ChangedSymbol`, or
+ * null if the symbol has no changed line ranges (§2).
+ *
+ * For a matched symbol with both `changedOld` and `changedNew`, compares offsets
+ * from each side's `startLine` via `correspond(oldOutline, newOutline)`.
+ */
+export const firstChangedLine = (
+  symbol: Pick<ChangedSymbol, "changedOld" | "changedNew"> & Partial<Pick<ChangedSymbol, "path">>,
+  oldOutline?: OutlineInput,
+  newOutline?: OutlineInput,
+): { side: Side; line: number } | null => {
+  const hasOld = symbol.changedOld.length > 0;
+  const hasNew = symbol.changedNew.length > 0;
+  if (!hasOld && !hasNew) return null;
+  if (!hasNew) return { side: "LEFT", line: symbol.changedOld[0]![0] };
+  if (!hasOld) return { side: "RIGHT", line: symbol.changedNew[0]![0] };
+
+  const firstDel = symbol.changedOld[0]![0];
+  const firstAdd = symbol.changedNew[0]![0];
+  if (symbol.path && symbol.path.length > 0 && oldOutline && newOutline) {
+    const corr = correspond(oldOutline, newOutline);
+    const key = pathKey(symbol.path);
+    const pair = corr.matched.find((m) => pathKey(m.newPath) === key);
+    if (pair) {
+      return firstDel - pair.oldSymbol.startLine < firstAdd - pair.newSymbol.startLine
+        ? { side: "LEFT", line: firstDel }
+        : { side: "RIGHT", line: firstAdd };
+    }
+  }
+  return { side: "RIGHT", line: firstAdd };
 };

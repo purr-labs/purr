@@ -80,6 +80,10 @@ import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { findController } from "./lib/findController.ts";
 import {
+  isChangedSymbolsShortcut,
+  toggleChangedSymbolsMenu,
+} from "./components/ChangedSymbolsMenu.tsx";
+import {
   cachedSession,
   closeTab as closeTabCache,
   prKey,
@@ -704,6 +708,18 @@ const useKeyboard = (ready: boolean): void => {
         return;
       }
       if (!ready) return;
+      if (
+        isChangedSymbolsShortcut(event) &&
+        !event.defaultPrevented &&
+        useUi.getState().activeModal === null &&
+        !useUi.getState().searchPanelOpen &&
+        (!typing || target?.closest("[data-symbols-menu]"))
+      ) {
+        if (toggleChangedSymbolsMenu()) {
+          event.preventDefault();
+        }
+        return;
+      }
       if (typing) return;
       // ⌘↵ elsewhere opens the review bar. Bails when typing, when an
       // event was already handled (e.g. search split or comment submission),

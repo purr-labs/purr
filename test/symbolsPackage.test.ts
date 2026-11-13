@@ -1,7 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { BlobOutline, DiffLine, OutlineSymbol } from "@purr/api-types";
-import { correspond, hunkLabel, hunkLabelSegments } from "@purr/symbols";
+import type { BlobOutline, CodeMove, DiffLine, OutlineSymbol } from "@purr/api-types";
+import {
+  changedLeafCount,
+  changedSymbols,
+  correspond,
+  firstChangedLine,
+  hunkLabel,
+  hunkLabelSegments,
+  unchangedSymbols,
+} from "@purr/symbols";
 
 const sym = (
   kind: OutlineSymbol["kind"],
@@ -424,5 +432,502 @@ void test("hunkLabel & correspond performance: 20,000-line added file with 5,000
   assert.ok(
     prefixElapsedMs < 250,
     `expected < 250 ms for 5,000 changed symbols prefix filter, took ${prefixElapsedMs.toFixed(2)} ms`,
+  );
+});
+
+void test("changedSymbols and unchangedSymbols: statuses, nested indent paths, contiguous ranges, move promotion, and unchanged list (§2)", () => {
+  const oldOutline = outline([
+    sym("interface", "SchedulerOptions", 1, 5),
+    sym("class", "ReviewScheduler", 7, 85, [
+      sym("method", "constructor", 8, 12),
+      sym("method", "enqueue", 14, 18),
+      sym("method", "pending", 20, 24),
+      sym("method", "pump", 26, 35),
+      sym("method", "run", 37, 57),
+      sym("method", "backoff", 59, 64),
+      sym("method", "prune", 66, 70),
+      sym("method", "drain", 72, 75),
+    ]),
+  ]);
+
+  const newOutline = outline([
+    sym("interface", "SchedulerOptions", 1, 7),
+    sym("class", "ReviewScheduler", 9, 95, [
+      sym("method", "constructor", 10, 14),
+      sym("method", "enqueue", 16, 20),
+      sym("method", "pending", 22, 26),
+      sym("method", "pump", 28, 41),
+      sym("method", "nextRunnable", 43, 47),
+      sym("method", "run", 49, 69),
+      sym("method", "prune", 71, 75),
+      sym("method", "drain", 77, 80),
+    ]),
+    sym("function", "isRetryable", 97, 99),
+  ]);
+
+  const rows: DiffLine[] = [
+    // SchedulerOptions: +2 lines (lines 5, 6 on RIGHT)
+    addRow(5),
+    addRow(6),
+    // Extra line inside ReviewScheduler outside methods (line 15 on RIGHT)
+    addRow(15),
+    // pump: -3 lines (28..30 on LEFT), +7 lines (30..34 and 38..39 on RIGHT)
+    delRow(28),
+    delRow(29),
+    delRow(30),
+    addRow(30),
+    addRow(31),
+    addRow(32),
+    addRow(33),
+    addRow(34),
+    addRow(38),
+    addRow(39),
+    // nextRunnable (added): +5 lines (43..47 on RIGHT)
+    addRow(43),
+    addRow(44),
+    addRow(45),
+    addRow(46),
+    addRow(47),
+    // run: -2 lines (50, 54 on LEFT), +2 lines (63, 67 on RIGHT)
+    delRow(50),
+    delRow(54),
+    addRow(63),
+    addRow(67),
+    // backoff (removed): -6 lines (59..64 on LEFT)
+    delRow(59),
+    delRow(60),
+    delRow(61),
+    delRow(62),
+    delRow(63),
+    delRow(64),
+    // isRetryable (added): +3 lines (97..99 on RIGHT)
+    addRow(97),
+    addRow(98),
+    addRow(99),
+  ];
+
+  // 1. Without move index: backoff is "removed"
+  const withoutMoves = changedSymbols(oldOutline, newOutline, rows);
+  assert.deepEqual(
+    withoutMoves.map((c) => ({
+      names: c.path.map((s) => `${s.side}:${s.name}`),
+      status: c.status,
+      additions: c.additions,
+      deletions: c.deletions,
+      changedOld: c.changedOld,
+      changedNew: c.changedNew,
+    })),
+    [
+      {
+        names: ["RIGHT:SchedulerOptions"],
+        status: "modified",
+        additions: 2,
+        deletions: 0,
+        changedOld: [],
+        changedNew: [[5, 6]],
+      },
+      {
+        names: ["RIGHT:ReviewScheduler"],
+        status: "modified",
+        additions: 15,
+        deletions: 11,
+        changedOld: [
+          [28, 30],
+          [50, 50],
+          [54, 54],
+          [59, 64],
+        ],
+        changedNew: [
+          [15, 15],
+          [30, 34],
+          [38, 39],
+          [43, 47],
+          [63, 63],
+          [67, 67],
+        ],
+      },
+      {
+        names: ["RIGHT:ReviewScheduler", "RIGHT:pump"],
+        status: "modified",
+        additions: 7,
+        deletions: 3,
+        changedOld: [[28, 30]],
+        changedNew: [
+          [30, 34],
+          [38, 39],
+        ],
+      },
+      {
+        names: ["RIGHT:ReviewScheduler", "RIGHT:nextRunnable"],
+        status: "added",
+        additions: 5,
+        deletions: 0,
+        changedOld: [],
+        changedNew: [[43, 47]],
+      },
+      {
+        names: ["RIGHT:ReviewScheduler", "RIGHT:run"],
+        status: "modified",
+        additions: 2,
+        deletions: 2,
+        changedOld: [
+          [50, 50],
+          [54, 54],
+        ],
+        changedNew: [
+          [63, 63],
+          [67, 67],
+        ],
+      },
+      {
+        names: ["RIGHT:ReviewScheduler", "LEFT:backoff"],
+        status: "removed",
+        additions: 0,
+        deletions: 6,
+        changedOld: [[59, 64]],
+        changedNew: [],
+      },
+      {
+        names: ["RIGHT:isRetryable"],
+        status: "added",
+        additions: 3,
+        deletions: 0,
+        changedOld: [],
+        changedNew: [[97, 99]],
+      },
+    ],
+  );
+
+  // 2. With one CodeMove covering backoff (59..64): backoff becomes "movedAway"
+  const singleMove: CodeMove = {
+    id: "m1",
+    source: { path: "src/review/scheduler.ts", startLine: 59, endLine: 64 },
+    target: { path: "src/review/retry.ts", startLine: 2, endLine: 7 },
+    kind: "edited",
+  };
+  const withMoves = changedSymbols(oldOutline, newOutline, rows, {
+    moves: [singleMove],
+    oldPath: "src/review/scheduler.ts",
+    newPath: "src/review/scheduler.ts",
+  });
+  const backoffEntry = withMoves.find((c) => c.path.at(-1)?.name === "backoff");
+  assert.deepEqual(backoffEntry, {
+    path: [
+      { kind: "class", name: "ReviewScheduler", side: "RIGHT", startLine: 9 },
+      { kind: "method", name: "backoff", side: "LEFT", startLine: 59 },
+    ],
+    status: "movedAway",
+    movedTo: { path: "src/review/retry.ts", line: 2 },
+    additions: 0,
+    deletions: 6,
+    changedOld: [[59, 64]],
+    changedNew: [],
+  });
+
+  // 3. Unchanged symbols in pre-order traversal
+  const unchanged = unchangedSymbols(oldOutline, newOutline, withMoves);
+  assert.deepEqual(
+    unchanged.map((p) => p.map((s) => s.name).join(" › ")),
+    [
+      "ReviewScheduler › constructor",
+      "ReviewScheduler › enqueue",
+      "ReviewScheduler › pending",
+      "ReviewScheduler › prune",
+      "ReviewScheduler › drain",
+    ],
+  );
+
+  // 4. firstChangedLine and changedLeafCount (excludes container ReviewScheduler)
+  assert.equal(changedLeafCount(withMoves), 6);
+  assert.deepEqual(firstChangedLine(backoffEntry, oldOutline, newOutline), {
+    side: "LEFT",
+    line: 59,
+  });
+  const pumpEntry = withMoves.find((c) => c.path.at(-1)?.name === "pump")!;
+  assert.deepEqual(firstChangedLine(pumpEntry, oldOutline, newOutline), {
+    side: "RIGHT",
+    line: 30,
+  });
+});
+
+void test("changedSymbols: movedHere when one CodeMove covers every added line of a symbol, and split-move rejection when multiple CodeMoves each cover only part (§2, §8)", () => {
+  const retryNewOutline = outline([sym("function", "backoffDelay", 2, 7)]);
+  const retryRows: DiffLine[] = [addRow(2), addRow(3), addRow(4), addRow(5), addRow(6), addRow(7)];
+
+  // Split move: line detector produced two partial moves (2..4 and 6..7, line 5 edited in between)
+  const splitMoves: CodeMove[] = [
+    {
+      id: "m-part1",
+      source: { path: "src/review/scheduler.ts", startLine: 59, endLine: 61 },
+      target: { path: "src/review/retry.ts", startLine: 2, endLine: 4 },
+      kind: "exact",
+    },
+    {
+      id: "m-part2",
+      source: { path: "src/review/scheduler.ts", startLine: 63, endLine: 64 },
+      target: { path: "src/review/retry.ts", startLine: 6, endLine: 7 },
+      kind: "exact",
+    },
+  ];
+
+  const withSplitMoves = changedSymbols(null, retryNewOutline, retryRows, {
+    moves: splitMoves,
+    oldPath: null,
+    newPath: "src/review/retry.ts",
+  });
+  assert.equal(withSplitMoves[0]?.status, "added", "split move does not cover all lines 2..7");
+  assert.equal(withSplitMoves[0]?.movedFrom, undefined);
+
+  // Whole-symbol move: one CodeMove covers 2..7
+  const wholeMove: CodeMove = {
+    id: "m-whole",
+    source: { path: "src/review/scheduler.ts", startLine: 59, endLine: 64 },
+    target: { path: "src/review/retry.ts", startLine: 2, endLine: 7 },
+    kind: "edited",
+  };
+  const withWholeMove = changedSymbols(null, retryNewOutline, retryRows, {
+    moves: [wholeMove],
+    oldPath: null,
+    newPath: "src/review/retry.ts",
+  });
+  assert.deepEqual(withWholeMove, [
+    {
+      path: [{ kind: "function", name: "backoffDelay", side: "RIGHT", startLine: 2 }],
+      status: "movedHere",
+      movedFrom: { path: "src/review/scheduler.ts", line: 59 },
+      additions: 6,
+      deletions: 0,
+      changedOld: [],
+      changedNew: [[2, 7]],
+    },
+  ]);
+
+  // Matched container whose ONLY changed lines are a movedAway child stays "modified"
+  const containerOld = outline([
+    sym("class", "ReviewScheduler", 1, 70, [sym("method", "backoff", 59, 64)]),
+  ]);
+  const containerNew = outline([sym("class", "ReviewScheduler", 1, 60, [])]);
+  const delOnlyRows = [delRow(59), delRow(60), delRow(61), delRow(62), delRow(63), delRow(64)];
+  const containerChanged = changedSymbols(containerOld, containerNew, delOnlyRows, {
+    moves: [wholeMove],
+    oldPath: "src/review/scheduler.ts",
+    newPath: "src/review/scheduler.ts",
+  });
+  assert.equal(
+    containerChanged[0]?.status,
+    "modified",
+    "matched container stays modified even when its only changed lines are in a movedAway child",
+  );
+  assert.equal(containerChanged[1]?.status, "movedAway");
+
+  // Split move on source (movedAway): neither partial move covers 59..64 (guards lastOld <= endLine)
+  const containerWithSplitMoves = changedSymbols(containerOld, containerNew, delOnlyRows, {
+    moves: splitMoves,
+    oldPath: "src/review/scheduler.ts",
+    newPath: "src/review/scheduler.ts",
+  });
+  assert.equal(
+    containerWithSplitMoves[1]?.status,
+    "removed",
+    "split move on source does not promote to movedAway",
+  );
+  assert.equal(containerWithSplitMoves[1]?.movedTo, undefined);
+
+  // Path filters: a move on another file with matching line numbers must be ignored
+  const otherFileMove: CodeMove = {
+    id: "m-other",
+    source: { path: "src/other.ts", startLine: 1, endLine: 200 },
+    target: { path: "src/other-dest.ts", startLine: 1, endLine: 200 },
+    kind: "exact",
+  };
+  const withOtherSource = changedSymbols(containerOld, containerNew, delOnlyRows, {
+    moves: [otherFileMove],
+    oldPath: "src/review/scheduler.ts",
+    newPath: "src/review/scheduler.ts",
+  });
+  assert.equal(
+    withOtherSource[1]?.status,
+    "removed",
+    "move from a different oldPath does not promote to movedAway",
+  );
+  const withOtherTarget = changedSymbols(null, retryNewOutline, retryRows, {
+    moves: [otherFileMove],
+    oldPath: null,
+    newPath: "src/review/retry.ts",
+  });
+  assert.equal(
+    withOtherTarget[0]?.status,
+    "added",
+    "move to a different newPath does not promote to movedHere",
+  );
+});
+
+void test("firstChangedLine: compares relative offsets from old and new symbol startLine when deletion precedes addition (B1)", () => {
+  const oldOut = outline([sym("function", "run", 1, 20), sym("function", "shifted", 10, 30)]);
+  const newOut = outline([sym("function", "run", 1, 20), sym("function", "shifted", 20, 40)]);
+
+  // run (old 1..20 / new 1..20) loses a guard at old 3 and gains a line at new 15 -> LEFT:3
+  const rows: DiffLine[] = [delRow(3), addRow(15), delRow(12), addRow(35)];
+  const changed = changedSymbols(oldOut, newOut, rows);
+  const runEntry = changed.find((c) => c.path.at(-1)?.name === "run")!;
+  assert.deepEqual(firstChangedLine(runEntry, oldOut, newOut), { side: "LEFT", line: 3 });
+
+  // shifted (old 10..30 / new 20..40) has deletion at old 12 (offset +2) and addition at new 35 (offset +15) -> LEFT:12
+  const shiftedEntry = changed.find((c) => c.path.at(-1)?.name === "shifted")!;
+  assert.deepEqual(firstChangedLine(shiftedEntry, oldOut, newOut), { side: "LEFT", line: 12 });
+
+  // When addition offset (+2) is earlier than or equal to deletion offset (+5) -> RIGHT
+  const addFirstRows: DiffLine[] = [addRow(22), delRow(15)];
+  const addFirstChanged = changedSymbols(oldOut, newOut, addFirstRows);
+  const shiftedAddFirst = addFirstChanged.find((c) => c.path.at(-1)?.name === "shifted")!;
+  assert.deepEqual(firstChangedLine(shiftedAddFirst, oldOut, newOut), { side: "RIGHT", line: 22 });
+});
+
+void test("changedSymbols: nested moved symbol computes movedTo.line and movedFrom.line from symbol offset within the move block, clamped to endLine (B2)", () => {
+  // Class C (a.ts 10..60) moved whole to b.ts 100..150; method late (a.ts 50..58 -> b.ts 140..148)
+  const oldA = outline([
+    sym("class", "C", 10, 60, [sym("method", "early", 12, 20), sym("method", "late", 50, 58)]),
+  ]);
+  const newB = outline([
+    sym("class", "C", 100, 150, [
+      sym("method", "early", 102, 110),
+      sym("method", "late", 140, 148),
+    ]),
+  ]);
+
+  const delRowsA: DiffLine[] = [];
+  for (let line = 10; line <= 60; line++) delRowsA.push(delRow(line));
+  const addRowsB: DiffLine[] = [];
+  for (let line = 100; line <= 150; line++) addRowsB.push(addRow(line));
+
+  const classMove: CodeMove = {
+    id: "m-class",
+    source: { path: "a.ts", startLine: 10, endLine: 60 },
+    target: { path: "b.ts", startLine: 100, endLine: 150 },
+    kind: "exact",
+  };
+
+  const changedA = changedSymbols(oldA, null, delRowsA, {
+    moves: [classMove],
+    oldPath: "a.ts",
+    newPath: null,
+  });
+  assert.deepEqual(
+    changedA.map((c) => ({ name: c.path.at(-1)?.name, status: c.status, movedTo: c.movedTo })),
+    [
+      { name: "C", status: "movedAway", movedTo: { path: "b.ts", line: 100 } },
+      { name: "early", status: "movedAway", movedTo: { path: "b.ts", line: 102 } },
+      { name: "late", status: "movedAway", movedTo: { path: "b.ts", line: 140 } },
+    ],
+  );
+
+  const changedB = changedSymbols(null, newB, addRowsB, {
+    moves: [classMove],
+    oldPath: null,
+    newPath: "b.ts",
+  });
+  assert.deepEqual(
+    changedB.map((c) => ({ name: c.path.at(-1)?.name, status: c.status, movedFrom: c.movedFrom })),
+    [
+      { name: "C", status: "movedHere", movedFrom: { path: "a.ts", line: 10 } },
+      { name: "early", status: "movedHere", movedFrom: { path: "a.ts", line: 12 } },
+      { name: "late", status: "movedHere", movedFrom: { path: "a.ts", line: 50 } },
+    ],
+  );
+
+  // Clamping when target/source block is shorter than the offset
+  const shrunkMove: CodeMove = {
+    id: "m-shrunk",
+    source: { path: "a.ts", startLine: 10, endLine: 60 },
+    target: { path: "b.ts", startLine: 100, endLine: 120 },
+    kind: "edited",
+  };
+  const clampedA = changedSymbols(oldA, null, delRowsA, {
+    moves: [shrunkMove],
+    oldPath: "a.ts",
+    newPath: null,
+  });
+  assert.deepEqual(clampedA.find((c) => c.path.at(-1)?.name === "late")?.movedTo, {
+    path: "b.ts",
+    line: 120,
+  });
+});
+
+void test("changedSymbols: degrades to [] when one side's outline is null on a file that exists on both sides (S3)", () => {
+  const out = outline([sym("function", "fn", 1, 10)]);
+  // Both sides have rows in the diff
+  assert.deepEqual(changedSymbols(null, out, [delRow(1), addRow(1)]), []);
+  assert.deepEqual(changedSymbols(out, null, [delRow(1), addRow(1)]), []);
+  assert.deepEqual(changedSymbols(null, out, [ctxRow(1, 1), addRow(2)]), []);
+  // Both oldPath and newPath exist (e.g. modified file with only additions)
+  assert.deepEqual(
+    changedSymbols(null, out, [addRow(2)], { oldPath: "src/a.ts", newPath: "src/a.ts" }),
+    [],
+  );
+  assert.deepEqual(
+    changedSymbols(out, null, [delRow(2)], { oldPath: "src/a.ts", newPath: "src/a.ts" }),
+    [],
+  );
+});
+
+void test("changedSymbols: column-bounded CodeMove does not count as covering partial boundary lines (S4)", () => {
+  const oldOut = outline([sym("function", "fn", 10, 20)]);
+  const newOut = outline([sym("function", "fn", 10, 20)]);
+  const delRows: DiffLine[] = [];
+  const addRows: DiffLine[] = [];
+  for (let l = 10; l <= 20; l++) {
+    delRows.push(delRow(l));
+    addRows.push(addRow(l));
+  }
+
+  // startColumn on startLine 10 means line 10 is only partially moved (effectiveStart = 11)
+  const partialStartMove: CodeMove = {
+    id: "m-col-start",
+    source: { path: "a.ts", startLine: 10, endLine: 20, startColumn: 5 },
+    target: { path: "b.ts", startLine: 10, endLine: 20, startColumn: 5 },
+    kind: "exact",
+  };
+  assert.equal(
+    changedSymbols(oldOut, null, delRows, { moves: [partialStartMove], oldPath: "a.ts" })[0]
+      ?.status,
+    "removed",
+  );
+  assert.equal(
+    changedSymbols(null, newOut, addRows, { moves: [partialStartMove], newPath: "b.ts" })[0]
+      ?.status,
+    "added",
+  );
+
+  // endColumn on endLine 20 means line 20 is only partially moved (effectiveEnd = 19)
+  const partialEndMove: CodeMove = {
+    id: "m-col-end",
+    source: { path: "a.ts", startLine: 10, endLine: 20, endColumn: 12 },
+    target: { path: "b.ts", startLine: 10, endLine: 20, endColumn: 12 },
+    kind: "exact",
+  };
+  assert.equal(
+    changedSymbols(oldOut, null, delRows, { moves: [partialEndMove], oldPath: "a.ts" })[0]?.status,
+    "removed",
+  );
+  assert.equal(
+    changedSymbols(null, newOut, addRows, { moves: [partialEndMove], newPath: "b.ts" })[0]?.status,
+    "added",
+  );
+
+  // If the column-bounded move starts at line 9 (with startColumn) and ends at line 21 (with endColumn),
+  // effective whole lines are 10..20, which DOES cover 10..20!
+  const widerColMove: CodeMove = {
+    id: "m-col-wider",
+    source: { path: "a.ts", startLine: 9, endLine: 21, startColumn: 5, endColumn: 12 },
+    target: { path: "b.ts", startLine: 9, endLine: 21, startColumn: 5, endColumn: 12 },
+    kind: "exact",
+  };
+  assert.equal(
+    changedSymbols(oldOut, null, delRows, { moves: [widerColMove], oldPath: "a.ts" })[0]?.status,
+    "movedAway",
+  );
+  assert.equal(
+    changedSymbols(null, newOut, addRows, { moves: [widerColMove], newPath: "b.ts" })[0]?.status,
+    "movedHere",
   );
 });

@@ -4452,6 +4452,28 @@ export const jumpToSearchResult = recordedJump(
   },
 );
 
+/**
+ * Jumps to a symbol's line in the current scope (§2): selects the file (or opens
+ * a split panel), expands ancestors, loads a large diff if gated, optionally
+ * widens context (for an unchanged symbol), and focuses+flashes the line.
+ */
+export const jumpToSymbolLine = recordedJump(
+  (
+    path: string,
+    side: Side,
+    line: number,
+    options: { split?: boolean; widenContext?: boolean } = {},
+  ): void => {
+    if (options.split) openInSplit(path);
+    else selectFile(path);
+    loadLargeDiff(path);
+    if (options.widenContext) {
+      useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
+    }
+    focusAndFlash(side, line);
+  },
+);
+
 /* ----------------------------------------------------------- review inbox */
 
 /**

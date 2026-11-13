@@ -38,6 +38,15 @@ const makeScratchRepos = (
       "  private nextRunnable(): number {",
       "    return 0;",
       "  }",
+      "  private wsOnly(): number {",
+      "    return 7;",
+      "  }",
+      "}",
+      "export function movedFn(): number {",
+      "  const a = 1;",
+      "  const b = 2;",
+      "  const c = 3;",
+      "  return a + b + c;",
       "}",
       "",
     ].join("\n"),
@@ -55,13 +64,27 @@ const makeScratchRepos = (
       "    return 1;",
       "  }",
       "  async run(): Promise<void> {}",
+      "  private wsOnly(): number {",
+      "    return  7;",
+      "  }",
       "}",
       "",
     ].join("\n"),
   );
   writeFileSync(
     join(cloneDir, "src/added.ts"),
-    "export function brandNew(): number {\n  return 42;\n}\n",
+    [
+      "export function brandNew(): number {",
+      "  return 42;",
+      "}",
+      "export function movedFn(): number {",
+      "  const a = 1;",
+      "  const b = 2;",
+      "  const c = 3;",
+      "  return a + b + c;",
+      "}",
+      "",
+    ].join("\n"),
   );
   writeFileSync(
     join(cloneDir, "package-lock.json"),
@@ -176,7 +199,7 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
 
-  // 1. Modified file in head scope
+  // 1. Modified file in head scope (before move index is populated)
   const modRes = await fetch(`${pr}/symbols?path=src%2Fscheduler.ts`);
   assert.equal(modRes.status, 200, await modRes.clone().text());
   const modPayload = await readJson(modRes);
@@ -184,11 +207,27 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   assert.equal(modPayload.newOutline?.language, "typescript");
   assert.deepEqual(
     modPayload.oldOutline?.symbols[0]?.children.map((c) => c.name),
-    ["pump", "nextRunnable"],
+    ["pump", "nextRunnable", "wsOnly"],
   );
   assert.deepEqual(
     modPayload.newOutline?.symbols[0]?.children.map((c) => c.name),
-    ["nextRunnable", "run"],
+    ["nextRunnable", "run", "wsOnly"],
+  );
+  assert.deepEqual(
+    modPayload.changed.map((c) => ({
+      name: c.path.at(-1)?.name,
+      status: c.status,
+      additions: c.additions,
+      deletions: c.deletions,
+    })),
+    [
+      { name: "ReviewScheduler", status: "modified", additions: 3, deletions: 3 },
+      { name: "pump", status: "removed", additions: 0, deletions: 1 },
+      { name: "nextRunnable", status: "modified", additions: 1, deletions: 1 },
+      { name: "run", status: "added", additions: 1, deletions: 0 },
+      { name: "wsOnly", status: "modified", additions: 1, deletions: 1 },
+      { name: "movedFn", status: "removed", additions: 0, deletions: 6 },
+    ],
   );
   assert.ok(modPayload.newOutline);
   assert.ok(modPayload.newOutline.symbols[0]);
@@ -202,8 +241,17 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
     ["children", "endLine", "headerEndLine", "id", "kind", "name", "startLine"],
     "GET symbols must project wire OutlineSymbol without server-only metadata fields",
   );
-  assert.deepEqual(modPayload.changed, []);
   assert.deepEqual(modPayload.formattingOnlyRuns, []);
+
+  // 1b. Hidden whitespace (?ws=hide) omits whitespace-only changes (wsOnly)
+  const wsRes = await fetch(`${pr}/symbols?path=src%2Fscheduler.ts&ws=hide`);
+  assert.equal(wsRes.status, 200);
+  const wsPayload = await readJson(wsRes);
+  assert.equal(
+    wsPayload.changed.some((c) => c.path.at(-1)?.name === "wsOnly"),
+    false,
+    "wsOnly is omitted when whitespace is hidden",
+  );
 
   // 2. Added file has oldOutline: null, newOutline: populated
   const addRes = await fetch(`${pr}/symbols?path=src%2Fadded.ts`);
@@ -211,6 +259,26 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   const addPayload = await readJson(addRes);
   assert.equal(addPayload.oldOutline, null);
   assert.equal(addPayload.newOutline?.symbols[0]?.name, "brandNew");
+  assert.deepEqual(
+    addPayload.changed.map((c) => ({ name: c.path.at(-1)?.name, status: c.status })),
+    [
+      { name: "brandNew", status: "added" },
+      { name: "movedFn", status: "added" },
+    ],
+  );
+
+  // 2b. Once the move index is populated for the scope, GET symbols promotes movedFn to movedAway / movedHere
+  const movesRes = await fetch(`${pr}/moves`);
+  assert.equal(movesRes.status, 200);
+  const modAfterMoves = await readJson(await fetch(`${pr}/symbols?path=src%2Fscheduler.ts`));
+  const movedAwaySym = modAfterMoves.changed.find((c) => c.path.at(-1)?.name === "movedFn");
+  assert.equal(movedAwaySym?.status, "movedAway");
+  assert.deepEqual(movedAwaySym?.movedTo, { path: "src/added.ts", line: 4 });
+
+  const addAfterMoves = await readJson(await fetch(`${pr}/symbols?path=src%2Fadded.ts`));
+  const movedHereSym = addAfterMoves.changed.find((c) => c.path.at(-1)?.name === "movedFn");
+  assert.equal(movedHereSym?.status, "movedHere");
+  assert.deepEqual(movedHereSym?.movedFrom, { path: "src/scheduler.ts", line: 10 });
 
   // 3. Removed file has oldOutline: populated, newOutline: null
   const remRes = await fetch(`${pr}/symbols?path=src%2Fremoved.ts`);
@@ -218,12 +286,22 @@ void test("GET .../symbols returns oldOutline, newOutline, changed, and formatti
   const remPayload = await readJson(remRes);
   assert.equal(remPayload.oldOutline?.symbols[0]?.name, "oldHelper");
   assert.equal(remPayload.newOutline, null);
+  assert.deepEqual(remPayload.changed, [
+    {
+      path: [{ kind: "function", name: "oldHelper", side: "LEFT", startLine: 1 }],
+      status: "removed",
+      additions: 0,
+      deletions: 1,
+      changedOld: [[1, 1]],
+      changedNew: [],
+    },
+  ]);
 
   // 4. Commit scope (?commit=<oid>)
   const commitRes = await fetch(`${pr}/symbols?path=src%2Fscheduler.ts&commit=${commit1Oid}`);
   assert.equal(commitRes.status, 200);
   const commitPayload = await readJson(commitRes);
-  assert.deepEqual(commitPayload, modPayload);
+  assert.deepEqual(commitPayload, modAfterMoves);
 
   // 5. Generated / unsupported file returns null outlines
   const genRes = await fetch(`${pr}/symbols?path=package-lock.json`);
