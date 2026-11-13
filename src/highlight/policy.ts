@@ -113,13 +113,15 @@ export const CAPTURE_ROLES: Record<string, RoleClass> = {
   "type.qualifier": "hl-keyword",
   "punctuation.special": "hl-keyword",
 
-  // Functions, methods, constructors, types, namespaces
+  // Functions & methods
   function: "hl-fn",
   method: "hl-fn",
-  constructor: "hl-fn",
-  type: "hl-fn",
-  namespace: "hl-fn",
-  module: "hl-fn",
+
+  // Types, constructors, namespaces, modules
+  type: "hl-type",
+  constructor: "hl-type",
+  namespace: "hl-type",
+  module: "hl-type",
 
   // Numbers, constants, properties, attributes, labels
   number: "hl-attr",
@@ -349,6 +351,7 @@ const UNSTYLED_POLICY: CapturePolicy = { role: null, spanParent: false, skip: fa
 const ROLE_POLICIES: Record<RoleClass, CapturePolicy> = {
   "hl-keyword": { role: "hl-keyword", spanParent: false, skip: false },
   "hl-fn": { role: "hl-fn", spanParent: false, skip: false },
+  "hl-type": { role: "hl-type", spanParent: false, skip: false },
   "hl-attr": { role: "hl-attr", spanParent: false, skip: false },
   "hl-string": { role: "hl-string", spanParent: false, skip: false },
   "hl-builtin": { role: "hl-builtin", spanParent: false, skip: false },
@@ -367,6 +370,7 @@ const ROLE_POLICIES: Record<RoleClass, CapturePolicy> = {
 const SPAN_PARENT_POLICIES: Record<RoleClass, CapturePolicy> = {
   "hl-keyword": { role: "hl-keyword", spanParent: true, skip: false },
   "hl-fn": { role: "hl-fn", spanParent: true, skip: false },
+  "hl-type": { role: "hl-type", spanParent: true, skip: false },
   "hl-attr": { role: "hl-attr", spanParent: true, skip: false },
   "hl-string": { role: "hl-string", spanParent: true, skip: false },
   "hl-builtin": { role: "hl-builtin", spanParent: true, skip: false },

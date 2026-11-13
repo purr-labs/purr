@@ -9,15 +9,15 @@ colors:
   verdict-green: "#1a7f37"
   verdict-foreground: "#ffffff"
   signal-danger: "#cf222e"
-  signal-warning: "#9a6700"
-  signal-merged: "#8250df"
-  canvas-base: "#ffffff"
-  canvas-sunken: "#f6f8fa"
+  signal-warning: "#946200"
+  signal-merged: "#7c3aed"
+  canvas-base: "#fbfcfe"
+  canvas-sunken: "#f1f3f9"
   canvas-raised: "#ffffff"
-  ink-primary: "#1f2328"
-  ink-muted: "#59636e"
-  border-standard: "#d1d9e0"
-  border-muted: "#e6eaef"
+  ink-primary: "#181b22"
+  ink-muted: "#565e6d"
+  border-standard: "#d2d7e3"
+  border-muted: "#e5e8f1"
 typography:
   title:
     fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
@@ -105,13 +105,13 @@ components:
 
 **Creative North Star: "The Precision Loupe"**
 
-purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with seven syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.
+purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with eight syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.
 
-Because purr ships 13 user-selectable light and dark theme families alongside a dedicated color-vision mode (26 contrast-pinned combinations—WCAG AA across every custom family, with documented historical Primer pixel floors on `github-dark`), brand identity works at two levels: on the default GitHub Light and GitHub Dark code/diff canvases, purr pairs Primer's proven syntax and diff washes with **Purr Indigo** (`#5762c8` dark / `#4e58be` light) primary CTAs (`--primary`); when a user switches to Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr maps `--primary` onto that palette's accent while preserving the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.
+Because purr ships 15 user-selectable light and dark theme families alongside a dedicated color-vision mode (30 contrast-pinned combinations—led by **Purr Dark** and **Purr Light** as the out-of-the-box defaults, while **GitHub Dark** and **GitHub Light** stay 100% faithful to GitHub Primer in Settings), brand identity works at two levels: out of the box, purr greets you with velvety slate-obsidian (`#131720`) / glare-free alabaster (`#fbfcfe` + `#f1f3f9` sunken rail) chrome, **Purr Indigo** (`#5762c8` dark / `#4e58be` light) primary CTAs, pinned high-contrast diff washes, and Primer Obsidian Soft Slate syntax hues (`--hl-fn` wisteria-orchid, `--hl-type` champagne-gold, `--hl-attr` sky-azure, coral `--hl-keyword`, mint `--hl-string`, tangerine `--hl-builtin`, and aqua-teal `--hl-tag`); when a user switches to GitHub Dark, Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr preserves the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.
 
 **Key Characteristics:**
 
-- **Purr Indigo UI + battle-tested code palettes:** Default `github-dark` / `github-light` keep GitHub's razor-sharp syntax and diff tints while Purr's primary CTAs (`--primary`) wear Purr Indigo (`#5762c8` / `#4e58be`), and community palettes bind `--primary` to their own `--accent` across 26 verified palette variants.
+- **Signature default + faithful selectable themes:** Out-of-the-box `purr-dark` / `purr-light` pair velvety slate/alabaster surfaces, Purr Indigo primary CTAs (`--primary`), pinned diff tints, and `>= 55°` warm/cool syntax separation; `github-dark` / `github-light` preserve authentic GitHub green primary buttons and blue gutter pins, and community palettes bind `--primary` to their own `--accent` across 30 verified palette variants.
 - **Single interactive voice (`--primary`) + gated Merge verdict (`--green`):** Ordinary primary UI actions speak `--primary`; `--green` means GitHub truth and the irreversible Merge gate.
 - **Native macOS workbench density:** Compact fixed typography (11px–13px), sunken navigator rails, raised segmented thumbs, and full keyboard reachability.
 - **Zero-drift 120fps discipline:** Fixed 20px diff row geometry, CSS containment on file sections, and zero React state commits during continuous resize or scroll gestures.
@@ -122,8 +122,8 @@ purr uses a restrained semantic token architecture resolved before first paint v
 
 ### Primary
 
-- **Purr Indigo Primary** (`--primary` / `--primary-fg` — `#5762c8` in dark mode, `#4e58be` in light mode, crisp `#ffffff` ink): Powers every interactive call-to-action button (`Review` in the top toolbar, `Comment`, `Reply`, `Save`, `Sign in`) on the default GitHub themes (`5.27:1` dark / `6.06:1` light WCAG AA); on community themes it resolves to `--accent`.
-- **Interactive Accent** (`--accent` / `--accent-fg`): Powers inline links, `@mentions`, focus-visible rings (40% alpha mix), active document-tab and inspector indicators, inline diff gutter `+` triggers, and active search matches.
+- **Purr Indigo Primary** (`--primary` / `--primary-fg` — `#5762c8` in `purr-dark`, `#4e58be` in `purr-light`, crisp `#ffffff` ink): Powers every interactive call-to-action button (`Review` in the top toolbar, `Comment`, `Reply`, `Save`, `Sign in`) and diff-gutter `+` pins on Purr defaults; resolves to GitHub's native `--green` on `github-light` / `github-dark` and to `--accent` on community palettes.
+- **Interactive Accent** (`--accent` / `--accent-fg` — `#8b95f6` in `purr-dark`, `#3b47c9` in `purr-light`): Powers inline links, `@mentions`, focus-visible rings (40% alpha mix), active document-tab and inspector indicators, `"your court"`, focused-line highlights, and active search matches.
 
 ### Secondary
 
@@ -249,8 +249,8 @@ One universal pick-one control across the entire application—never mismatched 
 
 ### Do:
 
-- **Do** route every new color, radius, font size, and z-index through `web/src/styles/tokens.css` so all 13 theme families and both color-vision modes stay contrast-pinned (`web/src/styles.test.ts`).
-- **Do** use `--primary` for primary UI actions (`--accent` for links/focus) and reserve `--green` button fills strictly for the Merge verdict gate.
+- **Do** route every new color, radius, font size, and z-index through `web/src/styles/tokens.css` so all 15 theme families and both color-vision modes stay contrast-pinned (`web/src/styles.test.ts`).
+- **Do** use `--primary` for primary UI actions (`--accent` for links/focus) and reserve `--green` button fills on Purr themes strictly for the Merge verdict gate.
 - **Do** reuse the single raised-thumb `Segmented` recipe for every mutually exclusive view/mode switch (`Unified|Split`, `Flat|Tree`, `Write|Preview`, `3|12|Full`, Settings toggles).
 - **Do** keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (`Kbd`), and `--accent` focus choreography rather than inventing theme-breaking hard-coded colors.
 

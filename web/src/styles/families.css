@@ -1,8 +1,52 @@
 /* ---------- light families ---------- */
 
+/* Purr Light (default light — Primer Obsidian Soft Slate): glare-free alabaster
+   code canvas (`#fbfcfe`) with cool-slate sunken rails (`#f1f3f9`), Purr
+   Indigo primary CTAs (`#4e58be`) and sharper royal-iris accents (`#3b47c9`),
+   pinned airy diff washes, and Primer Obsidian syntax hues (`--hl-fn` wisteria
+   `#7822c4`, `--hl-type` champagne-ochre `#785300`, `--hl-attr` azure `#054fa8`,
+   coral-crimson `--hl-keyword`, emerald `--hl-string`, terracotta `--hl-builtin`
+   `#a12b00`, and sea-teal `--hl-tag`). */
+[data-theme="light"][data-theme-family="purr-light"] {
+  --bg: #fbfcfe;
+  --bg-sunken: #f1f3f9;
+  --bg-raised: #ffffff;
+  --border: #d2d7e3;
+  --border-muted: #e5e8f1;
+  --text: #181b22;
+  --text-muted: #565e6d;
+  --accent: #3b47c9;
+  --accent-fg: #ffffff;
+  --primary: #4e58be;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
+  --green: #1a7f37;
+  --red: #cf222e;
+  --yellow: #946200;
+  --purple: #7c3aed;
+  --green-fg: #ffffff;
+  --red-fg: #ffffff;
+  --add-bg: #e6f9ec;
+  --add-gutter: #caefd5;
+  --add-emph: #b3e8c2;
+  --del-bg: #fdebeb;
+  --del-gutter: #fad6d6;
+  --del-emph: #f8c5c5;
+  --hl-keyword: #c41e2a;
+  --hl-fn: #7822c4;
+  --hl-type: #785300;
+  --hl-attr: #054fa8;
+  --hl-string: #116128;
+  --hl-builtin: #a12b00;
+  --hl-comment: #545c6a;
+  --hl-tag: #0d6658;
+}
+
 /* Tint-only: every other token in this family already resolves correctly
    from the :root mode default above (both target <html>); this block just
-   re-pins GitHub's own fixed hex over the shared derivation so the default
+   re-pins GitHub's own fixed hex over the shared derivation so the GitHub Light
    family renders pixel-identical to what GitHub Light has always shipped. */
 [data-theme="light"][data-theme-family="github-light"] {
   --add-bg: #e6ffec;
@@ -34,6 +78,7 @@
   --del-emph: color-mix(in srgb, var(--red) 37%, var(--bg));
   --hl-keyword: #576d05;
   --hl-fn: #ac4500;
+  --hl-type: #806002;
   --hl-attr: #5e409d;
   --hl-string: #00716a;
   --hl-builtin: #806002;
@@ -62,6 +107,7 @@
   --green-fg: #ffffff;
   --hl-keyword: #3e5f88;
   --hl-fn: #6d5097;
+  --hl-type: #256673;
   --hl-attr: #71517e;
   --hl-string: #3f6829;
   --hl-builtin: #904b2c;
@@ -95,6 +141,7 @@
   --del-emph: #e2c6c7;
   --hl-keyword: #266881;
   --hl-fn: #a04442;
+  --hl-type: #296973;
   --hl-attr: #296973;
   --hl-string: #8a5404;
   --hl-builtin: #a04442;
@@ -125,6 +172,7 @@
   --del-emph: #e6b6c4;
   --hl-keyword: #7d27e1;
   --hl-fn: #0652e0;
+  --hl-type: #82510a;
   --hl-attr: #a63b01;
   --hl-string: #1d6d05;
   --hl-builtin: #bd1232;
@@ -133,6 +181,52 @@
 }
 
 /* ---------- dark families ---------- */
+
+/* Purr Dark (default dark — Primer Obsidian Soft Slate): low-glare velvety
+   slate-obsidian canvas (`#131720`), Purr Indigo primary CTAs (`#5762c8`)
+   and periwinkle accents (`#8b95f6`), pinned deep emerald/ruby diff washes,
+   and Primer Obsidian syntax hues (`--hl-fn` wisteria-orchid `#e6a8ff`,
+   `--hl-type` champagne-gold `#ecd15f`, `--hl-attr` sky-azure `#82c6ff`, coral
+   `--hl-keyword` `#ff857d`, spring-mint `--hl-string` `#94eba2`, coral-tangerine
+   `--hl-builtin` `#ff9757`, and aqua-teal `--hl-tag` `#70e6cc`). */
+[data-theme="dark"][data-theme-family="purr-dark"] {
+  --bg: #131720;
+  --bg-sunken: #0c0f16;
+  --bg-raised: #1b202c;
+  --border: #303747;
+  --border-muted: #222836;
+  --text: #e9edf5;
+  --text-muted: #949db0;
+  --accent: #8b95f6;
+  --accent-fg: #131720;
+  --accent-hover-mix: #ffffff;
+  --primary: #5762c8;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
+  --green: #46c158;
+  --red: #fb5c55;
+  --yellow: #e3ac2e;
+  --purple: #b88eff;
+  --green-fg: #0c0f16;
+  --red-fg: #131720;
+  --green-hover-mix: #ffffff;
+  --add-bg: #0e2619;
+  --add-gutter: #173d27;
+  --add-emph: #1c4b30;
+  --del-bg: #2c1318;
+  --del-gutter: #521f28;
+  --del-emph: #5c232d;
+  --hl-keyword: #ff857d;
+  --hl-fn: #e6a8ff;
+  --hl-type: #ecd15f;
+  --hl-attr: #82c6ff;
+  --hl-string: #94eba2;
+  --hl-builtin: #ff9757;
+  --hl-comment: #969fb2;
+  --hl-tag: #70e6cc;
+}
 
 /* Line and gutter tints only — re-pinning GitHub Dark's fixed hex over the
    [data-theme="dark"] mode default's shared derivation, while inheriting its
@@ -171,6 +265,7 @@
   --green-hover-mix: #ffffff;
   --hl-keyword: #91a545;
   --hl-fn: #eb803e;
+  --hl-type: #d0a215;
   --hl-attr: #9f92de;
   --hl-string: #3eaca2;
   --hl-builtin: #d0a215;
@@ -201,6 +296,7 @@
   --green-hover-mix: #ffffff;
   --hl-keyword: #99badb;
   --hl-fn: #88c0d0;
+  --hl-type: #92bfbe;
   --hl-attr: #d3abcb;
   --hl-string: #a5c08e;
   --hl-builtin: #f0a48d;
@@ -232,6 +328,7 @@
   --add-emph: color-mix(in srgb, var(--green) 31%, var(--bg));
   --hl-keyword: #63a5c1;
   --hl-fn: #ebbcba;
+  --hl-type: #9ccfd8;
   --hl-attr: #c4a7e7;
   --hl-string: #f6c177;
   --hl-builtin: #f07497;
@@ -263,6 +360,7 @@
   --add-emph: color-mix(in srgb, var(--green) 30%, var(--bg));
   --hl-keyword: #cba6f7;
   --hl-fn: #89b4fa;
+  --hl-type: #f9e2af;
   --hl-attr: #fab387;
   --hl-string: #a6e3a1;
   --hl-builtin: #eba0ac;
@@ -293,6 +391,7 @@
   --green-hover-mix: #ffffff;
   --hl-keyword: #bb9af7;
   --hl-fn: #7aa2f7;
+  --hl-type: #2ac3de;
   --hl-attr: #ff9e64;
   --hl-string: #9ece6a;
   --hl-builtin: #2ac3de;
@@ -323,6 +422,7 @@
   --green-hover-mix: #ffffff;
   --hl-keyword: #ff8875;
   --hl-fn: #fabd2f;
+  --hl-type: #8ec07c;
   --hl-attr: #e294a9;
   --hl-string: #b8bb26;
   --hl-builtin: #ff8b3a;
@@ -353,6 +453,7 @@
   --green-hover-mix: #ffffff;
   --hl-keyword: #df8ff6;
   --hl-fn: #66b4f4;
+  --hl-type: #e5c07b;
   --hl-attr: #dba36f;
   --hl-string: #98c379;
   --hl-builtin: #5bbbc7;

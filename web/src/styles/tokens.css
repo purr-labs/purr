@@ -9,17 +9,17 @@
   --border-muted: #e6eaef;
   --text: #1f2328;
   --text-muted: #59636e;
-  --accent: #3b47c9;
+  --accent: #0969da;
   --accent-fg: #ffffff;
-  /* Primary CTA fill (`Review`, `Save`, `Comment`). Defaults to Purr's
-     signature Purr Indigo (`#4e58be` light / `#5762c8` dark, crisp white ink)
-     on the default GitHub light/dark canvas; community families bind `--primary`
-     to their own `--accent`. */
-  --primary: #4e58be;
-  --primary-fg: #ffffff;
-  --primary-hover-mix: #000000;
-  --comment-pin-bg: var(--primary);
-  --comment-pin-fg: var(--primary-fg);
+  /* Primary CTA fill (`Review`, `Save`, `Comment`). Mode defaults inherit onto
+     `github-light` / `github-dark`, keeping GitHub's native green primary
+     buttons and blue gutter `+` pins; `purr-light` / `purr-dark` set Purr
+     Indigo, and community families bind `--primary` to their own `--accent`. */
+  --primary: var(--green);
+  --primary-fg: var(--green-fg);
+  --primary-hover-mix: var(--green-hover-mix);
+  --comment-pin-bg: var(--accent);
+  --comment-pin-fg: var(--accent-fg);
   /* Text on the Merge verdict (green) button and filled danger (red) controls. */
   --green-fg: #ffffff;
   --red-fg: #ffffff;
@@ -48,10 +48,11 @@
   --blame-2: #7c3aed;
   --blame-3: #c026d3;
   --blame-4: #94a3b8;
-  /* Syntax hues (see "syntax" section below) — ported onto seven semantic
-     roles. */
+  /* Syntax hues (see "syntax" section below) — ported onto eight semantic
+     roles (functions separated from types/classes/namespaces). */
   --hl-keyword: #c5263b;
   --hl-fn: #6f42c1;
+  --hl-type: #ad4803;
   --hl-attr: #005cc5;
   --hl-string: #032f62;
   --hl-builtin: #ad4803;
@@ -199,18 +200,28 @@
   --border-muted: #21262d;
   --text: #f0f6fc;
   --text-muted: #9198a1;
-  --accent: #8b95f6;
+  --accent: #4493f8;
   /* Re-declared explicitly (not left to inherit from :root) so every block
-     that can style a swatch is complete on its own. */
-  --accent-fg: #0d1117;
-  --primary: #5762c8;
-  --primary-fg: #ffffff;
-  --primary-hover-mix: #000000;
-  --comment-pin-bg: var(--primary);
-  --comment-pin-fg: var(--primary-fg);
+     that can style a swatch is complete on its own — see the swatch
+     section far below, where a swatch button carries `data-theme="dark"`
+     with no ancestor guaranteed to have painted :root's value first. This
+     white only clears ~3.1:1 against this --accent — and white --green-fg
+     below only clears ~2.5:1 against --green — but both are the exact
+     pixels GitHub Dark has always painted (`.btn-toggle[aria-pressed=
+     "true"]`/`.btn-primary` used to hard-code these colors); this PR's own
+     contrast pins (styles.test.ts) carve out documented, looser 3:1 / 2.5:1
+     floors (measured ~3.10 and ~2.54) for just this one default, for both
+     color-vision variants, rather than recolor a shipped default that's
+     explicitly out of scope to fix. */
+  --accent-fg: #ffffff;
+  --primary: var(--green);
+  --primary-fg: var(--green-fg);
+  --primary-hover-mix: var(--green-hover-mix);
+  --comment-pin-bg: var(--accent);
+  --comment-pin-fg: var(--accent-fg);
   --green-fg: #ffffff;
   --red-fg: #ffffff;
-  --accent-hover-mix: #ffffff;
+  --accent-hover-mix: #000000;
   --green-hover-mix: #000000;
   /* Diff tints — a shared derivation, same idiom as :root above (see its
      comment): the `github-dark` family block just below re-pins GitHub's
@@ -237,6 +248,7 @@
   --blame-4: #64748b;
   --hl-keyword: #ff7b72;
   --hl-fn: #d2a8ff;
+  --hl-type: #ffa657;
   --hl-attr: #79c0ff;
   --hl-string: #a5d6ff;
   --hl-builtin: #ffa657;

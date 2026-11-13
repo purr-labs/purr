@@ -27,8 +27,8 @@
             typeof family === "string" && family
               ? family
               : effective === "dark"
-                ? "github-dark"
-                : "github-light",
+                ? "purr-dark"
+                : "purr-light",
           );
         } catch (err) {
           // localStorage/matchMedia unavailable — default (light) CSS applies.
@@ -64,8 +64,8 @@
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#fbfcfe" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#131720" media="(prefers-color-scheme: dark)" />
     <title>purr</title>
   </head>
   <body>

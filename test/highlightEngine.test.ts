@@ -59,7 +59,7 @@ const stripHtml = (html: string): string =>
     .replace(/&amp;/g, "&");
 
 void test("roleForCapture resolves by longest dotted prefix and handles Markdown special punctuation", () => {
-  assert.equal(ROLE_CLASSES.length, 16);
+  assert.equal(ROLE_CLASSES.length, 17);
   for (const role of Object.values(CAPTURE_ROLES)) {
     assert.ok(ROLE_CLASSES.includes(role), `unexpected role ${role}`);
   }
@@ -73,7 +73,10 @@ void test("roleForCapture resolves by longest dotted prefix and handles Markdown
   assert.equal(roleForCapture("exception"), "hl-keyword");
   assert.equal(roleForCapture("storageclass"), "hl-keyword");
   assert.equal(roleForCapture("type.qualifier"), "hl-keyword");
-  assert.equal(roleForCapture("type"), "hl-fn");
+  assert.equal(roleForCapture("type"), "hl-type");
+  assert.equal(roleForCapture("constructor"), "hl-type");
+  assert.equal(roleForCapture("namespace"), "hl-type");
+  assert.equal(roleForCapture("module"), "hl-type");
   assert.equal(roleForCapture("type.builtin"), "hl-builtin");
   assert.equal(roleForCapture("function.method"), "hl-fn");
   assert.equal(roleForCapture("function.method.builtin"), "hl-builtin");
@@ -230,7 +233,7 @@ void test("per-grammar node-type rules in GRAMMAR_CAPTURE_RULES do not apply to 
 
   // CSS/SCSS unit and plain_value rules do not apply to other grammars
   assert.equal(roleForCapture("type", "unit", "css"), "hl-attr");
-  assert.equal(roleForCapture("type", "unit", "typescript"), "hl-fn");
+  assert.equal(roleForCapture("type", "unit", "typescript"), "hl-type");
   assert.equal(roleForCapture("string", "plain_value", "scss"), null);
   assert.equal(roleForCapture("string", "plain_value", "css"), "hl-string");
   assert.equal(roleForCapture("string", "plain_value", "typescript"), "hl-string");
@@ -255,7 +258,7 @@ void test("per-grammar node-type rules in GRAMMAR_CAPTURE_RULES do not apply to 
 
   // Kotlin package_header rule does not apply to other grammars
   assert.equal(roleForCapture("namespace", "package_header", "kotlin"), "hl-keyword");
-  assert.equal(roleForCapture("namespace", "package_header", "typescript"), "hl-fn");
+  assert.equal(roleForCapture("namespace", "package_header", "typescript"), "hl-type");
 
   // SQL keyword_* attribute rules do not apply to other grammars
   assert.equal(roleForCapture("attribute", "keyword_default", "sql"), "hl-keyword");
@@ -410,11 +413,11 @@ const GOLDEN_SNIPPETS: Record<
   typescript: {
     code: "interface User { id: number; name: string; }\nexport function greet(u: User): string {\n  return u.name;\n}\n",
     expected: [
-      [0, /<span class="hl-keyword">interface<\/span> <span class="hl-fn">User<\/span>/],
+      [0, /<span class="hl-keyword">interface<\/span> <span class="hl-type">User<\/span>/],
       [0, /<span class="hl-attr">id<\/span>: <span class="hl-builtin">number<\/span>/],
       [
         1,
-        /<span class="hl-keyword">export<\/span> <span class="hl-keyword">function<\/span> <span class="hl-fn">greet<\/span>/,
+        /<span class="hl-keyword">export<\/span> <span class="hl-keyword">function<\/span> <span class="hl-fn">greet<\/span>\(u: <span class="hl-type">User<\/span>\)/,
       ],
       [2, /<span class="hl-keyword">return<\/span> u\.<span class="hl-attr">name<\/span>;/],
     ],
@@ -424,7 +427,7 @@ const GOLDEN_SNIPPETS: Record<
     expected: [
       [
         0,
-        /<span class="hl-keyword">export<\/span> <span class="hl-keyword">const<\/span> <span class="hl-fn">Counter<\/span>/,
+        /<span class="hl-keyword">export<\/span> <span class="hl-keyword">const<\/span> <span class="hl-type">Counter<\/span>/,
       ],
       [
         1,
@@ -537,7 +540,7 @@ const GOLDEN_SNIPPETS: Record<
     code: '@dataclass\nclass Reviewer:\n    """Doc."""\n    def approve(self, items: list[int]) -> bool:\n        return any(x > 0 for x in items if not False)\n',
     expected: [
       [0, /<span class="hl-fn">@dataclass<\/span>/],
-      [1, /<span class="hl-keyword">class<\/span> <span class="hl-fn">Reviewer<\/span>:/],
+      [1, /<span class="hl-keyword">class<\/span> <span class="hl-type">Reviewer<\/span>:/],
       [2, /<span class="hl-string">&quot;&quot;&quot;Doc\.&quot;&quot;&quot;<\/span>/],
       [3, /<span class="hl-keyword">def<\/span> <span class="hl-fn">approve<\/span>/],
       [
@@ -550,7 +553,7 @@ const GOLDEN_SNIPPETS: Record<
     code: '# Ruby\nclass PullRequest\n  attr_reader :title\n  def initialize(title = "Draft")\n    @title = title\n    { status: :ready }\n  end\nend\n',
     expected: [
       [0, /^<span class="hl-comment"># Ruby<\/span>$/],
-      [1, /<span class="hl-keyword">class<\/span> <span class="hl-fn">PullRequest<\/span>/],
+      [1, /<span class="hl-keyword">class<\/span> <span class="hl-type">PullRequest<\/span>/],
       [2, /<span class="hl-fn">attr_reader<\/span> <span class="hl-builtin">:title<\/span>/],
       [3, /<span class="hl-keyword">def<\/span> <span class="hl-fn">initialize<\/span>/],
       [4, /<span class="hl-attr">@title<\/span>/],
@@ -567,7 +570,7 @@ const GOLDEN_SNIPPETS: Record<
       ],
       [
         2,
-        /<span class="hl-keyword">type<\/span> <span class="hl-fn">Config<\/span> <span class="hl-keyword">struct<\/span>/,
+        /<span class="hl-keyword">type<\/span> <span class="hl-type">Config<\/span> <span class="hl-keyword">struct<\/span>/,
       ],
       [3, /<span class="hl-keyword">func<\/span> <span class="hl-fn">main<\/span>/],
     ],
@@ -575,10 +578,10 @@ const GOLDEN_SNIPPETS: Record<
   rust: {
     code: "#[derive(Debug)]\npub struct Commit<'a> {\n    pub oid: &'a str,\n}\npub const MAX_PARENTS: u32 = 16;\n",
     expected: [
-      [0, /<span class="hl-attr">derive<\/span>\(<span class="hl-fn">Debug<\/span>\)/],
+      [0, /<span class="hl-attr">derive<\/span>\(<span class="hl-type">Debug<\/span>\)/],
       [
         1,
-        /<span class="hl-keyword">pub<\/span> <span class="hl-keyword">struct<\/span> <span class="hl-fn">Commit<\/span>/,
+        /<span class="hl-keyword">pub<\/span> <span class="hl-keyword">struct<\/span> <span class="hl-type">Commit<\/span>/,
       ],
       [2, /<span class="hl-builtin">str<\/span>/],
       [4, /= <span class="hl-attr">16<\/span>;/],
@@ -590,7 +593,7 @@ const GOLDEN_SNIPPETS: Record<
       [0, /<span class="hl-keyword">package<\/span> app\.purr;/],
       [
         1,
-        /<span class="hl-keyword">public<\/span> <span class="hl-keyword">class<\/span> <span class="hl-fn">DiffSummary<\/span>/,
+        /<span class="hl-keyword">public<\/span> <span class="hl-keyword">class<\/span> <span class="hl-type">DiffSummary<\/span>/,
       ],
       [2, /@<span class="hl-attr">Override<\/span>/],
       [
@@ -626,8 +629,8 @@ const GOLDEN_SNIPPETS: Record<
         /<span class="hl-keyword">#include<\/span> <span class="hl-string">&lt;stdint\.h&gt;<\/span>/,
       ],
       [1, /<span class="hl-keyword">#define<\/span> <span class="hl-attr">MAX_LINES<\/span>/],
-      [2, /<span class="hl-keyword">struct<\/span> <span class="hl-fn">Span<\/span>/],
-      [3, /<span class="hl-fn">int<\/span> <span class="hl-fn">len<\/span>/],
+      [2, /<span class="hl-keyword">struct<\/span> <span class="hl-type">Span<\/span>/],
+      [3, /<span class="hl-type">int<\/span> <span class="hl-fn">len<\/span>/],
       [3, /<span class="hl-string">&#39;\\n&#39;<\/span>/],
     ],
   },
@@ -641,19 +644,19 @@ const GOLDEN_SNIPPETS: Record<
       [1, /<span class="hl-keyword">namespace<\/span> purr/],
       [
         2,
-        /<span class="hl-keyword">template<\/span> &lt;<span class="hl-keyword">typename<\/span> <span class="hl-fn">T<\/span>&gt;/,
+        /<span class="hl-keyword">template<\/span> &lt;<span class="hl-keyword">typename<\/span> <span class="hl-type">T<\/span>&gt;/,
       ],
-      [3, /<span class="hl-keyword">class<\/span> <span class="hl-fn">Cache<\/span>/],
+      [3, /<span class="hl-keyword">class<\/span> <span class="hl-type">Cache<\/span>/],
     ],
   },
   csharp: {
     code: 'using System;\nnamespace Purr {\n    public record PullRequest(int Id, string Title) {\n        public string Label => $"PR #{Id}: {Title}";\n        public bool IsWip => Title.StartsWith("WIP");\n    }\n}\n',
     expected: [
       [0, /<span class="hl-keyword">using<\/span> System;/],
-      [1, /<span class="hl-keyword">namespace<\/span> <span class="hl-fn">Purr<\/span>/],
+      [1, /<span class="hl-keyword">namespace<\/span> <span class="hl-type">Purr<\/span>/],
       [
         2,
-        /<span class="hl-keyword">public<\/span> <span class="hl-keyword">record<\/span> <span class="hl-fn">PullRequest<\/span>\(<span class="hl-builtin">int<\/span> Id, <span class="hl-builtin">string<\/span> Title\)/,
+        /<span class="hl-keyword">public<\/span> <span class="hl-keyword">record<\/span> <span class="hl-type">PullRequest<\/span>\(<span class="hl-builtin">int<\/span> Id, <span class="hl-builtin">string<\/span> Title\)/,
       ],
       [
         3,
@@ -671,11 +674,11 @@ const GOLDEN_SNIPPETS: Record<
       [0, /<span class="hl-keyword">import<\/span> Foundation/],
       [
         1,
-        /<span class="hl-keyword">struct<\/span> <span class="hl-fn">PullRequest<\/span>: <span class="hl-fn">Codable<\/span>/,
+        /<span class="hl-keyword">struct<\/span> <span class="hl-type">PullRequest<\/span>: <span class="hl-type">Codable<\/span>/,
       ],
       [
         2,
-        /<span class="hl-keyword">let<\/span> <span class="hl-attr">number<\/span>: <span class="hl-fn">Int<\/span>/,
+        /<span class="hl-keyword">let<\/span> <span class="hl-attr">number<\/span>: <span class="hl-type">Int<\/span>/,
       ],
       [4, /<span class="hl-keyword">\\\(<\/span>number<span class="hl-keyword">\)<\/span>/],
     ],
@@ -690,7 +693,7 @@ const GOLDEN_SNIPPETS: Record<
       [1, /<span class="hl-tag">&lt;\?php<\/span>/],
       [
         2,
-        /<span class="hl-keyword">namespace<\/span> <span class="hl-fn">App<\/span>\\<span class="hl-fn">View<\/span>;/,
+        /<span class="hl-keyword">namespace<\/span> <span class="hl-type">App<\/span>\\<span class="hl-type">View<\/span>;/,
       ],
       [
         3,
@@ -758,7 +761,7 @@ const GOLDEN_SNIPPETS: Record<
     code: "; gitconfig\n[core]\nfilemode = true\n",
     expected: [
       [0, /^<span class="hl-comment">; gitconfig<\/span>$/],
-      [1, /\[<span class="hl-fn">core<\/span>\]/],
+      [1, /\[<span class="hl-type">core<\/span>\]/],
       [2, /<span class="hl-attr">filemode<\/span> = true/],
     ],
   },
@@ -770,7 +773,7 @@ const GOLDEN_SNIPPETS: Record<
         1,
         /<span class="hl-keyword">SELECT<\/span>.*<span class="hl-fn">COUNT<\/span>.*<span class="hl-keyword">AS<\/span>/,
       ],
-      [2, /<span class="hl-keyword">FROM<\/span> <span class="hl-fn">users<\/span>/],
+      [2, /<span class="hl-keyword">FROM<\/span> <span class="hl-type">users<\/span>/],
       [
         3,
         /<span class="hl-keyword">WHERE<\/span>.*<span class="hl-attr">TRUE<\/span>.*<span class="hl-string">&#39;2026-01-01&#39;<\/span>/,
@@ -787,7 +790,7 @@ const GOLDEN_SNIPPETS: Record<
       [0, /^<span class="hl-comment"># GraphQL<\/span>$/],
       [
         1,
-        /<span class="hl-keyword">query<\/span> GetPR\(<span class="hl-attr">\$number<\/span>: <span class="hl-fn">Int<\/span><span class="hl-keyword">!<\/span>\)/,
+        /<span class="hl-keyword">query<\/span> GetPR\(<span class="hl-attr">\$number<\/span>: <span class="hl-type">Int<\/span><span class="hl-keyword">!<\/span>\)/,
       ],
       [
         2,
@@ -800,7 +803,7 @@ const GOLDEN_SNIPPETS: Record<
     expected: [
       [
         0,
-        /<span class="hl-keyword">namespace<\/span> <span class="hl-fn">App<\/span>\\<span class="hl-fn">Service<\/span>;/,
+        /<span class="hl-keyword">namespace<\/span> <span class="hl-type">App<\/span>\\<span class="hl-type">Service<\/span>;/,
       ],
       [1, /<span class="hl-keyword">final<\/span> <span class="hl-keyword">class<\/span>/],
       [
@@ -883,7 +886,7 @@ void test("runaway regressions: TSX generic arrow <T,>, generic JSX <Child<strin
   // 1. <T,>(x: T) => x generic arrow in TSX
   assert.match(
     lines[0]!,
-    /<span class="hl-keyword">const<\/span> <span class="hl-fn">id<\/span> = &lt;<span class="hl-fn">T<\/span>,&gt;\(x: <span class="hl-fn">T<\/span>\): <span class="hl-fn">T<\/span> =&gt; x;/,
+    /<span class="hl-keyword">const<\/span> <span class="hl-fn">id<\/span> = &lt;<span class="hl-type">T<\/span>,&gt;\(x: <span class="hl-type">T<\/span>\): <span class="hl-type">T<\/span> =&gt; x;/,
   );
   // 2. Code inside JSX {…} expressions is coloured (const keyword, property, return)
   assert.match(
@@ -893,7 +896,7 @@ void test("runaway regressions: TSX generic arrow <T,>, generic JSX <Child<strin
   // 3. Generic JSX component <Child<string> … /> and callback expression inside JSX prop
   assert.match(
     lines[5]!,
-    /<span class="hl-keyword">return<\/span> &lt;<span class="hl-fn">Child<\/span>&lt;<span class="hl-builtin">string<\/span>&gt; <span class="hl-attr">key<\/span>=\{item\.<span class="hl-attr">id<\/span>\} <span class="hl-attr">value<\/span>=\{label\} <span class="hl-attr">onClick<\/span>=\{\(\) =&gt; <span class="hl-fn">run<\/span>\(item\.<span class="hl-attr">id<\/span>\)\} \/&gt;;/,
+    /<span class="hl-keyword">return<\/span> &lt;<span class="hl-type">Child<\/span>&lt;<span class="hl-builtin">string<\/span>&gt; <span class="hl-attr">key<\/span>=\{item\.<span class="hl-attr">id<\/span>\} <span class="hl-attr">value<\/span>=\{label\} <span class="hl-attr">onClick<\/span>=\{\(\) =&gt; <span class="hl-fn">run<\/span>\(item\.<span class="hl-attr">id<\/span>\)\} \/&gt;;/,
   );
   // 4. Subsequent code after generic JSX stays coloured
   assert.equal(
@@ -1411,6 +1414,7 @@ void test("renderLine sweep matches the quadratic oracle on randomized span sets
   const rolePool: (RoleClass | null)[] = [
     "hl-keyword",
     "hl-fn",
+    "hl-type",
     "hl-attr",
     "hl-string",
     "hl-builtin",
@@ -1520,7 +1524,7 @@ void test("Markdown fence injections resolve languageForFence aliases (python3, 
   );
   assert.match(
     lines[12]!,
-    /<span class="hl-keyword">namespace<\/span> purr \{ <span class="hl-keyword">template<\/span> &lt;<span class="hl-keyword">typename<\/span> <span class="hl-fn">T<\/span>&gt; <span class="hl-keyword">class<\/span> <span class="hl-fn">Box<\/span>/,
+    /<span class="hl-keyword">namespace<\/span> purr \{ <span class="hl-keyword">template<\/span> &lt;<span class="hl-keyword">typename<\/span> <span class="hl-type">T<\/span>&gt; <span class="hl-keyword">class<\/span> <span class="hl-type">Box<\/span>/,
   );
 });
 

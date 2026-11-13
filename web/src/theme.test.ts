@@ -61,14 +61,14 @@ describe("theme", () => {
   });
 
   describe("theme families", () => {
-    it("defaults to the two GitHub families and applies the one matching the effective mode", () => {
+    it("defaults to the two Purr families and applies the one matching the effective mode", () => {
       stubMatchMedia(false); // light
       initTheme();
       expect(useTheme.getState()).toMatchObject({
-        lightFamily: "github-light",
-        darkFamily: "github-dark",
+        lightFamily: "purr-light",
+        darkFamily: "purr-dark",
       });
-      expect(document.documentElement.dataset.themeFamily).toBe("github-light");
+      expect(document.documentElement.dataset.themeFamily).toBe("purr-light");
     });
 
     it("reads stored family picks from the localStorage mirror and applies the light one in light mode", () => {
@@ -131,10 +131,10 @@ describe("theme", () => {
       localStorage.setItem(DARK_THEME_STORAGE_KEY, "also-garbage");
       initTheme();
       expect(useTheme.getState()).toMatchObject({
-        lightFamily: "github-light",
-        darkFamily: "github-dark",
+        lightFamily: "purr-light",
+        darkFamily: "purr-dark",
       });
-      expect(document.documentElement.dataset.themeFamily).toBe("github-light");
+      expect(document.documentElement.dataset.themeFamily).toBe("purr-light");
     });
   });
 });

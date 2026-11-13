@@ -1,13 +1,16 @@
 /* ---------- syntax (role classes → --hl-* tokens) ---------- */
 
 /* Role-class rules for server-highlighted tokens: every theme family sets the
-   seven semantic --hl-* tokens. Roles map onto these tokens and semantic
+   eight semantic --hl-* tokens. Roles map onto these tokens and semantic
    palette colors, with .hl-section sharing --hl-attr's hue. */
 .hl-keyword {
   color: var(--hl-keyword);
 }
 .hl-fn {
   color: var(--hl-fn);
+}
+.hl-type {
+  color: var(--hl-type);
 }
 .hl-attr {
   color: var(--hl-attr);

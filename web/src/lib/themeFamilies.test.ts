@@ -61,9 +61,9 @@ describe("themeFamilies", () => {
     expect(isDarkFamilyId("nonsense")).toBe(false);
   });
 
-  it("defaults are the GitHub families, one per mode", () => {
-    expect(DEFAULT_LIGHT_FAMILY).toBe("github-light");
-    expect(DEFAULT_DARK_FAMILY).toBe("github-dark");
+  it("defaults are the Purr families, one per mode", () => {
+    expect(DEFAULT_LIGHT_FAMILY).toBe("purr-light");
+    expect(DEFAULT_DARK_FAMILY).toBe("purr-dark");
     expect(isLightFamilyId(DEFAULT_LIGHT_FAMILY)).toBe(true);
     expect(isDarkFamilyId(DEFAULT_DARK_FAMILY)).toBe(true);
   });

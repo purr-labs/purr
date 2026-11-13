@@ -2273,14 +2273,14 @@ describe("DiffPane split view highlighting parity", () => {
     '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">SampleText</span> <span class="hl-attr">kind</span>={kind} /&gt;;',
     '<span class="hl-keyword">const</span> label = <span class="hl-string">`count: ${total + 1}`</span>;',
     '<span class="hl-comment">// trailing comment /* nested */</span>',
-    '<span class="hl-keyword">type</span> <span class="hl-fn">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
+    '<span class="hl-keyword">type</span> <span class="hl-type">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
   ];
   const headLines = [
     '<span class="hl-keyword">import</span> { SampleText } <span class="hl-keyword">from</span> <span class="hl-string">"../SampleText"</span>;',
     '<span class="hl-keyword">return</span> &lt;<span class="hl-tag">SampleText</span> <span class="hl-attr">kind</span>=<span class="hl-string">"plain"</span> /&gt;;',
     '<span class="hl-keyword">const</span> label = <span class="hl-string">`count: ${total + 1}`</span>;',
     '<span class="hl-comment">// trailing comment /* nested */</span>',
-    '<span class="hl-keyword">type</span> <span class="hl-fn">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
+    '<span class="hl-keyword">type</span> <span class="hl-type">Props</span> = { kind?: <span class="hl-builtin">string</span> };',
   ];
 
   const renderInView = (view: "unified" | "split"): void => {

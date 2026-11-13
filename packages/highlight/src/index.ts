@@ -48,6 +48,7 @@ const LANGUAGES: Record<string, string> = {
 export const ROLE_CLASSES = [
   "hl-keyword",
   "hl-fn",
+  "hl-type",
   "hl-attr",
   "hl-string",
   "hl-builtin",

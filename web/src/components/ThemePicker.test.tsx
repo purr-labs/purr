@@ -44,10 +44,10 @@ describe("ThemePicker", () => {
     const darkGroup = screen.getByRole("group", { name: "Dark theme" });
 
     expect(
-      within(lightGroup).getByRole("button", { name: "GitHub Light" }).getAttribute("aria-pressed"),
+      within(lightGroup).getByRole("button", { name: "Purr Light" }).getAttribute("aria-pressed"),
     ).toBe("true");
     expect(
-      within(darkGroup).getByRole("button", { name: "GitHub Dark" }).getAttribute("aria-pressed"),
+      within(darkGroup).getByRole("button", { name: "Purr Dark" }).getAttribute("aria-pressed"),
     ).toBe("true");
     // Nothing else in either group is pressed.
     for (const group of [lightGroup, darkGroup]) {

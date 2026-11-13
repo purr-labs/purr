@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-13T00:05:00.000Z",
+  "generatedAt": "2026-11-13T00:45:00.000Z",
   "title": "Design System: purr",
   "extensions": {
     "colorMeta": {
@@ -24,13 +24,13 @@
         "displayName": "Primary Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#1f2328",
-          "#3d444d",
-          "#59636e",
-          "#7d8590",
-          "#afb8c1",
-          "#d1d9e0",
-          "#f0f6fc",
+          "#17191e",
+          "#2d3240",
+          "#565d6b",
+          "#7c8496",
+          "#a9b1c2",
+          "#d4d8e3",
+          "#edf0f7",
           "#ffffff"
         ]
       },
@@ -54,13 +54,13 @@
         "displayName": "Accent Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#1f2328",
-          "#3d444d",
-          "#59636e",
-          "#7d8590",
-          "#afb8c1",
-          "#d1d9e0",
-          "#f0f6fc",
+          "#17191e",
+          "#2d3240",
+          "#565d6b",
+          "#7c8496",
+          "#a9b1c2",
+          "#d4d8e3",
+          "#edf0f7",
           "#ffffff"
         ]
       },
@@ -75,8 +75,8 @@
           "#1a7f37",
           "#2da44e",
           "#56d364",
-          "#abf2bf",
-          "#e6ffec"
+          "#b4f0c6",
+          "#e8fbed"
         ]
       },
       "verdict-foreground": {
@@ -84,13 +84,13 @@
         "displayName": "Verdict Foreground",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#1f2328",
-          "#3d444d",
-          "#59636e",
-          "#7d8590",
-          "#afb8c1",
-          "#d1d9e0",
-          "#f0f6fc",
+          "#17191e",
+          "#2d3240",
+          "#565d6b",
+          "#7c8496",
+          "#a9b1c2",
+          "#d4d8e3",
+          "#edf0f7",
           "#ffffff"
         ]
       },
@@ -105,20 +105,20 @@
           "#cf222e",
           "#f85149",
           "#ff8182",
-          "#ffc1c0",
-          "#ffebe9"
+          "#ffc8c6",
+          "#ffeceb"
         ]
       },
       "signal-warning": {
         "role": "tertiary",
         "displayName": "Caution & Pending Sync",
-        "canonical": "#9a6700",
+        "canonical": "#946200",
         "tonalRamp": [
           "#3b2600",
           "#5c3c00",
-          "#7a5200",
-          "#9a6700",
-          "#d29922",
+          "#784e00",
+          "#946200",
+          "#e0a92b",
           "#eac54f",
           "#f7dd8a",
           "#fff8c5"
@@ -127,46 +127,46 @@
       "signal-merged": {
         "role": "tertiary",
         "displayName": "Merged State",
-        "canonical": "#8250df",
+        "canonical": "#7c3aed",
         "tonalRamp": [
-          "#2e185b",
-          "#472789",
-          "#643ab5",
-          "#8250df",
-          "#ab7df8",
-          "#c8a8ff",
-          "#e2d2ff",
+          "#2d1666",
+          "#462499",
+          "#6038cc",
+          "#7c3aed",
+          "#b488ff",
+          "#cdb0ff",
+          "#e5d6ff",
           "#f6f0ff"
         ]
       },
       "canvas-base": {
         "role": "neutral",
         "displayName": "Diff Canvas",
-        "canonical": "#ffffff",
+        "canonical": "#fbfcfe",
         "tonalRamp": [
-          "#0d1117",
-          "#151b23",
-          "#21262d",
-          "#59636e",
-          "#9198a1",
-          "#d1d9e0",
-          "#f6f8fa",
-          "#ffffff"
+          "#131720",
+          "#1b202c",
+          "#222836",
+          "#565e6d",
+          "#949db0",
+          "#d2d7e3",
+          "#f1f3f9",
+          "#fbfcfe"
         ]
       },
       "canvas-sunken": {
         "role": "neutral",
         "displayName": "Sunken Rail",
-        "canonical": "#f6f8fa",
+        "canonical": "#f1f3f9",
         "tonalRamp": [
-          "#010409",
-          "#0d1117",
-          "#21262d",
-          "#484f58",
-          "#8b949e",
-          "#d1d9e0",
-          "#eaeef2",
-          "#f6f8fa"
+          "#0c0f16",
+          "#131720",
+          "#222836",
+          "#4b5362",
+          "#949db0",
+          "#d2d7e3",
+          "#e5e8f1",
+          "#f1f3f9"
         ]
       },
       "canvas-raised": {
@@ -174,74 +174,74 @@
         "displayName": "Raised Surface",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#151b23",
-          "#1f2630",
-          "#30363d",
-          "#59636e",
-          "#9198a1",
-          "#d1d9e0",
-          "#f6f8fa",
+          "#1b202c",
+          "#222836",
+          "#303747",
+          "#565e6d",
+          "#949db0",
+          "#d2d7e3",
+          "#f1f3f9",
           "#ffffff"
         ]
       },
       "ink-primary": {
         "role": "neutral",
         "displayName": "Primary Ink",
-        "canonical": "#1f2328",
+        "canonical": "#181b22",
         "tonalRamp": [
-          "#1f2328",
-          "#2f353d",
-          "#424a53",
-          "#59636e",
-          "#768390",
-          "#9198a1",
-          "#d1d9e0",
-          "#f0f6fc"
+          "#181b22",
+          "#282d38",
+          "#3d4454",
+          "#565e6d",
+          "#767f91",
+          "#949db0",
+          "#d2d7e3",
+          "#e9edf5"
         ]
       },
       "ink-muted": {
         "role": "neutral",
         "displayName": "Muted Ink",
-        "canonical": "#59636e",
+        "canonical": "#565e6d",
         "tonalRamp": [
-          "#24292f",
-          "#3b424b",
-          "#59636e",
-          "#6e7781",
-          "#8c959f",
-          "#afb8c1",
-          "#d0d7de",
-          "#eaeef2"
+          "#222836",
+          "#3b4252",
+          "#565e6d",
+          "#707888",
+          "#949db0",
+          "#b3bac8",
+          "#d2d7e3",
+          "#e5e8f1"
         ]
       },
       "border-standard": {
         "role": "neutral",
         "displayName": "Standard Border",
-        "canonical": "#d1d9e0",
+        "canonical": "#d2d7e3",
         "tonalRamp": [
-          "#21262d",
-          "#30363d",
-          "#3d444d",
-          "#6e7781",
-          "#afb8c1",
-          "#d1d9e0",
-          "#e6eaef",
-          "#f6f8fa"
+          "#222836",
+          "#303747",
+          "#414a5e",
+          "#6d7586",
+          "#aeb6c6",
+          "#d2d7e3",
+          "#e5e8f1",
+          "#f1f3f9"
         ]
       },
       "border-muted": {
         "role": "neutral",
         "displayName": "Muted Hairline",
-        "canonical": "#e6eaef",
+        "canonical": "#e5e8f1",
         "tonalRamp": [
-          "#161b22",
-          "#21262d",
-          "#30363d",
-          "#57606a",
-          "#8c959f",
-          "#d1d9e0",
-          "#e6eaef",
-          "#f6f8fa"
+          "#1b202c",
+          "#222836",
+          "#303747",
+          "#565e6d",
+          "#949db0",
+          "#d2d7e3",
+          "#e5e8f1",
+          "#f1f3f9"
         ]
       }
     },
@@ -306,9 +306,9 @@
       "name": "Primary Action Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "Single interactive CTA voice (--primary, Purr Indigo on defaults) used for Review, Comment, Reply, and Save.",
+      "description": "Single interactive CTA voice (--primary, Purr Indigo on Purr defaults) used for Review, Comment, Reply, and Save.",
       "html": "<button class=\"ds-btn-primary\">Add review comment</button>",
-      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: var(--primary, #4e58be); color: var(--primary-fg, #ffffff); font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover-bg, #454ea8); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #0969da) 40%, transparent); outline-offset: 1px; }"
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: var(--primary, #4e58be); color: var(--primary-fg, #ffffff); font-size: 13px; font-weight: 590; box-shadow: var(--shadow-tb-primary, inset 0 0 0 0.5px rgba(0,0,0,0.12), 0 0.5px 1px rgba(0,0,0,0.18)); cursor: pointer; } .ds-btn-primary:hover { background: var(--primary-hover-bg, #454ea8); } .ds-btn-primary:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent, #4650b8) 40%, transparent); outline-offset: 1px; }"
     },
     {
       "name": "Merge Verdict Split Button",
@@ -324,7 +324,7 @@
       "refersTo": "segmented-item-active",
       "description": "Universal raised-thumb segmented control used across Toolbar, Navigator, JumpBar, Settings, and Composers.",
       "html": "<div class=\"ds-segmented\" role=\"group\"><button class=\"ds-seg-item\" aria-pressed=\"true\">Write</button><button class=\"ds-seg-item\" aria-pressed=\"false\">Preview</button></div>",
-      "css": ".ds-segmented { display: inline-flex; align-items: center; padding: 1px; gap: 1px; height: 24px; border-radius: var(--r-md, 7px); background: var(--control-bg, rgba(31,35,40,0.06)); } .ds-seg-item { height: 22px; padding: 0 7px; border: none; border-radius: var(--r-control, 6px); background: transparent; color: color-mix(in srgb, var(--text, #1f2328) 78%, transparent); font-size: 12px; font-weight: 510; cursor: pointer; } .ds-seg-item:hover { color: var(--text, #1f2328); } .ds-seg-item[aria-pressed=\"true\"] { background: var(--control-raised, #ffffff); color: var(--text, #1f2328); box-shadow: var(--shadow-seg-active, 0 0.5px 2px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(31,35,40,0.08)); }"
+      "css": ".ds-segmented { display: inline-flex; align-items: center; padding: 1px; gap: 1px; height: 24px; border-radius: var(--r-md, 7px); background: var(--control-bg, rgba(23,25,30,0.06)); } .ds-seg-item { height: 22px; padding: 0 7px; border: none; border-radius: var(--r-control, 6px); background: transparent; color: color-mix(in srgb, var(--text, #17191e) 78%, transparent); font-size: 12px; font-weight: 510; cursor: pointer; } .ds-seg-item:hover { color: var(--text, #17191e); } .ds-seg-item[aria-pressed=\"true\"] { background: var(--control-raised, #ffffff); color: var(--text, #17191e); box-shadow: var(--shadow-seg-active, 0 0.5px 2px rgba(0,0,0,0.18), 0 0 0 0.5px rgba(23,25,30,0.08)); }"
     },
     {
       "name": "Quiet Binary Toggle",
@@ -332,7 +332,7 @@
       "refersTo": "button-ghost",
       "description": "Standalone feature toggle (Wrap, Whitespace, Hide reviewed) using calm surface tint rather than solid accent fill.",
       "html": "<button class=\"ds-toggle\" aria-pressed=\"true\">Wrap</button>",
-      "css": ".ds-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: transparent; color: var(--text-muted, #59636e); font-size: 12px; cursor: pointer; } .ds-toggle:hover { background: var(--control-bg, rgba(31,35,40,0.06)); color: var(--text, #1f2328); } .ds-toggle[aria-pressed=\"true\"] { background: var(--control-bg, rgba(31,35,40,0.06)); border-color: var(--hairline, rgba(31,35,40,0.12)); color: var(--text, #1f2328); font-weight: 510; }"
+      "css": ".ds-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: var(--r-control, 6px); border: 1px solid transparent; background: transparent; color: var(--text-muted, #565d6b); font-size: 12px; cursor: pointer; } .ds-toggle:hover { background: var(--control-bg, rgba(23,25,30,0.06)); color: var(--text, #17191e); } .ds-toggle[aria-pressed=\"true\"] { background: var(--control-bg, rgba(23,25,30,0.06)); border-color: var(--hairline, rgba(23,25,30,0.12)); color: var(--text, #17191e); font-weight: 510; }"
     },
     {
       "name": "PR State Chip",
@@ -347,14 +347,14 @@
       "kind": "input",
       "description": "Zero-diff command/finder field with crisp --accent focus halo.",
       "html": "<div class=\"ds-finder\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg><input class=\"ds-finder-input\" value=\"purr/purr #184\" aria-label=\"Find pull request\" /></div>",
-      "css": ".ds-finder { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-control, 6px); border: 1px solid var(--border, #d1d9e0); background: var(--bg, #ffffff); color: var(--text-muted, #59636e); } .ds-finder:focus-within { border-color: var(--accent, #0969da); outline: 3px solid color-mix(in srgb, var(--accent, #0969da) 40%, transparent); outline-offset: 0; } .ds-finder-input { border: none; outline: none; background: transparent; color: var(--text, #1f2328); font-size: 12px; }"
+      "css": ".ds-finder { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--r-control, 6px); border: 1px solid var(--border, #d4d8e3); background: var(--bg, #ffffff); color: var(--text-muted, #565d6b); } .ds-finder:focus-within { border-color: var(--accent, #4650b8); outline: 3px solid color-mix(in srgb, var(--accent, #4650b8) 40%, transparent); outline-offset: 0; } .ds-finder-input { border: none; outline: none; background: transparent; color: var(--text, #17191e); font-size: 12px; }"
     }
   ],
   "narrative": {
     "northStar": "The Precision Loupe",
-    "overview": "purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with seven syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.\n\nBecause purr ships 13 user-selectable light and dark theme families alongside a dedicated color-vision mode (26 contrast-pinned combinations—WCAG AA across every custom family, with documented historical Primer pixel floors on `github-dark`), brand identity works at two levels: on the default GitHub Light and GitHub Dark code/diff canvases, purr pairs Primer's proven syntax and diff washes with Purr Indigo (#5762c8 dark / #4e58be light) primary CTAs (--primary); when a user switches to Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr maps --primary onto that palette's accent while preserving the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.",
+    "overview": "purr is a high-velocity optical instrument for reading code diffs across commits. When an engineer opens a 200-file, 30,000-line pull request, every pixel of application chrome competes with eight syntax highlighting roles, intraline diff emphasis, blame heat, and review coverage marks. Accordingly, purr's interface recedes into calm, macOS-native architectural framing—hairline dividers, sunken source lists, quiet translucent controls, and crisp tabular counters—so the diff canvas commands undivided attention at 60/120fps.\n\nBecause purr ships 15 user-selectable light and dark theme families alongside a dedicated color-vision mode (30 contrast-pinned combinations—led by Purr Dark and Purr Light as the out-of-the-box defaults, while GitHub Dark and GitHub Light stay 100% faithful to GitHub Primer in Settings), brand identity works at two levels: out of the box, purr greets you with velvety slate-obsidian (#131720) / glare-free alabaster (#fbfcfe + #f1f3f9 sunken rail) chrome, Purr Indigo (#5762c8 dark / #4e58be light) primary CTAs, pinned high-contrast diff washes, and Primer Obsidian Soft Slate syntax hues (--hl-fn wisteria-orchid, --hl-type champagne-gold, --hl-attr sky-azure, coral --hl-keyword, mint --hl-string, tangerine --hl-builtin, and aqua-teal --hl-tag); when a user switches to GitHub Dark, Nord, Rosé Pine, Catppuccin Mocha, or Flexoki Paper, purr preserves the exact same proportion, surface elevation, unified tactile controls, and durable blob-reviewed state cues.",
     "keyCharacteristics": [
-      "Purr Indigo UI + battle-tested code palettes: Default github-dark / github-light keep GitHub's razor-sharp syntax and diff tints while Purr's primary CTAs (--primary) wear Purr Indigo (#5762c8 / #4e58be), and community palettes bind --primary to their own --accent across 26 verified palette variants.",
+      "Signature default + faithful selectable themes: Out-of-the-box purr-dark / purr-light pair velvety slate/alabaster surfaces, Purr Indigo primary CTAs (--primary), pinned diff tints, and >= 55° warm/cool syntax separation; github-dark / github-light preserve authentic GitHub green primary buttons and blue gutter pins, and community palettes bind --primary to their own --accent across 30 verified palette variants.",
       "Single interactive voice (--primary) + gated Merge verdict (--green): Ordinary primary UI actions speak --primary; --green means GitHub truth and the irreversible Merge gate.",
       "Native macOS workbench density: Compact fixed typography (11px–13px), sunken navigator rails, raised segmented thumbs, and full keyboard reachability.",
       "Zero-drift 120fps discipline: Fixed 20px diff row geometry, CSS containment on file sections, and zero React state commits during continuous resize or scroll gestures."
@@ -392,8 +392,8 @@
       }
     ],
     "dos": [
-      "Do route every new color, radius, font size, and z-index through web/src/styles/tokens.css so all 13 theme families and both color-vision modes stay contrast-pinned (web/src/styles.test.ts).",
-      "Do use --primary for primary UI actions (--accent for links/focus) and reserve --green button fills strictly for the Merge verdict gate.",
+      "Do route every new color, radius, font size, and z-index through web/src/styles/tokens.css so all 15 theme families and both color-vision modes stay contrast-pinned (web/src/styles.test.ts).",
+      "Do use --primary for primary UI actions (--accent for links/focus) and reserve --green button fills on Purr themes strictly for the Merge verdict gate.",
       "Do reuse the single raised-thumb Segmented recipe for every mutually exclusive view/mode switch (Unified|Split, Flat|Tree, Write|Preview, 3|12|Full, Settings toggles).",
       "Do keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (Kbd), and --accent focus choreography rather than inventing theme-breaking hard-coded colors."
     ],

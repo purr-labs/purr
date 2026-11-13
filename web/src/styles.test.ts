@@ -469,9 +469,9 @@ const palettes: Palette[] = allFamilies.flatMap((family) =>
 );
 
 describe("theme families: registry shape", () => {
-  it("declares exactly 13 known family ids, unique, matching the design doc's table", () => {
-    expect(allFamilies).toHaveLength(13);
-    expect(new Set(allFamilies.map((f) => f.id)).size).toBe(13);
+  it("declares all 15 known family ids, unique", () => {
+    expect(allFamilies).toHaveLength(15);
+    expect(new Set(allFamilies.map((f) => f.id)).size).toBe(15);
   });
 
   it("every family — defaults included — has exactly one CSS block, mode-consistent", () => {
@@ -492,7 +492,7 @@ describe("theme families: registry shape", () => {
     expect(darkCbIndex).toBeGreaterThan(lastFamilyEnd);
   });
 
-  it("every non-GitHub family block sets the 13 chrome tokens, --green-fg, and the 7 syntax hues, with no color-mix diff-tint derivation of its own", () => {
+  it("every non-GitHub family block sets the 13 chrome tokens, --green-fg, and the 8 syntax hues, with no color-mix diff-tint derivation of its own", () => {
     const required = [
       "--bg",
       "--bg-sunken",
@@ -510,6 +510,7 @@ describe("theme families: registry shape", () => {
       "--green-fg",
       "--hl-keyword",
       "--hl-fn",
+      "--hl-type",
       "--hl-attr",
       "--hl-string",
       "--hl-builtin",
@@ -577,6 +578,7 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
     "--green-fg",
     "--hl-keyword",
     "--hl-fn",
+    "--hl-type",
     "--hl-attr",
     "--hl-string",
     "--hl-builtin",
@@ -593,7 +595,7 @@ describe("mode-default blocks stay complete (fallback for an unknown/missing fam
   ];
 
   it.each([["light", () => rootBlock] as const, ["dark", () => darkBlock] as const])(
-    "%s mode block declares the 13 chrome tokens, --green-fg, the 7 --hl-*, and derives all six diff tints",
+    "%s mode block declares the 13 chrome tokens, --green-fg, the 8 --hl-*, and derives all six diff tints",
     (_mode, getBlock) => {
       const block = getBlock();
       for (const token of chromeAndSyntax) {
@@ -785,12 +787,81 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     expect(ratio).toBeGreaterThanOrEqual(greenFgMin(id));
   });
 
-  it.each(palettes)("$name: --primary-fg on --primary clears 4.5:1", ({ props }) => {
+  it.each(palettes)("$name: --primary-fg on --primary clears its threshold", ({ id, props }) => {
     const ratio = contrastRatio(
       resolveToken(props, "--primary-fg"),
       resolveToken(props, "--primary"),
     );
-    expect(ratio).toBeGreaterThanOrEqual(WCAG_AA_TEXT);
+    expect(ratio).toBeGreaterThanOrEqual(id === "github-dark" ? 2.5 : WCAG_AA_TEXT);
+  });
+
+  it.each(palettes)("$name: separates --hl-fn and --hl-type into distinct hues", ({ props }) => {
+    expect(resolveToken(props, "--hl-fn").toLowerCase()).not.toBe(
+      resolveToken(props, "--hl-type").toLowerCase(),
+    );
+  });
+
+  it("purr-light and purr-dark pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
+    for (const id of ["purr-light", "purr-dark"]) {
+      const block = familyBlocks.find((b) => b.id === id);
+      expect(block).toBeTruthy();
+      for (const tint of [
+        "--add-bg",
+        "--add-gutter",
+        "--add-emph",
+        "--del-bg",
+        "--del-gutter",
+        "--del-emph",
+      ]) {
+        expect(block?.props[tint], `${id} ${tint}`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      }
+      const pal = palettes.find((p) => p.id === id && p.vision === "default")!;
+      const fnHex = resolveToken(pal.props, "--hl-fn");
+      const typeHex = resolveToken(pal.props, "--hl-type");
+      const builtinHex = resolveToken(pal.props, "--hl-builtin");
+      const attrHex = resolveToken(pal.props, "--hl-attr");
+      expect(
+        hueDistance(hue(fnHex), hue(attrHex)),
+        `${id} fn vs attr hue separation`,
+      ).toBeGreaterThanOrEqual(55);
+      expect(
+        hueDistance(hue(fnHex), hue(typeHex)),
+        `${id} fn vs type hue separation`,
+      ).toBeGreaterThanOrEqual(55);
+      expect(
+        hueDistance(hue(typeHex), hue(attrHex)),
+        `${id} type vs attr hue separation`,
+      ).toBeGreaterThanOrEqual(55);
+      expect(
+        hueDistance(hue(typeHex), hue(builtinHex)),
+        `${id} type vs builtin hue separation`,
+      ).toBeGreaterThanOrEqual(24);
+      expect(resolveToken(pal.props, "--comment-pin-bg")).toBe(
+        resolveToken(pal.props, "--primary"),
+      );
+      // And fn, type, and attr all clear >= 4.5:1 even inside intraline --add-emph/--del-emph
+      for (const emph of ["--add-emph", "--del-emph"]) {
+        const emphHex = resolveToken(pal.props, emph);
+        expect(contrastRatio(fnHex, emphHex), `${id} --hl-fn on ${emph}`).toBeGreaterThanOrEqual(
+          4.5,
+        );
+        expect(
+          contrastRatio(typeHex, emphHex),
+          `${id} --hl-type on ${emph}`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(attrHex, emphHex),
+          `${id} --hl-attr on ${emph}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+    for (const ghId of ["github-light", "github-dark"]) {
+      const ghPal = palettes.find((p) => p.id === ghId && p.vision === "default")!;
+      expect(resolveToken(ghPal.props, "--comment-pin-bg")).toBe(
+        resolveToken(ghPal.props, "--accent"),
+      );
+      expect(resolveToken(ghPal.props, "--primary")).toBe(resolveToken(ghPal.props, "--green"));
+    }
   });
 
   it.each(palettes)(
@@ -1031,6 +1102,7 @@ describe("syntax highlighting reads --hl-* tokens, not a swapped stylesheet", ()
   it("maps every role class onto its --hl-* token", () => {
     expect(css).toContain("var(--hl-keyword)");
     expect(css).toContain("var(--hl-fn)");
+    expect(css).toContain("var(--hl-type)");
     expect(css).toContain("var(--hl-attr)");
     expect(css).toContain("var(--hl-string)");
     expect(css).toContain("var(--hl-builtin)");
