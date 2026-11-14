@@ -36,7 +36,7 @@ describe("ImageLightbox", () => {
 
     expect(useUi.getState().lightboxImage).not.toBeNull();
 
-    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.keyDown(document, { key: "Escape" });
     expect(useUi.getState().lightboxImage).toBeNull();
   });
 

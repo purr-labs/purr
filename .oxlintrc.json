@@ -118,7 +118,22 @@
             "message": "Do not mutate query options; use canonical query definitions."
           }
         ],
-        "purr/query-definitions": "error"
+        "purr/query-definitions": "error",
+        "purr/shortcut-discipline": "error"
+      }
+    },
+    {
+      "files": [
+        "web/src/lib/shortcuts.ts",
+        "web/src/lib/dismissStack.ts",
+        "web/src/lib/undoStack.ts",
+        "web/src/lib/focusTrap.ts",
+        "web/src/lib/useReaderPlace.ts",
+        "web/src/lib/useListDrag.ts",
+        "web/src/lib/selectionOccurrences.ts"
+      ],
+      "rules": {
+        "purr/shortcut-discipline": "off"
       }
     },
     {
@@ -127,7 +142,8 @@
         "@tanstack/query/no-rest-destructuring": "off",
         "no-restricted-imports": "off",
         "no-restricted-properties": "off",
-        "purr/query-definitions": "off"
+        "purr/query-definitions": "off",
+        "purr/shortcut-discipline": "off"
       }
     }
   ]

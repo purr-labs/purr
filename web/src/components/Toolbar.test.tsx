@@ -141,7 +141,7 @@ describe("Toolbar", () => {
     renderWithData(<Toolbar />, { status: makeStatus({ changed: false }) });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
-    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
   });
 
   it("shows the refresh badge, with a head-move tooltip, once new commits are detected", () => {
@@ -150,7 +150,7 @@ describe("Toolbar", () => {
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
-    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh");
   });
 
   it("shows the refresh badge, with a different tooltip, for a non-head-move change", () => {
@@ -159,7 +159,7 @@ describe("Toolbar", () => {
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
-    expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh");
   });
 
   it("shows a retarget tooltip when only the base moved", () => {
@@ -168,7 +168,7 @@ describe("Toolbar", () => {
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
-    expect(tooltipTextOf(refreshButton)).toBe("PR retargeted upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("PR retargeted upstream — click to refresh");
   });
 
   it("prefers the head-moved tooltip when both head and base moved", () => {
@@ -176,7 +176,7 @@ describe("Toolbar", () => {
       status: makeStatus({ changed: true, headMoved: true, baseMoved: true }),
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh");
   });
 
   it("shows Refresh as pending and disabled while the rebuild is in flight", async () => {
@@ -862,9 +862,7 @@ describe("headMoved toast", () => {
         screen.getByRole("button", { name: "Refresh" }).querySelector(".refresh-dot"),
       ).toBeNull();
     });
-    expect(tooltipTextOf(screen.getByRole("button", { name: "Refresh" }))).toBe(
-      "Re-fetch the PR (R)",
-    );
+    expect(tooltipTextOf(screen.getByRole("button", { name: "Refresh" }))).toBe("Re-fetch the PR");
     expect(useUi.getState().toast).toBeNull();
 
     act(() => {
@@ -1012,7 +1010,7 @@ describe("Toolbar trailing controls — Search, Refresh, Inspector, Settings", (
 
   it.each([
     ["Search", "Search the PR diff or repo (s)"],
-    ["Refresh", "Re-fetch the PR (R)"],
+    ["Refresh", "Re-fetch the PR"],
   ])("the %s button has an aria-label and a tooltip explaining it", (name, tooltip) => {
     renderWithData(<Toolbar />);
     const button = screen.getByRole("button", { name });

@@ -70,31 +70,22 @@ export const runExclusive = <T>(key: string, fn: () => Promise<T>): Promise<T> =
   // oxlint-disable-next-line no-unsafe-type-assertion -- the promise stored under a key was produced by the call that owns that key, so its value type IS this call's T; a heterogeneous key→promise map cannot express that
   const existing = running.get(key) as Promise<T> | undefined;
   if (existing) return existing;
-  let resolveRun!: (value: T) => void;
-  let rejectRun!: (reason: unknown) => void;
-  const promise = new Promise<T>((resolve, reject) => {
-    resolveRun = resolve;
-    rejectRun = reject;
-  }).finally(() => {
-    running.delete(key);
-    publish();
-  });
-  running.set(key, promise);
-  publish();
-  (async () => await fn())().then(resolveRun, rejectRun);
-  return promise;
+  return runQueued(key, fn);
 };
 
 const queues = new Map<string, Promise<unknown>>();
 const queueCounts = new Map<string, number>();
 
-/** How many `runQueued` calls under `key` are running or waiting their turn — 0 when idle. */
+/** How many `runQueued` / `runExclusive` calls under `key` are running or waiting their turn — 0 when idle. */
 export const queuedCount = (key: string): number => queueCounts.get(key) ?? 0;
 
 /**
  * Runs `fn` in a sequential FIFO queue per `key`. Unlike `runExclusive`,
- * subsequent calls are not dropped; they wait in line and execute in order.
- * `key` is considered in-flight as long as any calls are running or queued.
+ * subsequent calls are not dropped; they wait in line (including behind an
+ * active `runExclusive` call on the same `key`, such as an immediate Undo
+ * chained behind an in-flight resolve) and execute in order. `key` stays
+ * in-flight continuously until the tail settles, clearing before awaiting
+ * continuations resume.
  */
 export const runQueued = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
   const currentCount = (queueCounts.get(key) ?? 0) + 1;
@@ -128,24 +119,25 @@ export const runQueued = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
     next = (async () => {
       try {
         const val = await fn();
+        onComplete();
         resolveRun(val);
       } catch (err) {
-        rejectRun(err);
-      } finally {
         onComplete();
+        rejectRun(err);
       }
     })();
   } else {
     next = prev
       .catch(() => {})
       .then(async () => {
+        running.set(key, resultPromise);
         try {
           const val = await fn();
+          onComplete();
           resolveRun(val);
         } catch (err) {
-          rejectRun(err);
-        } finally {
           onComplete();
+          rejectRun(err);
         }
       });
   }

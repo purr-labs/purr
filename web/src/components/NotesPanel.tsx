@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FileText, X } from "lucide-react";
 import type { NotePayload } from "@purr/api-types";
 
@@ -27,6 +27,17 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
     if (nextNote !== (note.note ?? "")) patch.note = nextNote;
     if (Object.keys(patch).length > 0) void renameNote(note.id, patch);
   };
+  const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      save();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onDone();
+    }
+  };
   return (
     <div className="note-row-edit">
       <input
@@ -36,8 +47,14 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
         maxLength={50}
         placeholder="Name"
         autoFocus
+        onKeyDown={onInputKeyDown}
       />
-      <input ref={body} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
+      <input
+        ref={body}
+        defaultValue={note.note ?? ""}
+        placeholder="Note (optional)"
+        onKeyDown={onInputKeyDown}
+      />
       <div className="btn-row">
         <button className="btn btn-sm" onClick={onDone}>
           Cancel

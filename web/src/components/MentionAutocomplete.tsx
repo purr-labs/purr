@@ -42,6 +42,7 @@ import {
   insertMention,
   type MentionTrigger,
 } from "../lib/mentions.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useMentionable } from "../queries.ts";
 
@@ -258,6 +259,12 @@ export const useMentionAutocomplete = (): UseMentionAutocompleteResult => {
       window.removeEventListener("scroll", onScroll, true);
     };
   }, [node, trigger, candidates, activeIndexClamped, accept]);
+
+  const popupOpen = Boolean(trigger && position && candidates.length > 0);
+  useEffect(() => {
+    if (!popupOpen) return undefined;
+    return pushDismissible(() => setTrigger(null));
+  }, [popupOpen]);
 
   const popup =
     trigger && position

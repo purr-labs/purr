@@ -36,7 +36,8 @@ import { escapeHtml } from "@purr/highlight";
 import { retryThreadPlacement } from "../actions.ts";
 import { isMarkdownFilename, isSvgFilename } from "../lib/diff.ts";
 import { fileInScope } from "../lib/files.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { pushDismissible, useDismissible } from "../lib/dismissStack.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
 import {
   activeExpandedSymbols,
   formatExpandedSymbolName,
@@ -581,7 +582,7 @@ const HunkSymbolOpenHovercard = ({
   onScheduleClose: () => void;
   onCloseNow: () => void;
 }): ReactNode => {
-  useEffect(() => pushDismissible(onCloseNow), [onCloseNow]);
+  useDismissible(true, onCloseNow);
   return (
     <HoverSurface
       id={hoverId}
@@ -608,7 +609,7 @@ const HunkSymbolOpenHovercard = ({
           }}
         >
           <span>{formatSymbolHoverAction(sym, isExpanded, moreLines)}</span>
-          <kbd className="hunk-symbol-hovercard-kbd">X</kbd>
+          <kbd className="hunk-symbol-hovercard-kbd">{shortcutText("pr.toggleHunkSymbol")}</kbd>
         </button>
       ) : (
         <div className="hunk-symbol-hovercard-status" data-testid="hunk-symbol-hovercard-status">

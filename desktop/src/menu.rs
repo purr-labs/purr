@@ -95,20 +95,24 @@ const ALL: [&Item; 10] = [
     &CHECK_UPDATES,
 ];
 
-/// The chords the page handles; see the header.
+// The chords the page handles; see the header.
 #[cfg(test)]
-const RESERVED: [&str; 12] = [
+const RESERVED: [&str; 16] = [
     "CmdOrCtrl+K",
     "CmdOrCtrl+,",
+    "CmdOrCtrl+\\",
     "CmdOrCtrl+F",
     "CmdOrCtrl+G",
     "CmdOrCtrl+Shift+G",
+    "CmdOrCtrl+O",
     "CmdOrCtrl+Shift+O",
     "CmdOrCtrl+Enter",
     "CmdOrCtrl+B",
     "CmdOrCtrl+I",
     "CmdOrCtrl+W",
     "Ctrl+Cmd+F",
+    "F3",
+    "Shift+F3",
     "F12",
 ];
 

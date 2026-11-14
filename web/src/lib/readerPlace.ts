@@ -263,6 +263,7 @@ export const isPaneScrollKey = (key: string, target: KeyTarget | null): boolean 
   if (!SCROLL_KEYS.has(key)) return false;
   if (!target) return true;
   if (isTypingTarget(target)) return false;
+  if (target.role === "separator" || target.getAttribute?.("role") === "separator") return false;
   const tag = target.tagName ?? "";
   if (tag === "INPUT" && target.type === "range") return false;
   if (key === " " && (tag === "INPUT" || tag === "BUTTON")) return false;

@@ -45,6 +45,7 @@ import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../q
 import { openLightbox } from "../store.ts";
 import { SuggestionBody, useSuggestionAnchor } from "./SuggestionDiff.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { matchesShortcut, withShortcut, type ShortcutId } from "../lib/shortcuts.ts";
 
 type Tab = "write" | "preview";
 
@@ -69,10 +70,8 @@ interface ToolbarAction {
   /** The button's icon; `title` is its accessible name and tooltip. */
   icon: ReactNode;
   title: string;
-  /** ⌘/Ctrl + this key also fires the action, scoped to this editor's own
-   * keydown handler (never a document-level listener) — pressing it anywhere
-   * else in the app does nothing, and it's only live in Write mode. */
-  shortcutKey?: string;
+  /** Canonical shortcut ID (`lib/shortcuts.ts`), scoped to this editor in Write mode. */
+  shortcutId?: ShortcutId;
   apply: (
     value: string,
     start: number,
@@ -80,31 +79,27 @@ interface ToolbarAction {
   ) => { value: string; selectionStart: number; selectionEnd: number };
 }
 
-const TOOLBAR_ACTIONS: ToolbarAction[] = [
+const getToolbarActions = (): ToolbarAction[] => [
   {
     icon: <Bold size={14} aria-hidden="true" />,
-    title: "Bold (⌘B)",
-    shortcutKey: "b",
+    title: withShortcut("Bold", "editor.bold"),
+    shortcutId: "editor.bold",
     apply: (value, start, end) => wrapSelection(value, start, end, "**", "**", "bold text"),
   },
   {
     icon: <Italic size={14} aria-hidden="true" />,
-    title: "Italic (⌘I)",
-    shortcutKey: "i",
+    title: withShortcut("Italic", "editor.italic"),
+    shortcutId: "editor.italic",
     apply: (value, start, end) => wrapSelection(value, start, end, "_", "_", "italic text"),
   },
   {
     icon: <Code size={14} aria-hidden="true" />,
     title: "Code",
-    // A multi-line selection becomes a fence, not inline backticks — see
-    // `wrapCode`'s doc for why (and why bold/italic deliberately don't get
-    // the same treatment).
     apply: (value, start, end) => wrapCode(value, start, end),
   },
   {
     icon: <Link size={14} aria-hidden="true" />,
-    title: "Link (⌘K)",
-    shortcutKey: "k",
+    title: "Link",
     apply: (value, start, end) => applyLink(value, start, end),
   },
   {
@@ -150,6 +145,10 @@ export interface MarkdownEditorProps {
    * shortcut handling (⌘B/⌘I/⌘K, write mode only), so a caller's Escape/⌘↵
    * still fires exactly as before.
    */
+  /** Canonical `⌘↵` / `Ctrl+Enter` submit callback (`editor.submit` in `lib/shortcuts.ts`). */
+  onSubmit?: () => void;
+  /** Canonical `Escape` cancel/dismiss callback, run across both Write and Preview tabs. */
+  onCancel?: () => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onBlur?: (event: ReactFocusEvent<HTMLTextAreaElement>) => void;
   onPaste?: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
@@ -197,6 +196,8 @@ export const MarkdownEditor = ({
   readOnly = false,
   mentionRef,
   after,
+  onSubmit,
+  onCancel,
   onKeyDown,
   onBlur,
   onPaste,
@@ -224,10 +225,11 @@ export const MarkdownEditor = ({
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
+  const toolbarActions = getToolbarActions();
   const actions =
     anchor && anchor.lines.length > 0
-      ? [...TOOLBAR_ACTIONS, suggestAction(anchor.lines)]
-      : TOOLBAR_ACTIONS;
+      ? [...toolbarActions, suggestAction(anchor.lines)]
+      : toolbarActions;
   const liveText = nodeRef.current?.value ?? defaultValue;
   const isPlainPreview = tab === "preview" && Boolean(liveText.trim()) && !hasSuggestion(liveText);
   const renderedPreview = useMemo(
@@ -267,15 +269,29 @@ export const MarkdownEditor = ({
   // that listener sits on the textarea node itself and calls
   // `stopPropagation` before the event ever bubbles this far up.
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (!readOnly && tab === "write" && (event.metaKey || event.ctrlKey)) {
-      const action = TOOLBAR_ACTIONS.find(
-        (candidate) => candidate.shortcutKey === event.key.toLowerCase(),
+    if (!readOnly && tab === "write") {
+      const action = toolbarActions.find(
+        (candidate) =>
+          candidate.shortcutId !== undefined && matchesShortcut(event, candidate.shortcutId),
       );
       if (action) {
         event.preventDefault();
+        event.stopPropagation();
         applyToolbar(action);
         return;
       }
+    }
+    if (onSubmit && matchesShortcut(event, "editor.submit")) {
+      event.preventDefault();
+      event.stopPropagation();
+      onSubmit();
+      return;
+    }
+    if (onCancel && event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+      return;
     }
     onKeyDown?.(event);
   };

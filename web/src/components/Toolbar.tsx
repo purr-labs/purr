@@ -58,6 +58,7 @@ import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
+import { withShortcut } from "../lib/shortcuts.ts";
 import { cx } from "../lib/cx.ts";
 import styles from "./Toolbar.module.css";
 
@@ -71,10 +72,10 @@ export const refreshTitle = (
   elsewhereNotice?: ElsewhereNotice | null,
 ): string => {
   if (elsewhereNotice) return SNAPSHOT_CHANGED_NOTICE;
-  if (status?.headMoved) return "New commits upstream — click to refresh (R)";
-  if (status?.baseMoved) return "PR retargeted upstream — click to refresh (R)";
-  if (status?.changed) return "PR updated upstream — click to refresh (R)";
-  return "Re-fetch the PR (R)";
+  if (status?.headMoved) return "New commits upstream — click to refresh";
+  if (status?.baseMoved) return "PR retargeted upstream — click to refresh";
+  if (status?.changed) return "PR updated upstream — click to refresh";
+  return "Re-fetch the PR";
 };
 
 /**
@@ -138,7 +139,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const elsewhereNotice = useElsewhere(activeRef);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
   const view = useUi((state) => state.view);
-  const conversationOpen = useUi((state) => state.conversationOpen);
+  const inspectorOpen = useUi((state) => state.inspector.open);
+  const inspectorTab = useUi((state) => state.inspector.tab);
   const searchPanelOpen = useUi((state) => state.searchPanelOpen);
   const progressMode = useUi((state) => state.progressMode);
   const lastReviewRef = useUi((state) => state.lastReviewRef);
@@ -396,7 +398,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         <div className={cx("tb-trail", styles["tb-trail"])}>
           {/* Unified/Split segmented control (v) */}
           <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
-            <Tooltip content="Unified view (v)">
+            <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
               <button
                 type="button"
                 className={view === "unified" ? "on" : ""}
@@ -407,7 +409,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                 <UnifiedViewIcon />
               </button>
             </Tooltip>
-            <Tooltip content="Split view (v)">
+            <Tooltip content={withShortcut("Split view", "pr.toggleView")}>
               <button
                 type="button"
                 className={view === "split" ? "on" : ""}
@@ -419,7 +421,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               </button>
             </Tooltip>
           </span>
-          <Tooltip content="Open a pull request (⌘K)">
+          <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
               className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
@@ -487,7 +489,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <SessionsMenu variant="browse" onOpen={() => setDetailsOpen(false)} />
         </div>
         <div className={cx("tb-trail", styles["tb-trail"])}>
-          <Tooltip content="Open a pull request (⌘K)">
+          <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
               className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
@@ -503,11 +505,24 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     );
   }
 
+  const sidebarTooltip = withShortcut(
+    sidebarOpen ? "Hide sidebar" : "Show sidebar",
+    "pr.toggleSidebar",
+  );
+  const inspectorTooltip = withShortcut(
+    !inspectorOpen
+      ? "Show inspector"
+      : inspectorTab === "convo"
+        ? "Hide inspector"
+        : "Switch to conversation",
+    "pr.toggleConversation",
+  );
+
   return (
     <header className={cx("tb-toolbar", styles["tb-toolbar"])} data-toolbar="" aria-label="Toolbar">
       {/* Leading controls */}
       <div className={cx("tb-lead", styles["tb-lead"])}>
-        <Tooltip content={sidebarOpen ? "Hide sidebar" : "Show sidebar"}>
+        <Tooltip content={sidebarTooltip}>
           <button
             type="button"
             id="side-toggle"
@@ -518,7 +533,6 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             )}
             aria-pressed={sidebarOpen}
             aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-            title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             onClick={toggleSidebar}
           >
             <SidebarIcon />
@@ -692,7 +706,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       <div className={cx("tb-trail", styles["tb-trail"])}>
         {/* Unified/Split segmented control (v) */}
         <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
-          <Tooltip content="Unified view (v)">
+          <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
             <button
               type="button"
               className={view === "unified" ? "on" : ""}
@@ -703,7 +717,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               <UnifiedViewIcon />
             </button>
           </Tooltip>
-          <Tooltip content="Split view (v)">
+          <Tooltip content={withShortcut("Split view", "pr.toggleView")}>
             <button
               type="button"
               className={view === "split" ? "on" : ""}
@@ -717,7 +731,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </span>
 
         {/* Search (s) */}
-        <Tooltip content="Search the PR diff or repo (s)">
+        <Tooltip content={withShortcut("Search the PR diff or repo", "pr.search")}>
           <button
             type="button"
             className={cx(
@@ -733,7 +747,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           </button>
         </Tooltip>
 
-        {/* Refresh with drift dot (R) */}
+        {/* Refresh with drift dot */}
         <Tooltip content={refreshTitle(status, elsewhereNotice)}>
           <button
             type="button"
@@ -745,7 +759,6 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             disabled={refreshing}
             aria-busy={refreshing || undefined}
             aria-label={refreshLabel}
-            title={refreshTitle(status, elsewhereNotice)}
             onClick={() => void refresh()}
           >
             <SyncIcon />
@@ -756,18 +769,17 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </Tooltip>
 
         {/* Inspector toggle (Conversation toggle) */}
-        <Tooltip content={conversationOpen ? "Hide inspector (d)" : "Show inspector (d)"}>
+        <Tooltip content={inspectorTooltip}>
           <button
             type="button"
             id="insp-toggle"
             className={cx(
               "btn btn-icon-btn btn-toggle tb-btn",
               styles["tb-btn"],
-              conversationOpen && "on",
+              inspectorOpen && "on",
             )}
-            aria-pressed={conversationOpen}
+            aria-pressed={inspectorOpen}
             aria-label={conversationAriaLabel(conversationCount)}
-            title={conversationOpen ? "Hide inspector" : "Show inspector"}
             onClick={toggleConversation}
           >
             <CommentDiscussionIcon />
@@ -776,7 +788,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </Tooltip>
 
         {/* Review primary + pending pill (⌘↵) */}
-        <Tooltip content="Submit review (⌘↵)">
+        <Tooltip content={withShortcut("Submit review", "pr.openReviewBar")}>
           <button
             type="button"
             className={cx(

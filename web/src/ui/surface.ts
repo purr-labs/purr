@@ -5,6 +5,31 @@ export type SurfaceKind = "tooltip" | "popover" | "menu" | "sheet" | "hovercard"
 export const SURFACE_SELECTOR =
   '[data-surface="tooltip"], [data-surface="popover"], [data-surface="menu"], [data-surface="sheet"], [data-surface="hovercard"], [data-surface="listbox"]';
 
+/**
+ * Interactive overlay surfaces (sheets, popovers, menus, modal dialogs,
+ * definition peek, scope picker) that block single-key workspace shortcuts
+ * underneath them while open. Passive hover tooltips/hovercards are excluded.
+ */
+export const INTERACTIVE_OVERLAY_SELECTOR =
+  '[data-surface="sheet"], [data-surface="popover"], [data-surface="menu"], [role="menu"], [aria-modal="true"], [data-definition-peek], [data-scope-menu-part="menu"]';
+
+/**
+ * Modal dialogs outside the exclusive modal switcher (`UsageNoticeDialog`,
+ * `MoveComparison`, `ImageLightbox`) — `toggleExclusiveModal` must not stack
+ * `PrSelector` / `SettingsModal` / `Help` on top of these.
+ */
+export const EXTERNAL_MODAL_SELECTOR = '[aria-modal="true"]:not([data-exclusive-modal])';
+
+export function hasOpenInteractiveOverlay(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(INTERACTIVE_OVERLAY_SELECTOR) !== null;
+}
+
+export function hasOpenExternalModal(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(EXTERNAL_MODAL_SELECTOR) !== null;
+}
+
 export function isInsideSurface(node: Node | null): boolean {
   if (!(node instanceof Element)) return false;
   return Boolean(node.closest(SURFACE_SELECTOR));

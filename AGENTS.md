@@ -144,7 +144,7 @@ When touching diff layout or scroll reconciliation, verify in a real browser (or
 - Click a line in Folder View $\rightarrow$ cycle context (3 $\rightarrow$ 12 $\rightarrow$ Full) $\rightarrow$ verify 0px drift.
 - Fast scroll up and down $\rightarrow$ verify zero reversals, jitter, or pull-backs.
 - Drag Split View divider $\rightarrow$ verify 60fps movement and double-click 50/50 reset.
-- Press `w` (hide whitespace) and toggle wrap $\rightarrow$ verify 0px drift on visible lines.
+- Toggle hide whitespace and wrap $\rightarrow$ verify 0px drift on visible lines.
 
 ---
 

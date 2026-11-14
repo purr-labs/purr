@@ -197,27 +197,36 @@ describe("PrBrowser", () => {
     focusSpy.mockRestore();
   });
 
-  it("a modifier held with a shortcut key is ignored, not treated as the shortcut (F7)", async () => {
+  it("a modifier held with a shortcut key is ignored, and pruned 1-7 / o keys do nothing (F7)", async () => {
     const { calls } = stubBrowseFetch(() => okPayload([row()]));
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     const browser = container.querySelector(".pr-browser");
 
-    // Ctrl+1 must NOT switch the filter (and spend a fetch) — a bare "1"
-    // does; this pins that the modifier alone changes the outcome.
+    // Bare "2" and Ctrl+2 both leave filters untouched now that 1-7 are pruned.
     fireEvent.keyDown(browser!, { key: "2", ctrlKey: true });
+    fireEvent.keyDown(browser!, { key: "2" });
     expect(calls).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Created" })).toHaveProperty("ariaPressed", "false");
 
-    // Cmd+O must NOT open the row on GitHub.
+    // Neither bare "o" nor Cmd+O opens the row on GitHub.
     const openSpy = vi.fn();
     vi.stubGlobal("open", openSpy);
+    fireEvent.keyDown(browser!, { key: "o" });
     fireEvent.keyDown(browser!, { key: "o", metaKey: true });
     expect(openSpy).not.toHaveBeenCalled();
 
-    // A bare "2" (no modifier) still works — the guard is modifier-specific.
-    fireEvent.keyDown(browser!, { key: "2" });
-    expect(calls).toHaveLength(2);
+    // Ctrl+Y is ignored while bare "y" copies the row's link.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      fireEvent.keyDown(browser!, { key: "y", ctrlKey: true });
+      expect(writeText).not.toHaveBeenCalled();
+      fireEvent.keyDown(browser!, { key: "y" });
+      expect(writeText).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("a persisted unresolved refinement doesn't empty the table under a filter where its button is disabled (F8)", async () => {
@@ -1436,27 +1445,29 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     expect(useUi.getState().pr).toBeNull();
   });
 
-  it("7 picks Reviewed by me, and 1 picks All only when a scope is chosen", async () => {
+  it("clicking involvement buttons picks Reviewed by me, and All enables only when a scope is chosen", async () => {
     const { calls } = stubBrowseFetch(() => okPayload([row()]));
     setLandingScope({ kind: "global" });
-    const { container } = renderBrowser();
+    renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    const dashboard = container.querySelector(".pr-browser")!;
 
-    fireEvent.keyDown(dashboard, { key: "7" });
+    fireEvent.click(screen.getByRole("button", { name: "Reviewed by me" }));
     await waitFor(() =>
       expect(
         screen.getByRole("button", { name: "Reviewed by me" }).getAttribute("aria-pressed"),
       ).toBe("true"),
     );
 
+    const allButton = screen.getByRole("button", { name: "All" });
+    expect(allButton).toHaveProperty("disabled", true);
     const fetchesBefore = calls.length;
-    fireEvent.keyDown(dashboard, { key: "1" });
-    expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(allButton);
+    expect(allButton.getAttribute("aria-pressed")).toBe("false");
     expect(calls.length).toBe(fetchesBefore);
 
     act(() => setLandingScope({ kind: "repo", owner: "octo", repo: "purr" }));
-    fireEvent.keyDown(dashboard, { key: "1" });
+    expect(screen.getByRole("button", { name: "All" })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe("true"),
     );

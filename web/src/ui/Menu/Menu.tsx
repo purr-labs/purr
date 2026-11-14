@@ -1,11 +1,39 @@
-import { forwardRef, type ElementType, type ReactNode } from "react";
+import { forwardRef, useState, type ElementType, type ReactElement, type ReactNode } from "react";
 import { Menu as BaseMenu } from "@base-ui/react";
 import { Check } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
+import { useDismissible } from "../../lib/dismissStack.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
 import styles from "./Menu.module.css";
 
-export const MenuRoot = BaseMenu.Root;
+export function MenuRoot({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  ...props
+}: BaseMenu.Root.Props): ReactElement {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const isOpen = isControlled ? controlledOpen : uncontrolledOpen;
+
+  // Register uncontrolled menus on the shared Escape stack so opening a menu
+  // inside a modal/sheet (e.g. `PrSelector`'s row `⋯` menu) peels off the menu
+  // first on Escape rather than closing the parent modal underneath it.
+  useDismissible(!isControlled && isOpen, () => {
+    setUncontrolledOpen(false);
+  });
+
+  return (
+    <BaseMenu.Root
+      open={isOpen}
+      onOpenChange={(nextOpen, eventDetails) => {
+        if (!isControlled) setUncontrolledOpen(nextOpen);
+        onOpenChange?.(nextOpen, eventDetails);
+      }}
+      {...props}
+    />
+  );
+}
 export const MenuTrigger = BaseMenu.Trigger;
 export const MenuPortal = BaseMenu.Portal;
 export const MenuPositioner = BaseMenu.Positioner;
@@ -157,7 +185,7 @@ export const MenuCheckboxItem = forwardRef<HTMLElement, MenuCheckboxItemProps>(
   },
 );
 
-export const Menu = Object.assign(BaseMenu.Root, {
+export const Menu = Object.assign(MenuRoot, {
   Root: MenuRoot,
   Trigger: MenuTrigger,
   Portal: MenuPortal,

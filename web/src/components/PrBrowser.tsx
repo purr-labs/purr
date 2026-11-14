@@ -39,7 +39,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
   type ReactNode,
@@ -64,6 +63,7 @@ import {
   ChevronDown,
   ChevronRight,
   Ellipsis,
+  ExternalLink,
   GitBranch,
   Layers2,
   MessageSquare,
@@ -94,6 +94,14 @@ import { Kbd } from "../ui/Kbd/Kbd.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { cx } from "../lib/cx.ts";
+import { isTypingTarget } from "../lib/keyTarget.ts";
+import {
+  canRunShortcutScope,
+  createSequenceTracker,
+  matchesShortcut,
+  shortcutText,
+  useDocumentShortcuts,
+} from "../lib/shortcuts.ts";
 import {
   BROWSE_COMPACT_QUERY,
   BROWSE_LABEL_QUERY_MEDIUM,
@@ -1097,7 +1105,11 @@ const Row = ({
     actions: (
       <td key="actions" className="pr-browser-row-actions">
         <span className="pr-browser-row-actions-inner">
-          <Tooltip content={<KeyHintTip label={`Copy link to ${ref}`} hint="y" />}>
+          <Tooltip
+            content={
+              <KeyHintTip label={`Copy link to ${ref}`} hint={shortcutText("browse.copyLink")} />
+            }
+          >
             <button
               type="button"
               aria-label={`Copy link to ${ref}`}
@@ -1106,10 +1118,10 @@ const Row = ({
                 copyPrUrl(pr);
               }}
             >
-              <kbd>y</kbd>
+              <kbd>{shortcutText("browse.copyLink")}</kbd>
             </button>
           </Tooltip>
-          <Tooltip content={<KeyHintTip label="Open on GitHub" hint="o" />}>
+          <Tooltip content="Open on GitHub">
             <button
               type="button"
               aria-label={`Open ${ref} on GitHub`}
@@ -1118,7 +1130,7 @@ const Row = ({
                 openOnGithub(pr);
               }}
             >
-              <kbd>o</kbd>
+              <ExternalLink size={12} aria-hidden="true" />
             </button>
           </Tooltip>
           <Menu.Root>
@@ -1271,7 +1283,6 @@ export const PrBrowser = (): ReactNode => {
     scopeMenuOpener.current = event.currentTarget;
     setMenuOpen(!menuOpen);
   };
-  const pendingG = useRef(false);
 
   // F6: the keyboard layer (`onKeyDown` below) lives on this DIV, but a
   // keydown event only ever reaches a listener if the event's TARGET is
@@ -1774,32 +1785,54 @@ export const PrBrowser = (): ReactNode => {
     setActiveKey(rowKeys[next] ?? null);
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    // F7: every shortcut below is a BARE key ("o", "1", "y", …) — with no
-    // modifier check, a held Ctrl/Alt/Meta turned an unrelated OS/browser
-    // chord into a purr action instead (Ctrl+O opened GitHub, Ctrl+1 both
-    // switched the filter AND spent a fetch, ⌘K moved the row cursor).
-    // `Enter`'s Shift-to-open-background and `x`'s Shift-range-select are the
-    // two deliberate exceptions.
+  const sequenceTrackerRef = useRef(createSequenceTracker());
+
+  useDocumentShortcuts((event: KeyboardEvent): void => {
+    if (event.defaultPrevented) return;
+    const ui = useUi.getState();
     if (
-      event.ctrlKey ||
-      event.altKey ||
-      event.metaKey ||
-      (event.shiftKey && event.key !== "Enter" && event.key.toLowerCase() !== "x")
+      !canRunShortcutScope("browse", event, {
+        activeModal: ui.activeModal,
+        drawerOpen: ui.drawerOpen,
+        searchPanelOpen: ui.searchPanelOpen,
+        lightboxOpen: ui.lightboxImage !== null,
+        sessionsMenuOpen: ui.sessionsMenuOpen,
+        prReady: false,
+        hasPr: ui.pr !== null,
+        inCommitTab: ui.activeCommit !== null,
+        activePanelKind: undefined,
+      })
     ) {
+      sequenceTrackerRef.current.reset();
       return;
     }
-    // The Sort and Stale menus are portaled, but React still bubbles their
-    // keys up to this handler: Enter on a menu item would also open the
-    // active row, and the arrows would also move the row cursor.
-    if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
-    const typingInSearch = event.target === inputRef.current;
-    if (event.key === "g" && !typingInSearch) {
-      pendingG.current = true;
+
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const typingInSearch = target === inputRef.current;
+    if (isTypingTarget(target) && !typingInSearch) {
+      sequenceTrackerRef.current.reset();
       return;
     }
-    const wasPendingG = pendingG.current;
-    pendingG.current = false;
+    // Keep unmodified Enter/Space button activation intact, while allowing
+    // `⇧↵` (`browse.openRowBackground`) even when a button holds focus.
+    const plainButtonActivate =
+      (event.key === "Enter" || event.key === " ") &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey;
+    if (target?.closest("button") && plainButtonActivate) {
+      sequenceTrackerRef.current.reset();
+      return;
+    }
+
+    if (typingInSearch) {
+      sequenceTrackerRef.current.reset();
+    } else if (sequenceTrackerRef.current.match(event, "browse.groupByRepo")) {
+      event.preventDefault();
+      setGroupByRepoOn(!prefs.groupByRepoOn);
+      return;
+    }
 
     if (event.key === "Escape" && !typingInSearch && activeSelectedKeys.size > 0) {
       event.preventDefault();
@@ -1807,58 +1840,63 @@ export const PrBrowser = (): ReactNode => {
       setGroupingOpen(false);
       return;
     }
-    if (!typingInSearch && event.key.toLowerCase() === "x" && activeRow) {
+    if (
+      !typingInSearch &&
+      activeRow &&
+      (matchesShortcut(event, "browse.selectRow") || matchesShortcut(event, "browse.selectRange"))
+    ) {
       event.preventDefault();
-      toggleSelect(keyOf(activeRow), event.shiftKey);
+      toggleSelect(keyOf(activeRow), event.shiftKey || event.key === "X");
       return;
     }
-    if (event.key === "/" && !typingInSearch) {
+    if (!typingInSearch && matchesShortcut(event, "browse.focusFilter")) {
       event.preventDefault();
       inputRef.current?.focus();
       return;
     }
-    if (event.key === "ArrowDown" || (!typingInSearch && event.key === "j")) {
+    if (
+      (typingInSearch &&
+        event.key === "ArrowDown" &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey) ||
+      (!typingInSearch && matchesShortcut(event, "browse.nextRow"))
+    ) {
       event.preventDefault();
       moveActive(1);
       return;
     }
-    if (event.key === "ArrowUp" || (!typingInSearch && event.key === "k")) {
+    if (
+      (typingInSearch &&
+        event.key === "ArrowUp" &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey) ||
+      (!typingInSearch && matchesShortcut(event, "browse.prevRow"))
+    ) {
       event.preventDefault();
       moveActive(-1);
       return;
     }
-    if (event.key === "Enter") {
+    if (matchesShortcut(event, "browse.openRowBackground")) {
       if (!activeRow) return;
       event.preventDefault();
-      const identity = identityFromBrowseRow(activeRow, rowsAt);
-      if (event.shiftKey) openPrBackground(refOf(activeRow), identity);
-      else openPr(refOf(activeRow), identity);
+      openPrBackground(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt));
       return;
     }
-    if (!typingInSearch && /^[1-7]$/.test(event.key)) {
-      const button = INVOLVEMENT_BUTTONS[Number(event.key) - 1];
-      if (button) {
-        if (button.id === "all" && scope.kind === "global") return;
-        event.preventDefault();
-        setFilter(button.id);
-      }
-      return;
-    }
-    if (!typingInSearch && event.key === "r" && wasPendingG) {
+    if (matchesShortcut(event, "browse.openRow")) {
+      if (!activeRow) return;
       event.preventDefault();
-      setGroupByRepoOn(!prefs.groupByRepoOn);
+      openPr(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt));
       return;
     }
-    if (!typingInSearch && event.key === "y" && activeRow) {
+    if (!typingInSearch && matchesShortcut(event, "browse.copyLink") && activeRow) {
       event.preventDefault();
       copyPrUrl(activeRow);
-      return;
     }
-    if (!typingInSearch && event.key === "o" && activeRow) {
-      event.preventDefault();
-      openOnGithub(activeRow);
-    }
-  };
+  });
 
   // Shared with `PrSelector.tsx`'s own chip menu via `lib/finderScope.ts`'s
   // `scopeMenuChoices` — the two menus' CONTENTS can't drift the way they
@@ -2113,7 +2151,7 @@ export const PrBrowser = (): ReactNode => {
   };
 
   return (
-    <div className="pr-browser" ref={containerRef} tabIndex={-1} onKeyDown={onKeyDown}>
+    <div className="pr-browser" ref={containerRef} tabIndex={-1}>
       {/* The toolbar (design §3, consistent with the PR header's row 2): the
           ONE scope chip and the involvement filter group on the left — the
           chip is `landingScope`'s, the same store a `PrSelector` dialog

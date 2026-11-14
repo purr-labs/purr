@@ -26,7 +26,7 @@ import { jumpToMoveLocation } from "../actions.ts";
 import * as actions from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
 import { sliceHtml } from "../lib/markRanges.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
@@ -378,12 +378,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     onClose();
   };
 
-  // Escape key dismiss stack
-  useEffect(() => {
-    return pushDismissible(handleClose);
-  }, [handleClose]);
-
-  // Focus trap inside the dialog
+  useDismissible(true, handleClose);
   useFocusTrap(dialogRef, true);
 
   const sourceRev = effectiveBase || query.data?.base || "";

@@ -6,6 +6,7 @@ import { jumpToChangesSince, jumpToOriginalCommit, jumpToThread } from "../actio
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { cx } from "../lib/cx.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { withShortcut } from "../lib/shortcuts.ts";
 import {
   deleteCommentKey,
   editCommentKey,
@@ -386,8 +387,8 @@ export const ThreadActions = ({
           <Tooltip
             content={
               canViewCommit
-                ? `Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`
-                : `Show changes since ${commitShort} (rewritten) to HEAD (o) — ⌘-click splits`
+                ? `Show changes since ${commitShort} to HEAD — ⌘-click splits`
+                : `Show changes since ${commitShort} (rewritten) to HEAD — ⌘-click splits`
             }
           >
             <button
@@ -428,10 +429,10 @@ export const ThreadActions = ({
           <Tooltip
             content={
               thread.subjectType === "FILE"
-                ? "Open this file in the diff (o) — ⌘-click splits"
+                ? `${withShortcut("Open this file in the diff", "inbox.open")} — ⌘-click splits`
                 : thread.isOutdated
-                  ? "Open this file in the diff (o) — the thread is listed under “not in this view”"
-                  : "Open this line in the diff (o) — ⌘-click splits"
+                  ? `${withShortcut("Open this file in the diff", "inbox.open")} — the thread is listed under “not in this view”`
+                  : `${withShortcut("Open this line in the diff", "inbox.open")} — ⌘-click splits`
             }
           >
             <button

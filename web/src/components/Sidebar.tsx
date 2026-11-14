@@ -13,6 +13,7 @@ import { CommitRail } from "./CommitRail.tsx";
 import { FileList, FileToolsRow } from "./FilePane.tsx";
 import { SearchIcon } from "./icons.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import styles from "./Sidebar.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
@@ -28,8 +29,8 @@ export interface SidebarProps {
   splitHandleProps?: UsePaneResizeResult["handleProps"];
 }
 
-const FILTER_SYNTAX_HELP =
-  "Fuzzy by default: spaces and / split into path segments matched in order (s/c/a matches src/common/Actions.tsx), and a single term matches anywhere in the path. Toggle .* (⌥R) for a JavaScript regex (slashes unescaped, e.g. ^web/src/.*\\.tsx$) and Aa (⌥C) to match case.";
+const filterSyntaxHelp = (): string =>
+  `Fuzzy by default: spaces and / split into path segments matched in order (s/c/a matches src/common/Actions.tsx), and a single term matches anywhere in the path. Toggle .* (${shortcutText("filter.regex")}) for a JavaScript regex (slashes unescaped, e.g. ^web/src/.*\\.tsx$) and Aa (${shortcutText("filter.matchCase")}) to match case.`;
 
 export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): ReactNode => {
   const filter = useUi((state) => state.filter);
@@ -73,19 +74,23 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
             value={filter.query}
             onChange={(event) => setFileFilterQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-                if (event.code === "KeyC" || event.key.toLowerCase() === "c") {
-                  event.preventDefault();
-                  toggleFileFilterCase();
-                } else if (event.code === "KeyR" || event.key.toLowerCase() === "r") {
-                  event.preventDefault();
-                  toggleFileFilterRegex();
-                }
+              if (matchesShortcut(event, "filter.matchCase")) {
+                event.preventDefault();
+                toggleFileFilterCase();
+              } else if (matchesShortcut(event, "filter.regex")) {
+                event.preventDefault();
+                toggleFileFilterRegex();
               }
             }}
           />
           <span className={styles["sb-search-toggles"]} role="group" aria-label="Filter options">
-            <Tooltip content={filter.caseSensitive ? "Match case (on) — ⌥C" : "Match case (⌥C)"}>
+            <Tooltip
+              content={
+                filter.caseSensitive
+                  ? `Match case (on) — ${shortcutText("filter.matchCase")}`
+                  : withShortcut("Match case", "filter.matchCase")
+              }
+            >
               <button
                 type="button"
                 className={cx(
@@ -102,7 +107,9 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
             </Tooltip>
             <Tooltip
               content={
-                filter.regex ? "Use regular expression (on) — ⌥R" : "Use regular expression (⌥R)"
+                filter.regex
+                  ? `Use regular expression (on) — ${shortcutText("filter.regex")}`
+                  : withShortcut("Use regular expression", "filter.regex")
               }
             >
               <button
@@ -122,7 +129,7 @@ export const Sidebar = ({ sidebarRef, style, splitHandleProps }: SidebarProps): 
             </Tooltip>
           </span>
         </span>
-        <Tooltip content={FILTER_SYNTAX_HELP}>
+        <Tooltip content={filterSyntaxHelp()}>
           <button
             type="button"
             className={styles["sb-filter-help"]}

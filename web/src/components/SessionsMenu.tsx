@@ -14,7 +14,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { activateCommitTab, openPr } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { sessionTitle, unseenSessionCount } from "../lib/sessionRow.ts";
 import { useStripViewerLogin } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
@@ -161,10 +162,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
       return;
     }
 
-    if (
-      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
-      !(event.altKey && event.shiftKey)
-    ) {
+    if (matchesShortcut(event, "sessions.nextRow") || matchesShortcut(event, "sessions.prevRow")) {
       event.preventDefault();
       const popup = popupRef.current;
       if (!popup) return;
@@ -191,19 +189,15 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
         }
       }
       if (currentIndex === -1) currentIndex = 0;
-      const nextIndex =
-        event.key === "ArrowDown"
-          ? (currentIndex + 1) % focusables.length
-          : (currentIndex - 1 + focusables.length) % focusables.length;
+      const nextIndex = matchesShortcut(event, "sessions.nextRow")
+        ? (currentIndex + 1) % focusables.length
+        : (currentIndex - 1 + focusables.length) % focusables.length;
       focusables[nextIndex]?.focus();
       focusables[nextIndex]?.scrollIntoView?.({ block: "nearest" });
     }
   };
 
-  useEffect(() => {
-    if (!open) return undefined;
-    return pushDismissible(() => setSessionsMenuOpen(false));
-  }, [open]);
+  useDismissible(open, () => setSessionsMenuOpen(false));
 
   const onPopoverOpenChange = (nextOpen: boolean): void => {
     if (nextOpen) onOpen?.();
@@ -234,7 +228,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
 
   return (
     <Popover.Root open={open} onOpenChange={onPopoverOpenChange} guardNested modal={false}>
-      <Tooltip content="Open pull requests (t)" suppressed={open}>
+      <Tooltip content={withShortcut("Open pull requests", "global.sessions")} suppressed={open}>
         {variant === "capsule" ? (
           <Popover.Trigger
             ref={triggerRef}
@@ -345,7 +339,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   >
                     {SEARCH_ICON}
                     <span>Find a pull request…</span>
-                    <Kbd variant="subtle">⌘K</Kbd>
+                    <Kbd variant="subtle">{shortcutText("global.finder")}</Kbd>
                   </button>
                 </div>
                 <SessionSubmenu

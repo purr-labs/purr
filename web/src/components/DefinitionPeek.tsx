@@ -22,9 +22,17 @@ import { identifierAt, type IdentifierSpan } from "@purr/symbols";
 
 import { jumpToDefinition } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
+import {
+  canRunShortcutScope,
+  formatChord,
+  hasNonExclusiveModal,
+  matchesShortcut,
+  shortcutText,
+  useDocumentShortcuts,
+} from "../lib/shortcuts.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import {
   codeCellOf,
@@ -730,7 +738,7 @@ export const DefinitionPeekCard = ({
     openFindUses(effectiveName);
   }, [effectiveName, onClose]);
 
-  useEffect(() => pushDismissible(onClose), [onClose]);
+  useDismissible(true, onClose);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent): void => {
@@ -739,16 +747,33 @@ export const DefinitionPeekCard = ({
         onClose();
       }
     };
-    const onKeyDown = (event: KeyboardEvent): void => {
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [onClose]);
+
+  useDocumentShortcuts(
+    (event: KeyboardEvent): void => {
+      const ui = useUi.getState();
+      if (
+        ui.activeModal !== null ||
+        hasNonExclusiveModal({
+          activeModal: ui.activeModal,
+          drawerOpen: ui.drawerOpen,
+          searchPanelOpen: ui.searchPanelOpen,
+          lightboxOpen: ui.lightboxImage !== null,
+          prReady: true,
+          hasPr: ui.pr !== null,
+          inCommitTab: ui.activeCommit !== null,
+          activePanelKind: "diff",
+        })
+      ) {
+        return;
+      }
       const el = event.target instanceof HTMLElement ? event.target : null;
       if (isTypingTarget(el)) return;
-      if (
-        event.key.toLowerCase() === "s" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
+      if (matchesShortcut(event, "peek.findUses")) {
         event.preventDefault();
         event.stopPropagation();
         handleFindUses();
@@ -763,21 +788,22 @@ export const DefinitionPeekCard = ({
         event.preventDefault();
         event.stopPropagation();
         setActiveIndex((idx) => Math.max(idx - 1, 0));
-      } else if (event.key === "Enter" && !event.altKey && !event.shiftKey) {
+      } else if (matchesShortcut(event, "peek.openSplit")) {
         const chosen = candidates[activeIndex] ?? candidates[0];
         if (!chosen) return;
         event.preventDefault();
         event.stopPropagation();
-        handleOpen(chosen, event.metaKey || event.ctrlKey);
+        handleOpen(chosen, true);
+      } else if (matchesShortcut(event, "peek.open")) {
+        const chosen = candidates[activeIndex] ?? candidates[0];
+        if (!chosen) return;
+        event.preventDefault();
+        event.stopPropagation();
+        handleOpen(chosen, false);
       }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [candidates, activeIndex, handleFindUses, handleOpen, onClose]);
+    },
+    { capture: true },
+  );
 
   const single = candidates.length === 1 ? candidates[0]! : null;
   const allNameMatches =
@@ -913,24 +939,25 @@ export const DefinitionPeekCard = ({
         <div className={styles["peek-footer"]}>
           {candidates.length > 1 && (
             <span className={styles["peek-key"]}>
-              <Kbd>↑↓</Kbd> move
+              <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd>{" "}
+              move
             </span>
           )}
           {candidates.length > 0 && (
             <>
               <span className={styles["peek-key"]}>
-                <Kbd>↵</Kbd> open in diff
+                <Kbd>{shortcutText("peek.open")}</Kbd> open in diff
               </span>
               <span className={styles["peek-key"]}>
-                <Kbd>⌘↵</Kbd> open in split
+                <Kbd>{shortcutText("peek.openSplit")}</Kbd> open in split
               </span>
             </>
           )}
           <span className={styles["peek-key"]}>
-            <Kbd>s</Kbd> find uses
+            <Kbd>{shortcutText("peek.findUses")}</Kbd> find uses
           </span>
           <span className={styles["peek-key"]}>
-            <Kbd>esc</Kbd> close
+            <Kbd>{formatChord({ key: "Escape" })}</Kbd> close
           </span>
         </div>
       </div>
@@ -1342,15 +1369,8 @@ export const useDefinitionPeek = (
     [clearHover, dismissCurrentSelectionTarget],
   );
 
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (!pane) return undefined;
-
-    const verifyTokenAtPoint = (
-      token: ResolvedCellToken,
-      clientX: number,
-      clientY: number,
-    ): boolean => {
+  const verifyTokenAtPoint = useCallback(
+    (token: ResolvedCellToken, clientX: number, clientY: number): boolean => {
       if (clientX === 0 && clientY === 0) return true;
       const prev = lastCheckedCandidateRef.current;
       let rect: DOMRect | null;
@@ -1371,7 +1391,13 @@ export const useDefinitionPeek = (
         };
       }
       return pointInsideTokenRect(rect, clientX, clientY);
-    };
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (!pane) return undefined;
 
     const onMouseMove = (event: MouseEvent): void => {
       lastPointerRef.current = {
@@ -1437,40 +1463,6 @@ export const useDefinitionPeek = (
       }
     };
 
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "F12" || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
-        return;
-      }
-      if (!activeRef.current) return;
-      const ui = useUi.getState();
-      if (ui.activeModal !== null || ui.searchPanelOpen) return;
-      const targetEl = event.target instanceof HTMLElement ? event.target : null;
-      if (isTypingTarget(targetEl)) return;
-
-      clearHover();
-      // F4 priority: pointer token first, then selection/caret, then focused line.
-      let token: ResolvedCellToken | null = null;
-      if (lastPointerRef.current) {
-        const { target, clientX, clientY } = lastPointerRef.current;
-        if (target instanceof Node && pane.contains(target)) {
-          const candidate = resolveTokenFromEventTarget(target, clientX, clientY);
-          if (candidate && verifyTokenAtPoint(candidate, clientX, clientY)) {
-            token = candidate;
-          }
-        }
-      }
-      if (!token) {
-        token = resolveTokenFromSelection(pane);
-      }
-      if (!token) {
-        token = resolveTokenFromFocusedLine(pane);
-      }
-      if (!token) return;
-      event.preventDefault();
-      event.stopPropagation();
-      openForToken(token);
-    };
-
     const onBlur = (): void => {
       clearHover();
     };
@@ -1481,7 +1473,6 @@ export const useDefinitionPeek = (
     pane.addEventListener("click", onClick, true);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
-    document.addEventListener("keydown", onKeyDown);
 
     return () => {
       clearHover();
@@ -1491,9 +1482,56 @@ export const useDefinitionPeek = (
       pane.removeEventListener("click", onClick, true);
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
-      document.removeEventListener("keydown", onKeyDown);
     };
-  }, [paneRef, clearHover, openForToken]);
+  }, [paneRef, clearHover, openForToken, verifyTokenAtPoint]);
+
+  useDocumentShortcuts((event: KeyboardEvent): void => {
+    const pane = paneRef.current;
+    if (!pane || !matchesShortcut(event, "pr.definitionPeek") || !activeRef.current) {
+      return;
+    }
+    const ui = useUi.getState();
+    const activePanel = ui.panels.panels.find((p) => p.id === ui.panels.active);
+    if (
+      !canRunShortcutScope("diff", event, {
+        activeModal: ui.activeModal,
+        drawerOpen: ui.drawerOpen,
+        searchPanelOpen: ui.searchPanelOpen,
+        lightboxOpen: ui.lightboxImage !== null,
+        sessionsMenuOpen: ui.sessionsMenuOpen,
+        prReady: true,
+        hasPr: ui.pr !== null,
+        inCommitTab: ui.activeCommit !== null,
+        activePanelKind: activePanel ? (activePanel.kind ?? "diff") : "diff",
+      })
+    ) {
+      return;
+    }
+    const targetEl = event.target instanceof HTMLElement ? event.target : null;
+    if (isTypingTarget(targetEl)) return;
+
+    clearHover();
+    let token: ResolvedCellToken | null = null;
+    if (lastPointerRef.current) {
+      const { target, clientX, clientY } = lastPointerRef.current;
+      if (target instanceof Node && pane.contains(target)) {
+        const candidate = resolveTokenFromEventTarget(target, clientX, clientY);
+        if (candidate && verifyTokenAtPoint(candidate, clientX, clientY)) {
+          token = candidate;
+        }
+      }
+    }
+    if (!token) {
+      token = resolveTokenFromSelection(pane);
+    }
+    if (!token) {
+      token = resolveTokenFromFocusedLine(pane);
+    }
+    if (!token) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openForToken(token);
+  });
 
   const closePeek = useCallback(() => setPeekTarget(null), []);
 

@@ -5,8 +5,10 @@
 export type KeyTarget = {
   tagName?: string;
   type?: string;
+  role?: string | null;
   isContentEditable?: boolean;
   readOnly?: boolean;
+  getAttribute?: (name: string) => string | null;
 };
 
 /**

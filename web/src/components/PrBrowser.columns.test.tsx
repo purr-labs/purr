@@ -875,12 +875,13 @@ describe("PrBrowser row-action key hints", () => {
     expect(copy.getAttribute("aria-label")).toBe("Copy link to octo/purr#42");
   });
 
-  it("open on GitHub: the same treatment, and FOCUS opens the tooltip too", async () => {
+  it("open on GitHub: renders an icon button with no bare-key kbd hint, and FOCUS opens the tooltip", async () => {
     renderBrowser([row({ number: 42 })]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     const open = screen.getByRole("button", { name: "Open octo/purr#42 on GitHub" });
-    expect(open.querySelector("kbd")?.textContent).toBe("o");
+    expect(open.querySelector("kbd")).toBeNull();
+    expect(open.querySelector("svg")).not.toBeNull();
 
     // Keyboard reachability matters at least as much as hover here: the
     // glyph is deliberately quiet until hover/focus, so focus MUST be able
@@ -891,8 +892,8 @@ describe("PrBrowser row-action key hints", () => {
       expect(found).not.toBeNull();
       return found!;
     });
-    expect(tip.textContent).toContain("Open on GitHub");
-    expect(tip.querySelector("kbd")?.textContent).toBe("o");
+    expect(tip.textContent).toBe("Open on GitHub");
+    expect(tip.querySelector("kbd")).toBeNull();
     expect(open.getAttribute("aria-label")).toBe("Open octo/purr#42 on GitHub");
   });
 });

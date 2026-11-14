@@ -40,6 +40,8 @@ export const UsageNoticeDialog = (): ReactNode => {
       // The two buttons are the only ways out, because dismissing by
       // accident would record a disclosure the user never read.
       onOpenChange={() => {}}
+      dismiss="none"
+      trap="manual"
       backdrop
       variant="settings"
       aria-labelledby={titleId}

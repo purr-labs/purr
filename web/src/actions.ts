@@ -70,6 +70,22 @@ import { encodeBase64 } from "./lib/attachments.ts";
 import { modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
 import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
+import {
+  clearPrUndos,
+  clearServerUndosOnCarryOver,
+  dropClientUndosByTarget,
+  getOfferedServerUndo,
+  offerClientUndoToast,
+  offerServerUndoToast,
+  popNextUndo,
+  pushServerUndoWrite,
+  removeServerUndoFromStack,
+  resetUndoStack,
+  restoreServerUndoEntry,
+  settleServerUndoWrite,
+  withdrawClientUndo,
+  withdrawOfferedUndo,
+} from "./lib/undoStack.ts";
 import { FULL_CONTEXT, nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
@@ -105,6 +121,7 @@ import {
   reviewerAddKey,
   reviewerKey,
   runExclusive,
+  runQueued,
   submitKey,
   updateBranchKey,
 } from "./lib/inflight.ts";
@@ -233,7 +250,6 @@ import {
   closeNoteForm,
   closeSinceNotice,
   conversationDraftKey,
-  dismissToast,
   dismissToastFor,
   effectiveContext,
   expandThread,
@@ -471,7 +487,7 @@ const expandCreatedThreads = (
  */
 export const resetActionLatches = (): void => {
   resetPendingReview();
-  offeredUndo = null;
+  resetUndoStack();
   staleToastedEpoch.clear();
   pendingResolve = null;
   blameClosedAt = 0;
@@ -1326,6 +1342,7 @@ const queueCheck = <
   R extends {
     views: readonly FileViewUpdate[];
     summary: ReviewSummary;
+    transactionId: string;
     at?: number;
     epoch?: number;
     undoTop?: UndoTop | null;
@@ -1339,7 +1356,7 @@ const queueCheck = <
   scope: string,
   verdicts: ReadonlyMap<string, boolean>,
   request: (expectedHead: string, op: string, epoch: number) => Promise<R>,
-  landed: (result: R) => void,
+  landed: (result: R, writeToken: number) => void,
 ): Promise<void> => {
   const identities = captureIdentities(cached, scope);
   const entry: PendingReview = {
@@ -1350,7 +1367,8 @@ const queueCheck = <
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
   };
-  bumpUndoIntentToken();
+  const writeToken = bumpUndoIntentToken();
+  const stackEntry = pushServerUndoWrite(prTabKey(pr), writeToken);
   addPending(pr, entry);
   const expectedHead = expectedHeadFor(cached, scope);
 
@@ -1358,10 +1376,14 @@ const queueCheck = <
     intent: entry,
     send: (op, epoch) => request(expectedHead, op, epoch),
     landed: (outcome) => {
-      reviewWriteLanded(pr);
+      reviewWriteLanded(pr, writeToken);
       if (outcome.kind === "answered") {
         const answer = outcome.answer;
-        if (!checkFamilyBSnapshot(pr, entry, answer.snapshotId)) return;
+        if (!checkFamilyBSnapshot(pr, entry, answer.snapshotId)) {
+          settleServerUndoWrite(stackEntry, null);
+          return;
+        }
+        settleServerUndoWrite(stackEntry, answer.transactionId);
         const currentRev = cached?.stamp?.revision ?? 0;
         const currentEpoch = cached?.stamp?.epoch ?? 1;
         const at = typeof answer.at === "number" ? answer.at : currentRev + 1;
@@ -1392,7 +1414,7 @@ const queueCheck = <
             needAll(pr, at);
           }
         }
-        landed(answer);
+        landed(answer, writeToken);
       } else if (outcome.kind === "committed") {
         acknowledge(pr, entry, {
           at: outcome.committed,
@@ -1406,6 +1428,7 @@ const queueCheck = <
         }
         toast("Saved");
       } else if (outcome.kind === "refused") {
+        settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
         if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
           invalidateMarks(pr);
@@ -1414,6 +1437,7 @@ const queueCheck = <
           failureToast("Mark failed", outcome.reason);
         }
       } else if (outcome.kind === "owner") {
+        settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
         needAll(pr, "fresh");
         toast("Your change wasn't saved: purr restarted. Try again.");
@@ -1465,8 +1489,8 @@ const setReviewedFor = (
           mode: modeOf(useUi.getState()),
         },
       ),
-    (result) => {
-      landedReviewed(pr, path, reviewed, result, syncStatusUrl);
+    (result, writeToken) => {
+      landedReviewed(pr, path, reviewed, result, syncStatusUrl, writeToken);
       // A check the optimism kept unchecked advances once its answer
       // reviews the file with nothing left blocked (a rename or mode item it
       // cleared), while the reviewer is still on it.
@@ -1573,12 +1597,14 @@ const landedReviewed = (
   reviewed: boolean,
   result: ReviewedResult,
   syncStatusUrl: string,
+  writeToken?: number,
 ): void => {
   const undoInfo: OfferedUndoInfo = {
     at: result.at,
     committed: result.committed,
     identities: result.identities,
     before: result.before,
+    token: writeToken,
   };
   if (reviewed) {
     const blocked = result.blocked;
@@ -1595,46 +1621,31 @@ export interface OfferedUndoInfo {
   committed?: number;
   identities?: Record<string, string>;
   before?: readonly FileViewUpdate[];
+  token?: number;
 }
-
-interface OfferedUndo extends OfferedUndoInfo {
-  prKey: string;
-  transactionId: string;
-  action: ToastAction;
-  token: number;
-}
-
-/**
- * The Undo toast on screen and the PR it belongs to. The toast's Undo
- * reverts its own transaction only while it is the newest on the PR's
- * stack, so any later review write on that PR withdraws it (spec §7.2);
- * `u` keeps going further back.
- */
-let offeredUndo: OfferedUndo | null = null;
 
 /**
  * Withdraws `pr`'s Undo toast, if one is still up — or, given
- * `transactionId`, only when the Undo up is that transaction's (a late
- * answer for an older Undo must not take down a newer one).
+ * `transactionId` / `maxToken`, only when matching (a late answer for an
+ * older write or Undo must not take down a newer one).
  */
-const withdrawUndo = (pr: PrRefPayload, transactionId?: string): void => {
-  if (offeredUndo?.prKey !== prTabKey(pr)) return;
-  if (transactionId !== undefined && offeredUndo.transactionId !== transactionId) return;
-  if (useUi.getState().toast?.action === offeredUndo.action) dismissToast();
-  offeredUndo = null;
+const withdrawUndo = (pr: PrRefPayload, transactionId?: string, maxToken?: number): void => {
+  withdrawOfferedUndo(prTabKey(pr), { transactionId, maxToken });
 };
 
 onNewCarryOver((pr, _before, _after, readToken) => {
-  if (offeredUndo && (readToken === undefined || offeredUndo.token <= readToken)) {
-    withdrawUndo(pr);
-  }
+  clearServerUndosOnCarryOver(prTabKey(pr), readToken);
+});
+
+onTabClose((closedPr) => {
+  clearPrUndos(prTabKey(closedPr));
 });
 
 export const bumpReviewWriteGenForTests = (): number => bumpUndoIntentToken();
 
 /** What every successful review write does first: newer than any range answer in flight, and the end of the previous write's Undo. */
-const reviewWriteLanded = (pr: PrRefPayload): void => {
-  withdrawUndo(pr);
+const reviewWriteLanded = (pr: PrRefPayload, maxToken?: number): void => {
+  withdrawUndo(pr, undefined, maxToken);
 };
 
 /** Toasts `text` with an Undo of `transactionId` (none when the write recorded no transaction). */
@@ -1648,21 +1659,15 @@ export const offerUndo = (
     toast(text);
     return;
   }
-  const action: ToastAction = {
-    label: "Undo",
-    run: () => void undoLastReview(transactionId, pr),
-  };
-  offeredUndo = {
+  const token = info?.token ?? getUndoIntentToken();
+  offerServerUndoToast({
     prKey: prTabKey(pr),
+    text,
     transactionId,
-    action,
-    token: getUndoIntentToken(),
-    at: info?.at,
-    committed: info?.committed,
-    identities: info?.identities,
-    before: info?.before,
-  };
-  toast(text, action);
+    token,
+    info,
+    onUndo: () => void undoLastReview(transactionId, pr),
+  });
 };
 
 /**
@@ -1680,7 +1685,7 @@ export const offerUndo = (
 export const reviewRecordsUpdated = async (pr: PrRefPayload): Promise<void> => {
   const cached = queryClient.getQueryData(sessionQuery(pr).queryKey);
   if (!cached) return;
-  reviewWriteLanded(pr);
+  clearServerUndosOnCarryOver(prTabKey(pr));
   needAll(pr, "fresh");
 };
 
@@ -1692,14 +1697,18 @@ export const recheckReviewRecords = async (pr: PrRefPayload): Promise<void> => {
   needAll(pr, "fresh");
 };
 
-const canInstantUndo = (pr: PrRefPayload, transactionId?: string): boolean => {
-  if (!offeredUndo || offeredUndo.prKey !== prTabKey(pr)) {
+const canInstantUndo = (
+  pr: PrRefPayload,
+  offered: ReturnType<typeof getOfferedServerUndo<OfferedUndoInfo>>,
+  transactionId?: string,
+): boolean => {
+  if (!offered || offered.prKey !== prTabKey(pr)) {
     return false;
   }
-  if (transactionId !== undefined && offeredUndo.transactionId !== transactionId) {
+  if (transactionId !== undefined && offered.transactionId !== transactionId) {
     return false;
   }
-  const { at, committed, before, identities } = offeredUndo;
+  const { at, committed, before, identities } = offered.info ?? {};
   if (
     at === undefined ||
     committed === undefined ||
@@ -1858,24 +1867,41 @@ const waitForUndoTop = (pr: PrRefPayload, intent: PendingReview): Promise<boolea
 };
 
 /**
- * Undoes `pr`'s newest review action — `transactionId`'s only, from a
- * toast, or resolved from `undoTop` for keyboard Undo (`u`).
- * Enqueues on the PR's review write queue in click order.
+ * Undoes `pr`'s newest undoable action — whether a client/GitHub mutation on
+ * the unified per-PR stack (such as resolving a thread) or a server review
+ * transaction (`/review/undo`, either `transactionId` from a toast or resolved
+ * from `undoTop` for keyboard Undo `u`).
  */
 export const undoLastReview = async (
   transactionId?: string,
   pr: PrRefPayload = activePr(),
 ): Promise<void> => {
+  const key = prTabKey(pr);
+  const currentServerOffered = getOfferedServerUndo<OfferedUndoInfo>(key, transactionId);
+
+  let poppedServer: ReturnType<typeof removeServerUndoFromStack>;
+  if (transactionId === undefined) {
+    const popped = popNextUndo(key);
+    if (popped?.kind === "client") {
+      await popped.run();
+      return;
+    }
+    poppedServer = popped;
+  } else {
+    poppedServer = removeServerUndoFromStack(key, transactionId);
+  }
+
   const cached = getSessionFor(pr);
   if (!cached) return;
 
   const myToken = bumpUndoIntentToken();
   const superseded = (): boolean => getUndoIntentToken() > myToken;
 
-  const beforeRows = offeredUndo?.before;
+  const beforeRows = currentServerOffered?.info?.before;
   const targetTransactionId =
-    transactionId ?? (canInstantUndo(pr) ? offeredUndo?.transactionId : undefined);
-  const isInstant = canInstantUndo(pr, targetTransactionId);
+    transactionId ??
+    (canInstantUndo(pr, currentServerOffered) ? currentServerOffered?.transactionId : undefined);
+  const isInstant = canInstantUndo(pr, currentServerOffered, targetTransactionId);
 
   if (targetTransactionId !== undefined) {
     withdrawUndo(pr, targetTransactionId);
@@ -1937,7 +1963,7 @@ export const undoLastReview = async (
         if (targetTransactionId !== undefined) {
           withdrawUndo(pr, targetTransactionId);
         } else if (!quiet) {
-          withdrawUndo(pr);
+          withdrawUndo(pr, undefined, myToken);
         }
         const currentRev = cached.stamp?.revision ?? 0;
         const currentEpoch = cached.stamp?.epoch ?? 1;
@@ -1982,9 +2008,12 @@ export const undoLastReview = async (
         }
         if (!quiet && out.reason !== "Undo cancelled") {
           if (targetTransactionId === undefined) {
+            if (poppedServer) restoreServerUndoEntry(poppedServer);
             failureToast("Undo failed", out.reason);
           } else {
-            offerUndo(pr, failureText("Undo failed", out.reason), targetTransactionId);
+            offerUndo(pr, failureText("Undo failed", out.reason), targetTransactionId, {
+              token: myToken,
+            });
           }
         }
       } else if (out.kind === "owner") {
@@ -2055,12 +2084,13 @@ const bulkSetReviewedFor = (
           mode: modeOf(useUi.getState()),
         },
       ),
-    (result) => {
+    (result, writeToken) => {
       const undoInfo: OfferedUndoInfo = {
         at: result.at,
         committed: result.committed,
         identities: result.identities,
         before: result.before,
+        token: writeToken,
       };
       const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
       if (reviewed) {
@@ -2095,13 +2125,6 @@ const bulkSetReviewedFor = (
 export const bulkSetReviewed = (paths: string[], reviewed: boolean): Promise<void> => {
   if (paths.length === 0) return Promise.resolve();
   return bulkSetReviewedFor(activePr(), paths, reviewed);
-};
-
-export const markAllInScope = async (): Promise<void> => {
-  const paths = scopeFiles()
-    .filter(countsForReview)
-    .map((file) => file.path);
-  await bulkSetReviewed(paths, true);
 };
 
 /* ------------------------------------------------------- native comments */
@@ -2756,10 +2779,7 @@ export const replyAndResolveThread = (
     replyWithOptionalResolveOn(pr, thread, body, {
       resolve: true,
       showFailedReply: () => void jumpToFailedReply(pr, thread.id, fallback),
-      resolveStep: () =>
-        runExclusive(resolveKey(thread.id), async () => {
-          await setThreadResolvedFor(pr, thread.id, true);
-        }),
+      resolveStep: () => resolveThreadWithUndo(pr, thread.id, { fallbackPath: thread.path }),
     }),
   );
 };
@@ -2769,14 +2789,17 @@ export const replyAndResolveThread = (
  * targeting their ORIGIN PR after an await (see `replyFromInboxOn`).
  * Optimistic: the flag flips in the cache before the request, so the thread
  * collapses (and the inbox's queue re-sorts) at click speed rather than after a
- * GitHub round-trip; a failure flips it back and toasts. Unguarded — its two
- * callers below hold `resolveKey(threadId)` for it.
+ * GitHub round-trip; a failure flips it back and toasts.
  */
 const setThreadResolvedFor = async (
   ref: PrRefPayload,
   threadId: string,
   resolved: boolean,
   failureAction?: ToastAction,
+  options?: {
+    suppressFailureToast?: () => boolean;
+    onBeforeFailureToast?: () => void;
+  },
 ): Promise<ReviewPayload | null> => {
   const tail = resolved ? "/review/resolve" : "/review/unresolve";
   try {
@@ -2786,15 +2809,137 @@ const setThreadResolvedFor = async (
       resolved,
     });
   } catch (error) {
-    failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error, failureAction);
+    if (!options?.suppressFailureToast?.()) {
+      options?.onBeforeFailureToast?.();
+      failureToast(`${resolved ? "Resolve" : "Unresolve"} failed`, error, failureAction);
+    }
     return null;
   }
 };
 
+const SKIP_UNRESOLVE = Symbol("skip-unresolve");
+
+/**
+ * Shared thread-resolve flow across Inbox and DiffPane:
+ * 1. Advances the Inbox cursor (when `inboxThread` is supplied) and shows the
+ *    `"Thread resolved"` + `"Undo"` snackbar synchronously at 0ms alongside the
+ *    optimistic `mutateReview` flip — never waiting for GitHub's round-trip.
+ * 2. Registers on `pr`'s universal Undo stack so both `u` and clicking `"Undo"`
+ *    on the snackbar share one LIFO undo path.
+ * 3. Chains early Undo via `runQueued(resolveKey(threadId), ...)` so pressing
+ *    `u` or clicking `"Undo"` while `/review/resolve` is still in flight
+ *    optimistically reopens the thread immediately and sequences `/review/unresolve`
+ *    cleanly after `/review/resolve` finishes (or skips it if `/review/resolve` failed).
+ */
+const resolveThreadWithUndo = (
+  pr: PrRefPayload,
+  threadId: string,
+  options?: { inboxThread?: ReviewThreadPayload; fallbackPath?: string },
+): Promise<void> =>
+  runExclusive(resolveKey(threadId), async () => {
+    const inboxThread = options?.inboxThread;
+    const threadPath =
+      inboxThread?.path ??
+      options?.fallbackPath ??
+      getReviewFor(pr)?.threads.find((t) => t.id === threadId)?.path;
+
+    if (inboxThread) advanceInboxPast(pr, inboxThread);
+
+    const resolveToken = bumpUndoIntentToken();
+    let undoTriggered = false;
+    let markResolveSettled!: (didResolveOnServer: boolean) => void;
+    const resolveSettled = new Promise<boolean>((resolve) => {
+      markResolveSettled = resolve;
+    });
+
+    const runUndo = async (): Promise<void> => {
+      undoTriggered = true;
+      const myUndoToken = bumpUndoIntentToken();
+      const queuedUnresolve = runQueued(resolveKey(threadId), async () => {
+        const didResolveOnServer = await resolveSettled;
+        if (!didResolveOnServer) throw SKIP_UNRESOLVE;
+        return post<ReviewPayload>(prUrl(pr, "/review/unresolve"), { threadId });
+      });
+      queuedUnresolve.catch(() => undefined);
+
+      // Start the optimistic `{ resolved: false }` mutation BEFORE restoring
+      // Inbox/Diff focus so `getReviewFor(pr)` already reads `isResolved: false`
+      // (keeping `inboxFilter: "unresolved"` intact).
+      const mutationPromise = mutateReview(pr, () => queuedUnresolve, {
+        kind: "resolve",
+        threadId,
+        resolved: false,
+      });
+
+      if (inboxThread) {
+        showInInbox(pr, threadId);
+      } else if (isActive(pr)) {
+        expandThread(threadId);
+        if (threadPath && useUi.getState().dir === null && useUi.getState().path !== threadPath) {
+          selectFile(threadPath);
+        }
+      }
+
+      try {
+        await mutationPromise;
+        if (getUndoIntentToken() === myUndoToken) {
+          toast("Undone: thread resolved");
+        }
+      } catch (error) {
+        if (error === SKIP_UNRESOLVE) {
+          if (getUndoIntentToken() === myUndoToken) {
+            toast("Undone: thread resolved");
+          }
+          return;
+        }
+        if (getUndoIntentToken() === myUndoToken) {
+          offerClientUndoToast({
+            prKey: prTabKey(pr),
+            text: failureText("Undo failed", error),
+            token: myUndoToken,
+            targetKey: resolveKey(threadId),
+            run: runUndo,
+          });
+        }
+      }
+    };
+
+    const undoEntry = offerClientUndoToast({
+      prKey: prTabKey(pr),
+      text: "Thread resolved",
+      token: resolveToken,
+      targetKey: resolveKey(threadId),
+      run: runUndo,
+    });
+
+    const resolved = await setThreadResolvedFor(
+      pr,
+      threadId,
+      true,
+      inboxThread ? showInInboxAction(pr, threadId) : undefined,
+      {
+        suppressFailureToast: () => undoTriggered,
+        onBeforeFailureToast: () => withdrawClientUndo(prTabKey(pr), undoEntry.id),
+      },
+    );
+    if (resolved !== null) {
+      markResolveSettled(true);
+    } else {
+      markResolveSettled(false);
+      if (!undoTriggered) {
+        withdrawClientUndo(prTabKey(pr), undoEntry.id);
+      }
+    }
+  });
+
 export const setThreadResolved = (threadId: string, resolved: boolean): Promise<void> => {
   const pr = activePr();
+  if (resolved) {
+    return resolveThreadWithUndo(pr, threadId);
+  }
+  dropClientUndosByTarget(prTabKey(pr), resolveKey(threadId));
   return runExclusive(resolveKey(threadId), async () => {
-    await setThreadResolvedFor(pr, threadId, resolved);
+    await setThreadResolvedFor(pr, threadId, false);
   });
 };
 
@@ -3604,7 +3749,8 @@ export const batchSetMarks = async (
     seq: nextPendingSeq(),
     requestedPin: getNormalizedPin(pr),
   };
-  bumpUndoIntentToken();
+  const writeToken = bumpUndoIntentToken();
+  const stackEntry = pushServerUndoWrite(prTabKey(pr), writeToken);
   addPending(pr, entry);
 
   const outcome = await enqueue<MarkBatchResponse>(pr, {
@@ -3622,10 +3768,14 @@ export const batchSetMarks = async (
         },
       ),
     landed: (out) => {
-      reviewWriteLanded(pr);
+      reviewWriteLanded(pr, writeToken);
       if (out.kind === "answered") {
         const res = out.answer;
-        if (!checkFamilyBSnapshot(pr, entry, res.snapshotId)) return;
+        if (!checkFamilyBSnapshot(pr, entry, res.snapshotId)) {
+          settleServerUndoWrite(stackEntry, null);
+          return;
+        }
+        settleServerUndoWrite(stackEntry, res.transactionId);
         const currentRev = Math.max(
           composed?.stamp?.revision ?? 0,
           prevMarks?.stamp?.revision ?? 0,
@@ -3674,6 +3824,7 @@ export const batchSetMarks = async (
         }
         toast("Saved");
       } else if (out.kind === "refused") {
+        settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
         if (out.code === "stale_mode" || out.code === "stale_revisions") {
           invalidateMarks(pr);
@@ -3682,6 +3833,7 @@ export const batchSetMarks = async (
           failureToast("Mark failed", out.reason);
         }
       } else if (out.kind === "owner") {
+        settleServerUndoWrite(stackEntry, null);
         removePending(pr, entry);
         needAll(pr, "fresh");
         toast("Your change wasn't saved: purr restarted. Try again.");
@@ -4692,10 +4844,7 @@ const showInInboxAction = (pr: PrRefPayload, threadId: string): ToastAction => (
  * nothing is sent AND the cursor stays, since `runExclusive` skips the body.
  */
 const sendInboxResolve = (pr: PrRefPayload, thread: ReviewThreadPayload): Promise<void> =>
-  runExclusive(resolveKey(thread.id), async () => {
-    advanceInboxPast(pr, thread);
-    await setThreadResolvedFor(pr, thread.id, true, showInInboxAction(pr, thread.id));
-  });
+  resolveThreadWithUndo(pr, thread.id, { inboxThread: thread });
 
 /** Resolves a thread from the inbox, moving the cursor to the next unresolved thread at once. */
 export const resolveThreadFromInbox = (thread: ReviewThreadPayload): Promise<void> =>

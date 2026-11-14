@@ -75,6 +75,7 @@ export const SettingsModal = (): ReactNode => {
         if (!nextOpen) close();
       }}
       variant="settings"
+      exclusiveModal
       trap="manual"
       aria-modal="true"
       aria-label="Settings"

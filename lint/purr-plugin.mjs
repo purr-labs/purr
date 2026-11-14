@@ -3,6 +3,44 @@ const MESSAGE =
 
 const QUERY_DEFS_MESSAGE = "define queries with defineQuery() in web/src/queries";
 
+const RAW_KEYDOWN_MESSAGE =
+  "Do not attach raw document/window keydown listeners; register shortcuts in web/src/lib/shortcuts.ts (useDocumentShortcuts) or Escape handlers via pushDismissible (web/src/lib/dismissStack.ts).";
+
+const HARDCODED_SHORTCUT_HINT_MESSAGE =
+  "Do not hardcode keyboard shortcut hints in UI labels or tooltips; derive them from SHORTCUTS via withShortcut() or shortcutText() (web/src/lib/shortcuts.ts) so hints and handlers cannot drift.";
+
+const ADHOC_UNDO_TOAST_MESSAGE =
+  'Do not construct ad-hoc { label: "Undo" } toast actions; register undoable actions via offerUndo / offerClientUndoToast (web/src/lib/undoStack.ts) so keyboard Undo (u) and the snackbar always share one universal undo stack.';
+
+const SHORTCUT_HINT_ATTRS = new Set(["content", "title", "label", "resolveTooltip", "shortcut"]);
+
+// Matches hardcoded shortcut suffixes/badges such as:
+//   "Re-fetch the PR (R)", "Unified view (v)", "Open a pull request (⌘K)",
+//   "Match case (on) — ⌥C", "Open this line in the diff (o) — ..."
+// while leaving pointer modifier prose ("ctrl/⌘-click", "⌘-click splits") and
+// ordinary English words ("(on)", "(optional)", "(regex)", "comment(s)") alone.
+const HARDCODED_SHORTCUT_PATTERN =
+  /(?:^|\s)\([A-Za-z?/[\]\\]\)(?:\s|$)|\([⌘⌥⌃⇧]+[^)\s]{1,5}\)|—\s*[⌘⌥⌃⇧][A-Za-z0-9,\\↵↩]+|\((?:Ctrl|Cmd|Alt|Shift)\+[^)\s]{1,12}\)|\((?:F[1-9]|F1[0-2]|Esc|Escape|Enter)\)/;
+
+const GLOBAL_EVENT_TARGETS = new Set(["document", "window", "globalThis"]);
+
+function isGlobalDomTarget(node) {
+  const target = unwrap(node);
+  if (!target) return false;
+  if (target.type === "Identifier" && GLOBAL_EVENT_TARGETS.has(target.name)) return true;
+  if (
+    target.type === "MemberExpression" &&
+    !target.computed &&
+    target.object?.type === "Identifier" &&
+    target.object.name === "document" &&
+    target.property?.type === "Identifier" &&
+    (target.property.name === "body" || target.property.name === "documentElement")
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const QUERY_CLIENT_METHODS = new Set([
   "invalidateQueries",
   "refetchQueries",
@@ -216,6 +254,127 @@ export default {
                 });
                 return;
               }
+            }
+          },
+        };
+      },
+    },
+    "shortcut-discipline": {
+      create(context) {
+        const isComponentFile = /web\/src\/components\//.test(context.filename ?? "");
+
+        function checkTextForShortcutHint(node, text) {
+          if (typeof text !== "string" || !text) return;
+          if (HARDCODED_SHORTCUT_PATTERN.test(text)) {
+            context.report({
+              node,
+              message: HARDCODED_SHORTCUT_HINT_MESSAGE,
+            });
+          }
+        }
+
+        function checkExprForShortcutHint(expr) {
+          const node = unwrap(expr);
+          if (!node) return;
+          if (node.type === "Literal" && typeof node.value === "string") {
+            checkTextForShortcutHint(node, node.value);
+            return;
+          }
+          if (node.type === "TemplateLiteral") {
+            const combined = node.quasis
+              .map((q) => q.value.cooked ?? q.value.raw ?? "")
+              .join("expr");
+            checkTextForShortcutHint(node, combined);
+            return;
+          }
+          if (node.type === "ConditionalExpression") {
+            checkExprForShortcutHint(node.consequent);
+            checkExprForShortcutHint(node.alternate);
+          }
+        }
+
+        return {
+          CallExpression(node) {
+            if (node.callee?.type !== "MemberExpression" || node.callee.computed) return;
+            const obj = node.callee.object;
+            const prop = node.callee.property;
+            if (
+              isGlobalDomTarget(obj) &&
+              prop?.type === "Identifier" &&
+              (prop.name === "addEventListener" || prop.name === "removeEventListener")
+            ) {
+              const firstArg = node.arguments?.[0];
+              if (firstArg?.type === "Literal" && firstArg.value === "keydown") {
+                context.report({
+                  node,
+                  message: RAW_KEYDOWN_MESSAGE,
+                });
+              }
+            }
+          },
+          JSXElement(node) {
+            const nameNode = node.openingElement?.name;
+            if (
+              nameNode?.type === "JSXIdentifier" &&
+              (nameNode.name === "Kbd" || nameNode.name === "kbd")
+            ) {
+              for (const child of node.children ?? []) {
+                if (child.type === "JSXText" && child.value.trim().length > 0) {
+                  context.report({
+                    node: child,
+                    message: HARDCODED_SHORTCUT_HINT_MESSAGE,
+                  });
+                }
+              }
+            }
+          },
+          Literal(node) {
+            if (!isComponentFile || typeof node.value !== "string") return;
+            checkTextForShortcutHint(node, node.value);
+          },
+          TemplateLiteral(node) {
+            if (!isComponentFile) return;
+            const combined = node.quasis
+              .map((q) => q.value.cooked ?? q.value.raw ?? "")
+              .join("expr");
+            checkTextForShortcutHint(node, combined);
+          },
+          JSXAttribute(node) {
+            if (isComponentFile) return;
+            if (node.name?.type !== "JSXIdentifier") return;
+            if (!SHORTCUT_HINT_ATTRS.has(node.name.name)) return;
+            if (!node.value) return;
+            if (node.value.type === "Literal") {
+              checkTextForShortcutHint(node.value, node.value.value);
+            } else if (node.value.type === "JSXExpressionContainer") {
+              checkExprForShortcutHint(node.value.expression);
+            }
+          },
+          Property(node) {
+            if (isComponentFile) return;
+            const propName = getObjectPropertyName(node);
+            if (!propName || !SHORTCUT_HINT_ATTRS.has(propName)) return;
+            checkExprForShortcutHint(node.value);
+          },
+          ObjectExpression(node) {
+            let labelProp = null;
+            let hasRun = false;
+            for (const prop of node.properties ?? []) {
+              const name = getObjectPropertyName(prop);
+              if (name === "label") labelProp = prop;
+              else if (name === "run") hasRun = true;
+            }
+            if (!labelProp || !hasRun) return;
+            const val = unwrap(labelProp.value);
+            if (
+              val?.type === "Literal" &&
+              typeof val.value === "string" &&
+              val.value.trim().toLowerCase() === "undo"
+            ) {
+              context.report({
+                node: labelProp,
+                message: ADHOC_UNDO_TOAST_MESSAGE,
+              });
             }
           },
         };

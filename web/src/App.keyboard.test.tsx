@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { resetUi, fixtureRef } from "./test/fixtures.tsx";
+import { resetUi, fixtureRef, makeComment, makeReview, makeThread } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
 import { useUi } from "./store.ts";
-import { symbolsKey } from "./queries.ts";
+import { reviewKey, symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
 
 describe("App find keyboard bindings", () => {
@@ -300,5 +300,225 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     fileFilter.dispatchEvent(evTyping);
     expect(evTyping.defaultPrevented).toBe(false);
     expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+  });
+});
+
+describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, booted: false, activeCommit: null });
+  });
+
+  it("blocks single-key workspace bindings when Settings, Help, ReviewBar, Search, Lightbox, or CommitViewer is active", async () => {
+    await bootApp();
+    useUi.setState({ scope: "head", path: "a.ts" });
+
+    for (const overlay of [
+      { activeModal: "settings" as const },
+      { activeModal: "help" as const },
+      { drawerOpen: true },
+      { searchPanelOpen: true },
+      { sessionsMenuOpen: true },
+      { lightboxImage: { url: "https://example.com/a.png" } },
+    ]) {
+      act(() => {
+        useUi.setState({
+          activeModal: null,
+          drawerOpen: false,
+          searchPanelOpen: false,
+          sessionsMenuOpen: false,
+          lightboxImage: null,
+          ...overlay,
+        });
+      });
+      const beforePath = useUi.getState().path;
+      const beforeBlame = useUi.getState().blameGutterOpen;
+      const evMove = new KeyboardEvent("keydown", { key: "j", cancelable: true });
+      const evBlame = new KeyboardEvent("keydown", { key: "b", cancelable: true });
+      document.dispatchEvent(evMove);
+      document.dispatchEvent(evBlame);
+      expect(evMove.defaultPrevented).toBe(false);
+      expect(evBlame.defaultPrevented).toBe(false);
+      expect(useUi.getState().path).toBe(beforePath);
+      expect(useUi.getState().blameGutterOpen).toBe(beforeBlame);
+    }
+
+    // In a CommitViewer tab (`activeCommit !== null`), `v` still toggles Unified/Split,
+    // while PR file/review shortcuts (`j`, `b`) do not mutate the hidden PR.
+    act(() => {
+      useUi.setState({
+        activeModal: null,
+        drawerOpen: false,
+        searchPanelOpen: false,
+        sessionsMenuOpen: false,
+        lightboxImage: null,
+        activeCommit: {
+          owner: "octo",
+          repo: "purr",
+          oid: "deadbeef1234567890",
+          tab: "commit-1",
+        },
+      });
+    });
+    const evCommitMove = new KeyboardEvent("keydown", { key: "j", cancelable: true });
+    document.dispatchEvent(evCommitMove);
+    expect(evCommitMove.defaultPrevented).toBe(false);
+    expect(useUi.getState().path).toBe("a.ts");
+
+    const beforeView = useUi.getState().view;
+    const evCommitView = new KeyboardEvent("keydown", { key: "v", cancelable: true });
+    document.dispatchEvent(evCommitView);
+    expect(evCommitView.defaultPrevented).toBe(true);
+    expect(useUi.getState().view).not.toBe(beforeView);
+  });
+
+  it("peels diff lineSelection on Escape before switching the Inspector off Inbox", async () => {
+    await bootApp();
+    act(() => {
+      useUi.setState({
+        inspector: { open: true, tab: "inbox" },
+        inboxOpen: true,
+        lineSelection: { path: "a.ts", side: "RIGHT", anchor: 1, head: 3 },
+      });
+    });
+
+    // 1st Escape clears lineSelection while keeping the Inbox tab open
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(useUi.getState().lineSelection).toBeNull();
+    expect(useUi.getState().inspector.tab).toBe("inbox");
+    expect(useUi.getState().inboxOpen).toBe(true);
+
+    // 2nd Escape returns the Inspector from Inbox to Conversation
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(useUi.getState().inboxOpen).toBe(false);
+  });
+
+  it("clicks the header Keyboard shortcuts (?) button to open Help", async () => {
+    await bootApp();
+    const helpBtn = screen.getByRole("button", { name: "Keyboard shortcuts" });
+    helpBtn.click();
+    await waitFor(() => {
+      expect(useUi.getState().activeModal).toBe("help");
+    });
+  });
+
+  it("pressing `e` in Inbox shows 'Thread resolved' immediately, and pressing `u` undoes it", async () => {
+    const thread1 = makeThread({
+      id: "T_1",
+      path: "a.ts",
+      line: 1,
+      originalLine: 1,
+      comments: [makeComment({ id: "C_1", author: "alice", body: "nit one" })],
+    });
+    const thread2 = makeThread({
+      id: "T_2",
+      path: "a.ts",
+      line: 2,
+      originalLine: 2,
+      comments: [makeComment({ id: "C_2", author: "bob", body: "nit two" })],
+    });
+
+    let releaseResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const seenUrls: string[] = [];
+
+    await bootApp(undefined, (client) => {
+      client.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [thread1, thread2] }));
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/review/resolve")) {
+          seenUrls.push(url);
+          return resolveHeld.then(
+            () =>
+              new Response(
+                JSON.stringify(
+                  makeReview({ threads: [{ ...thread1, isResolved: true }, thread2] }),
+                ),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+          );
+        }
+        if (url.includes("/review/unresolve")) {
+          seenUrls.push(url);
+          return Promise.resolve(
+            new Response(JSON.stringify(makeReview({ threads: [thread1, thread2] })), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        if (url.includes("/diff")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ revs: { left: "b", right: "h" }, whitespaceOnly: false, files: [] }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+        if (url.includes("/linemap") || url.includes("/line-map")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: "same" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        if (url.includes("/review")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeReview({ threads: [thread1, thread2] })), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }),
+    );
+
+    try {
+      // Open Inbox via `i`
+      fireEvent.keyDown(document.body, { key: "i" });
+      const panel = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>("[data-inbox-panel]");
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      act(() => {
+        useUi.setState({ inboxCursor: "T_1" });
+      });
+
+      // Press `e` to resolve T_1 while /review/resolve is held open
+      fireEvent.keyDown(panel, { key: "e" });
+
+      // 1. "Thread resolved" snackbar appears synchronously (0ms) before /review/resolve finishes!
+      expect(useUi.getState().toast?.message).toBe("Thread resolved");
+      expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      expect(useUi.getState().inboxCursor).toBe("T_2");
+
+      // 2. Press `u` right inside the Inbox panel while /review/resolve is still in flight!
+      fireEvent.keyDown(panel, { key: "u" });
+      expect(useUi.getState().inboxCursor).toBe("T_1");
+
+      // 3. Release /review/resolve -> /review/unresolve chains right after it, NEVER hitting /review/undo
+      releaseResolve();
+      await waitFor(() => {
+        expect(seenUrls.some((u) => u.includes("/review/unresolve"))).toBe(true);
+      });
+      expect(seenUrls.some((u) => u.includes("/review/undo"))).toBe(false);
+      await waitFor(() => {
+        expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

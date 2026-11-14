@@ -8,13 +8,13 @@ import {
 import { Dialog } from "@base-ui/react";
 import { X } from "lucide-react";
 import { cx } from "../../lib/cx.ts";
-import { pushDismissible } from "../../lib/dismissStack.ts";
+import { useDismissible } from "../../lib/dismissStack.ts";
 import { focusableIn, useFocusTrap } from "../../lib/focusTrap.ts";
 import { shouldCancelNestedClose } from "../surface.ts";
 import styles from "./Sheet.module.css";
 
 export type SheetVariant = "drop" | "help" | "settings" | "review";
-export type SheetDismiss = "stack" | "keymap";
+export type SheetDismiss = "stack" | "keymap" | "none";
 export type SheetTrap = "manual" | "none";
 
 export interface SheetProps {
@@ -22,6 +22,7 @@ export interface SheetProps {
   onOpenChange: (open: boolean) => void;
   variant?: SheetVariant;
   backdrop?: boolean;
+  exclusiveModal?: boolean;
   initialFocus?: RefObject<HTMLElement | null> | HTMLElement | null;
   dismiss?: SheetDismiss;
   trap?: SheetTrap;
@@ -39,6 +40,7 @@ export function Sheet({
   onOpenChange,
   variant = "drop",
   backdrop = false,
+  exclusiveModal = false,
   initialFocus,
   dismiss = "stack",
   trap = "none",
@@ -73,18 +75,22 @@ export function Sheet({
 
   const setPopupRef = (node: HTMLDivElement | null): void => {
     popupRef.current = node;
-    if (node && open && trap === "manual" && !node.contains(document.activeElement)) {
+    if (
+      node &&
+      open &&
+      trap === "manual" &&
+      !initialFocus &&
+      !node.contains(document.activeElement)
+    ) {
       focusableIn(node)[0]?.focus();
     }
   };
 
-  // House behavior: dismiss stack integration
-  useEffect(() => {
-    if (!open || dismiss !== "stack") return undefined;
-    return pushDismissible(() => {
-      onOpenChange(false);
-    });
-  }, [open, dismiss, onOpenChange]);
+  // House behavior: dismiss stack integration (ref-backed so re-renders never
+  // splice and re-push an outer sheet above a newer child overlay like @mention).
+  useDismissible(open && dismiss === "stack", () => {
+    onOpenChange(false);
+  });
 
   // House behavior: manual focus trap
   useFocusTrap(popupRef, open && trap === "manual");
@@ -97,7 +103,7 @@ export function Sheet({
         if (
           !nextOpen &&
           shouldCancelNestedClose(eventDetails, popupRef.current, {
-            delegateEscape: dismiss === "stack",
+            delegateEscape: dismiss === "stack" || dismiss === "none",
             ignoreFocusOut: true,
           })
         ) {
@@ -111,7 +117,7 @@ export function Sheet({
         {backdrop && (
           <Dialog.Backdrop
             className={styles["sheet-backdrop"]}
-            onClick={() => onOpenChange(false)}
+            onClick={dismiss === "none" ? undefined : () => onOpenChange(false)}
           />
         )}
         <Dialog.Popup
@@ -120,6 +126,7 @@ export function Sheet({
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledby}
           aria-modal={ariaModal}
+          data-exclusive-modal={exclusiveModal ? "" : undefined}
           // The library places initial focus; a second, effect-driven focus
           // here lost to it and landed on the first focusable instead.
           initialFocus={

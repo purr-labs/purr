@@ -34,6 +34,7 @@ import {
 } from "../lib/inbox.ts";
 import { replyKey, useInflight } from "../lib/inflight.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
+import { matchesShortcut, withShortcut } from "../lib/shortcuts.ts";
 import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threads.ts";
 import { type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
@@ -195,15 +196,10 @@ const InboxReplyBox = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        onKeyDown={(event) => {
-          // Escape closes just the reply box (like the diff composer), not
-          // the whole panel — stop it before the global close-everything.
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            cancel();
-          }
+        onSubmit={() => {
+          if (!busy) void send(false);
         }}
+        onCancel={cancel}
       />
       <div className="btn-row">
         <button className="btn" onClick={cancel}>
@@ -328,7 +324,10 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             onDone={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
             onResolve={() => void resolveThreadFromInbox(thread)}
             onUnresolve={() => void setThreadResolved(thread.id, false)}
-            resolveTooltip="Resolve and go to the next unresolved thread (e)"
+            resolveTooltip={withShortcut(
+              "Resolve and go to the next unresolved thread",
+              "inbox.resolve",
+            )}
             showJumpToDiff
           />
         )}
@@ -445,53 +444,59 @@ export const InboxPanel = ({
   const cursorThread = items.find((thread) => thread.id === cursor) ?? null;
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    // Typing in the reply box (or any text field) never triggers queue keys —
-    // the same guard the global map uses. A focused BUTTON is exempt too:
-    // Enter activates buttons on keydown, and that activation must never be
-    // hijacked into jump-to-diff (keyboard users couldn't Reply otherwise).
+    // Typing in the reply box (or any text field) never triggers queue keys;
+    // open menus own their own keyboard navigation. On a focused `<button>`,
+    // only `Enter` and `Space` stay with native button activation (so keyboard
+    // users can press Reply/Filter), while `n`/`p`/`o`/`e`/`y` keep working.
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (
-      target &&
-      (isTypingTarget(target) || target.closest('button, [role="menuitem"], [role="menu"]'))
-    ) {
+    if (target && (isTypingTarget(target) || target.closest('[role="menuitem"], [role="menu"]'))) {
       return;
     }
-    // ⌘/ctrl on the jump keys means split; other modified keys stay with
-    // the browser (matching the global map's modifier rules).
-    const split = event.metaKey || event.ctrlKey;
-    const jumpKey = event.key === "o" || event.key === "Enter";
-    if (!jumpKey && (event.metaKey || event.ctrlKey || event.altKey)) return;
+    const plainButtonActivate =
+      (event.key === "Enter" || event.key === " ") &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.shiftKey &&
+      !event.altKey;
+    if (target?.closest("button") && plainButtonActivate) {
+      return;
+    }
     const handled = ((): boolean => {
-      switch (event.key) {
-        case "n":
-          setInboxCursor(stepCursor(items, cursor, 1));
-          return true;
-        case "p":
-          setInboxCursor(stepCursor(items, cursor, -1));
-          return true;
-        case "o":
-        case "Enter":
-          if (!cursorThread) return false;
-          jumpToThread(cursorThread, { split });
-          return true;
-        case "e":
-          if (!cursorThread || isLocalThread(cursorThread)) return false;
-          if (!cursorThread.isResolved && cursorThread.viewerCanResolve) {
-            void resolveThreadFromInbox(cursorThread);
-          } else if (cursorThread.isResolved && cursorThread.viewerCanUnresolve) {
-            void setThreadResolved(cursorThread.id, false);
-          }
-          return true;
-        case "y": {
-          if (!cursorThread || isLocalThread(cursorThread)) return false;
-          const root = cursorThread.comments[0];
-          if (!root?.url) return false;
-          copyCommentLink(root.url);
-          return true;
-        }
-        default:
-          return false;
+      if (matchesShortcut(event, "inbox.next")) {
+        setInboxCursor(stepCursor(items, cursor, 1));
+        return true;
       }
+      if (matchesShortcut(event, "inbox.prev")) {
+        setInboxCursor(stepCursor(items, cursor, -1));
+        return true;
+      }
+      if (matchesShortcut(event, "inbox.openSplit")) {
+        if (!cursorThread) return false;
+        jumpToThread(cursorThread, { split: true });
+        return true;
+      }
+      if (matchesShortcut(event, "inbox.open")) {
+        if (!cursorThread) return false;
+        jumpToThread(cursorThread, { split: false });
+        return true;
+      }
+      if (matchesShortcut(event, "inbox.resolve")) {
+        if (!cursorThread || isLocalThread(cursorThread)) return false;
+        if (!cursorThread.isResolved && cursorThread.viewerCanResolve) {
+          void resolveThreadFromInbox(cursorThread);
+        } else if (cursorThread.isResolved && cursorThread.viewerCanUnresolve) {
+          void setThreadResolved(cursorThread.id, false);
+        }
+        return true;
+      }
+      if (matchesShortcut(event, "inbox.copyLink")) {
+        if (!cursorThread || isLocalThread(cursorThread)) return false;
+        const root = cursorThread.comments[0];
+        if (!root?.url) return false;
+        copyCommentLink(root.url);
+        return true;
+      }
+      return false;
     })();
     if (handled) {
       // Panel-scoped: a handled key never reaches the global keymap.

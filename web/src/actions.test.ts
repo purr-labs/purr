@@ -63,7 +63,6 @@ import {
   jumpToThread,
   jumpToChangesSince,
   jumpToOriginalCommit,
-  markAllInScope,
   moveCommit,
   moveFile,
   offerUndo,
@@ -1012,38 +1011,10 @@ describe("implicit viewed sync", () => {
         },
       }),
     });
-    await markAllInScope();
+    await bulkSetReviewed(["src/widget.ts"], true);
     expect(useUi.getState().toast?.message).toMatch(/marked/i);
     await vi.advanceTimersByTimeAsync(2000);
     expect(useUi.getState().toast?.message).toMatch(/couldn't sync/i);
-  });
-
-  it("markAllInScope skips nothingToReview files", async () => {
-    const session = makeSession({
-      headFiles: [
-        makeFile("src/widget.ts"),
-        makeFile("src/whitespace.ts", { nothingToReview: true }),
-      ],
-    });
-    seedSession(queryClient, fixtureRef, session);
-    resetUi({ pr: fixtureRef, scope: "head" });
-    const spy = fakeFetchSpy({
-      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-      "/reviewed/bulk": {
-        summary: session.summary,
-        syncPaths: [],
-        views: [],
-        transactionId: "t1",
-        blocked: [],
-      },
-    });
-    vi.stubGlobal("fetch", spy);
-    await markAllInScope();
-    const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
-    expect(bulkCall).toBeDefined();
-    const sent = typeof bulkCall?.[1]?.body === "string" ? JSON.parse(bulkCall[1].body) : null;
-    expect(sent.paths).toEqual(["src/widget.ts"]);
-    expect(sent.paths).not.toContain("src/whitespace.ts");
   });
 
   it("bulkSetReviewed posts the given paths and desired state to /reviewed/bulk", async () => {
@@ -6680,6 +6651,247 @@ describe("review inbox actions", () => {
     expect(resolveUrl).toContain("/pr/octo/purr/7/");
     // And the cursor auto-advance never touches the OTHER tab's state.
     expect(useUi.getState().inboxCursor).toBeNull();
+  });
+
+  it("shows 'Thread resolved' Undo snackbar synchronously at 0ms and lets `u` undo even while /review/resolve is still in flight", async () => {
+    let releaseResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+    const resolvedB = { ...threadB, isResolved: true };
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/review/resolve")) {
+        return resolveHeld.then(() => ({
+          ok: true,
+          json: () => Promise.resolve(makeReview({ threads: [threadA, resolvedB, threadC] })),
+        }));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    const resolving = resolveThreadFromInbox(threadB);
+
+    // 1. Synchronously at 0ms (before /review/resolve settles!):
+    //    - Snackbar is ALREADY visible with "Undo"
+    //    - Cursor ALREADY moved to T_c
+    //    - Projected review ALREADY marks T_b resolved
+    expect(useUi.getState().toast?.message).toBe("Thread resolved");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+    expect(useUi.getState().inboxCursor).toBe("T_c");
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(true);
+
+    // 2. Press `u` (`undoLastReview()`) WHILE /review/resolve is still in flight!
+    const undoing = undoLastReview();
+
+    // Immediately at 0ms:
+    //    - T_b flips back to unresolved in projected review
+    //    - Inbox cursor returns to T_b without widening `inboxFilter` off "unresolved"
+    //    - "Thread resolved" snackbar is dismissed
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    expect(useUi.getState().inboxFilter).toBe("unresolved");
+    expect(useUi.getState().toast).toBeNull();
+    // /review/unresolve has NOT raced /review/resolve on the wire yet
+    expect(spy.mock.calls.filter(([url]) => url.includes("/review/unresolve"))).toHaveLength(0);
+
+    // 3. Now /review/resolve settles — queued /review/unresolve fires right behind it
+    releaseResolve();
+    await Promise.all([resolving, undoing]);
+
+    const postUrls = spy.mock.calls
+      .filter(([, init]) => (init?.method ?? "GET") === "POST")
+      .map(([url]) => url);
+    expect(postUrls.filter((u) => u.includes("/review/resolve"))).toHaveLength(1);
+    expect(postUrls.filter((u) => u.includes("/review/unresolve"))).toHaveLength(1);
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
+    expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+  });
+
+  it("skips /review/unresolve cleanly if an in-flight /review/resolve fails after the user already pressed `u`", async () => {
+    let failResolve!: () => void;
+    const resolveHeld = new Promise<void>((resolve) => {
+      failResolve = resolve;
+    });
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/review/resolve")) {
+        return resolveHeld.then(() => ({
+          ok: false,
+          status: 500,
+          json: () => Promise.resolve({ error: "GitHub timeout" }),
+        }));
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    const resolving = resolveThreadFromInbox(threadB);
+    expect(useUi.getState().toast?.message).toBe("Thread resolved");
+
+    const undoing = undoLastReview();
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+
+    failResolve();
+    await Promise.all([resolving, undoing]);
+
+    expect(spy.mock.calls.some(([url]) => url.includes("/review/unresolve"))).toBe(false);
+    expect(cachedReview()?.threads.find((t) => t.id === "T_b")?.isResolved).toBe(false);
+    expect(useUi.getState().toast?.message).toBe("Undone: thread resolved");
+  });
+
+  it("interleaves thread resolves (Inbox & DiffPane) and review file checks on one LIFO `u` stack", async () => {
+    const resolvedA = { ...threadA, isResolved: true };
+    const resolvedB = { ...threadB, isResolved: true };
+    let aResolved = false;
+    let bResolved = false;
+    const currentReview = () =>
+      makeReview({
+        threads: [aResolved ? resolvedA : threadA, bResolved ? resolvedB : threadB, threadC],
+      });
+
+    const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
+    seedSession(queryClient, fixtureRef, session);
+
+    const spy = vi.fn<FakeFetch>((url, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (url.includes("/review/resolve")) {
+        if (body.threadId === "T_a") aResolved = true;
+        if (body.threadId === "T_b") bResolved = true;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(currentReview()) });
+      }
+      if (url.includes("/review/unresolve")) {
+        if (body.threadId === "T_a") aResolved = false;
+        if (body.threadId === "T_b") bResolved = false;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(currentReview()) });
+      }
+      if (url.includes("/reviewed")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              path: "a.ts",
+              reviewed: true,
+              headChanged: false,
+              summary: session.summary,
+              views: [],
+              transactionId: "tx-check-1",
+              blocked: [],
+            }),
+        });
+      }
+      if (url.includes("/review/undo")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              undone: true,
+              label: "Marked a.ts reviewed",
+              summary: session.summary,
+              views: [],
+            }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(currentReview()) });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    // 1. Resolve T_a from DiffPane (`setThreadResolved` shows 0ms "Thread resolved" Undo too)
+    useUi.setState({ inboxOpen: false, path: "a.ts" });
+    const p1 = setThreadResolved("T_a", true);
+    expect(useUi.getState().toast?.message).toBe("Thread resolved");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+    await p1;
+
+    // 2. Mark a.ts reviewed (server review ledger write)
+    await setReviewed("a.ts", true);
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+
+    // 3. Resolve T_b from Inbox
+    useUi.setState({ inboxOpen: true, inboxCursor: "T_b", path: "b.ts" });
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().toast?.message).toBe("Thread resolved");
+    expect(aResolved).toBe(true);
+    expect(bResolved).toBe(true);
+
+    // 1st `u`: undoes T_b resolve (newest)
+    await undoLastReview();
+    expect(bResolved).toBe(false);
+    expect(aResolved).toBe(true);
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(false);
+
+    // 2nd `u`: undoes `setReviewed("a.ts", true)` via `/review/undo`
+    await undoLastReview();
+    expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo"))).toHaveLength(1);
+    expect(aResolved).toBe(true);
+
+    // 3rd `u`: undoes T_a resolve (oldest) and selects its file `a.ts` in DiffPane
+    useUi.setState({ inboxOpen: false, dir: null, path: "b.ts" });
+    await undoLastReview();
+    expect(aResolved).toBe(false);
+    expect(useUi.getState().path).toBe("a.ts");
+  });
+
+  it("withdraws a failed thread resolve from the `u` stack so `u` undoes the prior action instead", async () => {
+    const session = makeSession({ headFiles: [makeFile("a.ts")] });
+    seedSession(queryClient, fixtureRef, session);
+
+    const spy = vi.fn<FakeFetch>((url) => {
+      if (url.includes("/reviewed")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              path: "a.ts",
+              reviewed: true,
+              headChanged: false,
+              summary: session.summary,
+              views: [],
+              transactionId: "tx-prior",
+              blocked: [],
+            }),
+        });
+      }
+      if (url.includes("/review/resolve")) {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: () => Promise.resolve({ error: "boom" }),
+        });
+      }
+      if (url.includes("/review/undo")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              undone: true,
+              label: "Marked a.ts reviewed",
+              summary: session.summary,
+              views: [],
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [threadA, threadB, threadC] })),
+      });
+    });
+    vi.stubGlobal("fetch", spy);
+
+    await setReviewed("a.ts", true);
+    await resolveThreadFromInbox(threadB);
+    expect(useUi.getState().toast?.message).toContain("Resolve failed");
+
+    // Pressing `u` skips the failed resolve and undoes `tx-prior`!
+    await undoLastReview();
+    expect(spy.mock.calls.some(([url]) => url.includes("/review/unresolve"))).toBe(false);
+    expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo"))).toHaveLength(1);
   });
 
   it("refresh moves annotations to the rebuilt session's snapshot key without invalidating the old key", async () => {

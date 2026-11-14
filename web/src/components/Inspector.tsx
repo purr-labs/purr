@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject } from "react";
 
 import { inboxProgress } from "../lib/inbox.ts";
+import { withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview } from "../queries.ts";
 import { setInspectorTab, useUi, type InspectorTab } from "../store.ts";
 import { cx } from "../lib/cx.ts";
@@ -38,7 +39,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
         role="tablist"
         aria-label="Inspector tabs"
       >
-        <Tooltip content="Conversation (d)">
+        <Tooltip content={withShortcut("Conversation", "pr.toggleConversation")}>
           <button
             type="button"
             role="tab"
@@ -50,7 +51,6 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
               styles["insp-tab"],
               activeTab === "convo" && styles["on"],
             )}
-            title="Conversation (d)"
             onClick={() => setInspectorTab("convo")}
           >
             <CommentDiscussionIcon />
@@ -61,7 +61,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             )}
           </button>
         </Tooltip>
-        <Tooltip content="Review inbox (i)">
+        <Tooltip content={withShortcut("Review inbox", "pr.toggleInbox")}>
           <button
             type="button"
             role="tab"
@@ -73,7 +73,6 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
               styles["insp-tab"],
               activeTab === "inbox" && styles["on"],
             )}
-            title="Review inbox (i)"
             onClick={() => setInspectorTab("inbox")}
           >
             <InboxIcon />
@@ -92,7 +91,6 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
               styles["insp-tab"],
               activeTab === "notes" && styles["on"],
             )}
-            title="Notes — your line notes across every commit and file"
             onClick={() => setInspectorTab("notes")}
           >
             <NoteIcon />

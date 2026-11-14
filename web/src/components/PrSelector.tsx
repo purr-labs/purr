@@ -63,7 +63,8 @@ import { parsePrText } from "../lib/prRef.ts";
 import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
-import { focusableIn } from "../lib/focusTrap.ts";
+import { useFocusTrap } from "../lib/focusTrap.ts";
+import { matchesShortcut } from "../lib/shortcuts.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
 import { prSearchPrefix, recentPrsKey, useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
@@ -373,33 +374,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
    * un-claimed Tab (nothing highlighted, or Shift+Tab, which the chip
    * feature never touches) reaches the wrap-around logic.
    */
-  useEffect(() => {
-    if (variant !== "dialog") return undefined;
-    // Typed `Event`, not the file's own `KeyboardEvent` import (React's
-    // SYNTHETIC event type, imported above for the input's own `onKeyDown`)
-    // — this listener is native `document.addEventListener`, so narrowing
-    // with `instanceof KeyboardEvent` here resolves to the global DOM
-    // constructor (the type-only import never touches the value namespace).
-    const onTabTrap = (event: Event): void => {
-      if (!(event instanceof KeyboardEvent)) return;
-      if (event.key !== "Tab" || event.defaultPrevented) return;
-      const root = boxRef.current;
-      if (!root) return;
-      const nodes = focusableIn(root);
-      if (nodes.length === 0) return;
-      const first = nodes[0];
-      const last = nodes[nodes.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last?.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first?.focus();
-      }
-    };
-    document.addEventListener("keydown", onTabTrap);
-    return () => document.removeEventListener("keydown", onTabTrap);
-  }, [variant]);
+  useFocusTrap(boxRef, variant === "dialog");
 
   /**
    * Escape, via the shared dismiss stack (C1, whole-batch review): the
@@ -438,7 +413,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     // Backspace on an EMPTY input widens the chip: repo → owner → global.
     // Nothing else changes the scope on Backspace — the chip reads as one
     // character left of the caret, so this is where the key already points.
-    if (event.key === "Backspace" && !query && scope.kind !== "global") {
+    if (matchesShortcut(event, "finder.widenScope") && !query && scope.kind !== "global") {
       event.preventDefault();
       chooseScope(widen(scope));
       return;
@@ -449,7 +424,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     // swallow every forward-Tab (a keyboard trap — nothing after the input
     // could be reached) and rewrite the scope from a selection the user never
     // made. With no highlight, Tab is just Tab.
-    if (event.key === "Tab" && !event.shiftKey && activeKey !== null && found !== -1) {
+    if (matchesShortcut(event, "finder.narrowScope") && activeKey !== null && found !== -1) {
       const selected = results[activeIndex - resultOffset];
       if (selected) {
         event.preventDefault();
@@ -609,7 +584,12 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       // heading here (chip + input IS the whole UI), so a label is the
       // right call over inventing one.
       {...(variant === "dialog"
-        ? ({ role: "dialog", "aria-modal": true, "aria-label": "Open a pull request" } as const)
+        ? ({
+            role: "dialog",
+            "aria-modal": true,
+            "data-exclusive-modal": "",
+            "aria-label": "Open a pull request",
+          } as const)
         : {})}
     >
       <div className="pr-selector-field">

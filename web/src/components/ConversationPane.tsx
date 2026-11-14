@@ -73,6 +73,7 @@ import {
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
 import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
+import { withShortcut } from "../lib/shortcuts.ts";
 
 const ConversationComment = ({
   comment,
@@ -783,20 +784,11 @@ const ConversationReply = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            // See `CommentEditor`'s onKeyDown for why both keys stop here.
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) void send();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            // No open/close state to cancel out of — this composer is always
-            // mounted, unlike its siblings — so Escape just gives up focus
-            // rather than fighting the global keymap's unrelated resets.
-            mention.textareaRef.current?.blur();
-          }
+        onSubmit={() => {
+          if (!busy) void send();
+        }}
+        onCancel={() => {
+          mention.textareaRef.current?.blur();
         }}
       />
       <div className="btn-row">
@@ -896,18 +888,13 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
             after={mention.popup}
             {...attach.handlers}
             attachFiles={attach.attachFiles}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!busy) void save();
-              } else if (event.key === "Escape") {
-                event.preventDefault();
-                event.stopPropagation();
-                if (!busy) {
-                  setEditing(false);
-                  setConflict(null);
-                }
+            onSubmit={() => {
+              if (!busy) void save();
+            }}
+            onCancel={() => {
+              if (!busy) {
+                setEditing(false);
+                setConflict(null);
               }
             }}
           />
@@ -1067,7 +1054,7 @@ export const ConversationPane = ({
     >
       <div className="conversation-head">
         <strong>Conversation</strong>
-        <Tooltip content="Hide the conversation (d)">
+        <Tooltip content={withShortcut("Hide the conversation", "pr.toggleConversation")}>
           <button
             type="button"
             className="btn btn-ghost"
@@ -1129,14 +1116,12 @@ export const ConversationToggle = (): ReactNode => {
   const count = useReview().data?.conversation?.length ?? 0;
   return (
     <Tooltip
-      // "and merge" earns its place in an already-long tooltip because the merge
-      // box has no header chrome of its own — this and the `m` key are how it is
-      // discoverable at all (§2's discoverability list).
-      content={
+      content={withShortcut(
         count > 0
-          ? `Conversation — the PR description, ${count} comment${count === 1 ? "" : "s"}, the timeline and merge (d)`
-          : "Conversation — the PR description, comments, timeline and merge (d)"
-      }
+          ? `Conversation — the PR description, ${count} comment${count === 1 ? "" : "s"}, the timeline and merge`
+          : "Conversation — the PR description, comments, timeline and merge",
+        "pr.toggleConversation",
+      )}
     >
       <button
         className="btn btn-icon-btn btn-toggle"

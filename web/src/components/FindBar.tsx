@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { Button, IconButton } from "../ui/Button/Button.tsx";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { matchesShortcut, useDocumentShortcuts, withShortcut } from "../lib/shortcuts.ts";
+import { isTypingTarget } from "../lib/keyTarget.ts";
+import { Tooltip } from "./Tooltip.tsx";
 import { queryProblem } from "@purr/search-query";
 import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
@@ -34,7 +36,22 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
     input.select();
   }, [snapshot.focusSeq, snapshot.selectSeq]);
 
-  useEffect(() => pushDismissible(() => controller.close()), [controller]);
+  // Bubble-phase Escape for standalone FindBar renders or when focus is outside
+  // `[data-find-bar]`, yielding to floating overlays (`dismissStack` capture),
+  // inline editors (`stopPropagation`), other typing fields, and diff-local
+  // transient state (`lineSelection` / `noteForm` / `blamePanelOpen`).
+  useDocumentShortcuts((event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || composing) {
+      return;
+    }
+    const ui = useUi.getState();
+    if (ui.panels.active !== panelId) return;
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (isTypingTarget(target) && !target?.closest("[data-find-bar]")) return;
+    if (ui.lineSelection !== null || ui.noteForm !== null || ui.blamePanelOpen) return;
+    event.preventDefault();
+    controller.close();
+  });
 
   // Insets, measured imperatively and coalesced to a frame: on open, on a wrap
   // or view change, and when the pane, the bar or the split strip resizes. A
@@ -100,9 +117,17 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
   return (
     <div
       role="search"
+      data-find-bar={panelId}
       aria-label={path ? `Find in ${path}` : "Find in pane"}
       className={styles.bar}
       ref={barRef}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing && !composing) {
+          e.preventDefault();
+          e.stopPropagation();
+          controller.close();
+        }
+      }}
     >
       <div className={styles.row}>
         <input
@@ -118,10 +143,12 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
           onCompositionEnd={(e) => controller.compositionEnd(e.currentTarget.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || composing) return;
-            if (e.key === "Enter" || e.key === "F3") {
+            if (matchesShortcut(e, "findBar.prev")) {
               e.preventDefault();
-              if (e.shiftKey) controller.prev();
-              else controller.next();
+              controller.prev();
+            } else if (matchesShortcut(e, "findBar.next")) {
+              e.preventDefault();
+              controller.next();
             }
           }}
         />
@@ -133,18 +160,22 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
         >
           {countText()}
         </span>
-        <IconButton
-          variant="ghost"
-          aria-label="Previous match"
-          icon={<ChevronUp size={16} />}
-          onClick={() => controller.prev()}
-        />
-        <IconButton
-          variant="ghost"
-          aria-label="Next match"
-          icon={<ChevronDown size={16} />}
-          onClick={() => controller.next()}
-        />
+        <Tooltip content={withShortcut("Previous match", "pr.findPrev")}>
+          <IconButton
+            variant="ghost"
+            aria-label="Previous match"
+            icon={<ChevronUp size={16} />}
+            onClick={() => controller.prev()}
+          />
+        </Tooltip>
+        <Tooltip content={withShortcut("Next match", "pr.findNext")}>
+          <IconButton
+            variant="ghost"
+            aria-label="Next match"
+            icon={<ChevronDown size={16} />}
+            onClick={() => controller.next()}
+          />
+        </Tooltip>
         <IconButton
           variant="ghost"
           aria-label="Close find"

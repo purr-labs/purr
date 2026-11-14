@@ -37,7 +37,8 @@ import { useQuery } from "@tanstack/react-query";
 import { closeCommitSession } from "../actions.ts";
 import { tabActivity, type DotKind, type LastSeenMark } from "../lib/activity.ts";
 import { cx } from "../lib/cx.ts";
-import { pushDismissible } from "../lib/dismissStack.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import { matchesShortcut } from "../lib/shortcuts.ts";
 import {
   computeGroupStatusCounts,
   useGroupStatusChecks,
@@ -444,7 +445,7 @@ export const GroupEditor = ({
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  useEffect(() => pushDismissible(onCancel), [onCancel]);
+  useDismissible(true, onCancel);
 
   const handleSave = (): void => {
     onSave(name, color);
@@ -906,14 +907,13 @@ export const SessionLedger = ({
   const handleGroupHeaderKeyDown = useCallback(
     (event: KeyboardEvent<HTMLElement>, groupKey: string, isCollapsed?: boolean): void => {
       if (
-        event.altKey &&
-        event.shiftKey &&
-        (event.key === "ArrowUp" || event.key === "ArrowDown")
+        matchesShortcut(event, "sessions.moveUp") ||
+        matchesShortcut(event, "sessions.moveDown")
       ) {
         event.preventDefault();
         event.stopPropagation();
         refocusHeaderKeyRef.current = groupKey;
-        moveGroup(groupKey, event.key === "ArrowDown" ? "down" : "up");
+        moveGroup(groupKey, matchesShortcut(event, "sessions.moveDown") ? "down" : "up");
         return;
       }
       if (event.key === "Enter" || event.key === " ") {
@@ -972,58 +972,65 @@ export const SessionLedger = ({
       return false;
     }
 
-    const isAltShift = event.altKey && event.shiftKey;
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      if (isAltShift) {
-        event.preventDefault();
-        event.stopPropagation();
-        const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
-        const key = rowEl?.dataset.sessionKey;
-        if (!key) return true;
+    if (
+      matchesShortcut(event, "sessions.removeFromGroup") ||
+      matchesShortcut(event, "sessions.joinGroupAbove")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
+      const key = rowEl?.dataset.sessionKey;
+      if (!key) return true;
 
-        if (event.key === "ArrowLeft") {
-          removeTabFromGroup(key);
-          refocusKeyRef.current = key;
-          return true;
-        }
-        const groupIdx = groups.findIndex((g) => g.tabs.some((t) => prTabKey(t) === key));
-        if (groupIdx > 0) {
-          const aboveGroup = groups[groupIdx - 1];
-          if (aboveGroup?.kind === "custom" && aboveGroup.id) {
-            addTabsToGroup(aboveGroup.id, [key]);
-            refocusKeyRef.current = key;
-          } else if (aboveGroup) {
-            createTabGroup([...aboveGroup.tabs.map(prTabKey), key], "New group");
-            refocusKeyRef.current = key;
-          }
-        }
+      if (matchesShortcut(event, "sessions.removeFromGroup")) {
+        removeTabFromGroup(key);
+        refocusKeyRef.current = key;
         return true;
       }
+      const groupIdx = groups.findIndex((g) => g.tabs.some((t) => prTabKey(t) === key));
+      if (groupIdx > 0) {
+        const aboveGroup = groups[groupIdx - 1];
+        if (aboveGroup?.kind === "custom" && aboveGroup.id) {
+          addTabsToGroup(aboveGroup.id, [key]);
+          refocusKeyRef.current = key;
+        } else if (aboveGroup) {
+          createTabGroup([...aboveGroup.tabs.map(prTabKey), key], "New group");
+          refocusKeyRef.current = key;
+        }
+      }
+      return true;
+    }
 
-      if (event.key === "ArrowLeft") {
-        const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
-        const key = rowEl?.dataset.sessionKey;
-        if (key) {
-          const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
-          if (group && (group.kind === "custom" || group.stack !== undefined)) {
-            event.preventDefault();
-            event.stopPropagation();
-            const headerEl = listRef.current?.querySelector<HTMLElement>(
-              `[data-group-header-key="${group.key}"], [data-group-header-id="${group.id ?? group.key}"], [data-stack-group-key="${group.key}"]`,
-            );
-            headerEl?.focus();
-            return true;
-          }
+    if (
+      event.key === "ArrowLeft" &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey
+    ) {
+      const rowEl = activeEl?.closest<HTMLElement>("[data-session-key]");
+      const key = rowEl?.dataset.sessionKey;
+      if (key) {
+        const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
+        if (group && (group.kind === "custom" || group.stack !== undefined)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const headerEl = listRef.current?.querySelector<HTMLElement>(
+            `[data-group-header-key="${group.key}"], [data-group-header-id="${group.id ?? group.key}"], [data-stack-group-key="${group.key}"]`,
+          );
+          headerEl?.focus();
+          return true;
         }
       }
       return false;
     }
 
-    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && isAltShift) {
+    if (matchesShortcut(event, "sessions.moveDown") || matchesShortcut(event, "sessions.moveUp")) {
       event.preventDefault();
       event.stopPropagation();
+      const delta = matchesShortcut(event, "sessions.moveDown") ? 1 : -1;
       const groupHeaderEl = activeEl?.closest<HTMLElement>(
         "[data-group-header-id], [data-group-header-key], [data-stack-group-key]",
       );
@@ -1034,7 +1041,7 @@ export const SessionLedger = ({
           groupHeaderEl.dataset.stackGroupKey;
         if (targetKey) {
           refocusHeaderKeyRef.current = targetKey;
-          moveGroup(targetKey, event.key === "ArrowDown" ? "down" : "up");
+          moveGroup(targetKey, delta === 1 ? "down" : "up");
         }
         return true;
       }
@@ -1045,7 +1052,6 @@ export const SessionLedger = ({
       const index = displayTabs.findIndex((t) => prTabKey(t) === key);
       if (index === -1) return true;
       const movedTab = displayTabs[index];
-      const delta = event.key === "ArrowDown" ? 1 : -1;
 
       const group = groups.find((g) => g.tabs.some((t) => prTabKey(t) === key));
       if ((group?.kind === "custom" || group?.stack !== undefined) && group.tabs.length > 1) {
@@ -1094,6 +1100,29 @@ export const SessionLedger = ({
       return true;
     }
 
+    if (
+      variant === "band" &&
+      (matchesShortcut(event, "sessions.nextRow") || matchesShortcut(event, "sessions.prevRow"))
+    ) {
+      const list = listRef.current;
+      if (!list) return false;
+      const focusables = Array.from(
+        list.querySelectorAll<HTMLElement>(
+          '[data-sessions-part="group-header"], [data-sessions-part="row-main"]',
+        ),
+      );
+      if (focusables.length === 0) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      const currentIdx = activeEl ? focusables.indexOf(activeEl) : -1;
+      const base = currentIdx === -1 ? 0 : currentIdx;
+      const next = matchesShortcut(event, "sessions.nextRow")
+        ? (base + 1) % focusables.length
+        : (base - 1 + focusables.length) % focusables.length;
+      focusables[next]?.focus();
+      return true;
+    }
+
     return false;
   };
 
@@ -1115,6 +1144,7 @@ export const SessionLedger = ({
       )}
       ref={listRef}
       role="list"
+      data-session-ledger=""
       onKeyDown={handleLedgerKeyDown}
     >
       {isEmpty && emptyMessage !== undefined && (

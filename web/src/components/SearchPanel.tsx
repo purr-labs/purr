@@ -40,8 +40,10 @@ import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
+import { Kbd } from "../ui/Kbd/Kbd.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { Sheet, SheetKeys } from "../ui/Sheet/Sheet.tsx";
+import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -502,16 +504,21 @@ export const SearchPanel = (): ReactNode => {
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex((index) => Math.max(index - 1, 0));
-    } else if (event.key === "Enter") {
+    } else if (matchesShortcut(event, "search.openResultSplit")) {
       event.preventDefault();
       event.stopPropagation();
       const result = orderedResults[activeIndex];
-      if (result) openResult(result, { split: event.metaKey || event.ctrlKey });
+      if (result) openResult(result, { split: true });
+    } else if (matchesShortcut(event, "search.openResult")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const result = orderedResults[activeIndex];
+      if (result) openResult(result, { split: false });
     }
   };
 
   const onPanelKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if (matchesShortcut(event, "search.openResultSplit")) {
       event.preventDefault();
       event.stopPropagation();
       const result = orderedResults[activeIndex];
@@ -675,16 +682,16 @@ export const SearchPanel = (): ReactNode => {
       )}
       <SheetKeys>
         <span>
-          <kbd>↑↓</kbd> move
+          <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd> move
         </span>
         <span>
-          <kbd>↩</kbd> open in diff
+          <Kbd>{shortcutText("search.openResult")}</Kbd> open in diff
         </span>
         <span>
-          <kbd>⌘↩</kbd> open in split
+          <Kbd>{shortcutText("search.openResultSplit")}</Kbd> open in split
         </span>
         <span>
-          <kbd>esc</kbd> close
+          <Kbd>{formatChord({ key: "Escape" })}</Kbd> close
         </span>
       </SheetKeys>
     </Sheet>

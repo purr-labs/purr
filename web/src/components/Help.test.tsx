@@ -297,30 +297,29 @@ describe("Global bindings", () => {
     expect(useUi.getState().conversationOpen).toBe(true);
   });
 
-  it("m opens the conversation pane and asks the merge box for focus", async () => {
-    covers("m");
+  it("⌘\\ toggles the left sidebar", async () => {
+    covers("⌘\\");
+    await bootApp();
+    expect(useUi.getState().sidebarOpen).toBe(true);
+    fireEvent.keyDown(document.body, { key: "\\", metaKey: true });
+    expect(useUi.getState().sidebarOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: "\\", metaKey: true });
+    expect(useUi.getState().sidebarOpen).toBe(true);
+  });
+
+  it("pruned bare keys (m, a, w) do not trigger hidden actions", async () => {
+    const fetchSpy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
     await bootApp();
     fireEvent.keyDown(document.body, { key: "d" });
     expect(useUi.getState().conversationOpen).toBe(false);
-    const before = useUi.getState().mergeFocusNonce;
-    fireEvent.keyDown(document.body, { key: "m" });
-    // Opens the pane it lives in…
-    expect(useUi.getState().conversationOpen).toBe(true);
-    // …and bumps the focus nonce the box watches. NOT `conversationFocusNonce`:
-    // `m` means "take me to the merge button", not "take me to the pane".
-    expect(useUi.getState().mergeFocusNonce).toBe(before + 1);
-  });
-
-  it("m never merges, and never even expands the editor", async () => {
-    // The whole safeguard model is a deliberate two-step gesture (§3.1); a
-    // single-key shortcut that reached a confirm button would defeat it.
-    const fetchSpy = vi.fn<(url: string) => Promise<never>>(() => new Promise(() => {}));
-    await bootApp();
     vi.stubGlobal("fetch", fetchSpy);
     fireEvent.keyDown(document.body, { key: "m" });
-    fireEvent.keyDown(document.body, { key: "m" });
-    expect(fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge"))).toHaveLength(0);
-    expect(document.querySelector(".merge-confirm")).toBeNull();
+    fireEvent.keyDown(document.body, { key: "a" });
+    fireEvent.keyDown(document.body, { key: "w" });
+    expect(useUi.getState().conversationOpen).toBe(false);
+    expect(useUi.getState().hideWhitespace).toBe(false);
+    expect(fetchSpy.mock.calls.filter(([url]) => url.includes("/reviewed/bulk"))).toHaveLength(0);
+    expect(fetchSpy.mock.calls.filter(([url]) => url.includes("/whitespace-mode"))).toHaveLength(0);
   });
 
   it("⌘↵ elsewhere opens the review bar", async () => {
@@ -617,37 +616,6 @@ describe("Files & diff bindings", () => {
     withdraw();
   });
 
-  it("a marks every file in the commit scope reviewed", async () => {
-    covers("a");
-    await bootApp();
-    useUi.setState({ scope: "head" });
-    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
-    vi.stubGlobal("fetch", fetchSpy);
-    fireEvent.keyDown(document.body, { key: "a" });
-    await waitFor(() => {
-      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
-    });
-  });
-
-  it("a sends no write for a nothingToReview file when marking all in scope", async () => {
-    await bootApp(
-      makeSession({
-        headFiles: [makeFile("a.ts"), makeFile("ws.ts", { nothingToReview: true })],
-      }),
-    );
-    useUi.setState({ scope: "head" });
-    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
-    vi.stubGlobal("fetch", fetchSpy);
-    fireEvent.keyDown(document.body, { key: "a" });
-    await waitFor(() => {
-      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
-    });
-    const bulkCall = fetchSpy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
-    const body: unknown =
-      typeof bulkCall?.[1]?.body === "string" ? JSON.parse(bulkCall[1].body) : null;
-    expect(body).toMatchObject({ paths: ["a.ts"] });
-  });
-
   it("u undoes the last review action", async () => {
     covers("u");
     await bootApp();
@@ -681,27 +649,15 @@ describe("Files & diff bindings", () => {
     expect(useUi.getState().dir).toBeNull();
   });
 
-  it("w toggles hiding whitespace-only changes", async () => {
-    covers("w");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((url: string, init?: RequestInit) => {
-        if (url.includes("/api/whitespace-mode")) {
-          const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-          return Promise.resolve(
-            new Response(JSON.stringify({ mode: body.mode ?? "hidden" }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }
-        return new Promise(() => {});
-      }),
-    );
+  it("b toggles the commit heatmap blame gutter", async () => {
+    covers("b");
     await bootApp();
-    expect(useUi.getState().hideWhitespace).toBe(false);
-    fireEvent.keyDown(document.body, { key: "w" });
-    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(true));
+    useUi.setState({ scope: "head", path: "a.ts" });
+    expect(useUi.getState().blameGutterOpen).toBe(false);
+    fireEvent.keyDown(document.body, { key: "b" });
+    expect(useUi.getState().blameGutterOpen).toBe(true);
+    fireEvent.keyDown(document.body, { key: "b" });
+    expect(useUi.getState().blameGutterOpen).toBe(false);
   });
 
   it("h collapses and expands every comment thread", async () => {
@@ -820,6 +776,19 @@ describe("Files & diff bindings", () => {
     await bootApp();
     fireEvent.keyDown(document.body, { key: "/" });
     expect(document.activeElement?.id).toBe("file-filter");
+  });
+
+  it("⌥C / ⌥R toggle match-case and regex inside the file filter", async () => {
+    covers("⌥C / ⌥R in file filter");
+    await bootApp();
+    const filterInput = document.getElementById("file-filter")!;
+    filterInput.focus();
+    expect(useUi.getState().filter.caseSensitive).toBe(false);
+    expect(useUi.getState().filter.regex).toBe(false);
+    fireEvent.keyDown(filterInput, { key: "c", code: "KeyC", altKey: true });
+    expect(useUi.getState().filter.caseSensitive).toBe(true);
+    fireEvent.keyDown(filterInput, { key: "r", code: "KeyR", altKey: true });
+    expect(useUi.getState().filter.regex).toBe(true);
   });
 
   it("⇧⌘O opens the changed-symbols menu for the active file", async () => {
@@ -966,21 +935,33 @@ describe("Comments bindings", () => {
     expect(useUi.getState().composer).not.toBeNull();
   });
 
+  it("⌘B / ⌘I format bold and italic in a comment box, while ⌘K stays global", async () => {
+    covers("⌘B / ⌘I");
+    await bootApp();
+    useUi.setState({ scope: "head", path: "a.ts", focusLine: "RIGHT:5" });
+    const { container } = renderWithData(<MarkdownEditor defaultValue="hello" />);
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    textarea.focus();
+    textarea.setSelectionRange(0, 5);
+    fireEvent.keyDown(textarea, { key: "b", metaKey: true });
+    expect(textarea.value).toBe("**hello**");
+    textarea.setSelectionRange(0, textarea.value.length);
+    fireEvent.keyDown(textarea, { key: "i", metaKey: true });
+    expect(textarea.value).toBe("_**hello**_");
+
+    // ⌘K inside the textarea opens the global PR finder rather than formatting a link.
+    expect(useUi.getState().activeModal).toBeNull();
+    fireEvent.keyDown(textarea, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(textarea.value).toBe("_**hello**_");
+  });
+
   it("⌘↵ inside a comment box submits it", () => {
     covers("⌘↵ in a comment box");
-    // The exact wiring every real composer uses (DiffPane's new-comment,
-    // reply, and edit boxes; the review bar's overall comment; the inbox
-    // reply box): the caller's `onKeyDown` fires when ⌘/Ctrl+Enter reaches
-    // the editor's OWN container, not just the textarea — see
-    // `MarkdownEditor.tsx`'s `handleContainerKeyDown`.
+    // Exercises `MarkdownEditor`'s canonical `onSubmit` (`editor.submit`) path,
+    // shared across all seven composers in the app.
     const onSubmit = vi.fn();
-    renderWithData(
-      <MarkdownEditor
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) onSubmit();
-        }}
-      />,
-    );
+    renderWithData(<MarkdownEditor onSubmit={onSubmit} />);
     fireEvent.keyDown(document.querySelector("textarea")!, { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
@@ -1026,12 +1007,20 @@ const panelOf = (result: ReturnType<typeof openInboxPanel>): HTMLElement => {
 };
 
 describe("Inbox bindings", () => {
-  it("i toggles the review inbox", async () => {
+  it("i toggles the review inbox open and closed even after focus moves into the inbox", async () => {
     covers("i");
     await bootApp();
     expect(useUi.getState().inboxOpen).toBe(false);
     fireEvent.keyDown(document.body, { key: "i" });
     expect(useUi.getState().inboxOpen).toBe(true);
+    const panel = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-inbox-panel]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(document.activeElement).toBe(panel);
+    fireEvent.keyDown(panel, { key: "i" });
+    expect(useUi.getState().inboxOpen).toBe(false);
   });
 
   it("n / p step the cursor through the thread queue", () => {
@@ -1231,14 +1220,22 @@ describe("PR dashboard bindings", () => {
     expect(screen.getByText("Row A").closest("tr")?.className).toContain("active");
   });
 
-  it("1-7 switch the involvement filter", async () => {
-    covers("1-7");
-    const { calls } = stubBrowseFetch([browserRow()]);
+  it("x / ⇧X selects and range-selects rows in the dashboard", async () => {
+    covers("x / ⇧X");
+    stubBrowseFetch([
+      browserRow({ number: 1, title: "Row A", updatedAt: "2026-08-30T00:00:00Z" }),
+      browserRow({ number: 2, title: "Row B", updatedAt: "2026-08-29T00:00:00Z" }),
+      browserRow({ number: 3, title: "Row C", updatedAt: "2026-08-28T00:00:00Z" }),
+    ]);
     const { container } = renderBrowser();
-    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    fireEvent.keyDown(dashboardOf(container), { key: "3" });
-    await waitFor(() => expect(calls.length).toBeGreaterThan(1));
-    expect(screen.getByRole("button", { name: "Assigned" })).toHaveProperty("ariaPressed", "true");
+    await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
+    const dashboard = dashboardOf(container);
+    fireEvent.keyDown(dashboard, { key: "x" });
+    expect(screen.getByText("1 selected")).toBeDefined();
+    fireEvent.keyDown(dashboard, { key: "j" });
+    fireEvent.keyDown(dashboard, { key: "j" });
+    fireEvent.keyDown(dashboard, { key: "X", shiftKey: true });
+    expect(screen.getByText("3 selected")).toBeDefined();
   });
 
   it("g r toggles group by repo", async () => {
@@ -1268,21 +1265,6 @@ describe("PR dashboard bindings", () => {
       expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/1"),
     );
     Reflect.deleteProperty(navigator, "clipboard");
-  });
-
-  it("o opens the active row on GitHub", async () => {
-    covers("o");
-    stubBrowseFetch([browserRow()]);
-    const { container } = renderBrowser();
-    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    const openSpy = vi.fn();
-    vi.stubGlobal("open", openSpy);
-    fireEvent.keyDown(dashboardOf(container), { key: "o" });
-    expect(openSpy).toHaveBeenCalledWith(
-      "https://github.com/octo/purr/pull/1",
-      "_blank",
-      "noopener",
-    );
   });
 
   it("↵ opens the active row (activates the tab)", async () => {

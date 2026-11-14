@@ -1008,3 +1008,65 @@ describe("InboxPanel first-load skeleton", () => {
     expect(container.querySelectorAll(".skeleton-row").length).toBeGreaterThan(0);
   });
 });
+
+describe("InboxPanel button focus & resolve Undo toast", () => {
+  it("n and p step threads even when a button inside the Inbox has focus, while Enter activates the button", () => {
+    openInbox({ inboxCursor: null });
+    const allFilterBtn = screen.getByRole("button", { name: "All" });
+    allFilterBtn.focus();
+
+    fireEvent.keyDown(allFilterBtn, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+    fireEvent.keyDown(allFilterBtn, { key: "n" });
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+    fireEvent.keyDown(allFilterBtn, { key: "p" });
+    expect(useUi.getState().inboxCursor).toBe("T_a");
+
+    // Enter on a focused button does not hijack into jumpToThread
+    expect(useUi.getState().path).toBeNull();
+    fireEvent.keyDown(allFilterBtn, { key: "Enter" });
+    expect(useUi.getState().path).toBeNull();
+
+    // ⌘↵ on a focused thread header button opens the thread in a split pane
+    const threadHeadBtn = document.querySelector<HTMLElement>(".inbox-item-head")!;
+    threadHeadBtn.focus();
+    const panelsBefore = useUi.getState().panels.panels.length;
+    fireEvent.keyDown(threadHeadBtn, { key: "Enter", metaKey: true });
+    expect(useUi.getState().panels.panels.length).toBe(panelsBefore + 1);
+  });
+
+  it("resolving from the Inbox shows a Thread resolved Undo toast that unresolves and returns to the thread", async () => {
+    const baseThreads = threads();
+    const resolvedA = { ...baseThreads[0]!, isResolved: true };
+    const fetchSpy = vi.fn((url: string) => {
+      const payload = url.includes("/diff")
+        ? { revs: { left: "b", right: "h" }, whitespaceOnly: false, files: [] }
+        : url.includes("/review/unresolve")
+          ? makeReview({ threads: baseThreads })
+          : makeReview({ threads: [resolvedA, ...baseThreads.slice(1)] });
+      return Promise.resolve(
+        new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = openInbox({ inboxCursor: "T_a" }, baseThreads);
+    fireEvent.keyDown(panelOf(result), { key: "e" });
+
+    // Appears synchronously at 0ms before fetch settles
+    expect(useUi.getState().toast?.message).toBe("Thread resolved");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+    expect(useUi.getState().inboxCursor).toBe("T_b");
+
+    act(() => {
+      useUi.getState().toast?.action?.run();
+    });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/review/unresolve"))).toBe(true);
+      expect(useUi.getState().inboxCursor).toBe("T_a");
+    });
+  });
+});

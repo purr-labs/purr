@@ -16,7 +16,6 @@ import {
   ensureRangeView,
   expandAncestors,
   leaveDroppedCommitScope,
-  markAllInScope,
   moveCommit,
   moveFile,
   openPr,
@@ -27,7 +26,6 @@ import {
   toggleCurrentHunkReviewed,
   toggleFocusedHunkSymbol,
   toggleView,
-  toggleWhitespace,
   undoLastReview,
 } from "./actions.ts";
 import {
@@ -74,16 +72,22 @@ import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
-import { findKey, selectionQuery } from "./lib/findKeys.ts";
+import { selectionQuery } from "./lib/findKeys.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
-import { reviewNavKey, type ReviewNavKeyState } from "./lib/reviewNavKeys.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { findController } from "./lib/findController.ts";
 import {
-  isChangedSymbolsShortcut,
-  toggleChangedSymbolsMenu,
-} from "./components/ChangedSymbolsMenu.tsx";
+  canRunShortcutScope,
+  hasBlockingOverlay,
+  matchesShortcut,
+  resolveFindCommand,
+  resolveReviewNavCommand,
+  useDocumentShortcuts,
+  type ShortcutGateSnapshot,
+  type ShortcutId,
+} from "./lib/shortcuts.ts";
+import { toggleChangedSymbolsMenu } from "./components/ChangedSymbolsMenu.tsx";
 import {
   cachedSession,
   closeTab as closeTabCache,
@@ -99,7 +103,6 @@ import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import { patHintMessage } from "./lib/patHints.ts";
 import {
   closeTab,
-  focusMergeBox,
   isSide,
   onTabClose,
   openNoteForm,
@@ -117,6 +120,7 @@ import {
   toggleExclusiveModal,
   toggleInbox,
   toggleSessionsMenu,
+  toggleSidebar,
   useUi,
   type UiState,
 } from "./store.ts";
@@ -574,255 +578,247 @@ const useHashSync = (settled: boolean): void => {
   }, [settled, pr, booted, path, dir, scope, view]);
 };
 
-/** Builds the shared keyboard gate state so find keys and review nav cannot drift. */
-const keyGateState = (ui: UiState): ReviewNavKeyState => {
+/** Builds the single keyboard gate snapshot used across find, review nav, and workspace shortcuts. */
+const shortcutGateSnapshot = (
+  ui: UiState,
+  ready: boolean,
+  signedOut: boolean,
+): ShortcutGateSnapshot => {
   const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
   return {
+    signedOut,
     activeModal: ui.activeModal,
+    drawerOpen: ui.drawerOpen,
     searchPanelOpen: ui.searchPanelOpen,
+    lightboxOpen: ui.lightboxImage !== null,
+    sessionsMenuOpen: ui.sessionsMenuOpen,
+    prReady: ready,
     hasPr: ui.pr !== null,
     inCommitTab: ui.activeCommit !== null,
     activePanelKind: activePanel ? (activePanel.kind ?? "diff") : undefined,
   };
 };
 
-/**
- * `ready` gates only bindings that act on PR CONTENT — a still-loading tab
- * has no file list, no focused line, no conversation to toggle, so `s`
- * queueing a search panel (or `j`/`r`/`c`/… below) would silently flip
- * hidden state for a surface that isn't mounted. ⌘K, Escape, ⌘, (Settings),
- * and `?` (Help) stay live everywhere, landing included — none of them
- * touches PR content, and `App.tsx` mounts `<SettingsModal/>`/`<Help/>` on
- * every branch, not just the full PR view, specifically so these four have
- * something to open.
- */
-const useKeyboard = (ready: boolean): void => {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      // A checkbox or button keeps focus after a click; only a text field,
-      // select or editable content takes the key as text.
-      const typing = isTypingTarget(target);
-      // Plain ⌘K/Ctrl+K toggles the PR selector from anywhere, inputs
-      // included. Extra modifiers stay with the browser (⌘⇧K, Ctrl+Alt+K…).
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key.toLowerCase() === "k"
-      ) {
-        event.preventDefault();
-        toggleExclusiveModal("selector");
+const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+  ["pr.toggleSidebar", toggleSidebar],
+  ["pr.toggleConversation", toggleConversation],
+  ["pr.toggleInbox", toggleInbox],
+  ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
+  ["pr.openReviewBar", () => useUi.setState({ drawerOpen: true })],
+  ["pr.nextFile", () => moveFile(1)],
+  ["pr.prevFile", () => moveFile(-1)],
+  ["pr.nextScope", () => moveCommit(1)],
+  ["pr.prevScope", () => moveCommit(-1)],
+  ["pr.undoReview", () => undoLastReview()],
+  ["pr.toggleFolderView", toggleFolderView],
+  ["pr.toggleCommentsCollapsed", toggleCommentsCollapsed],
+  ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
+];
+
+const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+  ["pr.toggleReviewed", toggleReviewed],
+  ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
+  ["pr.toggleBlameGutter", toggleBlameGutter],
+  ["pr.cycleContext", cycleContext],
+  ["pr.toggleHunkSymbol", toggleFocusedHunkSymbol],
+  [
+    "pr.commentLine",
+    () => {
+      const { focusLine, lineSelection, path } = useUi.getState();
+      if (lineSelection && path && lineSelection.path === path) {
+        openComposer(lineSelection.side, lineSelection.head);
         return;
       }
-      {
-        const ui = useUi.getState();
-        const pid = ui.panels.active;
-        const findCommand = findKey(event, {
-          ...keyGateState(ui),
-          barOpen: !!(pid && ui.find[pid]?.open),
-        });
-        if (findCommand !== null) {
+      if (!focusLine) {
+        toast("Click a line first");
+        return;
+      }
+      const [side, line] = focusLine.split(":");
+      if (!side || !isSide(side) || !line) return;
+      openComposer(side, Number(line));
+    },
+  ],
+  [
+    "pr.noteLine",
+    () => {
+      const { focusLine } = useUi.getState();
+      if (!focusLine) {
+        toast("Click a line first");
+        return;
+      }
+      const [side, line] = focusLine.split(":");
+      if (!side || !isSide(side) || !line) return;
+      openNoteForm(side, Number(line));
+    },
+  ],
+];
+
+/**
+ * Central document keyboard dispatcher, routed through `lib/shortcuts.ts`.
+ */
+const useKeyboard = (ready: boolean, signedOut: boolean): void => {
+  useDocumentShortcuts((event: KeyboardEvent): void => {
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    const typing = isTypingTarget(target);
+    const ui = useUi.getState();
+    const gate = shortcutGateSnapshot(ui, ready, signedOut);
+
+    if (
+      matchesShortcut(event, "global.finder") &&
+      !signedOut &&
+      canRunShortcutScope("anywhere", event, gate)
+    ) {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      toggleExclusiveModal("selector");
+      return;
+    }
+
+    {
+      const pid = ui.panels.active;
+      const findCommand = resolveFindCommand(
+        event,
+        target,
+        gate,
+        Boolean(pid && ui.find[pid]?.open),
+      );
+      if (findCommand !== null) {
+        event.preventDefault();
+        if (!pid) return;
+        const controller = findController(pid);
+        if (findCommand === "open") {
+          const root = document.querySelector(`[data-panel-id="${pid}"] [data-diff-root]`);
+          const query = selectionQuery(window.getSelection(), root) ?? undefined;
+          controller.open(query);
+        } else if (findCommand === "next") controller.next();
+        else controller.prev();
+        return;
+      }
+    }
+
+    if (event.key === "Escape") {
+      if (event.defaultPrevented || event.isComposing) return;
+      // 1. Inside a specific panel's FindBar: close that panel's FindBar.
+      const findBarEl = target?.closest<HTMLElement>("[data-find-bar]");
+      if (findBarEl) {
+        const barPid = findBarEl.dataset.findBar;
+        if (barPid) {
           event.preventDefault();
-          if (!pid) return;
-          const controller = findController(pid);
-          if (findCommand === "open") {
-            const root = document.querySelector(`[data-panel-id="${pid}"] [data-diff-root]`);
-            const query = selectionQuery(window.getSelection(), root) ?? undefined;
-            controller.open(query);
-          } else if (findCommand === "next") controller.next();
-          else controller.prev();
+          findController(barPid).close();
+        }
+        return;
+      }
+      // 2. Typing in any other field (`#file-filter`, Dashboard filter, etc.):
+      //    blur the input without wiping selections or closing distant panels.
+      if (typing) {
+        target?.blur();
+        return;
+      }
+      // 3. Diff-local transient state (`lineSelection`, `noteForm`, `blamePanelOpen`):
+      //    peel first without kicking the Inspector off Inbox/Notes or closing FindBar.
+      if (ui.lineSelection !== null || ui.noteForm !== null || ui.blamePanelOpen) {
+        useUi.setState({
+          lineSelection: null,
+          noteForm: null,
+          blamePanelOpen: false,
+        });
+        return;
+      }
+      // 4. Active panel's FindBar.
+      const activePid = ui.panels.active;
+      if (activePid && ui.find[activePid]?.open) {
+        event.preventDefault();
+        findController(activePid).close();
+        return;
+      }
+      // 5. Inspector sub-tabs (Inbox / Notes -> Conversation) and remaining panel flags.
+      if (ui.inspector.open && ui.inspector.tab !== "convo") {
+        setInspectorTab("convo");
+      }
+      useUi.setState({
+        drawerOpen: false,
+        notesPanelOpen: false,
+        searchPanelOpen: false,
+        inboxOpen: false,
+      });
+      return;
+    }
+
+    if (matchesShortcut(event, "global.settings") && canRunShortcutScope("anywhere", event, gate)) {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      toggleExclusiveModal("settings");
+      return;
+    }
+
+    if (matchesShortcut(event, "global.help") && canRunShortcutScope("global", event, gate)) {
+      event.preventDefault();
+      toggleExclusiveModal("help");
+      return;
+    }
+
+    if (
+      matchesShortcut(event, "global.sessions") &&
+      !signedOut &&
+      canRunShortcutScope("global", event, gate) &&
+      (ui.sessionsMenuOpen ? ui.activeModal === null : !hasBlockingOverlay(gate))
+    ) {
+      event.preventDefault();
+      toggleSessionsMenu();
+      return;
+    }
+
+    if (event.defaultPrevented) return;
+
+    if (
+      matchesShortcut(event, "pr.changedSymbols") &&
+      ready &&
+      !signedOut &&
+      !gate.inCommitTab &&
+      (Boolean(target?.closest("[data-symbols-menu]")) || (!typing && !hasBlockingOverlay(gate)))
+    ) {
+      if (toggleChangedSymbolsMenu()) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (matchesShortcut(event, "pr.toggleView") && canRunShortcutScope("prOrCommit", event, gate)) {
+      event.preventDefault();
+      toggleView();
+      return;
+    }
+
+    const navCommand = resolveReviewNavCommand(event, target, gate);
+    if (navCommand !== null) {
+      event.preventDefault();
+      if (navCommand === "next") void navigateUnreviewed(1, { repeat: event.repeat });
+      else if (navCommand === "prev") void navigateUnreviewed(-1, { repeat: event.repeat });
+      else if (navCommand === "back") void goBack();
+      else void goForward();
+      return;
+    }
+
+    if (canRunShortcutScope("diff", event, gate)) {
+      for (const [id, action] of DIFF_SHORTCUT_ACTIONS) {
+        if (matchesShortcut(event, id)) {
+          event.preventDefault();
+          void action();
           return;
         }
       }
-      if (event.key === "Escape") {
-        if (event.defaultPrevented) return;
-        // Closing whichever of {finder, Settings, Help} is open is NOT this
-        // handler's job anymore (C1, whole-batch review): it is a BUBBLE-
-        // phase listener, and the shared dismiss stack
-        // (`lib/useModalDismiss.ts`, used by all three) consumes Escape at
-        // document CAPTURE — before it would ever reach here — so a modal
-        // can peel off from underneath a tooltip/hovercard/the merge box's
-        // editor-collapse instead of that OTHER dismissible eating the
-        // keystroke first. Only the flags below, none of them modal state,
-        // are still this handler's own to reset.
-        const { inspector } = useUi.getState();
-        if (inspector.open && inspector.tab !== "convo") {
-          setInspectorTab("convo");
-        }
-        useUi.setState({
-          drawerOpen: false,
-          lineSelection: null,
-          noteForm: null,
-          notesPanelOpen: false,
-          searchPanelOpen: false,
-          inboxOpen: false,
-          blamePanelOpen: false,
-        });
-        if (typing) target?.blur();
-        return;
-      }
-      // ⌘,/Ctrl+, opens Settings — a plain app-wide toggle with no PR-content
-      // dependency (theme, color vision), so it lives at this top tier next
-      // to ⌘K/Escape, not gated by `ready` — Settings must open from the
-      // landing exactly as it does from inside a PR (F1, live review).
-      // `toggleExclusiveModal` (not a bare `settingsOpen` toggle, F1 of the
-      // SECOND review pass): pressing ⌘, while the finder dialog is open
-      // used to stack Settings on top of it — two backdrops, two Tab-traps.
-      // Closing whichever of the three modals was open before opening this
-      // one is the fix; see that function's own doc.
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key === ","
-      ) {
-        event.preventDefault();
-        toggleExclusiveModal("settings");
-        return;
-      }
-      // "?" opens Help — same reasoning as ⌘, above (F1, both passes): Help
-      // documents bindings that work with no PR open (⌘K, ⌘,, itself), so it
-      // must be reachable with no PR open too, and must not stack on top of
-      // an already-open finder/Settings either. Still respects `typing` (an
-      // actual "?" character typed into a text field is not a request for
-      // help) and the modifier guard the single-key bindings below share.
-      if (event.key === "?" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        event.preventDefault();
-        toggleExclusiveModal("help");
-        return;
-      }
-      // "t" toggles the sessions dropdown menu — lives at the global tier next to
-      // "?", so it works in Browse, loading, error, and loaded review mode.
-      // Bails on typing, any modifiers, or an open modal overlay.
-      if (
-        event.key.toLowerCase() === "t" &&
-        !typing &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        useUi.getState().activeModal === null
-      ) {
-        event.preventDefault();
-        toggleSessionsMenu();
-        return;
-      }
-      if (!ready) return;
-      if (
-        isChangedSymbolsShortcut(event) &&
-        !event.defaultPrevented &&
-        useUi.getState().activeModal === null &&
-        !useUi.getState().searchPanelOpen &&
-        (!typing || target?.closest("[data-symbols-menu]"))
-      ) {
-        if (toggleChangedSymbolsMenu()) {
+    }
+
+    if (canRunShortcutScope("pr", event, gate)) {
+      for (const [id, action] of PR_SHORTCUT_ACTIONS) {
+        if (matchesShortcut(event, id)) {
           event.preventDefault();
+          void action();
+          return;
         }
-        return;
       }
-      if (typing) return;
-      // ⌘↵ elsewhere opens the review bar. Bails when typing, when an
-      // event was already handled (e.g. search split or comment submission),
-      // or when an overlay/modal (finder, settings, help, search) is open.
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key === "Enter" &&
-        !event.defaultPrevented &&
-        useUi.getState().activeModal === null &&
-        !useUi.getState().searchPanelOpen
-      ) {
-        event.preventDefault();
-        useUi.setState({ drawerOpen: true });
-        return;
-      }
-      // The single-key bindings below (j/k/r/a/u/v/w/x/l/f/c/d/[]//) must leave
-      // modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
-      // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed —
-      // matched on `event.key`, not the physical key) dispatches an action.
-      // AltGraph is exempt: on layouts where "[" or "]"
-      // are AltGr/Option combos, the produced character is the binding, and
-      // the reported ctrl/alt flags are an artifact of how the layout types it.
-      const altGraph = event.getModifierState?.("AltGraph") ?? false;
-      if (!altGraph && (event.metaKey || event.ctrlKey || event.altKey)) return;
-
-      // Review navigation (n / p / g / Shift+G): its gates run before the key
-      // is claimed, so a key it leaves alone (the inbox's n / p, a dialog's
-      // own keys) is left untouched.
-      const ui = useUi.getState();
-      const navCommand = reviewNavKey(event, target, keyGateState(ui));
-      if (navCommand !== null) {
-        event.preventDefault();
-        if (navCommand === "next") void navigateUnreviewed(1, { repeat: event.repeat });
-        else if (navCommand === "prev") void navigateUnreviewed(-1, { repeat: event.repeat });
-        else if (navCommand === "back") void goBack();
-        else void goForward();
-        return;
-      }
-
-      const actions: Record<string, () => void | Promise<void>> = {
-        j: () => moveFile(1),
-        k: () => moveFile(-1),
-        "]": () => moveCommit(1),
-        "[": () => moveCommit(-1),
-        r: toggleReviewed,
-        R: toggleCurrentHunkReviewed,
-        a: markAllInScope,
-        u: () => undoLastReview(),
-        v: toggleView,
-        f: toggleFolderView,
-        w: toggleWhitespace,
-        x: cycleContext,
-        X: toggleFocusedHunkSymbol,
-        "/": () => document.getElementById("file-filter")?.focus(),
-        s: () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen })),
-        b: toggleBlameGutter,
-        // "h" for hide/show comment bodies ("c" is the composer).
-        h: toggleCommentsCollapsed,
-        i: toggleInbox,
-        // "d" for discussion: every letter with a better mnemonic is taken
-        // ("c" comments, "o" is the inbox's own open-in-diff key).
-        d: toggleConversation,
-        // "m" opens the Conversation pane if needed and focuses the merge box's
-        // split button. It does NOT merge, or even expand the editor — every
-        // safeguard in the merge design is about a deliberate two-step gesture,
-        // and a single-key shortcut that skipped straight to a confirm button
-        // would be exactly the hazard the box is laid out to prevent.
-        m: focusMergeBox,
-        c: () => {
-          const { focusLine, lineSelection, path } = useUi.getState();
-          // An active gutter range selection wins: comment on the range.
-          if (lineSelection && path && lineSelection.path === path) {
-            openComposer(lineSelection.side, lineSelection.head);
-            return;
-          }
-          if (!focusLine) {
-            toast("Click a line first");
-            return;
-          }
-          const [side, line] = focusLine.split(":");
-          if (!side || !isSide(side) || !line) return;
-          openComposer(side, Number(line));
-        },
-        l: () => {
-          const { focusLine } = useUi.getState();
-          if (!focusLine) {
-            toast("Click a line first");
-            return;
-          }
-          const [side, line] = focusLine.split(":");
-          if (!side || !isSide(side) || !line) return;
-          openNoteForm(side, Number(line));
-        },
-      };
-      const action = actions[event.key];
-      if (!action) return;
-      event.preventDefault();
-      void action();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [ready]);
+    }
+  });
 };
 
 try {
@@ -1261,7 +1257,7 @@ export const App = (): ReactNode => {
   useFileBoot();
   useDroppedScopeExit();
   useHashSync(settled);
-  useKeyboard(pr !== null && session.data !== undefined);
+  useKeyboard(pr !== null && session.data !== undefined, isSignedOut);
   useConversationFocus(inspectorRef);
   usePurrEvents();
   useSelectionOccurrences();

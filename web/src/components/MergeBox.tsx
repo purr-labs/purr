@@ -432,13 +432,7 @@ export const MergeBox = (): ReactNode => {
   const branchWriteBusy = mergeBusy || autoMergeBusy || updateBusy || rebaseBusy || refreshing;
   const [updateMethod, setUpdateMethod] = useState<UpdateBranchMethod>("MERGE");
 
-  // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
-  // already open must not steal the keyboard (see `mergeFocusNonce` in store.ts).
-  const focusNonce = useUi((state) => state.mergeFocusNonce);
   const startRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (focusNonce > 0) startRef.current?.focus();
-  }, [focusNonce]);
 
   const query = useMergeBox({ open: conversationOpen });
   const box = query.data?.box ?? undefined;

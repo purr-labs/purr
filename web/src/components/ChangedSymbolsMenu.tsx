@@ -39,8 +39,10 @@ import { prKey } from "../queries/keys.ts";
 import { useMarks } from "../queries/marks.ts";
 import { extractSessionContext, SessionContext, useSession } from "../queries/session.ts";
 import { useFileSymbols } from "../queries/symbols.ts";
+import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useUi } from "../store.ts";
 import { Popover } from "../ui/Popover/Popover.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 import jb from "./JumpBar.module.css";
 import searchStyles from "./SearchCrumbMenu.module.css";
 import styles from "./ChangedSymbolsMenu.module.css";
@@ -50,18 +52,6 @@ let registeredToggle: (() => boolean) | null = null;
 /** Toggles the changed-symbols menu when mounted and available (`⇧⌘O`). */
 export const toggleChangedSymbolsMenu = (): boolean =>
   registeredToggle ? registeredToggle() : false;
-
-export const isChangedSymbolsShortcut = (event: {
-  key: string;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-}): boolean =>
-  (event.metaKey || event.ctrlKey) &&
-  event.shiftKey &&
-  !event.altKey &&
-  event.key.toLowerCase() === "o";
 
 const matchesSymbolFilter = (symPath: SymbolPath, query: string): boolean => {
   const trimmed = query.trim().toLowerCase();
@@ -192,23 +182,28 @@ const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): Reac
     <span className={cx(jb["jb-crumb"], styles["sym-crumb"])}>
       <span className={cx("sepc", jb["jb-sepc"])}>›</span>
       <Popover.Root open={open} onOpenChange={setOpen} modal={false}>
-        <Popover.Trigger
-          ref={triggerRef}
-          type="button"
-          className={cx(
-            "btn btn-quiet jb-seg-btn jb-symbols-btn",
-            jb["jb-seg-btn"],
-            styles["sym-btn"],
-          )}
-          aria-label="Changed symbols"
-          data-testid="changed-symbols-trigger"
+        <Tooltip
+          content={withShortcut("Changed symbols in this file", "pr.changedSymbols")}
+          suppressed={open}
         >
-          <span className={styles["sym-icon"]} aria-hidden="true">
-            f
-          </span>
-          <span className={cx("jb-seg-label", jb["jb-seg-label"])}>{`${leafCount} changed`}</span>
-          <span className={jb["jb-caret"]} />
-        </Popover.Trigger>
+          <Popover.Trigger
+            ref={triggerRef}
+            type="button"
+            className={cx(
+              "btn btn-quiet jb-seg-btn jb-symbols-btn",
+              jb["jb-seg-btn"],
+              styles["sym-btn"],
+            )}
+            aria-label="Changed symbols"
+            data-testid="changed-symbols-trigger"
+          >
+            <span className={styles["sym-icon"]} aria-hidden="true">
+              f
+            </span>
+            <span className={cx("jb-seg-label", jb["jb-seg-label"])}>{`${leafCount} changed`}</span>
+            <span className={jb["jb-caret"]} />
+          </Popover.Trigger>
+        </Tooltip>
         {open && payload && (
           <ChangedSymbolsOpenPopup
             path={path}
@@ -488,7 +483,7 @@ const ChangedSymbolsOpenPopup = ({
               }}
             />
             <kbd className={styles["sym-filter-kbd"]} aria-hidden="true">
-              ⇧⌘O
+              {shortcutText("pr.changedSymbols")}
             </kbd>
           </div>
           <div className={jb["jb-menu-lbl"]}>{`Changed in ${path}`}</div>

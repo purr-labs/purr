@@ -251,7 +251,7 @@ describe("snapshot changes across windows (UI)", () => {
 
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
-    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
     expect(pinned(fixtureRef)).toBe("A");
 
     // Simulate another window refreshing A→B by emitting snapshot-changed SSE event
@@ -310,7 +310,7 @@ describe("snapshot changes across windows (UI)", () => {
     renderAppHarness(<Toolbar />);
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
     expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
-    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR (R)");
+    expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
   });
 
   it("design §8 test 8's client side: 409 on diff request marks elsewhere, keeps cached view, shows notice in Toolbar", async () => {
@@ -484,7 +484,7 @@ describe("snapshot changes across windows (UI)", () => {
       expect(elsewhere(fixtureRef)).toBeNull();
       const finalButton = screen.getByRole("button", { name: "Refresh" });
       expect(finalButton.querySelector(".refresh-dot")).toBeNull();
-      expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR (R)");
+      expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
       // Snapshot is adopted to B
       expect(pinned(fixtureRef)).toBe("B");
 
@@ -615,7 +615,7 @@ describe("snapshot changes across windows (UI)", () => {
       expect(elsewhere(fixtureRef)).toBeNull();
       const finalButton = screen.getByRole("button", { name: "Refresh" });
       expect(finalButton.querySelector(".refresh-dot")).toBeNull();
-      expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR (R)");
+      expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
       // Snapshot is adopted to B
       expect(pinned(fixtureRef)).toBe("B");
 
@@ -707,7 +707,7 @@ describe("snapshot changes across windows (UI)", () => {
       expect(btn.querySelector(".refresh-dot")).toBeNull();
     });
     const finalButton = screen.getByRole("button", { name: "Refresh" });
-    expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR (R)");
+    expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
     expect(pinned(fixtureRef)).toBe("B");
   });
 

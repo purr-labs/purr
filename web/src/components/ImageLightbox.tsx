@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { TriangleAlert, X } from "lucide-react";
 import { cx } from "../lib/cx.ts";
+import { pushDismissible } from "../lib/dismissStack.ts";
 import { closeLightbox, useUi } from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -18,18 +19,11 @@ export const ImageLightbox = (): ReactNode => {
   const [error, setError] = useState(false);
   const [dims, setDims] = useState<{ width: number; height: number } | null>(null);
 
-  // Close on Escape key
+  // Close on Escape via the shared dismiss stack so tooltips inside the
+  // lightbox peel off first rather than racing a second capture listener.
   useEffect(() => {
     if (!image) return undefined;
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeLightbox();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    return pushDismissible(closeLightbox);
   }, [image]);
 
   if (!image) return null;

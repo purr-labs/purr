@@ -110,6 +110,7 @@ import {
   retryThreadPlacement,
   setThreadResolved,
   toggleReaction,
+  toggleFocusedRowSymbolFold,
   toggleHunkMark,
   toggleLineMark,
   switchScope,
@@ -297,6 +298,14 @@ import {
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
 import { navigateHunk } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
+import { useDismissible } from "../lib/dismissStack.ts";
+import {
+  canRunShortcutScope,
+  matchesShortcut,
+  shortcutText,
+  useDocumentShortcuts,
+  withShortcut,
+} from "../lib/shortcuts.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
@@ -959,26 +968,11 @@ export const CommentEditor = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        onKeyDown={(event) => {
-          // Mirrors each button's own `disabled` condition exactly, so the
-          // keyboard path can never do something the button underneath it
-          // currently can't. `preventDefault`/`stopPropagation` on BOTH keys
-          // (not just the one that fires an action): without it, either key
-          // still bubbles to the global keymap (`App.tsx`'s `useKeyboard`),
-          // whose OWN ⌘↵/Escape handling runs before its `if (typing) return`
-          // guard — so a plain ⌘↵ here would also pop open the review
-          // drawer over whatever was just saved, and Escape would also reset
-          // unrelated panels (Notes, Search, the inbox…) as a side effect of
-          // backing out of an edit.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy && !attach.uploading) save();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) cancel();
-          }
+        onSubmit={() => {
+          if (!busy && !attach.uploading) save();
+        }}
+        onCancel={() => {
+          if (!busy) cancel();
         }}
       />
       <div className="btn-row">
@@ -1186,22 +1180,10 @@ const ReplyBox = ({
         after={mention.popup}
         {...attach.handlers}
         attachFiles={attach.attachFiles}
-        onKeyDown={(event) => {
-          // See `CommentEditor`'s onKeyDown comment: without stopping both
-          // keys here, ⌘↵ would also pop open the review drawer over this
-          // reply, and Escape would also reset unrelated panels — neither
-          // key should do anything beyond what its own button already does.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) void send();
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            // Cancel has no `disabled` state (unlike Reply) — Escape matches it.
-            cancel();
-          }
+        onSubmit={() => {
+          if (!busy) void send();
         }}
+        onCancel={cancel}
       />
       <div className="btn-row">
         <button className="btn" onClick={cancel}>
@@ -1688,23 +1670,13 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
           after={mention.popup}
           {...attach.handlers}
           attachFiles={attach.attachFiles}
-          onKeyDown={(event) => {
-            // Both keys stop here (not just the one that does something):
-            // left unstopped, ⌘↵ ALSO pops open the review drawer (its
-            // global, unscoped meaning — see `App.tsx`'s `useKeyboard`)
-            // over whatever just posted, and Escape ALSO resets unrelated
-            // panels — see `CommentEditor`'s onKeyDown for the same note.
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              event.stopPropagation();
-              if (!busy && reviewRefusal === null) void save("review");
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              if (!busy) {
-                draft.discard();
-                closeComposer();
-              }
+          onSubmit={() => {
+            if (!busy && reviewRefusal === null) void save("review");
+          }}
+          onCancel={() => {
+            if (!busy) {
+              draft.discard();
+              closeComposer();
             }
           }}
         />
@@ -1739,7 +1711,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
             />
           </button>
         </Tooltip>
-        <Tooltip content="⌘↵">
+        <Tooltip content={shortcutText("editor.submit")}>
           <button
             className="btn btn-primary"
             onClick={() => void save("review")}
@@ -1835,19 +1807,13 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
-        onKeyDown={(event) => {
-          // See `ComposerRow`'s onKeyDown for why both keys stop here.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) void save("review");
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!busy) {
-              draft.discard();
-              closeFileComposer();
-            }
+        onSubmit={() => {
+          if (!busy) void save("review");
+        }}
+        onCancel={() => {
+          if (!busy) {
+            draft.discard();
+            closeFileComposer();
           }
         }}
       />
@@ -1881,7 +1847,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
             />
           </button>
         </Tooltip>
-        <Tooltip content="⌘↵">
+        <Tooltip content={shortcutText("editor.submit")}>
           <button
             className="btn btn-primary"
             onClick={() => void save("review")}
@@ -2893,7 +2859,7 @@ const CommentButton = ({
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   return (
-    <Tooltip content="Comment on this line (c)">
+    <Tooltip content={withShortcut("Comment on this line", "pr.commentLine")}>
       <button
         className="comment-button"
         aria-label="Comment on this line"
@@ -2919,7 +2885,7 @@ const NoteAddButton = ({
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   return (
-    <Tooltip content="Note this line (l)">
+    <Tooltip content={withShortcut("Note this line", "pr.noteLine")}>
       <button
         className="comment-button note-add-button"
         aria-label="Note this line"
@@ -3060,20 +3026,16 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
   // reach this popover's local `open` state — and a click anywhere outside
   // it should dismiss it too, same as the reaction picker's picker-toggle
   // button but with the "outside" case added.
+  useDismissible(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return undefined;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setOpen(false);
-    };
     const onPointerDown = (event: PointerEvent): void => {
       if (wrap.current && event.target instanceof Node && !wrap.current.contains(event.target)) {
         setOpen(false);
       }
     };
-    document.addEventListener("keydown", onKeyDown);
     document.addEventListener("pointerdown", onPointerDown);
     return () => {
-      document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown);
     };
   }, [open]);
@@ -3214,16 +3176,30 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
         ref={name}
         maxLength={50}
         onKeyDown={(event) => {
-          if (event.key === "Enter") save();
-          if (event.key === "Escape") closeNoteForm();
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            save();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeNoteForm();
+          }
         }}
       />
       <input
         placeholder="Note (optional)"
         ref={note}
         onKeyDown={(event) => {
-          if (event.key === "Enter") save();
-          if (event.key === "Escape") closeNoteForm();
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            save();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeNoteForm();
+          }
         }}
       />
       <div className="btn-row">
@@ -5474,13 +5450,35 @@ export const SplitResizeHandle = ({
     document.addEventListener("pointercancel", end);
     endDrag.current = end;
   };
+  const SPLIT_KEY_STEP = 2;
   return (
     <Tooltip content="Drag to resize the split (double-click to reset to 50/50)">
       <div
         className="split-resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-valuenow={Math.round(ratio)}
+        aria-valuemin={10}
+        aria-valuemax={90}
+        tabIndex={0}
         style={{ left: splitHandleLeft(ratio) }}
         aria-label="Drag to resize the split"
         onPointerDown={onPointerDown}
+        onKeyDown={(event) => {
+          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          let next: number | null = null;
+          if (event.key === "ArrowLeft") next = Math.max(10, ratio - SPLIT_KEY_STEP);
+          else if (event.key === "ArrowRight") next = Math.min(90, ratio + SPLIT_KEY_STEP);
+          else if (event.key === "Home") next = 10;
+          else if (event.key === "End") next = 90;
+          if (next === null) return;
+          event.preventDefault();
+          event.stopPropagation();
+          // Open the layout-intent window BEFORE mutating column widths (AGENTS.md §3.1 #1 & #4).
+          reader?.hold(LAYOUT_CORRECTION_MS);
+          event.currentTarget.style.left = splitHandleLeft(next);
+          onChange(next);
+        }}
         onDoubleClick={() => {
           onReset();
           // Resetting to 50/50 re-wraps both sides just as a drag does.
@@ -7183,6 +7181,50 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const pane = panelId ?? "main";
+
+  // Single active-pane listener for folded-symbol row activation (`Enter` / `Space` / `X`),
+  // delegating to `toggleFocusedRowSymbolFold` so Folder View never attaches O(files) listeners.
+  useDocumentShortcuts(
+    (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (
+        !matchesShortcut(event, "pr.foldRowActivate") &&
+        !matchesShortcut(event, "pr.toggleHunkSymbol")
+      ) {
+        return;
+      }
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        targetEl?.closest(
+          "button, a, input, textarea, select, summary, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [contenteditable]",
+        )
+      ) {
+        return;
+      }
+      const ui = useUi.getState();
+      const activePanel = ui.panels.panels.find((p) => p.id === ui.panels.active);
+      if (
+        !canRunShortcutScope("diff", event, {
+          activeModal: ui.activeModal,
+          drawerOpen: ui.drawerOpen,
+          searchPanelOpen: ui.searchPanelOpen,
+          lightboxOpen: ui.lightboxImage !== null,
+          sessionsMenuOpen: ui.sessionsMenuOpen,
+          prReady: true,
+          hasPr: ui.pr !== null,
+          inCommitTab: ui.activeCommit !== null,
+          activePanelKind: activePanel ? (activePanel.kind ?? "diff") : "diff",
+        })
+      ) {
+        return;
+      }
+      if (toggleFocusedRowSymbolFold()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    { enabled: active },
+  );
   // The tab's collapse overrides stay bounded by the threads its review has.
   const review = useReview();
   const reviewThreads = review.data?.threads;
@@ -7888,10 +7930,8 @@ const handleFoldRowKeyDown = (
   symbolId: string,
 ): void => {
   if (
-    (event.key === "Enter" || event.key === " " || event.key === "X") &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey
+    matchesShortcut(event, "pr.foldRowActivate") ||
+    matchesShortcut(event, "pr.toggleHunkSymbol")
   ) {
     const targetEl = event.target instanceof HTMLElement ? event.target : null;
     if (
@@ -8077,59 +8117,6 @@ const SymbolExpansionMount = <F extends PlacementFile>({
       annotationPlacements,
     });
   }, [file, shown, symbolMeta, annotationPlacements, onUpdate]);
-  const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
-  const foldsByRightLine = symbolMeta.foldsByRightLine;
-  useEffect(() => {
-    if (!path || !foldsByRightLine || foldsByRightLine.size === 0) return undefined;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return;
-      if (
-        (event.key !== "Enter" && event.key !== " " && event.key !== "X") ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey
-      ) {
-        return;
-      }
-      if (event.shiftKey && event.key !== "X") return;
-      const targetEl = event.target instanceof HTMLElement ? event.target : null;
-      if (
-        targetEl?.closest(
-          "button, a, input, textarea, select, summary, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [contenteditable]",
-        )
-      ) {
-        return;
-      }
-      const ui = useUi.getState();
-      if (ui.activeModal !== null || ui.searchPanelOpen) return;
-      if (ui.dir !== null && ui.path !== path) return;
-      if (ui.dir === null && ui.path !== path) return;
-      if (!ui.focusLine) return;
-      const [side, lineStr] = ui.focusLine.split(":");
-      const lineNum = Number(lineStr);
-      if (!Number.isFinite(lineNum)) return;
-      let rightLine: number | null = side === "RIGHT" ? lineNum : null;
-      if (rightLine === null && shown.hunks) {
-        for (const hunk of shown.hunks) {
-          const matched = hunk.lines.find(
-            (l: DiffLine) => l.oldNumber === lineNum && l.newNumber !== null,
-          );
-          if (matched?.newNumber != null) {
-            rightLine = matched.newNumber;
-            break;
-          }
-        }
-      }
-      if (rightLine === null) return;
-      const fold = foldsByRightLine.get(rightLine);
-      if (!fold) return;
-      event.preventDefault();
-      event.stopPropagation();
-      toggleSymbolFold(path, fold.symbolId);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [path, foldsByRightLine, shown.hunks]);
   return null;
 };
 

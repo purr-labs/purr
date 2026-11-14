@@ -286,4 +286,37 @@ describe("NotesPanel", () => {
     expect(screen.getByText("Saving…").closest("button")?.hasAttribute("disabled")).toBe(true);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("supports Enter to save and Escape to cancel inside NoteEditor without closing NotesPanel", async () => {
+    const note = makeNote({ name: "initial", note: "old body" });
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve(makeNotes([{ ...note, name: "renamed" }])),
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderWithData(<NotesPanel />, { notes: makeNotes([note]) });
+
+    // Escape cancels editing while keeping NotesPanel open
+    fireEvent.click(screen.getByText("Edit"));
+    const nameInput = screen.getByPlaceholderText("Name");
+    fireEvent.change(nameInput, { target: { value: "discarded" } });
+    fireEvent.keyDown(nameInput, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("Name")).toBeNull();
+    expect(useUi.getState().notesPanelOpen).toBe(true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Enter saves the edited note
+    fireEvent.click(screen.getByText("Edit"));
+    const nameInput2 = screen.getByPlaceholderText("Name");
+    fireEvent.change(nameInput2, { target: { value: "renamed" } });
+    fireEvent.keyDown(nameInput2, { key: "Enter" });
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`/notes/${note.id}`),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+  });
 });

@@ -34,6 +34,7 @@ import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { withShortcut } from "../lib/shortcuts.ts";
 import { cx } from "../lib/cx.ts";
 import styles from "./JumpBar.module.css";
 
@@ -319,11 +320,10 @@ export const JumpBar = (): ReactNode => {
           );
         })()}
         <Tooltip
-          content={
-            dir !== null
-              ? "Back to one file at a time (f)"
-              : "View this file's folder as one document (f)"
-          }
+          content={withShortcut(
+            dir !== null ? "Back to one file at a time" : "View this file's folder as one document",
+            "pr.toggleFolderView",
+          )}
         >
           <button
             type="button"
@@ -335,7 +335,13 @@ export const JumpBar = (): ReactNode => {
             Folder<span className={styles["jb-long"]}>{" view"}</span>
           </button>
         </Tooltip>
-        <Tooltip content={path ? "Toggle commit heatmap gutter (b)" : "Open a file first"}>
+        <Tooltip
+          content={
+            path
+              ? withShortcut("Toggle commit heatmap gutter", "pr.toggleBlameGutter")
+              : "Open a file first"
+          }
+        >
           <button
             type="button"
             className={`btn btn-icon-btn btn-toggle${blameGutterOpen ? " on" : ""}`}
@@ -389,7 +395,7 @@ export const JumpBar = (): ReactNode => {
               Wrap
             </button>
           </Tooltip>
-          <Tooltip content="Hide whitespace-only changes (w)">
+          <Tooltip content="Hide whitespace-only changes">
             <button
               type="button"
               className={`btn btn-toggle${hideWhitespace ? " on" : ""}`}
@@ -400,11 +406,12 @@ export const JumpBar = (): ReactNode => {
             </button>
           </Tooltip>
           <Tooltip
-            content={
+            content={withShortcut(
               commentsCollapsed
-                ? "Expand the unresolved comment threads; resolved ones stay folded (h)"
-                : "Collapse every comment thread to one line (h)"
-            }
+                ? "Expand the unresolved comment threads; resolved ones stay folded"
+                : "Collapse every comment thread to one line",
+              "pr.toggleCommentsCollapsed",
+            )}
           >
             <button
               type="button"
@@ -418,7 +425,7 @@ export const JumpBar = (): ReactNode => {
               </span>
             </button>
           </Tooltip>
-          <Tooltip content="Cycle diff context (x)">
+          <Tooltip content={withShortcut("Cycle diff context", "pr.cycleContext")}>
             <span className="seg mini jb-context-seg" role="group" aria-label="Diff context">
               <button
                 type="button"
@@ -464,16 +471,18 @@ export const JumpBar = (): ReactNode => {
               {file && !countsForReview(file) ? (
                 <NothingToReview />
               ) : (
-                <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
-                  <input
-                    type="checkbox"
-                    checked={file?.reviewed ?? false}
-                    onChange={(event) =>
-                      void setReviewed(path, event.target.checked, { advance: true })
-                    }
-                  />
-                  Reviewed
-                </label>
+                <Tooltip content={withShortcut("Toggle reviewed", "pr.toggleReviewed")}>
+                  <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
+                    <input
+                      type="checkbox"
+                      checked={file?.reviewed ?? false}
+                      onChange={(event) =>
+                        void setReviewed(path, event.target.checked, { advance: true })
+                      }
+                    />
+                    Reviewed
+                  </label>
+                </Tooltip>
               )}
             </>
           )}

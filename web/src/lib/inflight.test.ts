@@ -109,6 +109,46 @@ describe("runExclusive", () => {
     unsubscribe();
     expect(seen).toEqual([["k"], []]);
   });
+
+  it("chains runQueued behind an active runExclusive while still dropping duplicate runExclusive calls", async () => {
+    const gate1 = deferred<string>();
+    const gate2 = deferred<string>();
+    const order: string[] = [];
+
+    const first = runExclusive("k", async () => {
+      order.push("start-1");
+      const out = await gate1.promise;
+      order.push("end-1");
+      return out;
+    });
+    const duplicate = runExclusive("k", async () => {
+      order.push("dup");
+      return "dup";
+    });
+    expect(duplicate).toBe(first);
+
+    const queued = runQueued("k", async () => {
+      order.push("start-2");
+      // Key remains continuously in-flight across the handoff
+      expect(isInflight("k")).toBe(true);
+      const out = await gate2.promise;
+      order.push("end-2");
+      return out;
+    });
+
+    await Promise.resolve();
+    expect(order).toEqual(["start-1"]);
+
+    gate1.resolve("one");
+    await expect(first).resolves.toBe("one");
+    await vi.waitFor(() => expect(order).toEqual(["start-1", "end-1", "start-2"]));
+    expect(isInflight("k")).toBe(true);
+
+    gate2.resolve("two");
+    await expect(queued).resolves.toBe("two");
+    expect(isInflight("k")).toBe(false);
+    expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+  });
 });
 
 describe("key builders", () => {
