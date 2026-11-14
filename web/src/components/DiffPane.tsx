@@ -152,7 +152,7 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { ApiError, DiscardedResponseError, isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
-import { ImageDiffView, SVG_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { ImageDiffView, RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -383,6 +383,7 @@ import {
   saveDraftFor,
   setActivePanel,
   setHoveredBlameOid,
+  setMarkdownMode,
   setSvgMode,
   setThreadCollapsed,
   toast,
@@ -390,7 +391,7 @@ import {
   useUi,
   type ComposerTarget,
   type NoteFormTarget,
-  type SvgDiffViewMode,
+  type RenderedDiffViewMode,
   type UiState,
 } from "../store.ts";
 
@@ -4306,6 +4307,9 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const markdownDiffMode = useUi((state) => state.markdownDiffMode);
+  const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const imageZoom = useUi((state) => state.imageZoom);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   return prefsKey({
     view,
@@ -4315,6 +4319,9 @@ const useRowPrefsKey = (view: LayoutViewMode, splitRatio: number): string => {
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    markdownDiffMode,
+    svgDiffMode,
+    imageZoom,
     blameGutterOpen,
     splitRatio,
   });
@@ -5799,7 +5806,8 @@ export const FileDiffBody = memo(function FileDiffBody({
 }): ReactNode {
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
-  const svgMode = useUi((state) => state.svgDiffMode[path] ?? "rendered");
+  const markdownMode = useUi((state) => state.markdownDiffMode);
+  const svgMode = useUi((state) => state.svgDiffMode);
   const pr = useUi((state) => state.pr);
   const session = useConsumerSession(pr);
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
@@ -6440,7 +6448,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         deletions: 0,
         whitespace: "hidden",
       };
-      if (svgMode === "rendered") {
+      if (markdownMode === "rendered") {
         return (
           <BlameGutterContext.Provider value={blameGutter}>
             <FilePathContext.Provider value={path}>
@@ -6457,7 +6465,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                   marksPayload={marksPayload}
                   splitRatio={splitRatio}
                   onSplitRatioChange={commitSplitRatio}
-                  onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+                  onRenderedModeChange={setMarkdownMode}
                   banner={banner}
                   moveStatusBanner={moveStatusBanner}
                   fileThreads={fileThreads}
@@ -6472,11 +6480,11 @@ export const FileDiffBody = memo(function FileDiffBody({
           {banner}
           {moveStatusBanner}
           {fileThreads}
-          <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-            <Segmented<SvgDiffViewMode>
+          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+            <Segmented<RenderedDiffViewMode>
               value="raw"
-              onValueChange={(mode) => setSvgMode(path, mode)}
-              options={SVG_VIEW_OPTIONS}
+              onValueChange={setMarkdownMode}
+              options={RENDERED_VIEW_OPTIONS}
               size="mini"
               aria-label="Markdown diff view"
             />
@@ -6516,7 +6524,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   ) : null;
 
   if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
-    if (isMarkdown && svgMode === "rendered") {
+    if (isMarkdown && markdownMode === "rendered") {
       return (
         <BlameGutterContext.Provider value={blameGutter}>
           <FilePathContext.Provider value={path}>
@@ -6533,7 +6541,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                 marksPayload={marksPayload}
                 splitRatio={splitRatio}
                 onSplitRatioChange={commitSplitRatio}
-                onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+                onRenderedModeChange={setMarkdownMode}
                 banner={banner}
                 modeChangedNote={modeChangedNote}
                 moveStatusBanner={moveStatusBanner}
@@ -6556,7 +6564,7 @@ export const FileDiffBody = memo(function FileDiffBody({
             scope={scope}
             session={session}
             svgMode="rendered"
-            onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
           />
         </PlacementsProvider>
       );
@@ -6568,11 +6576,11 @@ export const FileDiffBody = memo(function FileDiffBody({
         {moveStatusBanner}
         {fileThreads}
         {(isSvg || isMarkdown) && canToggleRaw && (
-          <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-            <Segmented<SvgDiffViewMode>
+          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+            <Segmented<RenderedDiffViewMode>
               value="raw"
-              onValueChange={(mode) => setSvgMode(path, mode)}
-              options={SVG_VIEW_OPTIONS}
+              onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+              options={RENDERED_VIEW_OPTIONS}
               size="mini"
               aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
             />
@@ -6582,7 +6590,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
-  if (isMarkdown && svgMode === "rendered") {
+  if (isMarkdown && markdownMode === "rendered") {
     return (
       <BlameGutterContext.Provider value={blameGutter}>
         <FilePathContext.Provider value={path}>
@@ -6599,7 +6607,7 @@ export const FileDiffBody = memo(function FileDiffBody({
               marksPayload={marksPayload}
               splitRatio={splitRatio}
               onSplitRatioChange={commitSplitRatio}
-              onRenderedModeChange={(mode) => setSvgMode(path, mode)}
+              onRenderedModeChange={setMarkdownMode}
               banner={banner}
               modeChangedNote={modeChangedNote}
               moveStatusBanner={moveStatusBanner}
@@ -6622,7 +6630,7 @@ export const FileDiffBody = memo(function FileDiffBody({
           scope={scope}
           session={session}
           svgMode="rendered"
-          onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+          onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
         />
       </PlacementsProvider>
     );
@@ -6640,7 +6648,7 @@ export const FileDiffBody = memo(function FileDiffBody({
             scope={scope}
             session={session}
             svgMode={isSvg ? svgMode : undefined}
-            onSvgModeChange={canToggleRaw ? (mode) => setSvgMode(path, mode) : undefined}
+            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
           />
         </PlacementsProvider>
       );
@@ -6674,11 +6682,11 @@ export const FileDiffBody = memo(function FileDiffBody({
                   {moveStatusBanner}
                   {fileThreads}
                   {(isSvg || isMarkdown) && canToggleRaw && (
-                    <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-                      <Segmented<SvgDiffViewMode>
+                    <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+                      <Segmented<RenderedDiffViewMode>
                         value="raw"
-                        onValueChange={(mode) => setSvgMode(path, mode)}
-                        options={SVG_VIEW_OPTIONS}
+                        onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+                        options={RENDERED_VIEW_OPTIONS}
                         size="mini"
                         aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
                       />

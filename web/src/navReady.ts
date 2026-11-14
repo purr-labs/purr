@@ -25,6 +25,7 @@ export interface NavInputs {
   context: number;
   hideWhitespace: boolean;
   view: "unified" | "split";
+  markdownDiffMode?: "rendered" | "raw";
 }
 
 /** What changes when the data under a navigation changes (never the composed session: it is new per read). */
@@ -35,6 +36,7 @@ export interface Generations {
   marksGen: number;
   /** The PR's pending review writes (a new list whenever one is added or settles). */
   pending: unknown;
+  markdownDiffMode: "rendered" | "raw";
 }
 
 const rangeDefOf = (i: NavInputs) => {
@@ -57,6 +59,7 @@ export const generations = (i: NavInputs): Generations => ({
   writeGen: 0,
   marksGen: 0,
   pending: pendingFor(i.pr),
+  markdownDiffMode: useUi.getState().markdownDiffMode,
 });
 
 export const sameGenerations = (a: Generations, b: Generations): boolean =>
@@ -64,7 +67,8 @@ export const sameGenerations = (a: Generations, b: Generations): boolean =>
   a.rangeView === b.rangeView &&
   a.writeGen === b.writeGen &&
   a.marksGen === b.marksGen &&
-  a.pending === b.pending;
+  a.pending === b.pending &&
+  a.markdownDiffMode === b.markdownDiffMode;
 
 /** Why a scope could not be made ready: the server refused it, or it is just unavailable now. */
 export type ScopeReadiness = "ready" | { failed: "refused" | "unavailable"; status?: number };
@@ -157,10 +161,10 @@ export const fileData = (i: NavInputs, file: FileView): FileData => {
     byKey = new Map();
     byMarks.set(marks, byKey);
   }
-  const svgMode = isMarkdownFilename(file.path)
-    ? (useUi.getState().svgDiffMode[file.path] ?? "rendered")
+  const mdMode = isMarkdownFilename(file.path)
+    ? (i.markdownDiffMode ?? useUi.getState().markdownDiffMode)
     : "raw";
-  const key = `${i.view}|${svgMode}|${file.path}|${String(file.reviewed)}`;
+  const key = `${i.view}|${mdMode}|${file.path}|${String(file.reviewed)}`;
   const hit = byKey.get(key);
   if (hit) return hit;
   const result = deriveFileData(i, file, diff, marks);
@@ -192,7 +196,7 @@ const deriveFileData = (
   if (
     isMarkdownFilename(file.path) &&
     !shown.binary &&
-    (useUi.getState().svgDiffMode[file.path] ?? "rendered") === "rendered"
+    (i.markdownDiffMode ?? useUi.getState().markdownDiffMode) === "rendered"
   ) {
     const state = useUi.getState();
     const hasBefore = shown.status !== "added" && Boolean(shown.oldPath);
@@ -272,7 +276,7 @@ export const readyFile = async (i: NavInputs, file: FileView): Promise<"ready" |
     }
     if (
       isMarkdownFilename(file.path) &&
-      (useUi.getState().svgDiffMode[file.path] ?? "rendered") === "rendered"
+      (i.markdownDiffMode ?? useUi.getState().markdownDiffMode) === "rendered"
     ) {
       const diff = freshDiff(diffDef);
       const shown = diff ? fileOf(diff, file) : undefined;

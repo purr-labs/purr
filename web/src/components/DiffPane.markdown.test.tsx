@@ -347,9 +347,31 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     expect(wsContainer.textContent).toContain("Deploying Purr");
   });
 
-  it("renders a .md file in Rendered mode by default with the Rendered | Raw switch, and remembers Raw per file in svgDiffMode", () => {
+  it("renders a .md file in Rendered mode by default with the Rendered | Raw switch, and applies Raw globally across markdown files without affecting SVG mode", () => {
+    const OTHER_MD_PATH = "docs/architecture.md";
     seedMdBlobs();
-    const { container } = renderMdPane();
+    seedMdBlobs(BASE_MD, HEAD_MD, OTHER_MD_PATH, OTHER_MD_PATH);
+
+    const session = makeSession({
+      base: "base-sha",
+      head: "head-sha",
+      headFiles: [
+        makeFile(MD_PATH, { additions: 4, deletions: 3 }),
+        makeFile(OTHER_MD_PATH, { additions: 4, deletions: 3 }),
+      ],
+    });
+    const otherFile = makeMdDiffFile({
+      oldPath: OTHER_MD_PATH,
+      path: OTHER_MD_PATH,
+      displayPath: OTHER_MD_PATH,
+    });
+    queryClient.setQueryData(diffKey(fixtureRef, SNAPSHOT, "head", OTHER_MD_PATH, 3, false), {
+      revs: { left: "base-sha", right: "head-sha" },
+      files: [otherFile],
+      whitespaceOnly: false,
+    } satisfies DiffResponse);
+
+    const { container } = renderMdPane({ session });
 
     expect(container.querySelector(".md-diff-table")).not.toBeNull();
     const rawRadio = screen.getByRole("radio", { name: "Raw" });
@@ -357,7 +379,18 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     expect(renderedRadio.getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(rawRadio);
-    expect(useUi.getState().svgDiffMode[MD_PATH]).toBe("raw");
+    expect(useUi.getState().markdownDiffMode).toBe("raw");
+    expect(useUi.getState().svgDiffMode).toBe("rendered");
+    expect(container.querySelector(".md-diff-table")).toBeNull();
+    expect(container.querySelector("table.diff-table")).not.toBeNull();
+
+    // Navigating to the next .md file keeps Raw mode globally
+    act(() => {
+      useUi.setState({
+        path: OTHER_MD_PATH,
+        panels: { active: "main", panels: [{ id: "main", path: OTHER_MD_PATH, dir: null }] },
+      });
+    });
     expect(container.querySelector(".md-diff-table")).toBeNull();
     expect(container.querySelector("table.diff-table")).not.toBeNull();
   });
@@ -1113,7 +1146,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     seedMdBlobs(docText, docText);
 
     // Start in Raw mode with focus on interior paragraph line RIGHT:9
-    useUi.setState({ svgDiffMode: { [MD_PATH]: "raw" }, focusLine: "RIGHT:9" });
+    useUi.setState({ markdownDiffMode: "raw", focusLine: "RIGHT:9" });
 
     let paneEl: HTMLElement | null = null;
     // Mock nonzero row geometry (28px per row) relative to scrollTop
@@ -1593,7 +1626,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       ],
     });
     act(() => {
-      useUi.setState({ svgDiffMode: { [MD_PATH]: "raw" } });
+      useUi.setState({ markdownDiffMode: "raw" });
     });
     cleanup();
     const { container: rawContainer } = renderMdPane({ file: rawFile });
@@ -1695,7 +1728,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     }
   });
 
-  it("accounts for the full sticky stack (file header + .svg-raw-toolbar + sticky hunk header) and CSS custom properties in single-file and Folder views (Round 8 Finding #3)", () => {
+  it("accounts for the full sticky stack (file header + .rendered-raw-toolbar + sticky hunk header) and CSS custom properties in single-file and Folder views (Round 8 Finding #3)", () => {
     seedMdBlobs();
     let paneEl: HTMLElement | null = null;
     const rectSpy = vi
@@ -1704,7 +1737,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
         if (this.classList.contains("diff")) {
           return new DOMRect(0, 0, 800, 600);
         }
-        if (this.hasAttribute("data-svg-raw-toolbar")) {
+        if (this.hasAttribute("data-rendered-raw-toolbar")) {
           // Sticky toolbar pinned at y=0..36
           return new DOMRect(0, 0, 800, 36);
         }
@@ -1744,7 +1777,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     // Folder view (.file-section with data-section-path) + non-default CSS custom property metrics
     try {
       document.documentElement.style.setProperty("--file-section-head-h", "40px");
-      document.documentElement.style.setProperty("--svg-raw-toolbar-h", "38px");
+      document.documentElement.style.setProperty("--rendered-raw-toolbar-h", "38px");
       document.documentElement.style.setProperty("--hunk-head-h", "32px");
 
       const folderContainer = document.createElement("div");
@@ -1756,8 +1789,8 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       section.className = "file-section";
       section.setAttribute("data-section-path", MD_PATH);
       const toolbar = document.createElement("div");
-      toolbar.className = "svg-raw-toolbar";
-      toolbar.setAttribute("data-svg-raw-toolbar", "");
+      toolbar.className = "rendered-raw-toolbar";
+      toolbar.setAttribute("data-rendered-raw-toolbar", "");
       vi.spyOn(toolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 800, 38));
       const table = document.createElement("table");
       const tbody = document.createElement("tbody");
@@ -1785,7 +1818,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       expect(folderCaptured.anchors[0]?.key).toBe("RIGHT:12");
     } finally {
       document.documentElement.style.removeProperty("--file-section-head-h");
-      document.documentElement.style.removeProperty("--svg-raw-toolbar-h");
+      document.documentElement.style.removeProperty("--rendered-raw-toolbar-h");
       document.documentElement.style.removeProperty("--hunk-head-h");
     }
 
@@ -1793,8 +1826,8 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     //    and O(1) getBoundingClientRect reads across 50 hunk headers (Round 9 Findings #1 & #2)
     const styleEl = document.createElement("style");
     styleEl.textContent = `
-      :root { --svg-raw-toolbar-h: 36px; --hunk-head-h: 28px; }
-      :root.compact-sticky { --svg-raw-toolbar-h: 20px; --hunk-head-h: 16px; }
+      :root { --rendered-raw-toolbar-h: 36px; --hunk-head-h: 28px; }
+      :root.compact-sticky { --rendered-raw-toolbar-h: 20px; --hunk-head-h: 16px; }
     `;
     document.head.appendChild(styleEl);
 
@@ -1804,7 +1837,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       .spyOn(HTMLElement.prototype, "getBoundingClientRect")
       .mockImplementation(function (this: HTMLElement): DOMRect {
         rectReads += 1;
-        if (this.hasAttribute("data-svg-raw-toolbar")) {
+        if (this.hasAttribute("data-rendered-raw-toolbar")) {
           return isCompact ? new DOMRect(0, 0, 800, 20) : new DOMRect(0, 0, 800, 36);
         }
         if (this.classList.contains("hunk-head")) {
@@ -1816,7 +1849,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     try {
       const multiPane = document.createElement("div");
       const toolbar = document.createElement("div");
-      toolbar.setAttribute("data-svg-raw-toolbar", "");
+      toolbar.setAttribute("data-rendered-raw-toolbar", "");
       const table = document.createElement("table");
       const tbody = document.createElement("tbody");
       let targetRowEl: HTMLElement | null = null;

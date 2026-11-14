@@ -196,7 +196,7 @@ describe("readFindSources", () => {
     ).toBe(false);
 
     // Toggling to Raw changes sources and validates raw offset 2
-    useUi.setState({ svgDiffMode: { [mdPath]: "raw" } });
+    useUi.setState({ markdownDiffMode: "raw" });
     const rawSources = readFindSources("main");
     expect(sameSources(renderedSources, rawSources)).toBe(false);
     expect(

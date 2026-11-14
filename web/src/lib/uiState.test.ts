@@ -430,6 +430,40 @@ describe("validated reads", () => {
     expect(readPr("octo/purr#8").lastSeen).toBeUndefined();
     expect(readPr("octo/purr#9").lastSeen).toBeUndefined();
   });
+
+  it("validates global markdown/svg rendered-vs-raw and image diff modes", async () => {
+    served = {
+      global: {
+        markdownDiffMode: "raw",
+        svgDiffMode: "rendered",
+        imageDiffMode: "onion-skin",
+        imageZoom: "4x",
+      },
+      prs: {},
+    };
+    await loadUiState();
+    expect(readGlobal()).toMatchObject({
+      markdownDiffMode: "raw",
+      svgDiffMode: "rendered",
+      imageDiffMode: "onion-skin",
+      imageZoom: "4x",
+    });
+
+    served = {
+      global: {
+        markdownDiffMode: "bogus",
+        svgDiffMode: { "assets/logo.svg": "raw" },
+        imageDiffMode: "difference",
+        imageZoom: "16x",
+      },
+      prs: {},
+    };
+    await loadUiState();
+    expect(readGlobal().markdownDiffMode).toBeUndefined();
+    expect(readGlobal().svgDiffMode).toBeUndefined();
+    expect(readGlobal().imageDiffMode).toBeUndefined();
+    expect(readGlobal().imageZoom).toBeUndefined();
+  });
 });
 
 describe("debounce and coalescing", () => {

@@ -12,6 +12,7 @@
 
 import type { CommentsMode } from "./threadCollapse.ts";
 import type { ViewMode } from "./hash.ts";
+import type { ImageZoomMode, RenderedDiffViewMode } from "./uiState.ts";
 
 export type LayoutViewMode = ViewMode | "one-column";
 
@@ -24,6 +25,9 @@ export interface LayoutPrefs {
   commentsMode: CommentsMode;
   showCiAnnotations: boolean;
   showDependencyInsights: boolean;
+  markdownDiffMode: RenderedDiffViewMode;
+  svgDiffMode: RenderedDiffViewMode;
+  imageZoom: ImageZoomMode;
   blameGutterOpen: boolean;
   /** The split divider's ratio (0-100). A folder section that has never rendered assumes 50. */
   splitRatio: number;
@@ -44,6 +48,9 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.commentsMode,
     prefs.showCiAnnotations,
     prefs.showDependencyInsights,
+    prefs.markdownDiffMode,
+    prefs.svgDiffMode,
+    prefs.imageZoom,
     prefs.blameGutterOpen,
     prefs.splitRatio,
   ].join("|");

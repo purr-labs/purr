@@ -127,7 +127,7 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
 
     // Now in raw mode: the diff table should be rendered
     expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
-    expect(document.querySelector(".svg-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
 
     // The Raw button is checked
     const rawButtons = screen.getAllByRole("radio", { name: "Raw" });
@@ -158,7 +158,33 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
     expect(screen.getByAltText(`Before: ${SVG_PATH}`)).toBeTruthy();
   });
 
-  it("honors pre-seeded raw mode in store", () => {
+  it("honors pre-seeded global raw mode in store and carries Raw mode to the next SVG file", () => {
+    const OTHER_SVG = "assets/icon.svg";
+    const otherSvgDiff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [
+        {
+          ...SVG_DIFF.files[0]!,
+          oldPath: OTHER_SVG,
+          path: OTHER_SVG,
+          displayPath: OTHER_SVG,
+        },
+      ],
+    };
+    const multiSvgSession = makeSession({
+      base: "base-sha",
+      head: "head-sha",
+      headFiles: [
+        makeFile(SVG_PATH, { additions: 1, deletions: 1 }),
+        makeFile(OTHER_SVG, { additions: 1, deletions: 1 }),
+      ],
+    });
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", OTHER_SVG, 3, false),
+      otherSvgDiff,
+    );
+
     resetUi({
       booted: true,
       pr: fixtureRef,
@@ -166,30 +192,41 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
       scope: "head",
       view: "unified",
       context: 3,
-      svgDiffMode: { [SVG_PATH]: "raw" },
+      svgDiffMode: "raw",
     });
 
-    renderPane();
+    const { rerender } = renderPane(multiSvgSession);
 
     // Directly in raw mode
     expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
-    expect(document.querySelector(".svg-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
+
+    // Switching to another SVG file preserves Raw mode
+    useUi.setState({
+      path: OTHER_SVG,
+      panels: { active: "main", panels: [{ id: "main", path: OTHER_SVG, dir: null }] },
+    });
+    rerender(<DiffPane />);
+    expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
+    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
   });
 
-  it("store actions setSvgMode and toggleSvgMode update svgDiffMode correctly", () => {
-    expect(useUi.getState().svgDiffMode[SVG_PATH]).toBeUndefined();
+  it("store actions setSvgMode and toggleSvgMode update global svgDiffMode without affecting markdownDiffMode", () => {
+    expect(useUi.getState().svgDiffMode).toBe("rendered");
+    expect(useUi.getState().markdownDiffMode).toBe("rendered");
 
-    setSvgMode(SVG_PATH, "raw");
-    expect(useUi.getState().svgDiffMode[SVG_PATH]).toBe("raw");
+    setSvgMode("raw");
+    expect(useUi.getState().svgDiffMode).toBe("raw");
+    expect(useUi.getState().markdownDiffMode).toBe("rendered");
 
-    toggleSvgMode(SVG_PATH);
-    expect(useUi.getState().svgDiffMode[SVG_PATH]).toBe("rendered");
+    toggleSvgMode();
+    expect(useUi.getState().svgDiffMode).toBe("rendered");
 
-    toggleSvgMode(SVG_PATH);
-    expect(useUi.getState().svgDiffMode[SVG_PATH]).toBe("raw");
+    toggleSvgMode();
+    expect(useUi.getState().svgDiffMode).toBe("raw");
 
-    setSvgMode(SVG_PATH, "rendered");
-    expect(useUi.getState().svgDiffMode[SVG_PATH]).toBe("rendered");
+    setSvgMode("rendered");
+    expect(useUi.getState().svgDiffMode).toBe("rendered");
   });
 
   it("handles renamed SVG without changes: rendered mode shows ImageDiffView, raw mode shows renamed message", () => {
@@ -251,11 +288,11 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
     expect(screen.getByAltText(`After: ${RENAMED_PATH}`)).toBeTruthy();
 
     // Switch to raw mode
-    setSvgMode(RENAMED_PATH, "raw");
+    setSvgMode("raw");
     rerender(<DiffPane />);
 
-    // Raw mode shows "File renamed without changes" and the svg-raw-toolbar
+    // Raw mode shows "File renamed without changes" and the rendered-raw-toolbar
     expect(screen.getByText("File renamed without changes")).toBeTruthy();
-    expect(document.querySelector(".svg-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
   });
 });

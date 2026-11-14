@@ -350,4 +350,33 @@ describe("ImageDiffView", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Fit" }));
     expect(afterImg.className).toContain("image-fit");
   });
+
+  it("remembers comparison mode and zoom globally across image files", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const firstFile = makeImageFile({
+      oldPath: "assets/first.png",
+      path: "assets/first.png",
+      displayPath: "assets/first.png",
+    });
+    const secondFile = makeImageFile({
+      oldPath: "assets/second.png",
+      path: "assets/second.png",
+      displayPath: "assets/second.png",
+    });
+
+    const { unmount } = render(<ImageDiffView file={firstFile} scope="head" session={session} />);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Onion Skin" }));
+    fireEvent.click(screen.getByRole("radio", { name: "2x" }));
+
+    unmount();
+
+    // Mounting a fresh ImageDiffView for another file inherits both global toggles
+    render(<ImageDiffView file={secondFile} scope="head" session={session} />);
+    expect(screen.getByRole("radio", { name: "Onion Skin" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(screen.getByRole("radio", { name: "2x" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("slider", { name: "Overlay opacity" })).toBeTruthy();
+  });
 });

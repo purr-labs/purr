@@ -4,31 +4,37 @@ import type { DiffFile } from "@purr/api-types";
 import { cx } from "../lib/cx.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
-import { openLightbox, useUi, type SvgDiffViewMode } from "../store.ts";
+import {
+  openLightbox,
+  setImageDiffMode,
+  setImageZoom,
+  useUi,
+  type ImageDiffMode,
+  type ImageZoomMode,
+  type RenderedDiffViewMode,
+} from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
 import styles from "./ImageDiffView.module.css";
 
 import { isSvgFilename } from "../lib/diff.ts";
 
+export type { ImageDiffMode, ImageZoomMode };
+
 // Built once: shared by every load-failure message below.
 const WARNING_ICON = (
   <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
 );
-export const SVG_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<SvgDiffViewMode>> = [
+export const RENDERED_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<RenderedDiffViewMode>> = [
   { value: "rendered", label: "Rendered" },
   { value: "raw", label: "Raw" },
 ];
-
-export type ImageDiffMode = "2-up" | "swipe" | "onion-skin";
 
 const MODE_OPTIONS: ReadonlyArray<SegmentedOption<ImageDiffMode>> = [
   { value: "2-up", label: "2-Up" },
   { value: "swipe", label: "Swipe" },
   { value: "onion-skin", label: "Onion Skin" },
 ];
-
-export type ImageZoomMode = "fit" | "1x" | "2x" | "4x" | "8x";
 
 export const ZOOM_OPTIONS: ReadonlyArray<SegmentedOption<ImageZoomMode>> = [
   { value: "fit", label: "Fit" },
@@ -43,8 +49,8 @@ export interface ImageDiffViewProps {
   scope: string;
   /** With its loaded range views: a since scope's left side comes from one. */
   session?: SessionWithRanges;
-  svgMode?: SvgDiffViewMode;
-  onSvgModeChange?: (mode: SvgDiffViewMode) => void;
+  svgMode?: RenderedDiffViewMode;
+  onSvgModeChange?: (mode: RenderedDiffViewMode) => void;
 }
 
 interface ImageDims {
@@ -79,14 +85,14 @@ export const ImageDiffView = ({
   onSvgModeChange,
 }: ImageDiffViewProps): ReactNode => {
   const pr = useUi((state) => state.pr);
+  const mode = useUi((state) => state.imageDiffMode);
+  const zoom = useUi((state) => state.imageZoom);
   // The preview grows as its images load: a block of the pane's place keeper,
   // and a placeholder until an image has loaded (a marker below says so), so
   // that growth is corrected when the preview started above the reader, even
   // while part of it is on screen: a loading image is not read.
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "placeholder-capable" });
-  const [mode, setMode] = useState<ImageDiffMode>("2-up");
-  const [zoom, setZoom] = useState<ImageZoomMode>("fit");
   const [swipePos, setSwipePos] = useState(50);
   const [opacity, setOpacity] = useState(50);
   const [beforeDims, setBeforeDims] = useState<ImageDims | null>(null);
@@ -152,10 +158,10 @@ export const ImageDiffView = ({
       <div className={styles["toolbar"]}>
         <div className={styles["toolbar-modes"]}>
           {canToggleRaw && onSvgModeChange && (
-            <Segmented<SvgDiffViewMode>
+            <Segmented<RenderedDiffViewMode>
               value={svgMode ?? "rendered"}
               onValueChange={onSvgModeChange}
-              options={SVG_VIEW_OPTIONS}
+              options={RENDERED_VIEW_OPTIONS}
               size="mini"
               aria-label="SVG diff view"
             />
@@ -163,7 +169,7 @@ export const ImageDiffView = ({
           {canCompare ? (
             <Segmented<ImageDiffMode>
               value={mode}
-              onValueChange={setMode}
+              onValueChange={setImageDiffMode}
               options={MODE_OPTIONS}
               size="mini"
               aria-label="Image comparison mode"
@@ -177,7 +183,7 @@ export const ImageDiffView = ({
           )}
           <Segmented<ImageZoomMode>
             value={zoom}
-            onValueChange={setZoom}
+            onValueChange={setImageZoom}
             options={ZOOM_OPTIONS}
             size="mini"
             aria-label="Image zoom"

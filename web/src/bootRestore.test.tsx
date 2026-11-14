@@ -652,6 +652,37 @@ describe("restoring the navigation model's state", () => {
     const uiState = await import("./lib/uiState.ts");
     expect(uiState.readGlobal().conversationWidth).toBe(512);
   });
+
+  it("restores and persists global markdown, svg, and image diff modes across relaunches", async () => {
+    const store = await bootStore({
+      global: {
+        markdownDiffMode: "raw",
+        svgDiffMode: "raw",
+        imageDiffMode: "swipe",
+        imageZoom: "2x",
+      },
+      prs: {},
+    });
+    expect(store.useUi.getState()).toMatchObject({
+      markdownDiffMode: "raw",
+      svgDiffMode: "raw",
+      imageDiffMode: "swipe",
+      imageZoom: "2x",
+    });
+
+    store.setMarkdownMode("rendered");
+    store.setSvgMode("rendered");
+    store.setImageDiffMode("onion-skin");
+    store.setImageZoom("4x");
+
+    const uiState = await import("./lib/uiState.ts");
+    expect(uiState.readGlobal()).toMatchObject({
+      markdownDiffMode: "rendered",
+      svgDiffMode: "rendered",
+      imageDiffMode: "onion-skin",
+      imageZoom: "4x",
+    });
+  });
 });
 
 // Restored scope memory can only be pruned by panel id at restore time (no

@@ -97,9 +97,7 @@ export const readFindSources = (panelId: string): FindSources => {
       hunks: accepted ? model.hunks : cached.file.hunks,
       whitespace: cached.file.whitespace,
       renderedFind:
-        accepted && (state.svgDiffMode[p] ?? "rendered") === "rendered"
-          ? model.renderedFind
-          : undefined,
+        accepted && state.markdownDiffMode === "rendered" ? model.renderedFind : undefined,
     };
   });
   return { view, files };

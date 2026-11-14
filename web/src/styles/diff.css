@@ -1518,37 +1518,37 @@ td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before {
   pointer-events: none !important;
 }
 
-.svg-raw-toolbar {
+.rendered-raw-toolbar {
   position: sticky;
   top: 0;
   z-index: 6;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  height: var(--svg-raw-toolbar-h);
+  height: var(--rendered-raw-toolbar-h);
   box-sizing: border-box;
   padding: var(--space-2) var(--space-4);
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border-muted);
 }
 
-.file-section .svg-raw-toolbar {
+.file-section .rendered-raw-toolbar {
   top: var(--file-section-head-h);
 }
 
-[data-svg-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
-  top: var(--svg-raw-toolbar-h);
+[data-rendered-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
+  top: var(--rendered-raw-toolbar-h);
 }
 
-.file-section [data-svg-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
+.file-section [data-rendered-raw-toolbar] ~ .diff-table-wrap tr.hunk-head {
   top: var(--file-section-toolbar-top);
 }
 
-[data-svg-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
-  scroll-margin-top: calc(var(--svg-raw-toolbar-h) + var(--hunk-head-h));
+[data-rendered-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
+  scroll-margin-top: calc(var(--rendered-raw-toolbar-h) + var(--hunk-head-h));
 }
 
-.file-section [data-svg-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
+.file-section [data-rendered-raw-toolbar] ~ .diff-table-wrap tr:not(.hunk-head) {
   scroll-margin-top: calc(var(--file-section-toolbar-top) + var(--hunk-head-h));
 }
 

@@ -16,7 +16,9 @@ const base: DisplayPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  markdownDiffMode: "rendered",
   svgDiffMode: "rendered",
+  imageZoom: "fit",
 };
 
 /** `base` with one preference moved to a different value. */
@@ -36,8 +38,12 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, showCiAnnotations: false };
     case "showDependencyInsights":
       return { ...base, showDependencyInsights: false };
+    case "markdownDiffMode":
+      return { ...base, markdownDiffMode: "raw" };
     case "svgDiffMode":
-      return { ...base, svgDiffMode: "docs/deploying.md:raw" };
+      return { ...base, svgDiffMode: "raw" };
+    case "imageZoom":
+      return { ...base, imageZoom: "2x" };
     default: {
       const unhandled: never = name;
       throw new Error(`no flip for ${String(unhandled)}`);
@@ -74,8 +80,14 @@ describe("display preferences", () => {
     });
   });
 
-  it("wrap and collapse-all re-lay out at once: the short window", () => {
-    for (const name of ["wrap", "commentsMode"] as const) {
+  it("wrap, collapse-all, image zoom, and rendered/raw toggles re-lay out at once: the short window", () => {
+    for (const name of [
+      "wrap",
+      "commentsMode",
+      "markdownDiffMode",
+      "svgDiffMode",
+      "imageZoom",
+    ] as const) {
       expect(displayPrefsChange(base, flipped(name))).toEqual({
         windowMs: LAYOUT_CORRECTION_MS,
         refetches: false,

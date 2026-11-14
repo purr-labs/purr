@@ -320,6 +320,9 @@ describe("DiffPane split view one-sided files", () => {
       commentsMode: "open" as const,
       showCiAnnotations: false,
       showDependencyInsights: false,
+      markdownDiffMode: "rendered" as const,
+      svgDiffMode: "rendered" as const,
+      imageZoom: "fit" as const,
       blameGutterOpen: false,
       splitRatio: 0,
     };

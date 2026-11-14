@@ -386,13 +386,13 @@ export const cleanPanelMemory = (prKeyStr: string): void => {
 
 interface StickyStackTokens {
   fileSectionHeadH: number;
-  svgRawToolbarH: number;
+  renderedRawToolbarH: number;
   hunkHeadH: number;
 }
 
 const DEFAULT_STICKY_TOKENS: StickyStackTokens = {
   fileSectionHeadH: 37,
-  svgRawToolbarH: 36,
+  renderedRawToolbarH: 36,
   hunkHeadH: 28,
 };
 
@@ -406,7 +406,7 @@ const getStickyStackTokens = (): StickyStackTokens => {
   const style = window.getComputedStyle(document.documentElement);
   return {
     fileSectionHeadH: parsePxToken(style.getPropertyValue("--file-section-head-h"), 37),
-    svgRawToolbarH: parsePxToken(style.getPropertyValue("--svg-raw-toolbar-h"), 36),
+    renderedRawToolbarH: parsePxToken(style.getPropertyValue("--rendered-raw-toolbar-h"), 36),
     hunkHeadH: parsePxToken(style.getPropertyValue("--hunk-head-h"), 28),
   };
 };
@@ -417,7 +417,7 @@ export const stickyTopEdge = (
   candidateRow?: Element | null,
 ): number => {
   if (containerRect.height <= 0) return containerRect.top;
-  const toolbar = scopeEl.querySelector<HTMLElement>("[data-svg-raw-toolbar]");
+  const toolbar = scopeEl.querySelector<HTMLElement>("[data-rendered-raw-toolbar]");
   if (!toolbar) return containerRect.top;
   const tokens = getStickyStackTokens();
   const inSection =
@@ -434,7 +434,7 @@ export const stickyTopEdge = (
   ) {
     return containerRect.top;
   }
-  const toolbarH = Math.max(tRect.height, tokens.svgRawToolbarH);
+  const toolbarH = Math.max(tRect.height, tokens.renderedRawToolbarH);
   let edge = Math.max(expectedToolbarTop + toolbarH, tRect.bottom);
 
   const hunkId = candidateRow?.getAttribute("data-hunk-id") ?? null;

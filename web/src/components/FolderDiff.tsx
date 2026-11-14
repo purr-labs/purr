@@ -363,6 +363,9 @@ const FolderDiffInner = ({
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const markdownDiffMode = useUi((state) => state.markdownDiffMode);
+  const svgDiffMode = useUi((state) => state.svgDiffMode);
+  const imageZoom = useUi((state) => state.imageZoom);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
 
   const countsByPath = useFileAnnotationCounts();
@@ -375,6 +378,9 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    markdownDiffMode,
+    svgDiffMode,
+    imageZoom,
     blameGutterOpen,
     splitRatio: 50,
   });
@@ -386,6 +392,9 @@ const FolderDiffInner = ({
     commentsMode,
     showCiAnnotations,
     showDependencyInsights,
+    markdownDiffMode,
+    svgDiffMode,
+    imageZoom,
     blameGutterOpen,
     splitRatio: 0,
   });

@@ -12,7 +12,8 @@ import {
 } from "./navReady.ts";
 import { diffQueryOptions, marksQueryOptions, rangeViewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { makeFile, makeRangeView, makeSession } from "./test/fixtures.tsx";
+import { useUi } from "./store.ts";
+import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
 
 const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const head: NavInputs = { pr, scope: "head", context: 3, hideWhitespace: false, view: "unified" };
@@ -80,6 +81,7 @@ const fetchStub = vi.fn((url: string) => {
 });
 
 beforeEach(() => {
+  resetUi();
   queryClient.clear();
   routes.clear();
   calls.length = 0;
@@ -206,6 +208,12 @@ describe("generations", () => {
     queryClient.setQueryData(sessionKey(pr), makeSession());
     expect(sameGenerations(before, generations(head))).toBe(true);
     queryClient.setQueryData(sessionKey(pr), { ...makeSession(), sinceRevs: ["c".repeat(40)] });
+    expect(sameGenerations(before, generations(head))).toBe(false);
+  });
+
+  it("change when markdownDiffMode flips mid-navigation", () => {
+    const before = generations(head);
+    useUi.setState({ markdownDiffMode: "raw" });
     expect(sameGenerations(before, generations(head))).toBe(false);
   });
 });

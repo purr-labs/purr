@@ -49,8 +49,11 @@ import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import {
-  isSearchMode,
+  isImageDiffMode,
+  isImageZoomMode,
   isProgressMode,
+  isRenderedDiffViewMode,
+  isSearchMode,
   persistGlobal,
   persistPr,
   persistSession,
@@ -58,10 +61,13 @@ import {
   readGlobal,
   readPr,
   readSession,
+  type ImageDiffMode,
+  type ImageZoomMode,
   type InspectorState,
   type InspectorTab,
   type PrUiState,
   type ProgressMode,
+  type RenderedDiffViewMode,
 } from "./lib/uiState.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
@@ -268,11 +274,6 @@ export interface PrSnapshot {
    */
   loadedLargeDiffs: ReadonlySet<string>;
   /**
-   * Diff view mode override per SVG path ("rendered" | "raw"). Session UI state per tab.
-   * Defaults to "rendered".
-   */
-  svgDiffMode: Readonly<Record<string, SvgDiffViewMode>>;
-  /**
    * Per-file symbol expansion and fold state (§3). Session UI state per tab.
    */
   symbolView: Readonly<Record<string, SymbolFileViewState>>;
@@ -286,7 +287,7 @@ export interface PrSnapshot {
   navCursor: NavCursor | null;
 }
 
-export type SvgDiffViewMode = "rendered" | "raw";
+export type { ImageDiffMode, ImageZoomMode, RenderedDiffViewMode };
 
 export interface SymbolFileViewState {
   /** The RIGHT blob (`newOutline.blob`) these symbol IDs belong to (B2). */
@@ -397,7 +398,6 @@ export const freshSnapshot = (): PrSnapshot => {
     booted: false,
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
-    svgDiffMode: {},
     symbolView: {},
     visits: EMPTY_VISITS,
     navCursor: null,
@@ -442,7 +442,6 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   booted: state.booted,
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
-  svgDiffMode: state.svgDiffMode,
   symbolView: state.symbolView,
   visits: state.visits,
   // Not the live cursor: it names a place in this tab's panes as they stood,
@@ -680,6 +679,14 @@ export interface UiState extends PrSnapshot {
   showCiAnnotations: boolean;
   /** Whether to show dependency insights in the diff; persisted, default true. */
   showDependencyInsights: boolean;
+  /** Rendered vs raw diff mode for Markdown files; persisted, applies globally. */
+  markdownDiffMode: RenderedDiffViewMode;
+  /** Rendered vs raw diff mode for SVG files; persisted, applies globally. */
+  svgDiffMode: RenderedDiffViewMode;
+  /** Image diff comparison mode ("2-up" | "swipe" | "onion-skin"); persisted, applies globally. */
+  imageDiffMode: ImageDiffMode;
+  /** Image diff zoom level ("fit" | "1x" | "2x" | "4x" | "8x"); persisted, applies globally. */
+  imageZoom: ImageZoomMode;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -774,6 +781,26 @@ const initialFileSort = (): FileSortMode =>
 
 const initialProgressMode = (): ProgressMode =>
   saved.progressMode && isProgressMode(saved.progressMode) ? saved.progressMode : "files";
+
+const initialMarkdownDiffMode = (): RenderedDiffViewMode => {
+  const mode = readGlobal().markdownDiffMode;
+  return mode && isRenderedDiffViewMode(mode) ? mode : "rendered";
+};
+
+const initialSvgDiffMode = (): RenderedDiffViewMode => {
+  const mode = readGlobal().svgDiffMode;
+  return mode && isRenderedDiffViewMode(mode) ? mode : "rendered";
+};
+
+const initialImageDiffMode = (): ImageDiffMode => {
+  const mode = readGlobal().imageDiffMode;
+  return mode && isImageDiffMode(mode) ? mode : "2-up";
+};
+
+const initialImageZoom = (): ImageZoomMode => {
+  const zoom = readGlobal().imageZoom;
+  return zoom && isImageZoomMode(zoom) ? zoom : "fit";
+};
 
 /** No pre-direction install ever ran a mode in anything but its default direction (path
  * ascending, size descending), so an absent/invalid saved direction falls back
@@ -970,6 +997,10 @@ export const useUi = create<UiState>(() => ({
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   showDependencyInsights: readGlobal().showDependencyInsights ?? true,
+  markdownDiffMode: initialMarkdownDiffMode(),
+  svgDiffMode: initialSvgDiffMode(),
+  imageDiffMode: initialImageDiffMode(),
+  imageZoom: initialImageZoom(),
   hideWhitespace: readBootWhitespaceMode() === "hidden",
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
@@ -2972,31 +3003,46 @@ export const toggleDir = (key: string): void => {
   });
 };
 
-/** Sets the diff view mode ("rendered" | "raw") for an SVG file. */
-export const setSvgMode = (path: string, mode: SvgDiffViewMode): void => {
-  useUi.setState((state) => {
-    if (state.svgDiffMode[path] === mode) return state;
-    return {
-      svgDiffMode: {
-        ...state.svgDiffMode,
-        [path]: mode,
-      },
-    };
-  });
+/** Sets the global diff view mode ("rendered" | "raw") for Markdown files. */
+export const setMarkdownMode = (markdownDiffMode: RenderedDiffViewMode): void => {
+  if (useUi.getState().markdownDiffMode === markdownDiffMode) return;
+  useUi.setState({ markdownDiffMode });
+  persistGlobal({ markdownDiffMode });
 };
 
-/** Toggles the diff view mode between "rendered" and "raw" for an SVG file. */
-export const toggleSvgMode = (path: string): void => {
-  useUi.setState((state) => {
-    const current = state.svgDiffMode[path] ?? "rendered";
-    const next: SvgDiffViewMode = current === "rendered" ? "raw" : "rendered";
-    return {
-      svgDiffMode: {
-        ...state.svgDiffMode,
-        [path]: next,
-      },
-    };
-  });
+/** Toggles the global diff view mode between "rendered" and "raw" for Markdown files. */
+export const toggleMarkdownMode = (): void => {
+  const next: RenderedDiffViewMode =
+    useUi.getState().markdownDiffMode === "rendered" ? "raw" : "rendered";
+  setMarkdownMode(next);
+};
+
+/** Sets the global diff view mode ("rendered" | "raw") for SVG files. */
+export const setSvgMode = (svgDiffMode: RenderedDiffViewMode): void => {
+  if (useUi.getState().svgDiffMode === svgDiffMode) return;
+  useUi.setState({ svgDiffMode });
+  persistGlobal({ svgDiffMode });
+};
+
+/** Toggles the global diff view mode between "rendered" and "raw" for SVG files. */
+export const toggleSvgMode = (): void => {
+  const next: RenderedDiffViewMode =
+    useUi.getState().svgDiffMode === "rendered" ? "raw" : "rendered";
+  setSvgMode(next);
+};
+
+/** Sets the global comparison mode ("2-up" | "swipe" | "onion-skin") for image diffs. */
+export const setImageDiffMode = (imageDiffMode: ImageDiffMode): void => {
+  if (useUi.getState().imageDiffMode === imageDiffMode) return;
+  useUi.setState({ imageDiffMode });
+  persistGlobal({ imageDiffMode });
+};
+
+/** Sets the global zoom mode ("fit" | "1x" | "2x" | "4x" | "8x") for image diffs. */
+export const setImageZoom = (imageZoom: ImageZoomMode): void => {
+  if (useUi.getState().imageZoom === imageZoom) return;
+  useUi.setState({ imageZoom });
+  persistGlobal({ imageZoom });
 };
 
 const EMPTY_SYMBOL_FILE_VIEW: SymbolFileViewState = { expanded: [], unfolded: [] };

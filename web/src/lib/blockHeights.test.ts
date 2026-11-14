@@ -19,6 +19,9 @@ const base: LayoutPrefs = {
   commentsMode: "open",
   showCiAnnotations: true,
   showDependencyInsights: true,
+  markdownDiffMode: "rendered",
+  svgDiffMode: "rendered",
+  imageZoom: "fit",
   blameGutterOpen: false,
   splitRatio: 50,
   width: 800,
@@ -55,6 +58,12 @@ describe("layoutKey", () => {
 
   it("invalidates when showDependencyInsights changes", () => {
     expect(layoutKey(base)).not.toBe(layoutKey({ ...base, showDependencyInsights: false }));
+  });
+
+  it("invalidates when markdownDiffMode, svgDiffMode, or imageZoom changes", () => {
+    expect(layoutKey(base)).not.toBe(layoutKey({ ...base, markdownDiffMode: "raw" }));
+    expect(layoutKey(base)).not.toBe(layoutKey({ ...base, svgDiffMode: "raw" }));
+    expect(layoutKey(base)).not.toBe(layoutKey({ ...base, imageZoom: "2x" }));
   });
 
   it("invalidates when blameGutterOpen changes", () => {

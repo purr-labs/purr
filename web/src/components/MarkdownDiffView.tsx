@@ -58,7 +58,7 @@ import {
 } from "../queries/highlightSnippets.ts";
 import { useBoot, useCommentLinkContext, useConsumerSession } from "../queries.ts";
 import { inSelection } from "../lib/lineSelection.ts";
-import { focusOn, useUi, type SvgDiffViewMode } from "../store.ts";
+import { focusOn, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { Notice } from "../styles/notice.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
@@ -101,7 +101,7 @@ import {
   useSplitTableWidth,
   type PlacementFile,
 } from "./DiffPane.tsx";
-import { SVG_VIEW_OPTIONS } from "./ImageDiffView.tsx";
+import { RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 
 export interface MarkdownDiffViewProps {
   file: DiffFile;
@@ -115,7 +115,7 @@ export interface MarkdownDiffViewProps {
   marksPayload?: MarksPayload;
   splitRatio: number;
   onSplitRatioChange: (ratio: number) => void;
-  onRenderedModeChange: (mode: SvgDiffViewMode) => void;
+  onRenderedModeChange: (mode: RenderedDiffViewMode) => void;
   banner?: ReactNode;
   modeChangedNote?: ReactNode;
   moveStatusBanner?: ReactNode;
@@ -2207,11 +2207,11 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             {modeChangedNote}
             {moveStatusBanner}
             {fileThreads}
-            <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-              <Segmented<SvgDiffViewMode>
+            <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+              <Segmented<RenderedDiffViewMode>
                 value="rendered"
                 onValueChange={onRenderedModeChange}
-                options={SVG_VIEW_OPTIONS}
+                options={RENDERED_VIEW_OPTIONS}
                 size="mini"
                 aria-label="Markdown diff view"
               />

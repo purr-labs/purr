@@ -86,6 +86,18 @@ export type ProgressMode = "files" | "size" | "size-excl-generated";
 export const isProgressMode = (val: unknown): val is ProgressMode =>
   val === "files" || val === "size" || val === "size-excl-generated";
 
+export type RenderedDiffViewMode = "rendered" | "raw";
+export const isRenderedDiffViewMode = (val: unknown): val is RenderedDiffViewMode =>
+  val === "rendered" || val === "raw";
+
+export type ImageDiffMode = "2-up" | "swipe" | "onion-skin";
+export const isImageDiffMode = (val: unknown): val is ImageDiffMode =>
+  val === "2-up" || val === "swipe" || val === "onion-skin";
+
+export type ImageZoomMode = "fit" | "1x" | "2x" | "4x" | "8x";
+export const isImageZoomMode = (val: unknown): val is ImageZoomMode =>
+  val === "fit" || val === "1x" || val === "2x" || val === "4x" || val === "8x";
+
 export type InspectorTab = "convo" | "inbox" | "notes";
 export const isInspectorTab = (value: unknown): value is InspectorTab =>
   value === "convo" || value === "inbox" || value === "notes";
@@ -159,6 +171,10 @@ export interface GlobalUiState {
   autoGroupByTitle?: boolean;
   showCiAnnotations?: boolean;
   showDependencyInsights?: boolean;
+  markdownDiffMode?: RenderedDiffViewMode;
+  svgDiffMode?: RenderedDiffViewMode;
+  imageDiffMode?: ImageDiffMode;
+  imageZoom?: ImageZoomMode;
 }
 
 /**
@@ -552,6 +568,10 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
   set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
+  set(out, "markdownDiffMode", asGuarded(raw.markdownDiffMode, isRenderedDiffViewMode));
+  set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));
+  set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));
+  set(out, "imageZoom", asGuarded(raw.imageZoom, isImageZoomMode));
   return out;
 };
 

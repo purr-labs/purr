@@ -64,6 +64,7 @@ const inputs = (): NavInputs | null => {
     context: effectiveContext(state),
     hideWhitespace: state.hideWhitespace,
     view: state.view,
+    markdownDiffMode: state.markdownDiffMode,
   };
 };
 
@@ -301,6 +302,7 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
         toast(FAILED_TOAST);
         return "failed";
       }
+      i.markdownDiffMode = useUi.getState().markdownDiffMode;
       continue;
     }
     if (!result) return "failed";
@@ -434,6 +436,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     context: effectiveContext(now),
     hideWhitespace: now.hideWhitespace,
     view: now.view,
+    markdownDiffMode: now.markdownDiffMode,
   };
   const file = filesInScope(getSessionNow()!, place.scope).find((f) => f.path === place.path);
   if (!file || (await readyFile(i, file)) === "failed") {
