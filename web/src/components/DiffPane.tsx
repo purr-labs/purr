@@ -4711,9 +4711,18 @@ const SplitCell = ({
       >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
-          {fold && <SymbolFoldMarkerButton fold={fold} path={path} lineText={line.text} />}
+          {fold && (
+            <SymbolFoldMarkerButton
+              fold={fold}
+              path={path}
+              lineText={line.text}
+              mirror={side === "LEFT"}
+            />
+          )}
           <CodeHtml html={html ?? lineHtml(null, null, line.text)} />
-          {isFolded && fold && <SymbolFoldPill fold={fold} path={path} lineText={line.text} />}
+          {isFolded && fold && (
+            <SymbolFoldPill fold={fold} path={path} lineText={line.text} mirror={side === "LEFT"} />
+          )}
           {hasOccurrence && number !== null && (
             <RestoreSelection
               cell={{ kind: "diff", pane: panelId ?? "main", path, side, line: number }}
@@ -4897,6 +4906,9 @@ const SplitRow = memo(function SplitRow({
           html={leftHtml}
           hasOccurrence={hasOccurrenceMark(leftMarksKey)}
           annotationLevel={rowAnnotations.left}
+          // A fold row is an unchanged line, and a context pair shares one
+          // line object, so the left cell shows the right cell's fold.
+          fold={rightFold}
           foldRow={isRightFolded}
         />
         <SplitCell
@@ -7887,14 +7899,19 @@ const handleFoldRowKeyDown = (
   }
 };
 
+/** `mirror` marks the left pane's copy of a control the right pane also
+    shows on the same unchanged line: it works by pointer, while assistive
+    tech and Tab meet the control once, on the right. */
 const SymbolFoldMarkerButton = ({
   fold,
   path,
   lineText,
+  mirror = false,
 }: {
   fold: SymbolFoldInfo;
   path: string;
   lineText: string;
+  mirror?: boolean;
 }): ReactNode => {
   const isFolded = fold.folded !== false;
   // Split view's CSS places the marker in the two columns before the
@@ -7907,6 +7924,8 @@ const SymbolFoldMarkerButton = ({
       data-testid="symbol-fold-marker"
       data-symbol-id={fold.symbolId}
       style={{ "--fold-indent": indent }}
+      aria-hidden={mirror || undefined}
+      tabIndex={mirror ? -1 : undefined}
       aria-label={isFolded ? `Unfold ${fold.symbolName}` : `Fold ${fold.symbolName}`}
       aria-expanded={!isFolded}
       onClick={(event) => {
@@ -7923,10 +7942,12 @@ const SymbolFoldPill = ({
   fold,
   path,
   lineText,
+  mirror = false,
 }: {
   fold: SymbolFoldInfo;
   path: string;
   lineText: string;
+  mirror?: boolean;
 }): ReactNode => {
   const hasOpeningBrace = lineText.trimEnd().endsWith("{");
   return (
@@ -7935,6 +7956,8 @@ const SymbolFoldPill = ({
       className="symbol-fold-pill"
       data-testid="symbol-fold-pill"
       data-symbol-id={fold.symbolId}
+      aria-hidden={mirror || undefined}
+      tabIndex={mirror ? -1 : undefined}
       aria-label={`Unfold ${fold.symbolName} (${fold.hiddenCount} unchanged ${
         fold.hiddenCount === 1 ? "line" : "lines"
       })`}

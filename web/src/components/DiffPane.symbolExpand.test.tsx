@@ -705,8 +705,9 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
     });
   });
 
-  it("expanding a container folds unchanged member symbols with ▸ in .marker and inline fold text, and clicking unfolds (unified and split views, F5)", async () => {
-    for (const viewMode of ["unified", "split"] as const) {
+  it.each(["unified", "split"] as const)(
+    "expanding a container folds unchanged member symbols with ▸ in .marker and inline fold text, and clicking unfolds (%s view, F5)",
+    async (viewMode) => {
       cleanup();
       queryClient.clear();
       await openPane({ viewMode });
@@ -754,14 +755,40 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       expect(pane.querySelector('tr[data-right-key="RIGHT:36"]')).toBeTruthy();
 
       const foldPills = screen.getAllByTestId("symbol-fold-pill");
-      expect(foldPills.map((p) => p.textContent)).toEqual([
+      const pillTexts = [
         "⋯ }  3 unchanged lines",
         "⋯ }  4 unchanged lines",
         "⋯ }  2 unchanged lines",
-      ]);
+      ];
+      // Split mirrors each fold in the left pane (same unchanged line): the
+      // left copy works by pointer and is hidden from assistive tech, so
+      // role queries above still find one control per fold.
+      expect(foldPills.map((p) => p.textContent)).toEqual(
+        viewMode === "split" ? pillTexts.flatMap((t) => [t, t]) : pillTexts,
+      );
+      if (viewMode === "split") {
+        const leftMarker = row20!.querySelector<HTMLElement>(
+          'td.code[data-side="LEFT"] .symbol-fold-marker',
+        );
+        expect(leftMarker?.textContent).toBe("▸");
+        expect(leftMarker?.getAttribute("aria-hidden")).toBe("true");
+        expect(leftMarker?.tabIndex).toBe(-1);
+        fireEvent.click(leftMarker!);
+        await waitFor(() => {
+          expect(pane.querySelector('tr[data-right-key="RIGHT:21"]')).toBeTruthy();
+        });
+        fireEvent.click(
+          pane.querySelector<HTMLElement>(
+            'tr[data-right-key="RIGHT:20"] td.code[data-side="LEFT"] .symbol-fold-marker',
+          )!,
+        );
+        await waitFor(() => {
+          expect(pane.querySelector('tr[data-right-key="RIGHT:21"]')).toBeNull();
+        });
+      }
 
       // 1. Clicking constructor's ▸ marker button unfolds lines 21..23 and switches the marker to ▾ ("Fold constructor", aria-expanded="true")
-      fireEvent.click(unfoldConstructorMarker);
+      fireEvent.click(screen.getByRole("button", { name: "Unfold constructor" }));
       await waitFor(() => {
         expect(pane.querySelector('tr[data-right-key="RIGHT:21"]')).toBeTruthy();
       });
@@ -783,7 +810,7 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       ).toBe("false");
 
       // 3. Clicking constructor's trailing `{ ⋯ }` pill still unfolds as a second way to unfold
-      fireEvent.click(screen.getAllByTestId("symbol-fold-pill")[0]!);
+      fireEvent.click(screen.getAllByTestId("symbol-fold-pill").at(viewMode === "split" ? 1 : 0)!);
       await waitFor(() => {
         expect(pane.querySelector('tr[data-right-key="RIGHT:21"]')).toBeTruthy();
       });
@@ -822,8 +849,8 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       await waitFor(() => {
         expect(pane.querySelector('tr[data-right-key="RIGHT:21"]')).toBeTruthy();
       });
-    }
-  });
+    },
+  );
 
   it("supports nested container fold, unfold, and refold via ▸ and ▾ markers", async () => {
     const innerTest1 = sym("test", "inner test 1", 21, 24, [], 21);
@@ -1615,6 +1642,7 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
                 leftStripInsideTable: number;
                 foldStripToMarkerGap: number;
                 markerToTextGap: number;
+                leftMarkerToTextGap: number | null;
                 changedStripToTextGap: number;
                 changedStripToCodeCell: number;
               }
@@ -1653,10 +1681,10 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
               };
               const r20 = row(20);
               const strip20Rect = r20.querySelector('td.num[data-side="RIGHT"] .line-actions').getBoundingClientRect();
-              const marker20Rect = r20.querySelector(".symbol-fold-marker").getBoundingClientRect();
-              const textStart = (line) => {
+              const marker20Rect = (r20.querySelector('td.code[data-side="RIGHT"] .symbol-fold-marker') || r20.querySelector(".symbol-fold-marker")).getBoundingClientRect();
+              const textStart = (line, side = "RIGHT") => {
                 const r = row(line);
-                const cell = r.querySelector('td.code[data-side="RIGHT"]') || r.querySelector("td.code");
+                const cell = r.querySelector('td.code[data-side="' + side + '"]') || r.querySelector("td.code");
                 const span = cell.querySelector(".code-body > span:not(.marker)");
                 const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
                 let tNode = walker.nextNode();
@@ -1694,6 +1722,10 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
                 })(),
                 foldStripToMarkerGap: Math.round((marker20Rect.left - strip20Rect.right) * 100) / 100,
                 markerToTextGap: Math.round((textStart(20) - marker20Rect.right) * 100) / 100,
+                leftMarkerToTextGap: (() => {
+                  const m = r20.querySelector('td.code[data-side="LEFT"] .symbol-fold-marker');
+                  return m ? Math.round((textStart(20, "LEFT") - m.getBoundingClientRect().right) * 100) / 100 : null;
+                })(),
                 changedStripToTextGap: Math.round((textStart35 - strip35Rect.right) * 100) / 100,
                 changedStripToCodeCell: Math.round((cell35.getBoundingClientRect().left - strip35Rect.right) * 100) / 100,
               };
@@ -1760,9 +1792,19 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       for (const mode of ["split-wrap", "split-nowrap"]) {
         // Split has no sign column: ▸ sits in the indentation, ending at
         // the line's first character rather than in the cell's padding.
-        const gap = measured[mode]!.markerToTextGap;
-        expect(gap, `${mode} ▸ ends at the line's first character`).toBeGreaterThanOrEqual(-0.5);
-        expect(gap, `${mode} ▸ ends at the line's first character`).toBeLessThanOrEqual(0.5);
+        for (const [side, gap] of [
+          ["right", measured[mode]!.markerToTextGap],
+          ["left", measured[mode]!.leftMarkerToTextGap],
+        ] as const) {
+          expect(gap, `${mode} ${side} ▸ ends at the line's first character`).not.toBeNull();
+          expect(
+            gap!,
+            `${mode} ${side} ▸ ends at the line's first character`,
+          ).toBeGreaterThanOrEqual(-0.5);
+          expect(gap!, `${mode} ${side} ▸ ends at the line's first character`).toBeLessThanOrEqual(
+            0.5,
+          );
+        }
       }
       for (const mode of ["unified-wrap", "unified-nowrap"]) {
         // Two number columns hold the whole four-button strip.
