@@ -1393,6 +1393,21 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
         expect(table?.classList.contains("split")).toBe(viewMode === "split");
         expect(table?.classList.contains("nowrap")).toBe(!wrapEnabled);
       });
+      // A left-pane strip, so the snapshot can check it is never clipped by
+      // the table's left edge (split's left number cell is the row's first cell).
+      const hostLeft = pane.querySelector<HTMLElement>(
+        'td.num[data-action-host][data-action-side="LEFT"]',
+      )!;
+      fireEvent.pointerOver(hostLeft);
+      await frame();
+      const stripLeftClone = hostLeft
+        .querySelector(":scope > [data-action-slot] > .line-actions")!
+        .cloneNode(true);
+      if (stripLeftClone instanceof Element) {
+        stripLeftClone.setAttribute("data-blame-open", "");
+        stripLeftClone.setAttribute("data-test-left-strip", "");
+      }
+
       const host20 = pane.querySelector<HTMLElement>(
         'td.num[data-action-host][data-action-side="RIGHT"][data-action-line="20"]',
       )!;
@@ -1415,10 +1430,16 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
       )!;
       strip35.setAttribute("data-blame-open", "");
       host20.querySelector<HTMLElement>(":scope > [data-action-slot]")!.appendChild(strip20Clone);
+      hostLeft
+        .querySelector<HTMLElement>(":scope > [data-action-slot]")!
+        .appendChild(stripLeftClone);
 
       snapshots[label] = pane.querySelector(".diff-table-wrap")!.outerHTML;
       if (strip20Clone instanceof Element) {
         strip20Clone.remove();
+      }
+      if (stripLeftClone instanceof Element) {
+        stripLeftClone.remove();
       }
     }
 
@@ -1591,8 +1612,11 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
                 codeLeft24: number;
                 codeLeft29: number;
                 codeLeft33: number;
+                leftStripInsideTable: number;
                 foldStripToMarkerGap: number;
+                markerToTextGap: number;
                 changedStripToTextGap: number;
+                changedStripToCodeCell: number;
               }
             >;
             failures: Record<
@@ -1630,24 +1654,28 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
               const r20 = row(20);
               const strip20Rect = r20.querySelector('td.num[data-side="RIGHT"] .line-actions').getBoundingClientRect();
               const marker20Rect = r20.querySelector(".symbol-fold-marker").getBoundingClientRect();
+              const textStart = (line) => {
+                const r = row(line);
+                const cell = r.querySelector('td.code[data-side="RIGHT"]') || r.querySelector("td.code");
+                const span = cell.querySelector(".code-body > span:not(.marker)");
+                const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                let tNode = walker.nextNode();
+                while (tNode) {
+                  const nonWs = tNode.textContent.search(/\\S/);
+                  if (nonWs !== -1) {
+                    const rng = document.createRange();
+                    rng.setStart(tNode, nonWs);
+                    rng.setEnd(tNode, tNode.textContent.length);
+                    return rng.getBoundingClientRect().left;
+                  }
+                  tNode = walker.nextNode();
+                }
+                return span.getBoundingClientRect().left;
+              };
               const r35 = row(35);
               const strip35Rect = r35.querySelector('td.num[data-side="RIGHT"] .line-actions').getBoundingClientRect();
+              const textStart35 = textStart(35);
               const cell35 = r35.querySelector('td.code[data-side="RIGHT"]') || r35.querySelector("td.code");
-              const span35 = cell35.querySelector(".code-body > span:not(.marker)");
-              const walker = document.createTreeWalker(span35, NodeFilter.SHOW_TEXT);
-              let textStart35 = span35.getBoundingClientRect().left;
-              let tNode = walker.nextNode();
-              while (tNode) {
-                const nonWs = tNode.textContent.search(/\\S/);
-                if (nonWs !== -1) {
-                  const rng = document.createRange();
-                  rng.setStart(tNode, nonWs);
-                  rng.setEnd(tNode, tNode.textContent.length);
-                  textStart35 = rng.getBoundingClientRect().left;
-                  break;
-                }
-                tNode = walker.nextNode();
-              }
               folds[mode] = {
                 normalRow18: h(18),
                 foldConstructor20: h(20),
@@ -1659,8 +1687,15 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
                 codeLeft24: codeLeft(24),
                 codeLeft29: codeLeft(29),
                 codeLeft33: codeLeft(33),
+                leftStripInsideTable: (() => {
+                  const strip = root.querySelector("[data-test-left-strip]");
+                  const table = root.querySelector("table.diff-table");
+                  return Math.round((strip.getBoundingClientRect().left - table.getBoundingClientRect().left) * 100) / 100;
+                })(),
                 foldStripToMarkerGap: Math.round((marker20Rect.left - strip20Rect.right) * 100) / 100,
+                markerToTextGap: Math.round((textStart(20) - marker20Rect.right) * 100) / 100,
                 changedStripToTextGap: Math.round((textStart35 - strip35Rect.right) * 100) / 100,
+                changedStripToCodeCell: Math.round((cell35.getBoundingClientRect().left - strip35Rect.right) * 100) / 100,
               };
             }
 
@@ -1717,6 +1752,24 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
           m.foldStripToMarkerGap,
           `${mode} 3-button strip clears ▸ marker`,
         ).toBeGreaterThanOrEqual(3);
+        expect(
+          m.leftStripInsideTable,
+          `${mode} left-pane strip starts inside the table (not clipped)`,
+        ).toBeGreaterThanOrEqual(0);
+      }
+      for (const mode of ["split-wrap", "split-nowrap"]) {
+        // Split has no sign column: ▸ sits in the indentation, ending at
+        // the line's first character rather than in the cell's padding.
+        const gap = measured[mode]!.markerToTextGap;
+        expect(gap, `${mode} ▸ ends at the line's first character`).toBeGreaterThanOrEqual(-0.5);
+        expect(gap, `${mode} ▸ ends at the line's first character`).toBeLessThanOrEqual(0.5);
+      }
+      for (const mode of ["unified-wrap", "unified-nowrap"]) {
+        // Two number columns hold the whole four-button strip.
+        expect(
+          measured[mode]!.changedStripToCodeCell,
+          `${mode} 4-button strip stays in the gutter`,
+        ).toBeGreaterThanOrEqual(0);
       }
       expect(
         measured["split-wrap"]!.changedStripToTextGap,

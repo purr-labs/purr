@@ -1309,8 +1309,8 @@ describe("help modal sizing", () => {
     // Geometry is unconditional (absolute overlay of the host gutter number
     // cell): no sticky, no negative margin, no transform, no float.
     expect(actions).toMatch(/position:\s*absolute/);
-    expect(actions).toMatch(/left:\s*4px/);
-    expect(actions).toMatch(/width:\s*60px/);
+    expect(actions).toMatch(/left:\s*0/);
+    expect(actions).toMatch(/width:\s*max-content/);
     expect(actions).toMatch(/height:\s*18px/);
     expect(actions).not.toMatch(/sticky/);
     expect(actions).not.toMatch(/transform/);

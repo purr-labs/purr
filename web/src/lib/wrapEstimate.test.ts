@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { charsPerLine, visualLength, wrappedLines } from "./wrapEstimate.ts";
+import { charsPerLine, indentColumns, visualLength, wrappedLines } from "./wrapEstimate.ts";
 
 describe("wrap estimate", () => {
   it("counts a tab to the next tab stop", () => {
@@ -21,5 +21,17 @@ describe("wrap estimate", () => {
     // 22px of padding (12 left, 10 right), 7.2px characters.
     expect(charsPerLine(742, 7.2)).toBe(100);
     expect(charsPerLine(10, 7.2)).toBe(1);
+  });
+});
+
+describe("indentColumns", () => {
+  it("counts leading indentation in columns, tabs reaching the next stop", () => {
+    expect(indentColumns("foo")).toBe(0);
+    expect(indentColumns("    foo")).toBe(4);
+    expect(indentColumns("\t\tfoo")).toBe(4);
+    // A space before a tab still ends at the tab's stop (2), not 1 + 2.
+    expect(indentColumns(" \tfoo")).toBe(2);
+    expect(indentColumns("\t foo")).toBe(3);
+    expect(indentColumns("   ")).toBe(3);
   });
 });

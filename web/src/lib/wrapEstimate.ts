@@ -54,6 +54,10 @@ export interface WrapChars {
 /** Tab stops in a diff row (diff.css `tab-size: 2`). */
 export const TAB_SIZE = 2;
 
+/** Columns of a diff row's leading indentation, tab stops included. */
+export const indentColumns = (text: string): number =>
+  visualLength(/^[ \t]*/.exec(text)![0], TAB_SIZE);
+
 /** A unified row's visual lines: one without wrapping. */
 export const unifiedRowLines = (line: { text: string }, chars: WrapChars | null): number =>
   chars ? wrappedLines(line.text, chars.unified, TAB_SIZE) : 1;

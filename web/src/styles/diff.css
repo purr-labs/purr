@@ -390,18 +390,30 @@ td.code .marker {
 .line-actions {
   /* Nothing mounted visually at rest (also removes thousands of layers).
      Geometry is unconditional here; ONLY visibility is conditional (row
-     hover or an open blame popover below). Unified starts at 4px (extending
-     8px into the 12px code padding, 4px clear of the 1ch marker); split shifts
-     to -8px so 3-button strips clear ▸ by 4px and 4-button strips clear code. */
+     hover or an open blame popover below). The strip stays inside the
+     line-number gutter, never on code. A single number column (each split
+     pane, a one-sided file) is narrower than the strip, so the strip starts
+     at the column's left edge: when that column is the row's first cell, a
+     negative offset would be clipped by the scroller. Two columns (unified)
+     hold even the four-button strip, so it ends at the gutter's right edge
+     (below). In a single column the three-button strip ends 2px into the
+     code cell's 12px padding, clear of the fold marker in the indentation;
+     the four-button strip (changed lines, which never fold) ends 22px in,
+     within code indented two columns. */
   position: absolute;
   top: 0;
-  left: 4px;
-  width: 60px;
+  left: 0;
+  width: max-content;
   height: 18px;
   margin: 0;
   display: none;
-  gap: 3px;
+  gap: var(--space-1);
   z-index: 4;
+}
+
+td.num + td.num[data-action-host] .line-actions {
+  left: auto;
+  right: 0;
 }
 
 tr:hover .line-actions,
@@ -1455,10 +1467,6 @@ td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before {
   vertical-align: middle;
 }
 
-.line-actions:has(.mark-button) {
-  width: 81px;
-}
-
 .line-actions .comment-button {
   flex: none;
 }
@@ -2366,21 +2374,20 @@ td.code .marker {
   color: var(--text);
 }
 
-.diff-table.split td.code.symbol-fold-marker-cell {
-  padding-left: 0;
-}
-
+/* Split view has no sign column, so ▸ sits in the line's own indentation,
+   in the two columns before its first character. Fold rows are members of
+   an expanded container, so they are indented, and being unchanged they
+   carry the three-button hover strip, which ends inside the cell's left
+   padding. A line indented less than two columns falls back to the padding. */
 .diff-table.split td.code.symbol-fold-marker-cell .code-body {
-  padding-left: var(--space-5);
+  position: relative;
 }
 
 .diff-table.split td.code .symbol-fold-marker {
-  width: var(--space-5);
-  margin-left: calc(-1 * var(--space-5));
-}
-
-.diff-table.split .line-actions {
-  left: calc(-1 * var(--space-4));
+  position: absolute;
+  top: 0;
+  left: max(calc(var(--fold-indent, 0) * 1ch - 2ch), calc(-1 * var(--space-5)));
+  width: 2ch;
 }
 
 .symbol-fold-pill {

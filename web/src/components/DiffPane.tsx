@@ -218,6 +218,7 @@ import {
   cachedMonoCharPx,
   charsPerLine,
   monoCharPx,
+  indentColumns,
   splitRowLines,
   unifiedRowLines,
   type WrapChars,
@@ -4260,7 +4261,7 @@ const UnifiedRow = memo(function UnifiedRow({
               it's never clipped by the scrollport. */}
           <div className="code-body">
             {fold ? (
-              <SymbolFoldMarkerButton fold={fold} path={path} />
+              <SymbolFoldMarkerButton fold={fold} path={path} lineText={line.text} />
             ) : (
               <span className="marker">{marker}</span>
             )}
@@ -4710,7 +4711,7 @@ const SplitCell = ({
       >
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
-          {fold && <SymbolFoldMarkerButton fold={fold} path={path} />}
+          {fold && <SymbolFoldMarkerButton fold={fold} path={path} lineText={line.text} />}
           <CodeHtml html={html ?? lineHtml(null, null, line.text)} />
           {isFolded && fold && <SymbolFoldPill fold={fold} path={path} lineText={line.text} />}
           {hasOccurrence && number !== null && (
@@ -7889,17 +7890,23 @@ const handleFoldRowKeyDown = (
 const SymbolFoldMarkerButton = ({
   fold,
   path,
+  lineText,
 }: {
   fold: SymbolFoldInfo;
   path: string;
+  lineText: string;
 }): ReactNode => {
   const isFolded = fold.folded !== false;
+  // Split view's CSS places the marker in the two columns before the
+  // line's first character.
+  const indent = indentColumns(lineText);
   return (
     <button
       type="button"
       className="marker symbol-fold-marker"
       data-testid="symbol-fold-marker"
       data-symbol-id={fold.symbolId}
+      style={{ "--fold-indent": indent }}
       aria-label={isFolded ? `Unfold ${fold.symbolName}` : `Fold ${fold.symbolName}`}
       aria-expanded={!isFolded}
       onClick={(event) => {
