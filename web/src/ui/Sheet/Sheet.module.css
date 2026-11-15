@@ -67,6 +67,7 @@
   transform: none;
   width: 480px;
   overflow-y: auto;
+  overflow-x: hidden;
   min-height: 0;
 }
 

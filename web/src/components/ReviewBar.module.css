@@ -55,7 +55,8 @@
   flex-direction: column;
   gap: var(--space-2, 4px);
   max-height: 320px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .review-bar-pending-item {
@@ -101,9 +102,12 @@
   justify-content: space-between;
   gap: var(--space-2, 4px);
   width: 100%;
+  min-width: 0;
 }
 
 .review-bar-pending-loc {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: var(--fs-small);
   color: var(--text-muted);
@@ -120,6 +124,7 @@
 .review-bar-pending-actions {
   margin-left: auto;
   flex: none;
+  align-self: flex-start;
 }
 
 .review-bar-pending-item textarea {
@@ -141,6 +146,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2, 4px);
+  margin-left: var(--space-2, 4px);
+  vertical-align: middle;
 }
 
 .held-outbox {

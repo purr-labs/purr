@@ -2473,6 +2473,27 @@ describe("button styling and action row fixes", () => {
     expect(reviewBarCss).not.toMatch(/\.drawer-actions\s+button[^{]*\{[^}]*margin-left:\s*auto/);
   });
 
+  it("submit review popper constrains long pending-comment file paths without horizontal scroll", () => {
+    const reviewBarCss = read("components/ReviewBar.module.css");
+    const sheetCss = read("ui/Sheet/Sheet.module.css");
+
+    const sheetReview = ruleBody(".review", sheetCss);
+    expect(sheetReview).toMatch(/overflow-y:\s*auto/);
+    expect(sheetReview).toMatch(/overflow-x:\s*hidden/);
+
+    const pendingList = ruleBody(".review-bar-pending", reviewBarCss);
+    expect(pendingList).toMatch(/overflow-y:\s*auto/);
+    expect(pendingList).toMatch(/overflow-x:\s*hidden/);
+    expect(pendingList).not.toMatch(/\boverflow:\s*auto/);
+
+    const head = ruleBody(".review-bar-pending-head", reviewBarCss);
+    expect(head).toMatch(/min-width:\s*0/);
+
+    const loc = ruleBody(".review-bar-pending-loc", reviewBarCss);
+    expect(loc).toMatch(/min-width:\s*0/);
+    expect(loc).toMatch(/overflow-wrap:\s*anywhere/);
+  });
+
   it("inbox.css replaces invalid --space-xs token with --space-2", () => {
     const inbox = read("styles/inbox.css");
     expect(inbox).not.toContain("var(--space-xs)");
