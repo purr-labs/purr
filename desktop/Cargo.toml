@@ -77,10 +77,19 @@ windows-sys = { version = "0.61", features = [
 
 # Local builds: thin LTO keeps a one-line change to ~20 s instead of ~110 s,
 # for ~1.5 MB more shell next to a ~90 MB Bun sidecar.
+#
+# Deliberately NOT `panic = "abort"`: on macOS, `wry`'s `WKURLSchemeTask`
+# responder catches Objective-C `NSException`s (when WebKit stops an in-flight
+# `tauri://` or `ipc://` task during navigation) via `objc2::exception::catch`
+# across `extern "C-unwind"`. Both `objc2` and the Rust Reference specify that
+# `panic = "abort"` turns any foreign unwind crossing `extern "C-unwind"` into
+# an immediate `panic_cannot_unwind` abort before `@catch` can run:
+# - https://docs.rs/objc2/0.6.5/objc2/exception/fn.catch.html
+# - https://doc.rust-lang.org/reference/items/functions.html#unwinding
+# - https://github.com/tauri-apps/wry/issues/1822
 [profile.release]
 lto = "thin"
 opt-level = "s"
-panic = "abort"
 strip = true
 
 # Shipped builds (`bun run build:desktop:release`): whole-program LTO, the

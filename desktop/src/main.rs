@@ -156,11 +156,10 @@ fn is_splash(url: &Url) -> bool {
     }
 }
 
-/// Writes every panic to the log before the process goes down. Release
-/// builds abort on panic and are stripped, and an app opened from Finder has
-/// no stderr anyone sees, so without this a crash report names no cause.
-/// The message and its source location (which crate, which line) are enough
-/// to find it; the default hook still runs for a terminal launch.
+/// Writes every panic to the log. Release builds are stripped, and an app
+/// opened from Finder has no stderr anyone sees, so without this a panic names
+/// no cause. The message and its source location (which crate, which line) are
+/// enough to find it; the default hook still runs for a terminal launch.
 fn log_panics() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -1080,5 +1079,31 @@ mod tests {
             canvas_color_for(Theme::Light, Some("paper")),
             Color(255, 252, 240, 255)
         );
+    }
+
+    #[test]
+    fn release_and_dist_profiles_allow_unwinding_for_objc_exception_catch() {
+        let mut current = None;
+        for raw_line in include_str!("../Cargo.toml").lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.starts_with('[') && line.ends_with(']') {
+                current = Some(line);
+                continue;
+            }
+            if matches!(current, Some("[profile.release]" | "[profile.dist]")) {
+                if let Some((key, value)) = line.split_once('=') {
+                    if key.trim() == "panic" {
+                        assert_ne!(
+                            value.trim().trim_matches('"'),
+                            "abort",
+                            "{} must not set panic = \"abort\": wry's WKURLSchemeTask \
+                             responder catches NSExceptions via objc2::exception::catch across \
+                             extern \"C-unwind\", which aborts in panic_cannot_unwind under panic=abort",
+                            current.unwrap()
+                        );
+                    }
+                }
+            }
+        }
     }
 }
