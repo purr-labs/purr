@@ -1975,6 +1975,25 @@ describe("Phase 7 — shell scoping and overlay scrollbars (spec §3.3, §3.5)",
     expect(css).not.toContain("--glass");
     expect(css).not.toContain("backdrop-filter");
   });
+
+  it("gives macOS desktop a 52px unified toolbar with concentric corner padding, restores 16px in fullscreen, and dims when inactive", () => {
+    expect(ruleBody(".tb-toolbar")).toMatch(
+      /padding:\s*0\s+var\(--toolbar-pad-end,\s*var\(--space-5\)\)\s+0\s+var\(--toolbar-pad-start,\s*var\(--space-5\)\)/,
+    );
+    const macRule = ruleBody('html[data-shell="desktop"][data-platform="macos"]', shellCss);
+    expect(macRule).toMatch(/--toolbar-h:\s*52px/);
+    expect(macRule).toMatch(/--toolbar-pad-start:\s*88px/);
+    expect(macRule).toMatch(/--toolbar-pad-end:\s*var\(--space-6\)/);
+    expect(
+      ruleBody('html[data-shell="desktop"][data-platform="macos"][data-fullscreen]', shellCss),
+    ).toMatch(/--toolbar-pad-start:\s*var\(--space-6\)/);
+    expect(
+      ruleBody(
+        'html[data-shell="desktop"][data-platform="macos"][data-window-inactive] .tb-toolbar > *',
+        shellCss,
+      ),
+    ).toMatch(/opacity:\s*0\.72/);
+  });
 });
 
 describe("Phase 7 — typography polish (spec §3.5)", () => {
@@ -2195,8 +2214,10 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       expect(ruleBody(".tb-toolbar")).toMatch(/z-index:\s*(20|var\(--z-sticky\))/);
     });
 
-    it("pins min-width: 96px on .tb-capsule .pr-title", () => {
-      expect(ruleBody(".tb-capsule .pr-title")).toMatch(/min-width:\s*96px/);
+    it("pins min-width: 96px and flex: 0 1 auto on .tb-capsule .pr-title so unused capsule space remains draggable", () => {
+      const rule = ruleBody(".tb-capsule .pr-title");
+      expect(rule).toMatch(/min-width:\s*96px/);
+      expect(rule).toMatch(/flex:\s*0\s+1\s+auto/);
     });
 
     it("tightens capsule spacing below 760px so progress never spills", () => {

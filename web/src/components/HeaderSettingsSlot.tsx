@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import { CircleHelp } from "lucide-react";
 
+import { cx } from "../lib/cx.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 import { openExclusiveModal } from "../store.ts";
 import { GearIcon } from "./icons.tsx";
+import styles from "./Toolbar.module.css";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -12,15 +14,15 @@ import { Tooltip } from "./Tooltip.tsx";
  * discoverable on every surface without guessing the shortcut first.
  */
 export const HeaderSettingsSlot = (): ReactNode => (
-  <span className="header-settings-slot">
+  <span className={cx("header-settings-slot", styles["header-settings-slot"])}>
     <Tooltip content={withShortcut("Keyboard shortcuts", "global.help")}>
       <button
         type="button"
-        className="btn btn-icon-btn"
+        className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
         aria-label="Keyboard shortcuts"
         onClick={() => openExclusiveModal("help")}
       >
-        <CircleHelp size={16} aria-hidden="true" />
+        <CircleHelp size={16} className="btn-icon" aria-hidden="true" />
       </button>
     </Tooltip>
     <Tooltip
@@ -28,7 +30,7 @@ export const HeaderSettingsSlot = (): ReactNode => (
     >
       <button
         type="button"
-        className="btn btn-icon-btn"
+        className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
         aria-label="Settings"
         onClick={() => openExclusiveModal("settings")}
       >

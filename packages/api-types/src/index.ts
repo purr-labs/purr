@@ -3,6 +3,12 @@
 import { z } from "zod";
 import type { UsagePing } from "@purr/usage-wire";
 
+/** User-selectable color-scheme mode (`system` defers to the OS). */
+export type ThemePref = "light" | "dark" | "system";
+
+export const isThemePref = (value: unknown): value is ThemePref =>
+  value === "light" || value === "dark" || value === "system";
+
 /** Which side of a diff a comment or draft anchors to. */
 export type Side = "LEFT" | "RIGHT";
 

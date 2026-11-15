@@ -2,8 +2,9 @@
 // from it so the server suite covers them without starting a server.
 
 import { delimiter as pathDelimiter, posix, win32 } from "node:path";
+import type { ThemePref } from "@purr/api-types";
 
-/** The prefix of every message line; matches `MESSAGE_PREFIX` in `desktop/src/main.rs`. */
+/** The prefix of every message line; matches `MESSAGE_PREFIX` in `desktop/src/sidecar.rs`. */
 export const DESKTOP_MESSAGE_PREFIX = "purr-desktop ";
 
 /** What the server tells the native shell, which reads it off the server's stdout. */
@@ -16,7 +17,14 @@ export type DesktopMessage =
    * `gh auth token` itself, so it needs the executable and the PATH it runs
    * with; the shell never searches for `gh` and never sends a token back.
    */
-  | { kind: "gh"; path: string; envPath: string };
+  | { kind: "gh"; path: string; envPath: string }
+  /**
+   * The user's theme preference (`light`, `dark`, or `system`), sent on start
+   * from stored UI state and again whenever `PUT /api/ui-state/global` updates
+   * `theme`. Lets the shell match its native window frame, traffic lights,
+   * dialogs, and menus to the app's theme.
+   */
+  | { kind: "theme"; theme: ThemePref };
 
 /** One stdout line. JSON, so a multi-line dialog text stays on one line. */
 export const desktopMessageLine = (message: DesktopMessage): string =>

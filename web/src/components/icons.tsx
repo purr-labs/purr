@@ -51,10 +51,12 @@ export const HistoryIcon = (): ReactNode => (
   <History size={16} className="btn-icon" aria-hidden="true" />
 );
 
-export const GearIcon = (): ReactNode => <Settings size={16} aria-hidden="true" />;
+export const GearIcon = (): ReactNode => (
+  <Settings size={16} className="btn-icon" aria-hidden="true" />
+);
 
 export const CommentDiscussionIcon = (): ReactNode => (
-  <MessagesSquare size={16} aria-hidden="true" />
+  <MessagesSquare size={16} className="btn-icon" aria-hidden="true" />
 );
 
 export const FileIcon = (): ReactNode => <File size={16} className="btn-icon" aria-hidden="true" />;

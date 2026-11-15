@@ -1,13 +1,22 @@
 <!doctype html>
 <!-- Shown for the moment between the window opening and the server listening;
      the shell then navigates to the server's own origin. -->
-<html lang="en">
+<html lang="en" data-tauri-drag-region="deep">
   <head>
     <meta charset="utf-8" />
     <title>purr</title>
     <style>
       :root {
-        color-scheme: light dark;
+        color-scheme: light;
+        --bg: #fbfcfe;
+        --text-muted: #565e6d;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --bg: #131720;
+          --text-muted: #949db0;
+        }
       }
       body {
         margin: 0;
@@ -15,10 +24,15 @@
         display: grid;
         place-items: center;
         font:
-          13px system-ui,
+          13px -apple-system,
+          BlinkMacSystemFont,
+          "SF Pro Text",
+          system-ui,
           sans-serif;
-        color: GrayText;
-        background: Canvas;
+        color: var(--text-muted);
+        background: var(--bg);
+        user-select: none;
+        -webkit-user-select: none;
       }
     </style>
   </head>

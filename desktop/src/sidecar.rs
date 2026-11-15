@@ -32,7 +32,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager, Theme, Url};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 /// The prefix of a message line; matches `DESKTOP_MESSAGE_PREFIX` in `src/desktopEnv.ts`.
@@ -68,6 +68,24 @@ const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long, after the server's stdout closes, to wait for it to exit before killing it.
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ThemePref {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemePref {
+    fn window_theme(self) -> Option<Theme> {
+        match self {
+            Self::Light => Some(Theme::Light),
+            Self::Dark => Some(Theme::Dark),
+            Self::System => None,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum ServerMessage {
@@ -84,6 +102,9 @@ enum ServerMessage {
         #[serde(default, rename = "envPath")]
         env_path: Option<String>,
     },
+    /// The user's theme choice (`light`, `dark`, or `system`), sent on start
+    /// when pinned and whenever `PUT /api/ui-state/global` updates `theme`.
+    Theme { theme: ThemePref },
 }
 
 /// The `gh` the server resolved; see `ServerMessage::Gh`.
@@ -374,6 +395,7 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
             StdoutLine::Message(ServerMessage::Ready { port }) => {
                 log::info!("server ready on port {port}");
                 app.state::<Server>().port.store(port, Ordering::SeqCst);
+                crate::allow_window_drag_for_port(app, port);
                 crate::update::on_server_ready(app);
                 let url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid URL");
                 if let Some(window) = app.get_webview_window("main") {
@@ -385,6 +407,11 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
                         let message = format!("purr could not open its window:\n\n{err}");
                         thread::spawn(move || fail(&handle, &message));
                     }
+                }
+            }
+            StdoutLine::Message(ServerMessage::Theme { theme }) => {
+                if let Some(window) = app.get_webview_window("main") {
+                    crate::apply_window_theme(&window, theme.window_theme());
                 }
             }
             StdoutLine::Message(ServerMessage::Gh { path, env_path }) => {
@@ -460,6 +487,11 @@ fn restart_server(app: &AppHandle) {
         if let Err(err) = window.navigate(splash.clone()) {
             log::warn!("window could not return to the splash page: {err}");
         }
+    }
+    // Restarting the server resets the window's theme override to `None` before
+    // the new server sends any pinned `Theme` message.
+    if let Some(window) = app.get_webview_window("main") {
+        crate::apply_window_theme(&window, None);
     }
     start(app);
 }
@@ -657,7 +689,9 @@ mod tests {
             StdoutLine::Message(ServerMessage::Ready { port: 4321 })
         );
         assert_eq!(
-            classify_stdout_line("purr-desktop {\"kind\":\"fatal\",\"message\":\"could not bind port\"}"),
+            classify_stdout_line(
+                "purr-desktop {\"kind\":\"fatal\",\"message\":\"could not bind port\"}"
+            ),
             StdoutLine::Message(ServerMessage::Fatal {
                 message: "could not bind port".into()
             })
@@ -688,6 +722,35 @@ mod tests {
     fn a_gh_message_without_a_path_is_unreadable() {
         assert!(matches!(
             classify_stdout_line(r#"purr-desktop {"kind":"gh"}"#),
+            StdoutLine::Unreadable { .. }
+        ));
+    }
+
+    #[test]
+    fn the_theme_message_maps_light_dark_and_system_to_the_window_theme() {
+        assert_eq!(
+            classify_stdout_line(r#"purr-desktop {"kind":"theme","theme":"light"}"#),
+            StdoutLine::Message(ServerMessage::Theme {
+                theme: ThemePref::Light
+            })
+        );
+        assert_eq!(
+            classify_stdout_line(r#"purr-desktop {"kind":"theme","theme":"dark"}"#),
+            StdoutLine::Message(ServerMessage::Theme {
+                theme: ThemePref::Dark
+            })
+        );
+        assert_eq!(
+            classify_stdout_line(r#"purr-desktop {"kind":"theme","theme":"system"}"#),
+            StdoutLine::Message(ServerMessage::Theme {
+                theme: ThemePref::System
+            })
+        );
+        assert_eq!(ThemePref::Light.window_theme(), Some(Theme::Light));
+        assert_eq!(ThemePref::Dark.window_theme(), Some(Theme::Dark));
+        assert_eq!(ThemePref::System.window_theme(), None);
+        assert!(matches!(
+            classify_stdout_line(r#"purr-desktop {"kind":"theme","theme":"neon"}"#),
             StdoutLine::Unreadable { .. }
         ));
     }
@@ -769,7 +832,9 @@ mod tests {
         let command = server_command(Path::new("/app/purr-helper"), Path::new("/app/server"));
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         let ca_pos = args.iter().position(|&a| a == "--use-system-ca");
-        let script_pos = args.iter().position(|&a| a == "/app/server/desktopMain.mjs");
+        let script_pos = args
+            .iter()
+            .position(|&a| a == "/app/server/desktopMain.mjs");
         assert!(ca_pos.is_some(), "--use-system-ca must be in argv");
         assert!(script_pos.is_some(), "desktopMain.mjs must be in argv");
         assert_eq!(

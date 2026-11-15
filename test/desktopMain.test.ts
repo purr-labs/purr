@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, parse } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -86,14 +86,12 @@ exit 1
     lines.on("line", (line) => {
       if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
       const message: unknown = JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length));
-      if (
-        typeof message === "object" &&
-        message !== null &&
-        "kind" in message &&
-        message.kind === "ready" &&
-        "port" in message &&
-        typeof message.port === "number"
-      ) {
+      if (typeof message !== "object" || message === null || !("kind" in message)) {
+        fail(`unrecognized message: ${line}`);
+        return;
+      }
+      if (message.kind === "theme") return;
+      if (message.kind === "ready" && "port" in message && typeof message.port === "number") {
         settle();
         resolve(message.port);
       } else {
@@ -208,5 +206,76 @@ void test(
     assert.equal(Reflect.get(ready, "kind"), "ready");
     const port: unknown = Reflect.get(ready, "port");
     assert.ok(typeof port === "number" && port > 0);
+  },
+);
+
+void test(
+  "desktopMain reports stored pinned theme before ready and live theme changes from ui-state",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const emptyBin = tmpDir(t, "purr-desktop-theme-bin-");
+    const stateDir = tmpDir(t, "purr-desktop-theme-state-");
+    mkdirSync(join(stateDir, "ui"), { recursive: true });
+    writeFileSync(
+      join(stateDir, "ui", "ui-state.json"),
+      JSON.stringify({
+        version: 1,
+        global: { theme: "dark" },
+        prs: {},
+        sessions: {},
+        touched: {},
+        sessionTouched: {},
+      }),
+    );
+
+    const child = spawn(process.execPath, ["src/desktopMain.ts"], {
+      env: {
+        ...process.env,
+        PATH: emptyBin,
+        SHELL: "/bin/sh",
+        PURR_STATE_DIR: stateDir,
+        PURR_CACHE_DIR: tmpDir(t, "purr-desktop-theme-cache-"),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+
+    const messages: unknown[] = [];
+    const childClosed = new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
+    });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
+      messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
+    });
+
+    for (let i = 0; i < 50; i++) {
+      if (messages.length >= 2) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(messages.length, 2, `expected theme + ready, got ${JSON.stringify(messages)}`);
+    assert.deepEqual(messages[0], { kind: "theme", theme: "dark" });
+    const ready = messages[1];
+    assert.ok(typeof ready === "object" && ready !== null);
+    assert.equal(Reflect.get(ready, "kind"), "ready");
+    const port: unknown = Reflect.get(ready, "port");
+    assert.ok(typeof port === "number" && port > 0);
+
+    const origin = `http://127.0.0.1:${port}`;
+    const res = await fetch(`${origin}/api/ui-state/global`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ theme: "light" }),
+    });
+    assert.equal(res.status, 200);
+
+    for (let i = 0; i < 30; i++) {
+      if (messages.length >= 3) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.deepEqual(messages[2], { kind: "theme", theme: "light" });
+
+    child.stdin.end();
+    await childClosed;
   },
 );

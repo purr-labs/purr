@@ -4,6 +4,7 @@
 // shell's stdin and signals). Everything BOTH need to start a real server is here, once.
 
 import type { Server } from "node:http";
+import type { ThemePref } from "@purr/api-types";
 
 import type { GitHub } from "./github.ts";
 import type { Account } from "./account/account.ts";
@@ -27,6 +28,8 @@ export interface LaunchWebOptions {
   open: boolean;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
+  /** Notified whenever `PUT /api/ui-state/global` stores a valid `ThemePref`. */
+  onThemeChange?: (theme: ThemePref) => void;
   github: GitHub;
   connectivity: Connectivity;
   account?: Account;
@@ -87,6 +90,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     port: options.port,
     open: options.open,
     shell: options.shell,
+    onThemeChange: options.onThemeChange,
     storage,
     deepen,
     highlightService,

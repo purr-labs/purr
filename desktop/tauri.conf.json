@@ -12,7 +12,15 @@
     }
   },
   "app": {
-    "windows": [],
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "purr",
+        "width": 1440,
+        "height": 900
+      }
+    ],
     "security": { "csp": null }
   },
   "bundle": {

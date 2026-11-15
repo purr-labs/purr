@@ -9,7 +9,7 @@
   padding: 0;
   width: clamp(480px, 44vw, 720px);
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 80px);
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -127,13 +127,6 @@
 }
 
 /* --------------------------------------------------------- toolbar trigger */
-
-.tb-sessions-slot {
-  display: flex;
-  align-items: center;
-  flex: none;
-  margin: 0 4px 0 0;
-}
 
 .tb-sessions-trigger {
   height: 28px;

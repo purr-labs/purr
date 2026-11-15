@@ -1016,7 +1016,7 @@ describe("SessionsMenu", () => {
       const popover = sessionsRuleBody(".sessions-popover");
       expect(popover).toMatch(/width:\s*clamp\(480px,\s*44vw,\s*720px\)/);
       expect(popover).toMatch(/max-width:\s*calc\(100vw\s*-\s*32px\)/);
-      expect(popover).toMatch(/max-height:\s*calc\(100vh\s*-\s*80px\)/);
+      expect(popover).toMatch(/max-height:\s*calc\(100vh\s*-\s*var\(--toolbar-h\)\s*-\s*24px\)/);
       expect(popover).toMatch(/overflow:\s*hidden/);
     });
 

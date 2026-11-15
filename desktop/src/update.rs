@@ -441,9 +441,14 @@ async fn find_update(
 }
 
 fn set_title(app: &AppHandle, title: &str) {
+    // On macOS `hiddenTitle: true` hides the title bar text, so updating it on
+    // every download chunk would only churn AppKit's titlebar/traffic-light layout.
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_title(title);
     }
+    #[cfg(target_os = "macos")]
+    let _ = (app, title);
 }
 
 /// Downloads (verifying the signature), stops the server, installs, restarts.

@@ -59,6 +59,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
+import { isMacDesktopShell } from "../lib/shell.ts";
 import { cx } from "../lib/cx.ts";
 import styles from "./Toolbar.module.css";
 
@@ -304,6 +305,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     activeCommit !== null,
   );
 
+  const macDragToolbar = isMacDesktopShell() ? { "data-tauri-drag-region": "deep" } : {};
+  const macNoDrag = isMacDesktopShell() ? { "data-tauri-drag-region": "false" } : {};
+
   if (auth?.state === "signed-out") {
     return (
       <header
@@ -313,6 +317,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           styles["tb-toolbar-browse"],
         )}
         data-toolbar=""
+        {...macDragToolbar}
         aria-label="Toolbar"
       >
         <div className={cx("tb-lead", styles["tb-lead"])} />
@@ -344,6 +349,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       <header
         className={cx("tb-toolbar", styles["tb-toolbar"])}
         data-toolbar=""
+        {...macDragToolbar}
         aria-label="Toolbar"
       >
         <div className={cx("tb-lead", styles["tb-lead"])}>
@@ -368,23 +374,37 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           )}
         </div>
 
-        <div className={cx("tb-center", styles["tb-center"])}>
-          <div className={cx("tb-capsule", styles["tb-capsule"])}>
-            <span className={cx("pr-number", styles["pr-number"])}>
-              @{activeCommit.oid.slice(0, 7)}
-            </span>
-            <span className={cx("pr-title-text", styles["pr-title-text"])}>
-              {commitDetail.data ? (
-                commitDetail.data.subject
-              ) : (
-                <>
-                  <Spinner size="sm" />
-                  Loading…
-                </>
-              )}
+        <div className={cx("tb-centre", styles["tb-centre"])}>
+          <div
+            className={cx(
+              "tb-capsule tb-capsule-commit",
+              styles["tb-capsule"],
+              styles["tb-capsule-commit"],
+            )}
+          >
+            <span
+              className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+              {...macNoDrag}
+            >
+              <span className={cx("pr-number", styles["pr-number"])}>
+                @{activeCommit.oid.slice(0, 7)}
+              </span>
+              <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                {commitDetail.data ? (
+                  commitDetail.data.subject
+                ) : (
+                  <>
+                    <Spinner size="sm" />
+                    Loading…
+                  </>
+                )}
+              </span>
             </span>
             {commitDetail.data?.author && (
-              <span className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}>
+              <span
+                className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}
+                {...macNoDrag}
+              >
                 {commitDetail.data.author}
               </span>
             )}
@@ -397,7 +417,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
         <div className={cx("tb-trail", styles["tb-trail"])}>
           {/* Unified/Split segmented control (v) */}
-          <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
+          <span
+            className={cx("tb-seg", styles["tb-seg"])}
+            role="group"
+            aria-label="View mode"
+            {...macNoDrag}
+          >
             <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
               <button
                 type="button"
@@ -462,6 +487,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           styles["tb-toolbar-browse"],
         )}
         data-toolbar=""
+        {...macDragToolbar}
         aria-label="Toolbar"
       >
         <div className={cx("tb-lead", styles["tb-lead"])}>
@@ -519,7 +545,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   );
 
   return (
-    <header className={cx("tb-toolbar", styles["tb-toolbar"])} data-toolbar="" aria-label="Toolbar">
+    <header
+      className={cx("tb-toolbar", styles["tb-toolbar"])}
+      data-toolbar=""
+      {...macDragToolbar}
+      aria-label="Toolbar"
+    >
       {/* Leading controls */}
       <div className={cx("tb-lead", styles["tb-lead"])}>
         <Tooltip content={sidebarTooltip}>
@@ -583,12 +614,16 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           {stateChip &&
             (stateChipTooltip ? (
               <Tooltip content={stateChipTooltip}>
-                <span className={`chip pr-state-chip pr-state-${stateChip.kind}`} tabIndex={0}>
+                <span
+                  className={`chip pr-state-chip pr-state-${stateChip.kind}`}
+                  tabIndex={0}
+                  {...macNoDrag}
+                >
                   {stateChip.label}
                 </span>
               </Tooltip>
             ) : (
-              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
+              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`} {...macNoDrag}>
                 {stateChip.label}
               </span>
             ))}
@@ -644,6 +679,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               <span
                 ref={titleRef}
                 className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                {...macNoDrag}
               >
                 {repoLabel ? (
                   <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>{repoLabel} </span>
@@ -659,6 +695,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               className={cx("pr-title", styles["pr-title"], styles["tb-loading"])}
               role="status"
               aria-live="polite"
+              {...macNoDrag}
             >
               <span className={cx("pr-number", styles["pr-number"])}>
                 #{displayNumber !== null ? displayNumber : "—"}
@@ -682,7 +719,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           )}
 
           {pr && (
-            <div className={cx("tb-capsule-meta", styles["tb-capsule-meta"])}>
+            <div className={cx("tb-capsule-meta", styles["tb-capsule-meta"])} {...macNoDrag}>
               <OfflineIndicator />
               {session?.churn && <ChurnIndicator churn={session.churn} />}
               <ChecksIndicator
@@ -705,7 +742,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       {/* Trailing controls */}
       <div className={cx("tb-trail", styles["tb-trail"])}>
         {/* Unified/Split segmented control (v) */}
-        <span className={cx("tb-seg", styles["tb-seg"])} role="group" aria-label="View mode">
+        <span
+          className={cx("tb-seg", styles["tb-seg"])}
+          role="group"
+          aria-label="View mode"
+          {...macNoDrag}
+        >
           <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
             <button
               type="button"

@@ -134,4 +134,17 @@ describe("index.html pre-paint snippet — data-theme-family", () => {
     runPrePaintSnippet();
     expect(document.documentElement.getAttribute("data-theme-family")).toBe("not-a-real-family");
   });
+
+  it("reads server-stamped data-stored-theme and data-stored-dark-theme on a fresh ephemeral port", () => {
+    document.documentElement.setAttribute("data-stored-theme", "dark");
+    document.documentElement.setAttribute("data-stored-dark-theme", "mocha");
+    try {
+      runPrePaintSnippet();
+      expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+      expect(document.documentElement.getAttribute("data-theme-family")).toBe("mocha");
+    } finally {
+      document.documentElement.removeAttribute("data-stored-theme");
+      document.documentElement.removeAttribute("data-stored-dark-theme");
+    }
+  });
 });

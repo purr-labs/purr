@@ -55,7 +55,7 @@ Two claims carry equal weight:
 - Name: **purr**, written lowercase.
 - **Faithful to GitHub:** comments, markdown, suggestions and merge-box copy behave and read exactly as on github.com. No invented semantics where GitHub already defines one.
 - **Keyboard-first:** every core action is reachable from the keyboard.
-- **Native desktop feel:** the desktop app should feel like a native macOS tool, not a website in a window. Known shell limits: system titlebar, no drag-region toolbar, and no window vibrancy under the current Tauri/webview setup. Native-UI redesign context is in issues #133–#136.
+- **Native desktop feel:** the desktop app should feel like a native macOS tool, not a website in a window. On macOS the native title bar is overlaid (`TitleBarStyle::Overlay`) with traffic lights centered synchronously in purr's 52px (`NSWindowToolbarStyleUnified`) drag-region toolbar (`acceptFirstMouse: true`, inactive-window dimming); native window appearance syncs with purr's theme across platforms. Known shell limits: no window vibrancy under the current Tauri/webview setup. Native-UI redesign context is in issues #133–#136.
 
 ## Evidence on Hand
 

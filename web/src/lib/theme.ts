@@ -3,11 +3,10 @@
 // regardless of the OS setting. Kept separate from theme.ts (DOM/store
 // wiring) so the resolution rules are trivially unit-testable.
 
-export type ThemePref = "light" | "dark" | "system";
-export type EffectiveTheme = "light" | "dark";
+import { isThemePref, type ThemePref } from "@purr/api-types";
 
-export const isThemePref = (value: string): value is ThemePref =>
-  value === "light" || value === "dark" || value === "system";
+export { isThemePref, type ThemePref };
+export type EffectiveTheme = "light" | "dark";
 
 export const resolveEffectiveTheme = (
   pref: ThemePref,

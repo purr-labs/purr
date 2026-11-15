@@ -358,6 +358,8 @@ import {
   SNAPSHOT_BOUND_ROUTES,
   SNAPSHOT_SPECIAL_ROUTES,
   commentModes,
+  isThemePref,
+  type ThemePref,
 } from "@purr/api-types";
 
 export { AuthAccountChangedError, SNAPSHOT_SPECIAL_ROUTES };
@@ -1745,10 +1747,31 @@ export const appCsp = (html: string): string =>
     "frame-ancestors 'none'",
   ].join("; ");
 
+const safeHtmlAttrToken = (value: unknown): string | null =>
+  typeof value === "string" && /^[a-z0-9-]+$/i.test(value) ? value : null;
+
+const storedPrepaintAttrs = (shell?: "desktop"): string => {
+  const global = uiStateStore.load(uiStateStore.instanceKey(shell)).global;
+  const pairs: readonly [string, unknown][] = [
+    ["data-stored-theme", global.theme],
+    ["data-stored-light-theme", global.lightTheme],
+    ["data-stored-dark-theme", global.darkTheme],
+    ["data-stored-color-vision", global.colorVision],
+    ["data-stored-intraline", global.intralineStyle],
+  ];
+  let attrs = "";
+  for (const [attr, raw] of pairs) {
+    const token = safeHtmlAttrToken(raw);
+    if (token) attrs += ` ${attr}="${token}"`;
+  }
+  return attrs;
+};
+
 const serveStatic = async (
   res: ServerResponse,
   pathname: string,
   shell?: "desktop",
+  shellPlatform: NodeJS.Platform = process.platform,
 ): Promise<void> => {
   const relative = normalize(pathname === "/" ? "index.html" : pathname.slice(1));
   if (relative.startsWith("..")) return sendJson(res, 403, { error: "forbidden" });
@@ -1759,8 +1782,13 @@ const serveStatic = async (
     };
     if (relative === "index.html") {
       let text = body.toString("utf-8");
-      if (shell === "desktop") {
-        text = text.replace("<html", '<html data-shell="desktop"');
+      const shellAttrs =
+        shell === "desktop"
+          ? ` data-shell="desktop"${shellPlatform === "darwin" ? ' data-platform="macos"' : ""}`
+          : "";
+      const htmlAttrs = `${shellAttrs}${storedPrepaintAttrs(shell)}`;
+      if (htmlAttrs) {
+        text = text.replace("<html", `<html${htmlAttrs}`);
         body = Buffer.from(text);
       }
       headers["content-security-policy"] = appCsp(text);
@@ -2296,6 +2324,14 @@ export interface StartServerOptions {
   open?: boolean;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
+  /** Override `process.platform` when stamping `data-platform` on desktop HTML (for tests). */
+  shellPlatform?: NodeJS.Platform;
+  /**
+   * Notified whenever `PUT /api/ui-state/global` stores a valid `ThemePref`
+   * (`"light"`, `"dark"`, or `"system"`). Used by the desktop entry (`src/desktopMain.ts`)
+   * to keep the native shell's window appearance in sync.
+   */
+  onThemeChange?: (theme: ThemePref) => void;
   /**
    * Wires up `GET /api/storage`, `PUT /api/storage/policy`, and
    * `POST /api/storage/gc`, and the post-clone cap-only sweep hook
@@ -3704,6 +3740,8 @@ export const startServer = async ({
   port = 0,
   open = true,
   shell,
+  shellPlatform,
+  onThemeChange,
   storage,
   deepen,
   cloneRemoteUrl,
@@ -7837,6 +7875,13 @@ export const startServer = async ({
       const checked = asUiStatePatch(body);
       const result = uiStateStore.patchGlobal(state, checked.patch);
       uiStateStore.save(state);
+      if (
+        "theme" in checked.patch &&
+        !("theme" in result.rejected) &&
+        isThemePref(result.bucket.theme)
+      ) {
+        onThemeChange?.(result.bucket.theme);
+      }
       return { global: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
 
@@ -8286,7 +8331,7 @@ export const startServer = async ({
         // `GET` reads, `POST …/deepen` and `POST …/cancel` act.
         const action = cloneAction(deepenTail);
         if ((req.method === "POST") !== (action !== null)) {
-          return await serveStatic(res, url.pathname, shell);
+          return await serveStatic(res, url.pathname, shell, shellPlatform);
         }
         if (!deepen) throw new DeepenDisabledError();
         const ref = { owner: owner.toLowerCase(), repo: name.toLowerCase(), number: 0 };
@@ -8792,7 +8837,7 @@ export const startServer = async ({
           throw error;
         }
       }
-      return await serveStatic(res, url.pathname, shell);
+      return await serveStatic(res, url.pathname, shell, shellPlatform);
     } catch (error) {
       if (writeOpContext) {
         writeOpContext.ops.refuse(writeOpContext.id);

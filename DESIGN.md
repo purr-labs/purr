@@ -173,7 +173,7 @@ purr uses a restrained semantic token architecture resolved before first paint v
 
 ## Layout
 
-purr uses a fixed-viewport, non-scrolling outer desktop frame (`100vh`, `overflow-x: clip`) divided into a `44px` unified top toolbar (`.tb-toolbar`), a `30px` multi-PR document tab strip, and a resizable three-column flex/dock workspace:
+purr uses a fixed-viewport, non-scrolling outer desktop frame (`100vh`, `overflow-x: clip`) divided into a unified top toolbar (`.tb-toolbar`, `44px` in browser / `52px` unified-toolbar height on macOS desktop), a `30px` multi-PR document tab strip, and a resizable three-column flex/dock workspace:
 
 1. **Left Navigator (`260px` default, `col-resize`):** Split vertically between an upper `Scopes + Commits` rail and a lower `Files` source list, separated by a fixed compact filter bar and pinned bottom search foot.
 2. **Center Diff Dock (`flex: 1`, `min-width: 0`):** Sticky `37px` file/jump bar and `28px` hunk headers above plain (`≤ 5,000` lines) or `IntersectionObserver`-chunked (`> 800` lines) diff tables isolated with `contain: layout paint`.
@@ -242,7 +242,7 @@ One universal pick-one control across the entire application—never mismatched 
 
 ### PR Capsule & Blob Review Marks
 
-- **PR Capsule (`.tb-capsule`):** Centered in the `44px` toolbar, pairing the semantic PR state chip, monospace `owner/repo#number`, truncated bold title, CI rollup, and tabular review progress behind container-query responsive collapsing.
+- **PR Capsule (`.tb-capsule`):** Centered in the top toolbar, pairing the semantic PR state chip, monospace `owner/repo#number`, truncated bold title, CI rollup, and tabular review progress behind container-query responsive collapsing.
 - **Blob Review Marks:** Tri-state file checkboxes (unreviewed, partial, reviewed at head blob) and gutter mark pills that persist across commits whenever a file's git blob OID is unchanged.
 
 ## Do's and Don'ts

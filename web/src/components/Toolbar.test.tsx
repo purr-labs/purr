@@ -993,13 +993,15 @@ describe("Toolbar title ellipsis + the settings slot", () => {
     fireEvent.blur(link);
   });
 
-  it("renders the settings cogwheel in the settings slot", () => {
+  it("renders ghost toolbar buttons in HeaderSettingsSlot", () => {
     const { container } = renderWithData(<Toolbar />);
     const slot = container.querySelector(".header-settings-slot");
     expect(slot).toBeTruthy();
     expect(container.querySelector(".segmented-group")).toBeNull();
+    const help = slot?.querySelector('button[aria-label="Keyboard shortcuts"]');
     const gear = slot?.querySelector('button[aria-label="Settings"]');
-    expect(gear).toBeTruthy();
+    expect(help?.className).toContain("tb-btn");
+    expect(gear?.className).toContain("tb-btn");
     fireEvent.click(gear!);
     expect(useUi.getState().activeModal).toBe("settings");
   });
@@ -1526,5 +1528,89 @@ describe("Sessions dropdown in Toolbar", () => {
     fireEvent.click(returnBtn);
     expect(useUi.getState().activeCommit).toBeNull();
     expect(useUi.getState().pr).toEqual(fixtureRef);
+  });
+
+  it("marks Toolbar variants as deep Tauri drag regions ONLY on macOS desktop shell, and blocks drag on non-button pills/tracks", () => {
+    try {
+      // Browser / non-macOS desktop: no data-tauri-drag-region attributes anywhere
+      document.documentElement.dataset.shell = "desktop";
+      const { unmount: unmountLinux } = renderWithData(<Toolbar />);
+      expect(
+        screen.getByRole("banner", { name: "Toolbar" }).hasAttribute("data-tauri-drag-region"),
+      ).toBe(false);
+      unmountLinux();
+
+      // macOS desktop shell: all 4 variants carry data-tauri-drag-region="deep"
+      document.documentElement.dataset.platform = "macos";
+
+      // 1. PR review mode
+      const { unmount: unmountPr } = renderWithData(<Toolbar />);
+      const prHeader = screen.getByRole("banner", { name: "Toolbar" });
+      expect(prHeader.getAttribute("data-tauri-drag-region")).toBe("deep");
+      expect(
+        prHeader.querySelector(".tb-capsule-meta")!.getAttribute("data-tauri-drag-region"),
+      ).toBe("false");
+      expect(prHeader.querySelector(".pr-state-chip")!.getAttribute("data-tauri-drag-region")).toBe(
+        "false",
+      );
+      expect(prHeader.querySelector(".tb-seg")!.getAttribute("data-tauri-drag-region")).toBe(
+        "false",
+      );
+      unmountPr();
+
+      // 2. Browse mode
+      resetUi({ pr: null });
+      const { unmount: unmountBrowse } = renderWithData(<Toolbar />);
+      expect(
+        screen.getByRole("banner", { name: "Toolbar" }).getAttribute("data-tauri-drag-region"),
+      ).toBe("deep");
+      unmountBrowse();
+
+      // 3. Commit inspection mode
+      resetUi({
+        pr: null,
+        activeCommit: {
+          owner: "octo",
+          repo: "purr",
+          oid: "abcdef1234567890abcdef1234567890abcdef12",
+          tab: "tab-1",
+        },
+      });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({ status: 404, ok: false, json: async () => ({}) }),
+      );
+      const { unmount: unmountCommit } = renderWithData(<Toolbar />);
+      const commitHeader = screen.getByRole("banner", { name: "Toolbar" });
+      expect(commitHeader.getAttribute("data-tauri-drag-region")).toBe("deep");
+      expect(commitHeader.querySelector(".tb-centre")).toBeTruthy();
+      expect(commitHeader.querySelector(".tb-capsule-commit")).toBeTruthy();
+      expect(commitHeader.querySelector(".tb-seg")!.getAttribute("data-tauri-drag-region")).toBe(
+        "false",
+      );
+      unmountCommit();
+
+      // 4. Signed-out mode
+      resetUi({ pr: null });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      client.setQueryData(authKey(), {
+        state: "signed-out",
+        host: "github.com",
+        appAvailable: true,
+        ghAvailable: false,
+        legacyImportAvailable: false,
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <Toolbar />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.getByRole("banner", { name: "Toolbar" }).getAttribute("data-tauri-drag-region"),
+      ).toBe("deep");
+    } finally {
+      delete document.documentElement.dataset.shell;
+      delete document.documentElement.dataset.platform;
+    }
   });
 });

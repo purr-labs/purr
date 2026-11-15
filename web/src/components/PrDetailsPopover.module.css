@@ -6,7 +6,7 @@
   padding: 14px 16px;
   width: 440px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 80px);
+  max-height: calc(100vh - var(--toolbar-h) - 24px);
   overflow-y: auto;
   overflow-x: hidden;
   box-sizing: border-box;
@@ -166,7 +166,8 @@
   --btn-pad: 0;
   border: none;
   background: transparent;
-  margin-right: 2px;
+  margin-left: calc(-1 * var(--space-4));
+  margin-right: -2px;
   height: 22px;
   width: 22px;
   min-width: 22px;
@@ -174,6 +175,13 @@
   border-radius: var(--r-sm);
   color: var(--text-muted);
   flex: none;
+}
+
+@container tb-centre (max-width: 760px) {
+  .tb-details-btn {
+    margin-left: calc(-1 * var(--space-2));
+    margin-right: 0;
+  }
 }
 
 .tb-details-btn:hover {

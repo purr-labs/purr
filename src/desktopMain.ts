@@ -23,6 +23,7 @@ import { selectHost } from "./account/hostSelection.ts";
 import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
 import { probeShell, resolveGhPath, shellCandidates } from "./shellPath.ts";
 import { createDisposerScope, type DisposerScope } from "./cache.ts";
+import { DESKTOP_INSTANCE, load as loadUiState } from "./uiState.ts";
 
 // The shell starts us in the bundle's `server/` folder only so Bun reads the
 // bundle's own bunfig.toml; that has happened by now. The desktop app has no
@@ -115,6 +116,9 @@ try {
     port: 0,
     open: false,
     shell: "desktop",
+    onThemeChange: (theme) => {
+      void send({ kind: "theme", theme });
+    },
     github: context.github,
     connectivity: context.connectivity,
     account: context.account,
@@ -142,6 +146,10 @@ const address = server.address();
 if (address === null || typeof address === "string") {
   await fatal(`purr could not start its server:\n\nunexpected address ${String(address)}`);
 } else {
+  const storedTheme = loadUiState(DESKTOP_INSTANCE).global.theme;
+  if (storedTheme === "light" || storedTheme === "dark") {
+    await send({ kind: "theme", theme: storedTheme });
+  }
   await send({ kind: "ready", port: address.port });
   // For the shell's updater, which runs `gh auth token` itself (see
   // `desktop/src/update.rs`): the one place `gh` is looked for is above.

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
+import { isThemePref } from "@purr/api-types";
 import { desktopMessageLine, knownBinDirs, mergePath } from "../src/desktopEnv.ts";
 
 void test("desktopMessageLine: one prefixed JSON line, even for a multi-line dialog text", () => {
@@ -8,9 +9,21 @@ void test("desktopMessageLine: one prefixed JSON line, even for a multi-line dia
     desktopMessageLine({ kind: "ready", port: 54321 }),
     'purr-desktop {"kind":"ready","port":54321}\n',
   );
+  assert.equal(
+    desktopMessageLine({ kind: "theme", theme: "dark" }),
+    'purr-desktop {"kind":"theme","theme":"dark"}\n',
+  );
   const line = desktopMessageLine({ kind: "fatal", message: "no gh\n\nSearched: /usr/bin" });
   assert.equal(line.split("\n").length, 2);
   assert.equal(line, 'purr-desktop {"kind":"fatal","message":"no gh\\n\\nSearched: /usr/bin"}\n');
+});
+
+void test("isThemePref: accepts only light, dark, and system", () => {
+  assert.equal(isThemePref("light"), true);
+  assert.equal(isThemePref("dark"), true);
+  assert.equal(isThemePref("system"), true);
+  assert.equal(isThemePref("invalid"), false);
+  assert.equal(isThemePref(null), false);
 });
 
 void test("mergePath: front first, then back's entries not already present", () => {

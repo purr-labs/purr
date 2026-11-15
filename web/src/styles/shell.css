@@ -20,3 +20,26 @@ html[data-shell="desktop"] .icontabs,
 html[data-shell="desktop"] .insp-tabs {
   user-select: none;
 }
+
+/* On macOS the native title bar is overlaid (`TitleBarStyle::Overlay`) onto a
+   52px (`NSWindowToolbarStyleUnified`) toolbar with traffic lights centered at
+   `x = 20pt`, `y_center = 26pt`. Reserve 88px leading space when windowed (72px
+   traffic lights + 16px gap) and 16px trailing space so controls and focus
+   rings clear Sonoma/Sequoia and Tahoe continuous-squircle window corners. In
+   native fullscreen (`data-fullscreen`), traffic lights move to the menu bar so
+   both ends match at 16px. */
+html[data-shell="desktop"][data-platform="macos"] {
+  --toolbar-h: 52px;
+  --toolbar-pad-start: 88px;
+  --toolbar-pad-end: var(--space-6);
+}
+
+html[data-shell="desktop"][data-platform="macos"][data-fullscreen] {
+  --toolbar-pad-start: var(--space-6);
+}
+
+/* Subtle native macOS inactive-window dimming (`data-window-inactive` synced
+   from `WindowEvent::Focused`), matching AppKit's dimmed traffic lights. */
+html[data-shell="desktop"][data-platform="macos"][data-window-inactive] .tb-toolbar > * {
+  opacity: 0.72;
+}

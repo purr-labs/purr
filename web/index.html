@@ -14,15 +14,18 @@
       // with lib/theme.ts and lib/themeFamilies.ts.
       (function () {
         try {
-          var pref = localStorage.getItem("purr.theme");
+          var root = document.documentElement;
+          var pref = root.getAttribute("data-stored-theme") || localStorage.getItem("purr.theme");
           var systemDark =
             typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
           var effective =
             pref === "light" || pref === "dark" ? pref : systemDark ? "dark" : "light";
-          document.documentElement.setAttribute("data-theme", effective);
+          root.setAttribute("data-theme", effective);
+          var storedFamilyAttr =
+            effective === "dark" ? "data-stored-dark-theme" : "data-stored-light-theme";
           var familyKey = effective === "dark" ? "purr.darkTheme" : "purr.lightTheme";
-          var family = localStorage.getItem(familyKey);
-          document.documentElement.setAttribute(
+          var family = root.getAttribute(storedFamilyAttr) || localStorage.getItem(familyKey);
+          root.setAttribute(
             "data-theme-family",
             typeof family === "string" && family
               ? family
@@ -39,7 +42,9 @@
       // sync with lib/colorVision.ts.
       (function () {
         try {
-          var pref = localStorage.getItem("purr.colorVision");
+          var pref =
+            document.documentElement.getAttribute("data-stored-color-vision") ||
+            localStorage.getItem("purr.colorVision");
           var effective = pref === "colorblind" ? "colorblind" : "default";
           document.documentElement.setAttribute("data-color-vision", effective);
         } catch (err) {
@@ -51,7 +56,9 @@
       // here. Keep in sync with lib/intralineStyle.ts.
       (function () {
         try {
-          var pref = localStorage.getItem("purr.intralineStyle");
+          var pref =
+            document.documentElement.getAttribute("data-stored-intraline") ||
+            localStorage.getItem("purr.intralineStyle");
           var effective = pref === "outline" ? "outline" : "background";
           document.documentElement.setAttribute("data-intraline", effective);
         } catch (err) {
@@ -59,6 +66,20 @@
         }
       })();
     </script>
+    <style>
+      /* Pre-stylesheet canvas fill matching Purr Light (#fbfcfe) and Purr Dark
+         (#131720) so navigating to a fresh ephemeral port in the desktop webview
+         (or slow browser CSS load) never paints default #ffffff white before
+         Vite's bundled stylesheet finishes loading. */
+      html {
+        background: #fbfcfe;
+        color-scheme: light;
+      }
+      html[data-theme="dark"] {
+        background: #131720;
+        color-scheme: dark;
+      }
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.ico" sizes="48x48" />
