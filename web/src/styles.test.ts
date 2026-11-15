@@ -939,11 +939,9 @@ describe("find and occurrence marks stay readable on every surface", () => {
       );
     }
     const diff = read("styles/diff.css");
-    expect(ruleBody(".diff mark.find-match", diff)).toMatch(/background:\s*var\(--find-match-bg\)/);
-    expect(ruleBody(".diff mark.find-current", diff)).toMatch(
-      /background:\s*var\(--find-current-bg\)/,
-    );
-    expect(ruleBody(".diff mark.find-current,\n.diff mark.find-current *", diff)).toMatch(
+    expect(ruleBody("mark.find-match", diff)).toMatch(/background:\s*var\(--find-match-bg\)/);
+    expect(ruleBody("mark.find-current", diff)).toMatch(/background:\s*var\(--find-current-bg\)/);
+    expect(ruleBody("mark.find-current,\nmark.find-current *", diff)).toMatch(
       /color:\s*var\(--text\)/,
     );
   });
@@ -2097,6 +2095,29 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       const scrollbars = ruleBody(".split-scrollbars");
       expect(scrollbars).toMatch(/position:\s*sticky/);
       expect(scrollbars).toMatch(/bottom:\s*0/);
+    });
+
+    it("CommitViewer matches DiffPane horizontal scroll discipline (never per-line overflow-x on .codeCell)", () => {
+      const commitCss = read("components/CommitViewer.module.css");
+      expect(commitCss).not.toMatch(/\.codeCell[\s\S]*?\{[^}]*overflow-x:\s*(?:auto|scroll)/);
+      expect(ruleBody('.diffTable[data-wrap="false"]:not([data-split="true"])', commitCss)).toMatch(
+        /width:\s*max-content/,
+      );
+      expect(
+        ruleBody('.diffTable[data-wrap="false"][data-split="true"] .codeCell', commitCss),
+      ).toMatch(/overflow:\s*hidden/);
+      expect(
+        ruleBody(
+          '.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="LEFT"] > .codeBody',
+          commitCss,
+        ),
+      ).toMatch(/transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-left,\s*0px\)\)\)/);
+      expect(
+        ruleBody(
+          '.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="RIGHT"] > .codeBody',
+          commitCss,
+        ),
+      ).toMatch(/transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-right,\s*0px\)\)\)/);
     });
 
     it("keeps the hunk head's @@ text selectable, and only purr's note out of the copy", () => {

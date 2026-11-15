@@ -1,3 +1,7 @@
+import { useUi } from "../store.ts";
+import { resetUi } from "../test/fixtures.tsx";
+import { COMMIT_MAIN_PANEL_ID, registerFindSurface } from "./findSources.ts";
+import { findController, peekFindController, disposeFindController } from "./findController.ts";
 import { describe, expect, it, vi } from "vitest";
 import type { FindIndex } from "./find.ts";
 import type { FindSources } from "./findSources.ts";
@@ -505,4 +509,34 @@ describe("lastAboveRow", () => {
     expect(lastAboveRow(index([0, 2, 4]), 9)).toBe(2);
     expect(lastAboveRow(index([]), 1)).toBe(-1);
   });
+});
+
+it("keeps the standalone commit controller through panel changes and disposes it on exit", () => {
+  resetUi({ activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  const controller = findController(COMMIT_MAIN_PANEL_ID);
+  useUi.setState({ panels: { ...useUi.getState().panels, active: "blob" } });
+  expect(peekFindController(COMMIT_MAIN_PANEL_ID)).toBe(controller);
+  useUi.setState({ activeCommit: null });
+  expect(peekFindController(COMMIT_MAIN_PANEL_ID)).toBeUndefined();
+  disposeFindController(COMMIT_MAIN_PANEL_ID);
+});
+
+it("disposes an unmounted commit surface after allowing Strict Mode to remount", async () => {
+  resetUi({ activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  const surface = {
+    docId: () => "commit",
+    activePath: () => null,
+    readSources: () => ({ view: "unified" as const, files: [] }),
+  };
+  const off = registerFindSurface(COMMIT_MAIN_PANEL_ID, surface);
+  const controller = findController(COMMIT_MAIN_PANEL_ID);
+  controller.open("needle");
+  off();
+  const remounted = registerFindSurface(COMMIT_MAIN_PANEL_ID, surface);
+  await Promise.resolve();
+  expect(peekFindController(COMMIT_MAIN_PANEL_ID)).toBe(controller);
+  remounted();
+  await Promise.resolve();
+  expect(peekFindController(COMMIT_MAIN_PANEL_ID)).toBeUndefined();
+  expect(useUi.getState().find[COMMIT_MAIN_PANEL_ID]?.open).toBe(false);
 });

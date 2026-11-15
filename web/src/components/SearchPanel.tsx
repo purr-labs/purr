@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -10,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { X } from "lucide-react";
-import type { SearchMode, SearchResponse, SearchResult, SessionPayload } from "@purr/api-types";
+import type { FileView, SearchMode, SearchResponse, SearchResult } from "@purr/api-types";
 import { escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { queryProblem, type QueryProblem } from "@purr/search-query";
 
@@ -35,9 +36,10 @@ import {
   type SearchStatus,
 } from "../lib/searchSheet.ts";
 import { buildTree } from "../lib/tree.ts";
-import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
+import { COMMIT_MAIN_PANEL_ID, getFindSurface } from "../lib/findSources.ts";
+import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
-import { useSearch, useSession } from "../queries.ts";
+import { useCommitDetail, useSearch, useSession } from "../queries.ts";
 import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Kbd } from "../ui/Kbd/Kbd.tsx";
@@ -193,8 +195,10 @@ export const SearchStatusLine = ({
 interface SearchGroupProps {
   group: Group;
   revs: SearchResponse["revs"] | null;
-  scope: string;
-  session: SessionPayload | undefined;
+  /** The searched view's file at a path: the PR scope's, or the commit's. */
+  fileOf: (path: string) => FileView | null;
+  /** The repository to highlight in when it is not the PR's (a commit tab). */
+  repoRef: HighlightRepoRef | undefined;
   resultsRef: RefObject<HTMLDivElement | null>;
   placeholder: boolean;
   actionable: boolean;
@@ -207,8 +211,8 @@ interface SearchGroupProps {
 const SearchGroup = ({
   group,
   revs,
-  scope,
-  session,
+  fileOf,
+  repoRef,
   resultsRef,
   placeholder,
   actionable,
@@ -249,10 +253,7 @@ const SearchGroup = ({
     () => group.results.find((result) => !isLeftResult(result)),
     [group.results],
   );
-  const scopeFile = useMemo(
-    () => (session ? fileInScope(session, scope, group.path) : null),
-    [session, scope, group.path],
-  );
+  const scopeFile = useMemo(() => fileOf(group.path), [fileOf, group.path]);
   const generated = Boolean(scopeFile?.generated);
   const leftPath = delResult ? (delResult.oldPath ?? (scopeFile?.oldPath || group.path)) : null;
   const leftBlob = delResult?.blob ?? "";
@@ -288,8 +289,8 @@ const SearchGroup = ({
     [visible, placeholder, rightResult, rightBlob, revs, group.path, generated],
   );
 
-  const leftLines = useBlobHighlight(leftSide, undefined, BACKGROUND_HIGHLIGHT);
-  const rightLines = useBlobHighlight(rightSide, undefined, BACKGROUND_HIGHLIGHT);
+  const leftLines = useBlobHighlight(leftSide, repoRef, BACKGROUND_HIGHLIGHT);
+  const rightLines = useBlobHighlight(rightSide, repoRef, BACKGROUND_HIGHLIGHT);
 
   const rowHtmls = useMemo(
     () =>
@@ -349,6 +350,10 @@ const SearchGroup = ({
  * which can be widened or narrowed from the crumbs. Opening a result switches
  * the view to the searched scope. A failed refresh disables the earlier
  * results. Drops from the toolbar as a Base UI Dialog sheet.
+ *
+ * In a commit tab it searches that commit (its diff, and the tree at it):
+ * the revision is the commit, the folders are the ones it changes, and a
+ * result opens in the commit's diff or as the file at the commit.
  */
 export const SearchPanel = (): ReactNode => {
   const open = useUi((state) => state.searchPanelOpen);
@@ -364,36 +369,53 @@ export const SearchPanel = (): ReactNode => {
   const viewDir = useUi((state) => state.dir);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const pr = useUi((state) => state.pr);
-  const prKey = pr ? prTabKey(pr) : null;
+  const activeCommit = useUi((state) => state.activeCommit);
+  // What the picks below belong to: the commit tab's view, else the PR.
+  const targetKey = activeCommit
+    ? `commit:${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`
+    : pr
+      ? prTabKey(pr)
+      : null;
+  const commitDetail = useCommitDetail(
+    activeCommit?.owner ?? "",
+    activeCommit?.repo ?? "",
+    activeCommit?.oid ?? null,
+    open,
+    activeCommit?.parent ?? "first",
+  ).data;
   const [prevPrefill, setPrevPrefill] = useState<typeof prefill>(null);
-  // The revision and path being searched, and the PR they were picked on.
-  // They outlive a close: reopening searches what was picked last, wherever
-  // the view has gone since. They are taken from the view on the first open
-  // in a PR (null here, or another PR's picks) and on a prefill, which comes
-  // from the view's own find bar. Settled during render, not in an effect: an
-  // effect would first fire one search with the stale picks (useSearch runs
-  // below, before the closed gate).
+  // The revision and path being searched, and the PR or commit tab they were
+  // picked on. They outlive a close: reopening searches what was picked last,
+  // wherever the view has gone since. They are taken from the view on the
+  // first open in a PR or commit (null here, or another target's picks) and
+  // on a prefill, which comes from the view's own find bar. Settled during
+  // render, not in an effect: an effect would first fire one search with the
+  // stale picks (useSearch runs below, before the closed gate).
   const [savedPicks, setPicks] = useState<{
-    pr: string | null;
+    target: string | null;
     scope: string;
     path: string | null;
   } | null>(null);
-  let picks = savedPicks?.pr === prKey ? savedPicks : null;
+  const viewDefaultPath = activeCommit
+    ? (getFindSurface(COMMIT_MAIN_PANEL_ID)?.activePath() ?? activeCommit.path ?? null)
+    : viewSearchPath(viewPath, viewDir);
+  let picks = savedPicks?.target === targetKey ? savedPicks : null;
   if (prefill === null && prevPrefill !== null) setPrevPrefill(null);
   if (open && prefill !== null && prefill !== prevPrefill) {
     setPrevPrefill(prefill);
     setQuery(prefill.query);
-    picks = { pr: prKey, scope: viewScope, path: prefill.path };
+    picks = { target: targetKey, scope: viewScope, path: prefill.path };
     setPicks(picks);
   } else if (open && picks === null) {
-    picks = { pr: prKey, scope: viewScope, path: viewSearchPath(viewPath, viewDir) };
+    picks = { target: targetKey, scope: viewScope, path: viewDefaultPath };
     setPicks(picks);
   }
   const currentScope = picks?.scope ?? viewScope;
-  const currentPath = picks ? picks.path : viewSearchPath(viewPath, viewDir);
-  const setSearchScope = (scope: string): void => setPicks({ pr: prKey, scope, path: currentPath });
+  const currentPath = picks ? picks.path : viewDefaultPath;
+  const setSearchScope = (scope: string): void =>
+    setPicks({ target: targetKey, scope, path: currentPath });
   const setSearchPath = (path: string | null): void =>
-    setPicks({ pr: prKey, scope: currentScope, path });
+    setPicks({ target: targetKey, scope: currentScope, path });
 
   useEffect(() => {
     if (open && prefill) useUi.setState({ searchPrefill: null });
@@ -463,14 +485,49 @@ export const SearchPanel = (): ReactNode => {
   // results keeps the groups, their focus and their highlighting.
   const resultSetKey = useMemo(() => JSON.stringify(search.data ?? null), [search.data]);
 
+  const commitFiles = activeCommit ? (commitDetail?.files ?? null) : null;
   const tree = useMemo(
-    () => (session ? buildTree(filesInScope(session, viewScope)) : []),
-    [session, viewScope],
+    () =>
+      activeCommit
+        ? buildTree(commitFiles ?? [])
+        : session
+          ? buildTree(filesInScope(session, viewScope))
+          : [],
+    [activeCommit, commitFiles, session, viewScope],
+  );
+  const fileOf = useCallback(
+    (path: string): FileView | null =>
+      activeCommit
+        ? (commitFiles?.find((file) => file.path === path) ?? null)
+        : session
+          ? fileInScope(session, currentScope, path)
+          : null,
+    [activeCommit, commitFiles, session, currentScope],
+  );
+  const commitOwner = activeCommit?.owner;
+  const commitRepo = activeCommit?.repo;
+  const repoRef = useMemo(
+    () =>
+      commitOwner !== undefined && commitRepo !== undefined
+        ? { owner: commitOwner, repo: commitRepo }
+        : undefined,
+    [commitOwner, commitRepo],
   );
 
-  const revisionLabel = session ? scopeCrumbLabel(session, currentScope) : currentScope;
+  const revisionLabel = activeCommit
+    ? `@${activeCommit.oid.slice(0, 7)}`
+    : session
+      ? scopeCrumbLabel(session, currentScope)
+      : currentScope;
+  const revisionItems = activeCommit
+    ? [{ key: activeCommit.oid, label: revisionLabel, checked: true }]
+    : revisionMenuEntries(session, viewScope).map((scope) => ({
+        key: scope,
+        label: session ? scopeCrumbLabel(session, scope) : scope,
+        checked: scope === currentScope,
+      }));
   const axes = axesLabel(mode, ctx, revisionLabel, currentPath);
-  const canWidenScope = currentScope !== "head";
+  const canWidenScope = activeCommit === null && currentScope !== "head";
   const canWidenPath = currentPath !== null;
   const summary = summaryText(results.length, search.data?.total ?? results.length, axes);
 
@@ -606,12 +663,10 @@ export const SearchPanel = (): ReactNode => {
           wide
           heading="Search in"
           hint="Opening a result switches the view to it."
-          items={revisionMenuEntries(session, viewScope).map((scope) => ({
-            key: scope,
-            label: session ? scopeCrumbLabel(session, scope) : scope,
-            checked: scope === currentScope,
-          }))}
-          onChoose={setSearchScope}
+          items={revisionItems}
+          onChoose={(key) => {
+            if (activeCommit === null) setSearchScope(key);
+          }}
         />
         <span className={jb["jb-sepc"]}>/</span>
         <SearchCrumbMenu
@@ -664,8 +719,8 @@ export const SearchPanel = (): ReactNode => {
                     key={`${section.key}:${group.path}`}
                     group={group}
                     revs={revs}
-                    scope={currentScope}
-                    session={session}
+                    fileOf={fileOf}
+                    repoRef={repoRef}
                     resultsRef={resultsRef}
                     placeholder={search.isPlaceholderData}
                     actionable={actionable}

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
 import type { DefinitionPayload, DiffResponse, HighlightPayload } from "@purr/api-types";
 
 import {
@@ -9,6 +10,7 @@ import {
   highlightKey,
   marksQueryOptions,
   notesKey,
+  repoHighlightKey,
   reviewKey,
   sessionKey,
 } from "../queries.ts";
@@ -27,7 +29,7 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { setupSelectionOccurrences } from "../lib/selectionOccurrences.ts";
-import { clampPeekPosition, pointInsideTokenRect } from "./DefinitionPeek.tsx";
+import { clampPeekPosition, pointInsideTokenRect, useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 
 const DIFF_FIXTURE: DiffResponse = {
@@ -1580,5 +1582,475 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     const memberListPeek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
     expect(memberListPeek.textContent).toContain("2 definitions named count");
     expect(memberListPeek.textContent).not.toContain("matched by name");
+  });
+});
+
+interface SurfaceRow {
+  line: number;
+  side?: "LEFT" | "RIGHT";
+  html: string;
+}
+
+/**
+ * A pane of one code table in the attribute contract `BlobPane` (`data-rev`)
+ * and `CommitViewer` (`data-commit`) render, hosting `useDefinitionPeek`.
+ */
+const SurfaceHarness = ({
+  table,
+  rows,
+  panelId,
+}: {
+  table: Record<string, string>;
+  rows: readonly SurfaceRow[];
+  panelId: string;
+}): ReactNode => {
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const peek = useDefinitionPeek(paneRef, true);
+  return (
+    <div ref={paneRef} data-panel-id={panelId}>
+      <table data-panel-id={panelId} {...table}>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={`${row.side ?? ""}${row.line}`}>
+              <td
+                data-code-cell
+                data-line={row.line}
+                {...(row.side ? { "data-side": row.side } : {})}
+                dangerouslySetInnerHTML={{ __html: row.html }}
+              />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {peek}
+    </div>
+  );
+};
+
+const renderSurface = (props: {
+  table: Record<string, string>;
+  rows: readonly SurfaceRow[];
+  panelId: string;
+}): void => {
+  render(
+    <QueryClientProvider client={queryClient}>
+      <SurfaceHarness {...props} />
+    </QueryClientProvider>,
+  );
+};
+
+const jsonResponse = (body: unknown): Response =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+
+const urlOf = (url: string | URL | Request): string =>
+  typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+
+const placeCaret = (cell: HTMLElement, target: string, inside = 2): void => {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n instanceof Text && n.data.includes(target)) {
+      const range = document.createRange();
+      range.setStart(n, n.data.indexOf(target) + inside);
+      range.collapse(true);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      return;
+    }
+  }
+  throw new Error(`Text node for ${target} not found`);
+};
+
+const BLOB_ROWS: readonly SurfaceRow[] = [
+  {
+    line: 1,
+    html: '<span class="hl-keyword">import</span> { x } <span class="hl-keyword">from</span> "y";',
+  },
+  {
+    line: 2,
+    html: '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+  },
+];
+
+const COMMIT_ROWS: readonly SurfaceRow[] = [
+  { line: 4, side: "LEFT", html: "  legacyCall(attempt);" },
+  { line: 4, side: "RIGHT", html: '  <span class="hl-fn">backoffDelay</span>(attempt);' },
+];
+
+const backoffCandidate = (
+  prStatus: "added" | "modified" | "none",
+  path = "src/review/retry.ts",
+): DefinitionPayload => ({
+  name: "backoffDelay",
+  complete: true,
+  candidates: [{ path, line: 2, kind: "function", name: "backoffDelay", prStatus }],
+});
+
+const surfaceSession = (): ReturnType<typeof makeSession> =>
+  makeSession({
+    base: "base-sha-111",
+    head: "head-sha-222",
+    headFiles: [
+      makeFile("src/review/scheduler.ts", { status: "modified" }),
+      makeFile("src/review/retry.ts", { status: "added", blob: "retry-blob-333" }),
+    ],
+  });
+
+const blobTable = (rev: string): Record<string, string> => ({
+  "data-owner": "octo",
+  "data-repo": "purr",
+  "data-path": "src/review/scheduler.ts",
+  "data-rev": rev,
+});
+
+describe("DefinitionPeek on blob and commit surfaces", () => {
+  afterEach(() => {
+    queryClient.clear();
+    vi.unstubAllGlobals();
+    window.getSelection()?.removeAllRanges();
+  });
+
+  describe("a file at a revision (BlobPane contract)", () => {
+    beforeEach(() => {
+      resetUi({ pr: fixtureRef, scope: "head", path: "src/review/scheduler.ts", booted: true });
+      queryClient.setQueryData(sessionKey(fixtureRef), surfaceSession());
+    });
+
+    it("⌘-hover underlines, ⌘-click peeks at the blob's own revision, and Open from a historical revision stays at that revision", () => {
+      queryClient.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "old-blame-sha",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 2,
+          column: 8,
+        }),
+        backoffCandidate("added"),
+      );
+      renderSurface({ table: blobTable("old-blame-sha"), rows: BLOB_ROWS, panelId: "blob-1" });
+
+      const token = screen.getByText("backoffDelay");
+      fireEvent.mouseMove(token, { metaKey: true });
+      expect(token.hasAttribute("data-def-hover")).toBe(true);
+      fireEvent.keyUp(window, { key: "Meta", metaKey: false });
+      expect(token.hasAttribute("data-def-hover")).toBe(false);
+
+      fireEvent.click(token, { metaKey: true });
+      const peek = document.querySelector<HTMLElement>("[data-definition-peek]")!;
+      expect(peek.textContent).toContain("src/review/retry.ts:2");
+      expect(peek.textContent).toContain("A added in this PR");
+      expect(peek.textContent).toContain("open");
+      expect(peek.textContent).not.toContain("open in diff");
+
+      // retry.ts is in the PR's diff at head, but line 2 is a line of
+      // old-blame-sha: the diff would show another revision's line 2.
+      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      const opened = useUi.getState().panels.panels.find((p) => p.kind === "blob");
+      expect(opened).toMatchObject({ path: "src/review/retry.ts", rev: "old-blame-sha", line: 2 });
+      expect(useUi.getState().path).not.toBe("src/review/retry.ts");
+    });
+
+    it("F12 peeks at the identifier under the caret in a blob", () => {
+      queryClient.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "old-blame-sha",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 2,
+          column: 8,
+        }),
+        backoffCandidate("added"),
+      );
+      renderSurface({ table: blobTable("old-blame-sha"), rows: BLOB_ROWS, panelId: "blob-1" });
+      const cell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+      placeCaret(cell, "backoffDelay");
+      fireEvent.keyDown(document, { key: "F12" });
+      const peek = document.querySelector<HTMLElement>("[data-definition-peek]");
+      expect(peek?.textContent).toContain("src/review/retry.ts:2");
+    });
+
+    it("a settled single-identifier selection in a blob offers Definition and Find uses", async () => {
+      const cleanup = setupSelectionOccurrences({ debounceMs: 10 });
+      try {
+        queryClient.setQueryData(
+          definitionKey(fixtureRef, "unbound", {
+            commit: "old-blame-sha",
+            scope: "head",
+            side: "RIGHT",
+            path: "src/review/scheduler.ts",
+            line: 2,
+            column: 8,
+          }),
+          backoffCandidate("added"),
+        );
+        renderSurface({ table: blobTable("old-blame-sha"), rows: BLOB_ROWS, panelId: "blob-1" });
+        const cell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+        act(() => {
+          document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+          selectInCell(cell, "backoffDelay");
+          window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        });
+        const toolbar = await screen.findByRole("toolbar", { name: "Actions for backoffDelay" });
+        fireEvent.click(within(toolbar).getByRole("button", { name: "Definition" }));
+        expect(document.querySelector("[data-definition-peek]")?.textContent).toContain(
+          "src/review/retry.ts:2",
+        );
+        fireEvent.keyDown(document, { key: "Escape" });
+
+        act(() => {
+          window.getSelection()?.removeAllRanges();
+          document.dispatchEvent(new Event("selectionchange"));
+        });
+        await vi.waitFor(() => expect(useUi.getState().occurrence).toBeNull());
+        act(() => {
+          document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+          selectInCell(cell, "attempt");
+          window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        });
+        const second = await screen.findByRole("toolbar", { name: "Actions for attempt" });
+        fireEvent.click(within(second).getByRole("button", { name: "Find uses" }));
+        expect(useUi.getState().searchPanelOpen).toBe(true);
+        expect(useUi.getState().searchPrefill).toEqual({
+          query: String.raw`/\battempt\b/`,
+          path: null,
+        });
+      } finally {
+        cleanup();
+      }
+    });
+
+    it("from a blob at the scope's head revision, Open lands in the diff when the file is in it and opens the file otherwise", () => {
+      jumpToDefinition(backoffCandidate("added").candidates[0]!, {
+        scope: "head",
+        rev: "head-sha-222",
+        surface: "blob",
+      });
+      expect(useUi.getState().path).toBe("src/review/retry.ts");
+      expect(useUi.getState().focusLine).toBe("RIGHT:2");
+      expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
+
+      jumpToDefinition(backoffCandidate("none", "src/untouched.ts").candidates[0]!, {
+        scope: "head",
+        rev: "head-sha-222",
+        surface: "blob",
+      });
+      expect(useUi.getState().panels.panels.find((p) => p.kind === "blob")).toMatchObject({
+        path: "src/untouched.ts",
+        rev: "head-sha-222",
+        line: 2,
+      });
+    });
+  });
+
+  describe("a commit's diff (CommitViewer contract), no PR open", () => {
+    const tab = {
+      owner: "octo",
+      repo: "lib",
+      oid: "c0ffee",
+      parent: "p2",
+      path: "src/a.ts",
+      tab: "t1",
+    };
+    const commitTable = {
+      "data-owner": "octo",
+      "data-repo": "lib",
+      "data-commit": "c0ffee",
+      "data-parent": "p2",
+      "data-path": "src/a.ts",
+      "data-old-path": "src/old-a.ts",
+    };
+
+    beforeEach(() => {
+      resetUi({ pr: null, tabs: [], activeCommit: tab, commitTabs: [tab], booted: true });
+    });
+
+    it("asks the repository route with the diff's commit and parent, renders the snippet in the commit's repository, and Open focuses the line in the commit", async () => {
+      const urls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request) => {
+          const href = urlOf(url);
+          urls.push(href);
+          if (href.startsWith("/api/repos/octo/lib/definition?")) {
+            return Promise.resolve(jsonResponse(backoffCandidate("modified", "src/b.ts")));
+          }
+          return Promise.resolve(new Response("not found", { status: 404 }));
+        }),
+      );
+      queryClient.setQueryData(repoHighlightKey("octo", "lib", "", "c0ffee", "src/b.ts"), {
+        blob: "b-blob",
+        language: "typescript",
+        lines: [
+          "// b",
+          '<span class="hl-keyword">export function</span> <span class="hl-fn">backoffDelay</span>() {}',
+        ],
+      } satisfies HighlightPayload);
+      renderSurface({ table: commitTable, rows: COMMIT_ROWS, panelId: "main" });
+
+      fireEvent.click(screen.getByText("backoffDelay"), { metaKey: true });
+      const peek = await vi.waitFor(() => {
+        const node = document.querySelector<HTMLElement>("[data-definition-peek]");
+        expect(node?.textContent).toContain("src/b.ts:2");
+        return node!;
+      });
+      const asked = new URL(
+        urls.find((u) => u.includes("/definition?"))!,
+        "http://localhost",
+      );
+      expect(asked.pathname).toBe("/api/repos/octo/lib/definition");
+      expect(Object.fromEntries(asked.searchParams)).toEqual({
+        rev: "c0ffee",
+        side: "RIGHT",
+        path: "src/a.ts",
+        line: "4",
+        column: "2",
+        diffOid: "c0ffee",
+        parent: "p2",
+      });
+      expect(peek.textContent).toContain("M modified in this commit");
+      const snippet = peek.querySelector("[data-snippet-line='2']");
+      expect(snippet?.querySelector(".hl-fn")?.textContent).toBe("backoffDelay");
+
+      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      const focused = useUi.getState().activeCommit;
+      expect(focused?.focus).toEqual({
+        path: "src/b.ts",
+        line: 2,
+        side: "RIGHT",
+        fullContext: true,
+        seq: 1,
+      });
+      expect(focused?.path).toBe("src/b.ts");
+      expect(useUi.getState().commitTabs[0]).toBe(focused);
+    });
+
+    it("a LEFT token asks at the parent, and a candidate outside the commit opens the file at that revision", async () => {
+      const urls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request) => {
+          const href = urlOf(url);
+          urls.push(href);
+          if (href.startsWith("/api/repos/octo/lib/definition?")) {
+            return Promise.resolve(
+              jsonResponse({
+                ...backoffCandidate("none", "src/legacy.ts"),
+                name: "legacyCall",
+                candidates: [
+                  {
+                    path: "src/legacy.ts",
+                    line: 9,
+                    kind: "function",
+                    name: "legacyCall",
+                    prStatus: "none",
+                  },
+                ],
+              }),
+            );
+          }
+          if (href.startsWith("/api/repos/octo/lib/blob?")) {
+            return Promise.resolve(
+              jsonResponse({ lines: Array.from({ length: 12 }, (_, i) => `line ${i + 1}`) }),
+            );
+          }
+          return Promise.resolve(new Response("not found", { status: 404 }));
+        }),
+      );
+      renderSurface({ table: commitTable, rows: COMMIT_ROWS, panelId: "main" });
+
+      fireEvent.click(screen.getByText(/legacyCall/), { metaKey: true });
+      await vi.waitFor(() =>
+        expect(document.querySelector("[data-definition-peek]")?.textContent).toContain(
+          "src/legacy.ts:9",
+        ),
+      );
+      const asked = new URL(
+        urls.find((u) => u.includes("/definition?"))!,
+        "http://localhost",
+      );
+      expect(asked.searchParams.get("rev")).toBe("p2");
+      expect(asked.searchParams.get("side")).toBe("LEFT");
+      expect(asked.searchParams.get("path")).toBe("src/old-a.ts");
+      // The snippet's plain lines come from the commit's repository at the parent.
+      await vi.waitFor(() =>
+        expect(
+          urls.some((u) => u.startsWith("/api/repos/octo/lib/blob?path=src%2Flegacy.ts&rev=p2")),
+        ).toBe(true),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Open" }));
+      expect(useUi.getState().panels.panels.find((p) => p.kind === "blob")).toMatchObject({
+        path: "src/legacy.ts",
+        rev: "p2",
+        line: 9,
+      });
+      expect(useUi.getState().activeCommit?.focus).toBeUndefined();
+    });
+
+    it("F12 on a caret and Find uses (s) work in a commit's diff", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request) =>
+          Promise.resolve(
+            urlOf(url).includes("/definition?")
+              ? jsonResponse(backoffCandidate("modified", "src/b.ts"))
+              : new Response("not found", { status: 404 }),
+          ),
+        ),
+      );
+      renderSurface({ table: commitTable, rows: COMMIT_ROWS, panelId: "main" });
+      const right = document.querySelector<HTMLElement>('td[data-code-cell][data-side="RIGHT"]')!;
+      placeCaret(right, "backoffDelay");
+      fireEvent.keyDown(document, { key: "F12" });
+      await vi.waitFor(() =>
+        expect(document.querySelector("[data-definition-peek]")?.textContent).toContain(
+          "src/b.ts:2",
+        ),
+      );
+      fireEvent.keyDown(document, { key: "s" });
+      expect(useUi.getState().searchPanelOpen).toBe(true);
+      expect(useUi.getState().searchMode).toBe("repo");
+      expect(useUi.getState().searchPrefill).toEqual({
+        query: String.raw`/\bbackoffDelay\b/`,
+        path: null,
+      });
+    });
+
+    it("a settled single-identifier selection in a commit's diff offers Definition", async () => {
+      const cleanup = setupSelectionOccurrences({ debounceMs: 10 });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string | URL | Request) =>
+          Promise.resolve(
+            urlOf(url).includes("/definition?")
+              ? jsonResponse(backoffCandidate("modified", "src/b.ts"))
+              : new Response("not found", { status: 404 }),
+          ),
+        ),
+      );
+      try {
+        renderSurface({ table: commitTable, rows: COMMIT_ROWS, panelId: "main" });
+        const right = document.querySelector<HTMLElement>('td[data-code-cell][data-side="RIGHT"]')!;
+        act(() => {
+          document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+          selectInCell(right, "backoffDelay");
+          window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+        });
+        const toolbar = await screen.findByRole("toolbar", { name: "Actions for backoffDelay" });
+        fireEvent.click(within(toolbar).getByRole("button", { name: "Definition" }));
+        await vi.waitFor(() =>
+          expect(document.querySelector("[data-definition-peek]")?.textContent).toContain(
+            "src/b.ts:2",
+          ),
+        );
+      } finally {
+        cleanup();
+      }
+    });
   });
 });

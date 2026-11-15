@@ -72,6 +72,7 @@ import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
+import { activeFindPanelId } from "./lib/findSources.ts";
 import { selectionQuery } from "./lib/findKeys.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
@@ -599,11 +600,18 @@ const shortcutGateSnapshot = (
   };
 };
 
+const PR_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
+  readonly [ShortcutId, () => void | Promise<void>]
+> = [
+  ["pr.toggleView", toggleView],
+  ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
+  ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
+];
+
 const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
   ["pr.toggleSidebar", toggleSidebar],
   ["pr.toggleConversation", toggleConversation],
   ["pr.toggleInbox", toggleInbox],
-  ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
   ["pr.openReviewBar", () => useUi.setState({ drawerOpen: true })],
   ["pr.nextFile", () => moveFile(1)],
   ["pr.prevFile", () => moveFile(-1)],
@@ -612,7 +620,6 @@ const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Prom
   ["pr.undoReview", () => undoLastReview()],
   ["pr.toggleFolderView", toggleFolderView],
   ["pr.toggleCommentsCollapsed", toggleCommentsCollapsed],
-  ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
 ];
 
 const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
@@ -675,7 +682,7 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
     }
 
     {
-      const pid = ui.panels.active;
+      const pid = activeFindPanelId(ui);
       const findCommand = resolveFindCommand(
         event,
         target,
@@ -687,7 +694,9 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         if (!pid) return;
         const controller = findController(pid);
         if (findCommand === "open") {
-          const root = document.querySelector(`[data-panel-id="${pid}"] [data-diff-root]`);
+          const root = document.querySelector(
+            `[data-panel-id="${pid}"] [data-diff-root], [data-panel-id="${pid}"] [data-find-root], [data-find-root][data-panel-id="${pid}"]`,
+          );
           const query = selectionQuery(window.getSelection(), root) ?? undefined;
           controller.open(query);
         } else if (findCommand === "next") controller.next();
@@ -724,8 +733,8 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         });
         return;
       }
-      // 4. Active panel's FindBar.
-      const activePid = ui.panels.active;
+      // 4. Active surface's FindBar (`DiffPane`, `BlobPane`, or `CommitViewer`).
+      const activePid = activeFindPanelId(ui);
       if (activePid && ui.find[activePid]?.open) {
         event.preventDefault();
         findController(activePid).close();
@@ -783,10 +792,14 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       return;
     }
 
-    if (matchesShortcut(event, "pr.toggleView") && canRunShortcutScope("prOrCommit", event, gate)) {
-      event.preventDefault();
-      toggleView();
-      return;
+    if (canRunShortcutScope("prOrCommit", event, gate)) {
+      for (const [id, action] of PR_OR_COMMIT_SHORTCUT_ACTIONS) {
+        if (matchesShortcut(event, id)) {
+          event.preventDefault();
+          void action();
+          return;
+        }
+      }
     }
 
     const navCommand = resolveReviewNavCommand(event, target, gate);
@@ -1436,7 +1449,7 @@ export const App = (): ReactNode => {
       <SessionTelemetry />
       {content}
       {pr !== null && activeCommit === null && <ReviewBar />}
-      {pr !== null && activeCommit === null && <SearchPanel />}
+      {(pr !== null || activeCommit !== null) && <SearchPanel />}
       <Toast />
       <BusyAnnouncer />
       <Help />

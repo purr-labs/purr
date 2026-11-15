@@ -127,6 +127,7 @@
 }
 
 .mainContent {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -185,14 +186,29 @@
   background: var(--bg);
 }
 
+.tableWrap {
+  position: relative;
+}
+
 .diffTable {
   width: 100%;
-  /* Columns come from the colgroup, never from the longest line. */
+  /* separate (not collapse) keeps sticky gutter cells and sticky bottom bars working in Chromium. */
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
-  border-collapse: collapse;
   font-family: var(--mono);
   font-size: var(--fs-code);
   line-height: 20px;
+}
+
+.diffTable[data-wrap="false"]:not([data-split="true"]) {
+  width: max-content;
+  min-width: 100%;
+}
+
+.diffTable[data-wrap="false"][data-split="true"] {
+  width: 100%;
+  min-width: 0;
 }
 
 .hunkHeader {
@@ -216,26 +232,59 @@
   border-right: 1px solid var(--border-muted);
   vertical-align: top;
   font-size: var(--fs-small);
+  box-sizing: border-box;
+}
+
+.diffTable[data-wrap="false"]:not([data-split="true"]) tr > .lineno:nth-child(1) {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.diffTable[data-wrap="false"]:not([data-split="true"]) tr > .lineno:nth-child(2) {
+  position: sticky;
+  left: 50px;
+  z-index: 3;
+}
+
+.diffTable[data-wrap="false"]:not([data-split="true"]) tr:not(.rowAdd):not(.rowDel) > .lineno {
+  background: var(--bg);
 }
 
 .linenoCol {
   width: 50px;
 }
 
-/* The app's wrap setting: wrapped lines by default; unwrapped, each side
-   clips at its column and the pane scrolls only as wide as the screen. */
+/* Horizontal scrolling matches DiffPane: unified nowrap scrolls the whole table
+   inside .diffScroll; split nowrap clips each column and translates .codeBody
+   from the sticky per-side bottom scrollbars. Never per-line scrollbars. */
 .codeCell {
   padding: 0 12px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   vertical-align: top;
   color: var(--text);
 }
 
-.diffTable[data-wrap="false"] .codeCell {
+.codeBody {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diffTable[data-wrap="false"] .codeBody {
   white-space: pre;
   overflow-wrap: normal;
-  overflow-x: auto;
+}
+
+.diffTable[data-wrap="false"][data-split="true"] .codeCell {
+  overflow: hidden;
+}
+
+.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="LEFT"] > .codeBody {
+  transform: translateX(calc(-1 * var(--split-scroll-left, 0px)));
+}
+
+.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="RIGHT"] > .codeBody {
+  transform: translateX(calc(-1 * var(--split-scroll-right, 0px)));
 }
 
 .rowAdd {
@@ -317,4 +366,24 @@
   align-items: center;
   gap: var(--space-3);
   margin-top: var(--space-3);
+}
+
+.blobSplit {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.diffScroll > [data-find-document] {
+  padding-bottom: var(--find-tail, 0px);
+}
+.diffScroll[data-find-open] > [data-find-document] {
+  padding-bottom: max(
+    var(--find-bar-h, 64px),
+    calc(var(--find-pane-h, 0px) / 2),
+    var(--find-tail, 0px)
+  );
 }

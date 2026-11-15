@@ -723,6 +723,10 @@ void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real
     join(cloneDir, "src/review/job.ts"),
     "export interface Job {\n  report(ok: boolean): void;\n}\n",
   );
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "historic pre-base commit");
+  const historicOid = git(cloneDir, "rev-parse", "HEAD");
+
   writeFileSync(
     join(cloneDir, "src/review/scheduler.ts"),
     'import { type Job } from "./job.ts";\nexport function legacyRun(job: Job) {\n  job.report(true);\n}\n',
@@ -811,6 +815,9 @@ void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real
     [`${headOid}:src/telemetry/reporter.ts`]: makeOutline([makeSymbol("function", "report", 1, 1)]),
     [`${baseOid}:src/review/scheduler.ts`]: makeOutline([
       makeSymbol("function", "legacyRun", 2, 4),
+    ]),
+    [`${historicOid}:src/review/job.ts`]: makeOutline([
+      makeSymbol("interface", "Job", 1, 3, [makeSymbol("method", "report", 2, 2)]),
     ]),
   };
 
@@ -976,6 +983,28 @@ void test("GET /api/pr/:owner/:repo/:number/definition route: ROUTE_SCOPES, real
     `${prUrl}/definition?rev=${"f".repeat(40)}&path=src%2Freview%2Fscheduler.ts&line=1&column=0`,
   );
   assert.equal(badCommit.status, 400);
+
+  // 4b. A valid historic commit in the clone before `baseOid` (e.g. a pinned
+  //     BlobPane opened via Blame) resolves definitions cleanly with prStatus "none".
+  const historicRes = await fetch(
+    `${prUrl}/definition?rev=${historicOid}&side=RIGHT&path=src%2Freview%2Fjob.ts&line=1&column=17`,
+  );
+  assert.equal(historicRes.status, 200, await historicRes.clone().text());
+  const historicPayload: unknown = await historicRes.json();
+  assert.deepEqual(historicPayload, {
+    name: "Job",
+    candidates: [
+      {
+        name: "Job",
+        kind: "interface",
+        path: "src/review/job.ts",
+        line: 1,
+        prStatus: "none",
+        match: "scope",
+      },
+    ],
+    complete: true,
+  } satisfies DefinitionPayload);
 
   // 5. When the outline service is unavailable (a rejection, not a null
   //    outline), the route answers 503 outline_unavailable so the client

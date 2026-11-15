@@ -1009,8 +1009,13 @@ export interface CommitRefPayload {
   path?: string;
   /** The parent to compare against; the first parent when absent. */
   parent?: string;
-  /** A line to select, scroll to and flash. */
-  focus?: { path: string; line: number };
+  /**
+   * A line to select, scroll to and flash: on `side` (RIGHT when absent),
+   * after widening to the whole file when `fullContext` (a line outside the
+   * hunks). `seq` grows with each jump, so jumping again to the same line
+   * flashes it again.
+   */
+  focus?: { path: string; line: number; side?: Side; fullContext?: boolean; seq?: number };
   /** Set when opened from a line's history: enables Earlier. */
   nav?: LineNavigation;
   /** The commits Earlier left, most recent first: what Later returns to. */

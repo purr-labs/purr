@@ -5,6 +5,8 @@ import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
+import { findController } from "../lib/findController.ts";
+import { COMMIT_MAIN_PANEL_ID } from "../lib/findSources.ts";
 import { CommitViewer } from "./CommitViewer.tsx";
 
 const session = makeSession({
@@ -150,7 +152,10 @@ describe("CommitViewer", () => {
 
     await waitFor(() => expect(screen.getByText("@@ -1 +1 @@ class BlameGutter")).toBeTruthy());
     expect(
-      screen.getByText((_content, node) => node?.textContent === "+ const newBlame = true;"),
+      screen.getByText(
+        (_content, node) =>
+          node?.tagName === "TD" && node.textContent === "+ const newBlame = true;",
+      ),
     ).toBeTruthy();
   });
 
@@ -253,7 +258,10 @@ describe("CommitViewer", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText((_content, node) => node?.textContent === "+ export const Viewer = true;"),
+        screen.getByText(
+          (_content, node) =>
+            node?.tagName === "TD" && node.textContent === "+ export const Viewer = true;",
+        ),
       ).toBeTruthy(),
     );
 
@@ -915,9 +923,15 @@ describe("CommitViewer server-side syntax highlighting", () => {
     // 1. Unified view before highlight arrives: escaped text, no syntax spans
     const unifiedRows = container.querySelectorAll("tbody tr");
     expect(unifiedRows).toHaveLength(4); // 1 hunk header + 3 lines
-    expect(unifiedRows[1]!.querySelectorAll("td")[2]!.innerHTML).toBe("const shared = 1 &lt; 2;");
-    expect(unifiedRows[2]!.querySelectorAll("td")[2]!.innerHTML).toBe("const oldVal = true;");
-    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.innerHTML).toBe("const newVal = false;");
+    expect(unifiedRows[1]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
+      "const shared = 1 &lt; 2;",
+    );
+    expect(unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
+      "const oldVal = true;",
+    );
+    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
+      "const newVal = false;",
+    );
     expect(container.querySelector('[class*="hl-"]')).toBeNull();
 
     // PR-scoped highlight route was requested for both parent and commit
@@ -1035,4 +1049,299 @@ describe("CommitViewer server-side syntax highlighting", () => {
     ).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
   });
+});
+
+it.each(["split", "unified"] as const)(
+  "finds both commit sides in %s and hands off whole-file search",
+  async (view) => {
+    resetUi({ pr: null, activeCommit: { ...commitRef, tab: "commit" }, view });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => ({
+        status: 200,
+        ok: true,
+        json: async () => (url.includes("/diff") ? commitDiff : commitDetail),
+      })),
+    );
+    const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
+    await screen.findByText("@@ -1 +1 @@ class BlameGutter");
+    const scroller = container.querySelector<HTMLElement>("[data-find-root]")!;
+    scroller.scrollTo = vi.fn();
+    const controller = findController(COMMIT_MAIN_PANEL_ID);
+    act(() => controller.open("const"));
+    await waitFor(() => expect(controller.getSnapshot().index.matches).toHaveLength(2));
+    expect(controller.getSnapshot().index.matches.map((m) => m.side)).toEqual(["LEFT", "RIGHT"]);
+    expect(container.querySelectorAll("mark.find-match")).toHaveLength(2);
+    expect(container.querySelectorAll("mark.find-current")).toHaveLength(1);
+    fireEvent.click(screen.getByText("Search whole file…"));
+    expect(useUi.getState().searchPanelOpen).toBe(true);
+  },
+);
+
+it("replaces find sources when selecting another commit file", async () => {
+  resetUi({ pr: null, activeCommit: { ...commitRef, tab: "commit" } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (url: string) => ({
+      status: 200,
+      ok: true,
+      json: async () => {
+        if (!url.includes("/diff")) return commitDetail;
+        if (!url.includes("viewer.ts")) return commitDiff;
+        return {
+          ...commitDiff,
+          files: [{ ...commitDiff.files[0]!, path: "src/viewer.ts", hunks: [] }],
+        };
+      },
+    })),
+  );
+  const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
+  await screen.findByText("@@ -1 +1 @@ class BlameGutter");
+  container.querySelector<HTMLElement>("[data-find-root]")!.scrollTo = vi.fn();
+  const controller = findController(COMMIT_MAIN_PANEL_ID);
+  act(() => controller.open("const"));
+  await waitFor(() => expect(controller.getSnapshot().index.matches).toHaveLength(2));
+  const before = controller.getSnapshot().docId;
+  fireEvent.click(screen.getByText("src/viewer.ts"));
+  await waitFor(() => expect(controller.getSnapshot().docId).not.toBe(before));
+  await waitFor(() => expect(controller.getSnapshot().index.matches).toHaveLength(0));
+});
+
+it("supports DefinitionPeek, side-by-side BlobPane for unchanged files, and fullContext/LEFT focus in standalone commit tabs", async () => {
+  const tab = { ...commitRef, path: "src/blame.ts", tab: "commit-1" };
+  resetUi({ pr: null, activeCommit: tab, commitTabs: [tab], view: "split" });
+
+  const fullBlameDiff: DiffResponse = {
+    ...commitDiff,
+    files: [
+      {
+        ...commitDiff.files[0]!,
+        hunks: [
+          {
+            header: "class BlameGutter",
+            oldStart: 1,
+            newStart: 1,
+            lines: [
+              { type: "del", oldNumber: 1, newNumber: null, text: "const legacyHelper = true;" },
+              {
+                type: "add",
+                oldNumber: null,
+                newNumber: 1,
+                text: "const newHelper = buildGutter();",
+              },
+              { type: "context", oldNumber: 40, newNumber: 50, text: "function buildGutter() {}" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const diffUrls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/definition")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            name: "buildGutter",
+            complete: true,
+            candidates: [
+              {
+                name: "buildGutter",
+                kind: "function",
+                path: "src/untouched.ts",
+                line: 8,
+                prStatus: "none",
+                match: "import",
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("/blob?")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            owner: "octo",
+            repo: "purr",
+            rev: commitRef.oid,
+            oid: commitRef.oid,
+            path: "src/untouched.ts",
+            content: "export function buildGutter() {}\n",
+            lines: ["export function buildGutter() {}"],
+            totalLines: 1,
+            binary: false,
+            size: 33,
+          }),
+        };
+      }
+      if (url.includes("/diff")) {
+        diffUrls.push(url);
+        return {
+          status: 200,
+          ok: true,
+          json: async () => (url.includes("context=100000") ? fullBlameDiff : commitDiff),
+        };
+      }
+      return { status: 200, ok: true, json: async () => commitDetail };
+    }),
+  );
+
+  const { rerender } = renderWithData(<CommitViewer commit={useUi.getState().activeCommit!} />);
+  await screen.findByText("@@ -1 +1 @@ class BlameGutter");
+
+  // Select identifier on RIGHT cell -> SelectionActionsBar -> Definition -> Open unchanged file in side BlobPane
+  const rightText = commitDiff.files[0]!.hunks[0]!.lines[2]!.text; // "+ const newBlame = true;"
+  const identIdx = rightText.indexOf("newBlame");
+  act(() =>
+    useUi.setState({
+      occurrence: {
+        term: "newBlame",
+        wholeWord: true,
+        slotKey: "1:newBlame",
+        at: {
+          kind: "commit",
+          pane: COMMIT_MAIN_PANEL_ID,
+          oid: commitRef.oid,
+          path: "src/blame.ts",
+          side: "RIGHT",
+          line: 2,
+          textLength: rightText.length,
+          anchorOffset: identIdx,
+          focusOffset: identIdx + "newBlame".length,
+        },
+      },
+    }),
+  );
+
+  await screen.findByRole("toolbar", { name: "Actions for newBlame" });
+  fireEvent.click(screen.getByRole("button", { name: "Definition" }));
+  const peek = await screen.findByRole("dialog", { name: "Definition of buildGutter" });
+  expect(peek.textContent).toContain("src/untouched.ts:8");
+
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  // Side BlobPane mounts directly inside CommitViewer!
+  expect(
+    await screen.findByRole("region", { name: `src/untouched.ts at ${commitRef.oid.slice(0, 7)}` }),
+  ).toBeTruthy();
+
+  // Closing the snapshot panel removes the side split cleanly
+  fireEvent.click(screen.getByRole("button", { name: "Close snapshot panel" }));
+  expect(
+    screen.queryByRole("region", { name: `src/untouched.ts at ${commitRef.oid.slice(0, 7)}` }),
+  ).toBeNull();
+
+  // Focusing a line with fullContext: true requests context=100000 so out-of-hunk lines render & flash
+  const { focusCommitFileLine } = await import("../actions.ts");
+  act(() => focusCommitFileLine("src/blame.ts", 50, { side: "RIGHT", fullContext: true }));
+  rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+  await waitFor(() => expect(diffUrls.some((u) => u.includes("context=100000"))).toBe(true));
+});
+
+it("attaches ⌘-hover and ⌘-click definition listeners after CommitViewer finishes async detail loading, and closes peek on diffScroll", async () => {
+  const tab = { ...commitRef, path: "src/blame.ts", tab: "commit-1" };
+  resetUi({ pr: null, activeCommit: tab, commitTabs: [tab], view: "split" });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/definition")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            name: "newBlame",
+            complete: true,
+            candidates: [
+              {
+                name: "newBlame",
+                kind: "constant",
+                path: "src/blame.ts",
+                line: 2,
+                prStatus: "modified",
+                match: "local",
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("/diff")) {
+        return { status: 200, ok: true, json: async () => commitDiff };
+      }
+      return { status: 200, ok: true, json: async () => commitDetail };
+    }),
+  );
+
+  const { container } = renderWithData(<CommitViewer commit={tab} />);
+  // Initially in pending state before mainContent mounts
+  expect(container.querySelector("[data-panel-id='commit-main']")).toBeNull();
+
+  await screen.findByText("@@ -1 +1 @@ class BlameGutter");
+  const rightAddCell = container.querySelector<HTMLElement>(
+    'td[data-code-cell][data-side="RIGHT"][data-line="2"]',
+  )!;
+  expect(rightAddCell).toBeTruthy();
+
+  // ⌘-mousemove underlines `newBlame`
+  fireEvent.mouseMove(rightAddCell, { metaKey: true });
+  expect(rightAddCell.querySelector("[data-def-hover]")?.textContent).toBe("newBlame");
+
+  // ⌘-click opens the DefinitionPeek popper
+  fireEvent.click(rightAddCell, { metaKey: true, button: 0 });
+  const dialog = await screen.findByRole("dialog", { name: "Definition of newBlame" });
+  await waitFor(() => expect(dialog.textContent).toContain("src/blame.ts:2"));
+
+  // Scrolling the nested `.diffScroll` container closes the popper
+  const scroller = container.querySelector<HTMLElement>("[data-find-root]")!;
+  fireEvent.scroll(scroller);
+  expect(screen.queryByRole("dialog", { name: "Definition of newBlame" })).toBeNull();
+});
+
+it("scrolls unwrapped lines per-side in split view and per-file in unified view (never per-line)", async () => {
+  const tab = { ...commitRef, path: "src/blame.ts", tab: "commit-1" };
+  resetUi({ pr: null, activeCommit: tab, commitTabs: [tab], view: "split", wrap: false });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/diff")) {
+        return { status: 200, ok: true, json: async () => commitDiff };
+      }
+      return { status: 200, ok: true, json: async () => commitDetail };
+    }),
+  );
+
+  const { container, rerender } = renderWithData(<CommitViewer commit={tab} />);
+  await screen.findByText("@@ -1 +1 @@ class BlameGutter");
+
+  // Split nowrap mounts the sticky per-side scrollbar strip and syncs --split-scroll-left/right
+  const leftBar = container.querySelector<HTMLElement>('[data-split-scrollbar="left"]');
+  const rightBar = container.querySelector<HTMLElement>('[data-split-scrollbar="right"]');
+  expect(leftBar).not.toBeNull();
+  expect(rightBar).not.toBeNull();
+
+  const tableWrap = container.querySelector<HTMLElement>("[data-commit-table-wrap]")!;
+  expect(tableWrap).not.toBeNull();
+
+  Object.defineProperty(leftBar!, "scrollLeft", { value: 48, writable: true });
+  fireEvent.scroll(leftBar!);
+  expect(tableWrap.style.getPropertyValue("--split-scroll-left")).toBe("48px");
+
+  // Horizontal wheel over a RIGHT cell forwards deltaX to rightBar.scrollLeft
+  const rightCell = container.querySelector<HTMLElement>('td[data-code-cell][data-side="RIGHT"]')!;
+  Object.defineProperty(rightBar!, "scrollLeft", { value: 0, writable: true });
+  fireEvent.wheel(rightCell, { deltaX: 30, deltaY: 0 });
+  expect(rightBar!.scrollLeft).toBe(30);
+
+  // Unified nowrap removes the split strip and lets the whole table scroll inside diffScroll
+  act(() => useUi.setState({ view: "unified" }));
+  rerender(<CommitViewer commit={tab} />);
+  expect(container.querySelector("[data-split-strip]")).toBeNull();
 });

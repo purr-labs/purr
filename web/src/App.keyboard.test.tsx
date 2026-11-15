@@ -3,6 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { resetUi, fixtureRef, makeComment, makeReview, makeThread } from "./test/fixtures.tsx";
 import { bootApp } from "./test/appHarness.tsx";
+import { COMMIT_MAIN_PANEL_ID, registerFindSurface } from "./lib/findSources.ts";
 import { useUi } from "./store.ts";
 import { reviewKey, symbolsKey } from "./queries.ts";
 import { findController, disposeFindController } from "./lib/findController.ts";
@@ -29,7 +30,7 @@ describe("App find keyboard bindings", () => {
     });
   });
 
-  it("⌘F with the search sheet open, with activeModal set, or in a commit tab: no bar opens, and defaultPrevented stays false", async () => {
+  it("⌘F with the search sheet open, with activeModal set, no bar opens; commit tabs open their own bar", async () => {
     await bootApp();
     const pid = useUi.getState().panels.active;
 
@@ -69,8 +70,17 @@ describe("App find keyboard bindings", () => {
     });
     const evCommit = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
     document.dispatchEvent(evCommit);
-    expect(evCommit.defaultPrevented).toBe(false);
-    expect(findController(pid).getSnapshot().open).toBe(false);
+    expect(evCommit.defaultPrevented).toBe(true);
+    expect(findController(COMMIT_MAIN_PANEL_ID).getSnapshot().open).toBe(true);
+    const c = findController(COMMIT_MAIN_PANEL_ID);
+    const next = vi.spyOn(c, "next");
+    const prev = vi.spyOn(c, "prev");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", metaKey: true }));
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "g", metaKey: true, shiftKey: true }),
+    );
+    expect(next).toHaveBeenCalledOnce();
+    expect(prev).toHaveBeenCalledOnce();
 
     // Reset commit tab
     act(() => {
@@ -140,6 +150,67 @@ describe("App find keyboard bindings", () => {
     expect(c.getSnapshot().selectSeq).toBe(selectBefore + 1);
     expect(document.activeElement).toBe(input);
   });
+
+  it.each(["blob", "commit"] as const)(
+    "⌘F prefills from a %s surface and routes next/previous",
+    async (kind) => {
+      await bootApp();
+      const pid = kind === "commit" ? COMMIT_MAIN_PANEL_ID : useUi.getState().panels.active;
+      if (kind === "commit") {
+        act(() =>
+          useUi.setState({
+            activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" },
+          }),
+        );
+      } else {
+        act(() =>
+          useUi.setState({
+            panels: {
+              ...useUi.getState().panels,
+              panels: useUi
+                .getState()
+                .panels.panels.map((p) => (p.id === pid ? { ...p, kind: "blob", rev: "abc" } : p)),
+            },
+          }),
+        );
+      }
+      const off = registerFindSurface(pid, {
+        docId: () => kind,
+        activePath: () => "file.ts",
+        readSources: () => ({ view: "unified", files: [] }),
+      });
+      const root = document.createElement("div");
+      root.setAttribute("data-find-root", "");
+      root.setAttribute("data-panel-id", pid);
+      root.innerHTML =
+        "<table><tbody><tr><td data-code-cell>selectedNeedle</td></tr></tbody></table>";
+      document.body.prepend(root);
+      const text = root.querySelector("td")!.firstChild!;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+      try {
+        const ev = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
+        document.dispatchEvent(ev);
+        expect(ev.defaultPrevented).toBe(true);
+        const controller = findController(pid);
+        expect(controller.getSnapshot().query).toBe("selectedNeedle");
+        const next = vi.spyOn(controller, "next");
+        const prev = vi.spyOn(controller, "prev");
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "g", metaKey: true }));
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "g", metaKey: true, shiftKey: true }),
+        );
+        expect(next).toHaveBeenCalledOnce();
+        expect(prev).toHaveBeenCalledOnce();
+      } finally {
+        window.getSelection()!.removeAllRanges();
+        root.remove();
+        off();
+      }
+    },
+  );
 
   it("⌘F with selection in diff code cell prefills the query", async () => {
     await bootApp();
@@ -300,6 +371,48 @@ describe("App changed-symbols shortcut (⇧⌘O)", () => {
     fileFilter.dispatchEvent(evTyping);
     expect(evTyping.defaultPrevented).toBe(false);
     expect(screen.queryByTestId("changed-symbols-menu")).toBeNull();
+  });
+
+  it("commit tab handles s/v while blocking PR-only shortcuts like ⇧⌘O", async () => {
+    await bootApp(undefined, seedChangedSymbols);
+    act(() => {
+      useUi.setState({
+        activeCommit: {
+          owner: "octo",
+          repo: "purr",
+          oid: "abcdef1234567890abcdef1234567890abcdef12",
+          tab: "commit-1",
+        },
+      });
+    });
+
+    // ⇧⌘O does not open PR changed-symbols menu while in a commit tab
+    const evSymbols = new KeyboardEvent("keydown", {
+      key: "O",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(evSymbols);
+    expect(evSymbols.defaultPrevented).toBe(false);
+
+    // `s` opens SearchPanel in commit tab even when pr is null
+    act(() => {
+      useUi.setState({ pr: null });
+    });
+    const evS = new KeyboardEvent("keydown", { key: "s", cancelable: true });
+    document.dispatchEvent(evS);
+    expect(evS.defaultPrevented).toBe(true);
+    expect(useUi.getState().searchPanelOpen).toBe(true);
+
+    // Close SearchPanel, open commit FindBar via ⌘F, then peel FindBar via Escape
+    act(() => {
+      useUi.setState({ searchPanelOpen: false });
+    });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true }));
+    expect(findController(COMMIT_MAIN_PANEL_ID).getSnapshot().open).toBe(true);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+    expect(findController(COMMIT_MAIN_PANEL_ID).getSnapshot().open).toBe(false);
   });
 });
 

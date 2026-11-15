@@ -69,8 +69,8 @@ import { rangeViewQuery } from "./range.ts";
 import { rawQuery } from "./raw.ts";
 import { recentPrsQuery } from "./recentPrs.ts";
 import { reviewQuery } from "./review.ts";
-import { searchQuery } from "./search.ts";
-import { definitionDisabledQuery, definitionQuery } from "./definition.ts";
+import { repoSearchQuery, searchQuery } from "./search.ts";
+import { definitionDisabledQuery, definitionQuery, repoDefinitionQuery } from "./definition.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
 import { storageQuery } from "./storage.ts";
@@ -255,6 +255,21 @@ const rows: PolicyRow[] = [
   {
     name: "definitionDisabledQuery",
     def: definitionDisabledQuery(),
+  },
+  {
+    name: "repoSearchQuery",
+    def: repoSearchQuery("octo", "purr", "oid", "first", defaultSearchParams),
+  },
+  {
+    name: "repoDefinitionQuery",
+    def: repoDefinitionQuery("octo", "purr", {
+      commit: "oid",
+      scope: "head",
+      path: "src/file.ts",
+      line: 1,
+      column: 0,
+      diffOid: "oid",
+    }),
   },
   {
     name: "checkAnnotationsQuery",

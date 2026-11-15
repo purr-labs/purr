@@ -77,16 +77,20 @@ const BlobPanel = (props: IDockviewPanelProps): ReactNode => {
   if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
     recordRender(`panel:${props.api.id}`);
   }
+  const panelId = props.api.id;
+  const findOpen = useUi((state) => !!state.find[panelId]?.open);
   return (
     <div
-      style={{ height: "100%", width: "100%" }}
+      className={styles.panel}
+      data-panel-id={panelId}
       onPointerDownCapture={() => {
         if (props.api.id && useUi.getState().panels.active !== props.api.id) {
           setActivePanel(props.api.id);
         }
       }}
     >
-      <BlobPane panelId={props.api.id} />
+      <BlobPane panelId={panelId} />
+      {findOpen && <FindBar panelId={panelId} />}
     </div>
   );
 };

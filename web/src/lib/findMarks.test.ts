@@ -1,6 +1,15 @@
+import { resetUi } from "../test/fixtures.tsx";
+import { useUi } from "../store.ts";
 import { describe, expect, it, vi } from "vitest";
 
-import { findMarkedHtml, occurrenceMarkedHtml } from "./findMarks.ts";
+import {
+  cellMarksKey,
+  renderMarkedCellHtml,
+  hasFindCurrent,
+  hasOccurrenceMark,
+  findMarkedHtml,
+  occurrenceMarkedHtml,
+} from "./findMarks.ts";
 
 const markCalls = vi.hoisted(() => vi.fn());
 vi.mock("./markRanges.ts", async (importOriginal) => {
@@ -91,4 +100,28 @@ describe("findMarkedHtml", () => {
       '<span class="hl-fn">compute</span>(<mark class="occurrence"><mark class="find-match"><mark class="find-current" data-find="current">target</mark></mark>Value</mark>) + <mark class="occurrence"><mark class="find-match">target</mark>Value</mark>',
     );
   });
+});
+
+it("composes occurrence and current find marks for every surface identity", () => {
+  resetUi();
+  const cell = { kind: "blob" as const, panelId: "blob", path: "file.ts", rev: "abc", line: 1 };
+  expect(cellMarksKey(useUi.getState(), cell, "blob", "file.ts", "RIGHT", 1, "needle")).toBe("");
+  useUi.setState({
+    occurrence: { term: "needle", wholeWord: false, slotKey: "0:needle", at: null },
+    find: {
+      blob: {
+        open: true,
+        query: "needle",
+        current: { section: "file.ts", side: "RIGHT", line: 1, start: 0 },
+      },
+    },
+  });
+  const key = cellMarksKey(useUi.getState(), cell, "blob", "file.ts", "RIGHT", 1, "needle");
+  expect(hasFindCurrent(key)).toBe(true);
+  expect(hasOccurrenceMark(key)).toBe(true);
+  const html = renderMarkedCellHtml("needle", "needle", key);
+  expect(html).toContain('class="occurrence"');
+  expect(html).toContain('class="find-match"');
+  expect(html).toContain('class="find-current"');
+  expect(renderMarkedCellHtml("needle", "needle", key)).toBe(html);
 });

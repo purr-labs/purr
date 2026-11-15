@@ -1,9 +1,15 @@
+import type { Side } from "@purr/api-types";
+import { findCurrentStart, type UiState, type CellIdentity } from "../store.ts";
+import { findSegments } from "./find.ts";
+import {
+  occurrenceKeyForCell,
+  occurrenceKeyForText,
+  occurrenceSegmentsForKey,
+} from "./selectionOccurrences.ts";
 import type { Segment } from "./intraline.ts";
 import { markRanges } from "./markRanges.ts";
 
 export const EMPTY_SEGMENTS: readonly Segment[] = Object.freeze([]);
-
-const DEFAULT_SLOTS = 4;
 
 /**
  * Bounded LRU cache of `(slotKey, text) -> readonly Segment[]` shared by
@@ -11,11 +17,12 @@ const DEFAULT_SLOTS = 4;
  * exact same frozen `Segment[]` reference (keying the `WeakMap` HTML caches
  * below) without unbounded memory growth.
  */
-export const createSegmentCache = <SlotState>(
+// Hoisted: the matchers import this factory and are also used by the cell composer.
+export function createSegmentCache<SlotState>(
   initSlot: (slotKey: string) => SlotState,
   compute: (text: string, state: SlotState) => Segment[],
-  maxSlots: number = DEFAULT_SLOTS,
-): ((slotKey: string, text: string) => readonly Segment[]) => {
+  maxSlots: number = 4,
+): (slotKey: string, text: string) => readonly Segment[] {
   const slots = new Map<string, { state: SlotState; byText: Map<string, readonly Segment[]> }>();
   return (slotKey: string, text: string): readonly Segment[] => {
     let slot = slots.get(slotKey);
@@ -37,7 +44,7 @@ export const createSegmentCache = <SlotState>(
     slot.byText.set(text, result);
     return result;
   };
-};
+}
 
 const occurrenceCache = new WeakMap<readonly Segment[], Map<string, string>>();
 const cache = new WeakMap<readonly Segment[], Map<string, Map<number, string>>>();
@@ -101,3 +108,54 @@ export const findMarkedHtml = (
   byStart.set(currentStart, result);
   return result;
 };
+
+export const cellMarksKey = (
+  state: UiState,
+  cell: CellIdentity,
+  pane: string,
+  path: string,
+  side: Side,
+  line: number | null,
+  text: string,
+): string => {
+  const occ = state.occurrence;
+  const f = state.find[pane];
+  const findOpen = f !== undefined && f.open;
+  if (occ === null && !findOpen) return "";
+  const occKey =
+    occ === null
+      ? ""
+      : occ.slotKey !== ""
+        ? occurrenceKeyForText(occ, text)
+        : occurrenceKeyForCell(occ, text, cell);
+  if (!findOpen) return occKey;
+  const start = line !== null ? findCurrentStart(state, pane, path, side, line) : -1;
+  if (start === -1 && findSegments(text, f.query).length === 0) return occKey;
+  return `${occKey}\n${start}\n${f.query}`;
+};
+
+export const renderMarkedCellHtml = (baseHtml: string, text: string, marksKey: string): string => {
+  if (marksKey === "") return baseHtml;
+  const nl = marksKey.indexOf("\n");
+  if (nl === -1) {
+    return occurrenceMarkedHtml(baseHtml, occurrenceSegmentsForKey(text, marksKey));
+  }
+  const nl2 = marksKey.indexOf("\n", nl + 1);
+  const occKey = marksKey.slice(0, nl);
+  const findStart = Number(marksKey.slice(nl + 1, nl2));
+  const findQuery = marksKey.slice(nl2 + 1);
+  return findMarkedHtml(
+    baseHtml,
+    findSegments(text, findQuery),
+    findStart,
+    occurrenceSegmentsForKey(text, occKey),
+  );
+};
+
+export const hasFindCurrent = (marksKey: string): boolean => {
+  const nl = marksKey.indexOf("\n");
+  return nl !== -1 && !marksKey.startsWith("-1\n", nl + 1);
+};
+
+export const hasOccurrenceMark = (marksKey: string): boolean =>
+  marksKey !== "" && marksKey[0] !== "\n";

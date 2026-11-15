@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { CommitRefPayload, DiffFile, DiffLine, Side } from "@purr/api-types";
 import { ArrowUpDown, ChevronLeft, ChevronRight, FileCode, GitCommit, Split } from "lucide-react";
 
@@ -12,18 +21,18 @@ import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
-import { effectiveView } from "../lib/diff.ts";
-import { occurrenceMarkedHtml } from "../lib/findMarks.ts";
-import {
-  occurrenceKeyForCell,
-  occurrenceKeyForText,
-  occurrenceSegmentsForKey,
-  RestoreSelection,
-} from "../lib/selectionOccurrences.ts";
+import { effectiveView, FULL_CONTEXT } from "../lib/diff.ts";
+import { cellMarksKey, renderMarkedCellHtml, hasOccurrenceMark } from "../lib/findMarks.ts";
+import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
+import { firstVisibleCellKey, noteSplitStrip, useSurfaceFindReveal } from "../lib/findGeometry.ts";
+import { BlobPane } from "./BlobPane.tsx";
+import { useDefinitionPeek } from "./DefinitionPeek.tsx";
+import { FindBar } from "./FindBar.tsx";
+import { RestoreSelection } from "../lib/selectionOccurrences.ts";
 import { lineHtml, useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { fetchNextCommit, useCommitDetail, useCommitDiff, useLineHistoryStep } from "../queries.ts";
-import { setHideWhitespace, useUi } from "../store.ts";
+import { setCommitActiveSurface, setHideWhitespace, useUi } from "../store.ts";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./CommitViewer.module.css";
@@ -53,32 +62,30 @@ const CommitCodeCell = memo(function CommitCodeCell({
   baseHtml: string;
   className?: string;
 }): ReactNode {
-  const occKey = useUi((s) =>
-    s.occurrence === null
-      ? ""
-      : s.occurrence.slotKey !== ""
-        ? occurrenceKeyForText(s.occurrence, text)
-        : occurrenceKeyForCell(s.occurrence, text, {
-            kind: "commit",
-            pane,
-            oid,
-            path,
-            side,
-            line: lineNumber,
-          }),
-  );
-  const html = occurrenceMarkedHtml(baseHtml, occurrenceSegmentsForKey(text, occKey));
+  const marksKey = useUi((s) => {
+    if (s.occurrence === null && !s.find[pane]?.open) return "";
+    return cellMarksKey(
+      s,
+      { kind: "commit", pane, oid, path, side, line: lineNumber },
+      pane,
+      path,
+      side,
+      lineNumber,
+      text,
+    );
+  });
+  const html = renderMarkedCellHtml(baseHtml, text, marksKey);
   const innerHtml = useMemo(() => ({ __html: html }), [html]);
   return (
     <>
-      <td
-        data-code-cell
-        className={className}
-        data-side={side}
-        data-line={lineNumber ?? undefined}
-        dangerouslySetInnerHTML={innerHtml}
-      />
-      {occKey !== "" && lineNumber !== null && (
+      <td data-code-cell className={className} data-side={side} data-line={lineNumber ?? undefined}>
+        <div
+          className={`code-body ${styles.codeBody}`}
+          data-code-body
+          dangerouslySetInnerHTML={innerHtml}
+        />
+      </td>
+      {hasOccurrenceMark(marksKey) && lineNumber !== null && (
         <RestoreSelection
           cell={{ kind: "commit", pane, oid, path, side, line: lineNumber }}
           html={html}
@@ -158,13 +165,17 @@ const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
 };
 
 export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode => {
-  const pane = panelId ?? "main";
+  const pane = panelId ?? COMMIT_MAIN_PANEL_ID;
+  const findOpen = useUi((s) => !!s.find[pane]?.open);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const view = useUi((state) => state.view);
   const wrap = useUi((state) => state.wrap);
   const detailQuery = useCommitDetail(commit.owner, commit.repo, commit.oid, true, commit.parent);
   const [selectedPath, setSelectedPath] = useState<string | null>(
     commit.focus?.path ?? commit.path ?? null,
+  );
+  const [fullContextPath, setFullContextPath] = useState<string | null>(
+    commit.focus?.fullContext ? commit.focus.path : null,
   );
   const [filterQuery, setFilterQuery] = useState("");
   // Next commit is found when asked: what the last ask said, for this commit.
@@ -188,7 +199,9 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const prevCommitOidRef = useRef(commit.oid);
   const prevPropPathRef = useRef(commit.path);
   // A newly focused line selects its file again, whatever was picked since.
-  const focusKey = commit.focus ? `${commit.focus.path}\u0000${commit.focus.line}` : null;
+  const focusKey = commit.focus
+    ? `${commit.focus.path}\u0000${commit.focus.side ?? "RIGHT"}\u0000${commit.focus.line}\u0000${commit.focus.fullContext ? "1" : "0"}\u0000${commit.focus.seq ?? 0}`
+    : null;
   const prevFocusRef = useRef(focusKey);
 
   if (commit.oid !== prevCommitOidRef.current) {
@@ -196,30 +209,38 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
     prevPropPathRef.current = commit.path;
     prevFocusRef.current = focusKey;
     setSelectedPath(commit.focus?.path ?? commit.path ?? null);
+    setFullContextPath(commit.focus?.fullContext ? commit.focus.path : null);
   } else if (commit.path !== prevPropPathRef.current || focusKey !== prevFocusRef.current) {
     prevPropPathRef.current = commit.path;
     prevFocusRef.current = focusKey;
     setSelectedPath(commit.focus?.path ?? commit.path ?? null);
+    setFullContextPath(commit.focus?.fullContext ? commit.focus.path : null);
   }
 
   const detail = detailQuery.data;
 
   useEffect(() => {
     if (detail && detail.files.length > 0) {
-      setSelectedPath((current) => {
-        if (current !== null && detail.files.some((f) => f.path === current)) {
-          return current;
+      const resolveInCommit = (candidate: string | null | undefined): string | null => {
+        if (!candidate) return null;
+        const hit = detail.files.find((f) => f.path === candidate || f.oldPath === candidate);
+        return hit ? hit.path : null;
+      };
+      const resolvedCurrent = resolveInCommit(selectedPath);
+      const resolvedProp = resolveInCommit(commit.focus?.path ?? commit.path);
+      const next = resolvedCurrent ?? resolvedProp ?? detail.files[0]!.path;
+      if (next !== selectedPath) {
+        setSelectedPath(next);
+        if (fullContextPath !== null && next !== fullContextPath) {
+          setFullContextPath(next);
         }
-        if (commit.path && detail.files.some((f) => f.path === commit.path)) {
-          return commit.path;
-        }
-        return detail.files[0]!.path;
-      });
+      }
     }
-  }, [detail, commit.path]);
+  }, [detail, commit.path, commit.focus?.path, selectedPath, fullContextPath]);
 
   const handleSelectPath = (path: string): void => {
     setSelectedPath(path);
+    setFullContextPath(null);
   };
 
   const filteredFiles = useMemo(() => {
@@ -237,6 +258,8 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
 
   const diffQuery = useCommitDiff(commit.owner, commit.repo, commit.oid, {
     path: selectedPath ?? undefined,
+    context:
+      fullContextPath !== null && fullContextPath === selectedPath ? FULL_CONTEXT : undefined,
     ws: hideWhitespace,
     enabled: Boolean(selectedPath),
     ...(commit.parent ? { parent: commit.parent } : {}),
@@ -245,6 +268,9 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const currentFile =
     diffQuery.data?.files.find((f: DiffFile) => f.path === selectedPath) ??
     diffQuery.data?.files[0];
+  const currentFilePath = currentFile
+    ? (currentFile.path ?? currentFile.displayPath ?? currentFile.oldPath ?? "")
+    : "";
   const currentFileGenerated = useMemo(
     () =>
       detail?.files.find((f) => f.path === currentFile?.path || f.path === selectedPath)
@@ -268,32 +294,211 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   );
 
   const splitTableRef = useRef<HTMLTableElement | null>(null);
+  const tableWrapRef = useRef<HTMLDivElement | null>(null);
+  const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const leftSpacerRef = useRef<HTMLDivElement | null>(null);
+  const rightSpacerRef = useRef<HTMLDivElement | null>(null);
+  const tableWidthRef = useRef(800);
+  const contentWidthsRef = useRef({ left: 0, right: 0 });
   // A one-sided file (added or removed in this commit) reads as one column.
   const fileView = currentFile ? effectiveView(view, currentFile) : view;
   useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && fileView === "split"));
 
+  const commitGutterPx = 50;
+  const paintSplitScrollbars = useCallback(() => {
+    const halfWidth =
+      commitGutterPx + Math.max(0, (tableWidthRef.current - 2 * commitGutterPx) / 2);
+    if (leftScrollbarRef.current) leftScrollbarRef.current.style.width = `${halfWidth}px`;
+    if (rightScrollbarRef.current) rightScrollbarRef.current.style.width = `${halfWidth}px`;
+    if (leftSpacerRef.current) {
+      leftSpacerRef.current.style.width = `${Math.max(
+        halfWidth,
+        commitGutterPx + contentWidthsRef.current.left + 24,
+      )}px`;
+    }
+    if (rightSpacerRef.current) {
+      rightSpacerRef.current.style.width = `${Math.max(
+        halfWidth,
+        commitGutterPx + contentWidthsRef.current.right + 24,
+      )}px`;
+    }
+  }, []);
+
+  const observeWrapRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      tableWrapRef.current = node;
+      if (!node) return;
+      const width = node.clientWidth;
+      if (width > 0) tableWidthRef.current = width;
+      paintSplitScrollbars();
+    },
+    [paintSplitScrollbars],
+  );
+
+  useEffect(() => {
+    const node = tableWrapRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return undefined;
+    let frame: number | null = null;
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (w <= 0) return;
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (Math.abs(tableWidthRef.current - w) < 0.5) return;
+        tableWidthRef.current = w;
+        paintSplitScrollbars();
+      });
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [detail !== undefined, currentFile !== undefined, paintSplitScrollbars]);
+
+  // Measure widest unwrapped lines per side (sampling top 24 by char count, same as DiffPane)
+  useLayoutEffect(() => {
+    const wrapEl = tableWrapRef.current;
+    if (wrapEl) {
+      wrapEl.style.removeProperty("--split-scroll-left");
+      wrapEl.style.removeProperty("--split-scroll-right");
+    }
+    if (leftScrollbarRef.current) leftScrollbarRef.current.scrollLeft = 0;
+    if (rightScrollbarRef.current) rightScrollbarRef.current.scrollLeft = 0;
+
+    if (!currentFile || fileView !== "split" || wrap || !splitTableRef.current) {
+      contentWidthsRef.current = { left: 0, right: 0 };
+      return;
+    }
+    const table = splitTableRef.current;
+    const widestOf = (side: Side): number => {
+      const nodes = table.querySelectorAll<HTMLElement>(
+        `td[data-code-cell][data-side="${side}"] > [data-code-body]`,
+      );
+      const sampleCap = 24;
+      const longest: HTMLElement[] = [];
+      let shortestKept = -1;
+      for (const el of nodes) {
+        const len = el.textContent?.length ?? 0;
+        if (longest.length < sampleCap) {
+          longest.push(el);
+          if (longest.length === sampleCap) {
+            longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+            shortestKept = longest[sampleCap - 1]?.textContent?.length ?? -1;
+          }
+          continue;
+        }
+        if (len <= shortestKept) continue;
+        longest[sampleCap - 1] = el;
+        longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+        shortestKept = longest[sampleCap - 1]?.textContent?.length ?? -1;
+      }
+      let widest = 0;
+      for (const el of longest) {
+        if (el.scrollWidth > widest) widest = el.scrollWidth;
+      }
+      return widest;
+    };
+    contentWidthsRef.current = { left: widestOf("LEFT"), right: widestOf("RIGHT") };
+    paintSplitScrollbars();
+  }, [commit.oid, selectedPath, currentFile, fileView, wrap, paintSplitScrollbars]);
+
   // The focused line: selected file, scrolled to and flashed once its diff is in.
-  const focus = commit.focus && commit.focus.path === selectedPath ? commit.focus : null;
+  const focus =
+    commit.focus &&
+    (commit.focus.path === selectedPath ||
+      (currentFile?.oldPath !== null &&
+        currentFile?.oldPath !== undefined &&
+        commit.focus.path === currentFile.oldPath))
+      ? commit.focus
+      : null;
+  const focusSide: Side = focus?.side ?? "RIGHT";
+  const mainContentRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const [flashing, setFlashing] = useState<number | null>(null);
+  const openBlobId = useUi((s) =>
+    s.commitBlobPanelId !== null &&
+    s.panels.panels.some((p) => p.id === s.commitBlobPanelId && p.kind === "blob")
+      ? s.commitBlobPanelId
+      : null,
+  );
+  const blobFindOpen = useUi((s) => !!(openBlobId && s.find[openBlobId]?.open));
+  const diffActive = useUi((s) => s.commitActiveSurface !== "blob" || openBlobId === null);
+  const definitionPeek = useDefinitionPeek(mainContentRef, diffActive);
+  const findDoc = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}:${selectedPath ?? ""}`;
+  const surface = useMemo(
+    () => ({
+      docId: () => findDoc,
+      activePath: () => selectedPath,
+      anchorKey: () => firstVisibleCellKey(scrollRef.current),
+      canSearchWholeFile: () => true,
+      readSources: () => ({
+        view: fileView,
+        files:
+          !selectedPath ||
+          (diffQuery.data !== undefined && (!currentFile || currentFile.binary)) ||
+          (diffQuery.isError && !diffQuery.data)
+            ? []
+            : [
+                {
+                  path: selectedPath,
+                  eligibility: currentFile ? ("loaded" as const) : ("missing" as const),
+                  response: diffQuery.data ?? null,
+                  file: currentFile ?? null,
+                  hunks: currentFile?.hunks ?? null,
+                  whitespace: currentFile?.whitespace,
+                },
+              ],
+      }),
+    }),
+    [findDoc, selectedPath, fileView, currentFile, diffQuery.data, diffQuery.isError],
+  );
+  useRegisteredFindSurface(pane, surface);
+  useSurfaceFindReveal(pane, scrollRef, findDoc, detail !== undefined);
+  const [flashing, setFlashing] = useState<{ side: Side; line: number } | null>(null);
   const focusShown =
     focus !== null &&
     (currentFile?.hunks.some((hunk) =>
-      hunk.lines.some((line) => line.type !== "del" && line.newNumber === focus.line),
+      hunk.lines.some((line) =>
+        focusSide === "LEFT"
+          ? line.type !== "add" && line.oldNumber === focus.line
+          : line.type !== "del" && line.newNumber === focus.line,
+      ),
     ) ??
       false);
   useEffect(() => {
     if (!focus || !focusShown) return () => {};
-    const row = scrollRef.current?.querySelector(`[data-new-line="${focus.line}"]`);
+    const selector =
+      focusSide === "LEFT" ? `[data-old-line="${focus.line}"]` : `[data-new-line="${focus.line}"]`;
+    const row = scrollRef.current?.querySelector(selector);
     row?.scrollIntoView({ block: "center" });
-    setFlashing(focus.line);
+    setFlashing({ side: focusSide, line: focus.line });
     const timer = setTimeout(() => setFlashing(null), 1600);
     return () => clearTimeout(timer);
     // The table mounts with the commit's details, which can land after the diff.
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line and diff
-  }, [focus?.line, focus?.path, focusShown, view, detail !== undefined]);
-  const flashClass = (line: DiffLine | null): string =>
-    line && line.type !== "del" && line.newNumber === flashing ? ` ${styles.flash}` : "";
+  }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view, detail !== undefined]);
+  const flashClass = (left: DiffLine | null, right: DiffLine | null): string => {
+    if (!flashing) return "";
+    if (
+      flashing.side === "LEFT" &&
+      left &&
+      left.type !== "add" &&
+      left.oldNumber === flashing.line
+    ) {
+      return ` ${styles.flash}`;
+    }
+    if (
+      flashing.side === "RIGHT" &&
+      right &&
+      right.type !== "del" &&
+      right.newNumber === flashing.line
+    ) {
+      return ` ${styles.flash}`;
+    }
+    return "";
+  };
   const parentShort =
     detail?.parent && detail.parents[0] && detail.parent !== detail.parents[0]
       ? detail.parent.slice(0, 7)
@@ -361,6 +566,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
         <div className={styles.sidebarControls}>
           <input
             {...NO_AUTOCORRECT}
+            id="file-filter"
             type="search"
             className={styles.searchInput}
             placeholder="Filter files…"
@@ -409,7 +615,12 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
         </ul>
       </aside>
 
-      <div className={styles.mainContent}>
+      <div
+        ref={mainContentRef}
+        className={styles.mainContent}
+        data-panel-id={pane}
+        onPointerDownCapture={() => setCommitActiveSurface("diff")}
+      >
         <div className={styles.commitCard}>
           <h2 className={styles.commitSubject}>{detail.subject}</h2>
           {detail.body && <div className={styles.commitBody}>{detail.body}</div>}
@@ -472,185 +683,273 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
           <LineSteps commit={commit} />
         </div>
 
-        <div className={styles.diffScroll} ref={scrollRef}>
-          {focus &&
-            hideWhitespace &&
-            diffQuery.data !== undefined &&
-            (currentFile !== undefined || diffQuery.data.whitespaceOnly) &&
-            !focusShown && (
-              <div className={styles.notice}>
-                Hiding whitespace hides this line's change.{" "}
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => {
-                    void setHideWhitespace(false);
-                  }}
-                >
-                  Show whitespace
-                </button>
+        <div
+          className={styles.diffScroll}
+          ref={scrollRef}
+          data-find-root
+          data-panel-id={pane}
+          data-find-open={findOpen || undefined}
+        >
+          <div data-find-document>
+            {focus &&
+              hideWhitespace &&
+              diffQuery.data !== undefined &&
+              (currentFile !== undefined || diffQuery.data.whitespaceOnly) &&
+              !focusShown && (
+                <div className={styles.notice}>
+                  Hiding whitespace hides this line's change.{" "}
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      void setHideWhitespace(false);
+                    }}
+                  >
+                    Show whitespace
+                  </button>
+                </div>
+              )}
+            {diffQuery.isPending && (
+              <div className={styles.emptyState}>
+                <KrakenLoadingLine text="Loading file diff…" />
               </div>
             )}
-          {diffQuery.isPending && (
-            <div className={styles.emptyState}>
-              <KrakenLoadingLine text="Loading file diff…" />
-            </div>
-          )}
-          {diffQuery.isError && (!isSnapshotChangedError(diffQuery.error) || !diffQuery.data) && (
-            <div className={styles.emptyState}>
-              {isSnapshotChangedError(diffQuery.error)
-                ? SNAPSHOT_CHANGED_NOTICE
-                : `Failed to load diff: ${diffQuery.error.message}`}
-            </div>
-          )}
-          {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
-            currentFile &&
-            fileView === "split" && (
-              <table
-                ref={splitTableRef}
-                className={styles.diffTable}
-                data-wrap={wrap}
-                data-panel-id={pane}
-                data-commit={commit.oid}
-                data-path={currentFile.path ?? currentFile.displayPath ?? ""}
-              >
-                {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
-                <colgroup>
-                  <col className={styles.linenoCol} />
-                  <col />
-                  <col className={styles.linenoCol} />
-                  <col />
-                </colgroup>
-                <tbody>
-                  {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
-                    <tr key={`hunk-${hIdx}`}>
-                      <td colSpan={4} className={styles.hunkHeader}>
-                        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-                      </td>
-                    </tr>,
-                    ...pairs.map((pair, pIdx) => {
-                      const leftDel = pair.left?.type === "del";
-                      const rightAdd = pair.right?.type === "add";
-                      return (
-                        <tr
-                          key={`pair-${hIdx}-${pIdx}`}
-                          data-new-line={pair.right?.newNumber ?? undefined}
-                          className={flashClass(pair.right).trim() || undefined}
-                        >
-                          <td
-                            className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
-                            data-side="LEFT"
-                          >
-                            {pair.left?.oldNumber ?? ""}
-                          </td>
-                          {pair.left ? (
-                            <CommitCodeCell
-                              pane={pane}
-                              oid={commit.oid}
-                              path={currentFile.path ?? currentFile.displayPath ?? ""}
-                              side="LEFT"
-                              lineNumber={pair.left.oldNumber}
-                              text={pair.left.text}
-                              baseHtml={lineHtml(
-                                highlighted.left,
-                                pair.left.oldNumber,
-                                pair.left.text,
-                              )}
-                              className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
-                            />
-                          ) : (
-                            <td className={styles.codeCell} data-side="LEFT" />
-                          )}
-                          <td
-                            className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
-                            data-side="RIGHT"
-                          >
-                            {pair.right?.newNumber ?? ""}
-                          </td>
-                          {pair.right ? (
-                            <CommitCodeCell
-                              pane={pane}
-                              oid={commit.oid}
-                              path={currentFile.path ?? currentFile.displayPath ?? ""}
-                              side="RIGHT"
-                              lineNumber={pair.right.newNumber}
-                              text={pair.right.text}
-                              baseHtml={lineHtml(
-                                highlighted.right,
-                                pair.right.newNumber,
-                                pair.right.text,
-                              )}
-                              className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
-                            />
-                          ) : (
-                            <td className={styles.codeCell} data-side="RIGHT" />
-                          )}
-                        </tr>
-                      );
-                    }),
-                  ])}
-                </tbody>
-              </table>
+            {diffQuery.isError && (!isSnapshotChangedError(diffQuery.error) || !diffQuery.data) && (
+              <div className={styles.emptyState}>
+                {isSnapshotChangedError(diffQuery.error)
+                  ? SNAPSHOT_CHANGED_NOTICE
+                  : `Failed to load diff: ${diffQuery.error.message}`}
+              </div>
             )}
-          {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
-            currentFile &&
-            fileView !== "split" && (
-              <table
-                className={styles.diffTable}
-                data-wrap={wrap}
-                data-panel-id={pane}
-                data-commit={commit.oid}
-                data-path={currentFile.path ?? currentFile.displayPath ?? ""}
+            {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) && currentFile && (
+              <div
+                ref={observeWrapRef}
+                className={styles.tableWrap}
+                data-commit-table-wrap
+                onWheel={(event) => {
+                  if (fileView !== "split" || wrap || Math.abs(event.deltaX) === 0) return;
+                  const target = event.target instanceof HTMLElement ? event.target : null;
+                  const cell = target?.closest("td[data-side]");
+                  const halfWidth =
+                    commitGutterPx + Math.max(0, (tableWidthRef.current - 2 * commitGutterPx) / 2);
+                  const side =
+                    cell?.getAttribute("data-side") ??
+                    (event.clientX <
+                    (tableWrapRef.current?.getBoundingClientRect().left ?? 0) + halfWidth
+                      ? "LEFT"
+                      : "RIGHT");
+                  if (side === "LEFT" && leftScrollbarRef.current) {
+                    leftScrollbarRef.current.scrollLeft += event.deltaX;
+                  } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                    rightScrollbarRef.current.scrollLeft += event.deltaX;
+                  }
+                }}
               >
-                <colgroup>
-                  <col className={styles.linenoCol} />
-                  <col className={styles.linenoCol} />
-                  <col />
-                </colgroup>
-                <tbody>
-                  {currentFile.hunks.flatMap((hunk, hIdx) => [
-                    <tr key={`hunk-${hIdx}`}>
-                      <td colSpan={3} className={styles.hunkHeader}>
-                        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-                      </td>
-                    </tr>,
-                    ...hunk.lines.map((line, lIdx) => {
-                      const isAdd = line.type === "add";
-                      const isDel = line.type === "del";
-                      const rowClass = isAdd ? styles.rowAdd : isDel ? styles.rowDel : "";
-                      const oldNum = line.oldNumber ?? "";
-                      const newNum = line.newNumber ?? "";
-                      return (
-                        <tr
-                          key={`line-${hIdx}-${lIdx}`}
-                          className={`${rowClass}${flashClass(line)}`.trim() || undefined}
-                          data-new-line={isDel ? undefined : (line.newNumber ?? undefined)}
-                        >
-                          <td className={styles.lineno}>{oldNum}</td>
-                          <td className={styles.lineno}>{newNum}</td>
-                          <CommitCodeCell
-                            pane={pane}
-                            oid={commit.oid}
-                            path={currentFile.path ?? currentFile.displayPath ?? ""}
-                            side={isDel ? "LEFT" : "RIGHT"}
-                            lineNumber={isDel ? line.oldNumber : line.newNumber}
-                            text={line.text}
-                            baseHtml={
-                              isDel
-                                ? lineHtml(highlighted.left, line.oldNumber, line.text)
-                                : lineHtml(highlighted.right, line.newNumber, line.text)
-                            }
-                            className={styles.codeCell}
-                          />
-                        </tr>
-                      );
-                    }),
-                  ])}
-                </tbody>
-              </table>
+                {fileView === "split" ? (
+                  <table
+                    ref={splitTableRef}
+                    className={styles.diffTable}
+                    data-wrap={wrap}
+                    data-split="true"
+                    data-panel-id={pane}
+                    data-owner={commit.owner}
+                    data-repo={commit.repo}
+                    data-parent={detail.parent ?? ""}
+                    data-old-path={currentFile.oldPath ?? undefined}
+                    data-commit={commit.oid}
+                    data-path={currentFilePath}
+                  >
+                    {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
+                    <colgroup>
+                      <col className={styles.linenoCol} />
+                      <col />
+                      <col className={styles.linenoCol} />
+                      <col />
+                    </colgroup>
+                    <tbody>
+                      {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
+                        <tr key={`hunk-${hIdx}`}>
+                          <td colSpan={4} className={styles.hunkHeader}>
+                            @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+                          </td>
+                        </tr>,
+                        ...pairs.map((pair, pIdx) => {
+                          const leftDel = pair.left?.type === "del";
+                          const rightAdd = pair.right?.type === "add";
+                          return (
+                            <tr
+                              key={`pair-${hIdx}-${pIdx}`}
+                              data-old-line={pair.left?.oldNumber ?? undefined}
+                              data-new-line={pair.right?.newNumber ?? undefined}
+                              className={flashClass(pair.left, pair.right).trim() || undefined}
+                            >
+                              <td
+                                className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                                data-side="LEFT"
+                              >
+                                {pair.left?.oldNumber ?? ""}
+                              </td>
+                              {pair.left ? (
+                                <CommitCodeCell
+                                  pane={pane}
+                                  oid={commit.oid}
+                                  path={currentFilePath}
+                                  side="LEFT"
+                                  lineNumber={pair.left.oldNumber}
+                                  text={pair.left.text}
+                                  baseHtml={lineHtml(
+                                    highlighted.left,
+                                    pair.left.oldNumber,
+                                    pair.left.text,
+                                  )}
+                                  className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                                />
+                              ) : (
+                                <td className={styles.codeCell} data-side="LEFT" />
+                              )}
+                              <td
+                                className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                                data-side="RIGHT"
+                              >
+                                {pair.right?.newNumber ?? ""}
+                              </td>
+                              {pair.right ? (
+                                <CommitCodeCell
+                                  pane={pane}
+                                  oid={commit.oid}
+                                  path={currentFilePath}
+                                  side="RIGHT"
+                                  lineNumber={pair.right.newNumber}
+                                  text={pair.right.text}
+                                  baseHtml={lineHtml(
+                                    highlighted.right,
+                                    pair.right.newNumber,
+                                    pair.right.text,
+                                  )}
+                                  className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                                />
+                              ) : (
+                                <td className={styles.codeCell} data-side="RIGHT" />
+                              )}
+                            </tr>
+                          );
+                        }),
+                      ])}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table
+                    className={styles.diffTable}
+                    data-wrap={wrap}
+                    data-panel-id={pane}
+                    data-owner={commit.owner}
+                    data-repo={commit.repo}
+                    data-parent={detail.parent ?? ""}
+                    data-old-path={currentFile.oldPath ?? undefined}
+                    data-commit={commit.oid}
+                    data-path={currentFilePath}
+                  >
+                    <colgroup>
+                      <col className={styles.linenoCol} />
+                      <col className={styles.linenoCol} />
+                      <col />
+                    </colgroup>
+                    <tbody>
+                      {currentFile.hunks.flatMap((hunk, hIdx) => [
+                        <tr key={`hunk-${hIdx}`}>
+                          <td colSpan={3} className={styles.hunkHeader}>
+                            @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+                          </td>
+                        </tr>,
+                        ...hunk.lines.map((line, lIdx) => {
+                          const isAdd = line.type === "add";
+                          const isDel = line.type === "del";
+                          const rowClass = isAdd ? styles.rowAdd : isDel ? styles.rowDel : "";
+                          const oldNum = line.oldNumber ?? "";
+                          const newNum = line.newNumber ?? "";
+                          return (
+                            <tr
+                              key={`line-${hIdx}-${lIdx}`}
+                              className={
+                                `${rowClass}${flashClass(isAdd ? null : line, isDel ? null : line)}`.trim() ||
+                                undefined
+                              }
+                              data-old-line={isAdd ? undefined : (line.oldNumber ?? undefined)}
+                              data-new-line={isDel ? undefined : (line.newNumber ?? undefined)}
+                            >
+                              <td className={styles.lineno}>{oldNum}</td>
+                              <td className={styles.lineno}>{newNum}</td>
+                              <CommitCodeCell
+                                pane={pane}
+                                oid={commit.oid}
+                                path={currentFilePath}
+                                side={isDel ? "LEFT" : "RIGHT"}
+                                lineNumber={isDel ? line.oldNumber : line.newNumber}
+                                text={line.text}
+                                baseHtml={
+                                  isDel
+                                    ? lineHtml(highlighted.left, line.oldNumber, line.text)
+                                    : lineHtml(highlighted.right, line.newNumber, line.text)
+                                }
+                                className={styles.codeCell}
+                              />
+                            </tr>
+                          );
+                        }),
+                      ])}
+                    </tbody>
+                  </table>
+                )}
+                {fileView === "split" && !wrap && (
+                  <div
+                    data-split-strip
+                    ref={noteSplitStrip}
+                    className="split-scrollbars"
+                    data-testid="split-scrollbars"
+                  >
+                    <div
+                      className="split-scrollbar left"
+                      data-testid="split-scrollbar-left"
+                      data-split-scrollbar="left"
+                      ref={leftScrollbarRef}
+                      onScroll={(e) => {
+                        tableWrapRef.current?.style.setProperty(
+                          "--split-scroll-left",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div ref={leftSpacerRef} style={{ height: 1 }} />
+                    </div>
+                    <div
+                      className="split-scrollbar right"
+                      data-testid="split-scrollbar-right"
+                      data-split-scrollbar="right"
+                      ref={rightScrollbarRef}
+                      onScroll={(e) => {
+                        tableWrapRef.current?.style.setProperty(
+                          "--split-scroll-right",
+                          `${e.currentTarget.scrollLeft}px`,
+                        );
+                      }}
+                    >
+                      <div ref={rightSpacerRef} style={{ height: 1 }} />
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
+          </div>
         </div>
+        {findOpen && <FindBar panelId={pane} />}
+        {definitionPeek}
       </div>
+      {openBlobId && (
+        <aside className={styles.blobSplit} data-panel-id={openBlobId}>
+          <BlobPane panelId={openBlobId} />
+          {blobFindOpen && <FindBar panelId={openBlobId} />}
+        </aside>
+      )}
     </main>
   );
 };

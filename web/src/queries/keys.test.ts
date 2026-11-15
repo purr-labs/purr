@@ -115,6 +115,9 @@ import {
   rawKey,
   recentPrsKey,
   repoBlobKey,
+  repoDefinitionKey,
+  repoParentParam,
+  repoSearchKey,
   repoCommitDetailKey,
   repoCommitDiffKey,
   repoFileBlameKey,
@@ -649,6 +652,74 @@ describe("Contract 1 hierarchical query key shapes", () => {
     expect(definitionPrefix(pr)).toEqual(["pr", "owner/repo#42", "definition"]);
     expect(definitionPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "definition", "snap-1"]);
     expect(definitionDisabledKey()).toEqual(["pr", "none", "definition"]);
+    expect(
+      repoSearchKey("owner", "repo", "oid1", "first", {
+        q: "foo",
+        mode: "context",
+        ctx: 2,
+        scope: "head",
+        path: "src/",
+        hideWhitespace: true,
+      }),
+    ).toEqual(["repo", "owner", "repo", "search", "oid1", "", "foo", "context", 2, "src/", true]);
+    // The first parent reads the same whether it is named "first" or left out;
+    // the scope is not part of a commit search (the commit is the scope).
+    expect(
+      repoSearchKey("owner", "repo", "oid1", "", {
+        q: "foo",
+        mode: "repo",
+        ctx: 2,
+        scope: "since:abc",
+        path: null,
+        hideWhitespace: true,
+      }),
+    ).toEqual(["repo", "owner", "repo", "search", "oid1", "", "foo", "repo", null, null, null]);
+    expect(
+      repoSearchKey("owner", "repo", "oid1", "p2", {
+        q: "foo",
+        mode: "diff",
+        ctx: 3,
+        scope: "head",
+        path: null,
+        hideWhitespace: false,
+      })[5],
+    ).toBe("p2");
+    expect(
+      repoDefinitionKey("owner", "repo", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+      }),
+    ).toEqual(["repo", "owner", "repo", "definition", "c1", "RIGHT", "src/a.ts", 5, 2, "", ""]);
+    expect(
+      repoDefinitionKey("owner", "repo", {
+        commit: "p2",
+        scope: "head",
+        side: "LEFT",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+        diffOid: "oid1",
+        parent: "p2",
+      }),
+    ).toEqual([
+      "repo",
+      "owner",
+      "repo",
+      "definition",
+      "p2",
+      "LEFT",
+      "src/a.ts",
+      5,
+      2,
+      "oid1",
+      "p2",
+    ]);
+    expect(repoParentParam(undefined)).toBe("");
+    expect(repoParentParam("first")).toBe("");
+    expect(repoParentParam("p2")).toBe("p2");
     expect(
       browseKey({
         scope: "author",
@@ -1398,6 +1469,34 @@ describe("matchers table test across all keys.ts exports", () => {
       expectedScope: null,
     },
     {
+      name: "repoDefinitionKey",
+      key: repoDefinitionKey("o", "r", {
+        commit: "c1",
+        scope: "head",
+        path: "src/a.ts",
+        line: 5,
+        column: 2,
+        diffOid: "c1",
+      }),
+      expectedArea: "definition",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
+      name: "repoSearchKey",
+      key: repoSearchKey("o", "r", "c1", "first", {
+        q: "foo",
+        mode: "diff",
+        ctx: 3,
+        scope: "head",
+        path: null,
+        hideWhitespace: true,
+      }),
+      expectedArea: "search",
+      expectedPr: null,
+      expectedScope: null,
+    },
+    {
       name: "mentionableKey",
       key: mentionableKey(pr, "q"),
       expectedArea: "mentionable",
@@ -2056,6 +2155,15 @@ describe("every accessor output starts with its hierarchy root", () => {
     repoNextCommitKey("o", "r", "o1"),
     repoCommitDetailKey("o", "r", "o1"),
     repoCommitDiffKey("o", "r", "o1", "a", false),
+    repoDefinitionKey("o", "r", { commit: "c1", scope: "head", path: "a", line: 1, column: 0 }),
+    repoSearchKey("o", "r", "c1", "first", {
+      q: "q",
+      mode: "repo",
+      ctx: 3,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    }),
     lineBeforeDisabledKey(),
   ];
 
@@ -2505,6 +2613,29 @@ describe("every decoder round-trips every accessor output", () => {
       name: "repoCommitDetailKey",
       key: repoCommitDetailKey("o", "r", "o1"),
       expected: { family: "commitDetail", prKey: null, scope: null, snapshotId: null },
+    },
+    {
+      name: "repoDefinitionKey",
+      key: repoDefinitionKey("o", "r", {
+        commit: "c1",
+        scope: "head",
+        path: "a",
+        line: 1,
+        column: 0,
+      }),
+      expected: { family: "definition", prKey: null, scope: null, snapshotId: null },
+    },
+    {
+      name: "repoSearchKey",
+      key: repoSearchKey("o", "r", "c1", "first", {
+        q: "q",
+        mode: "repo",
+        ctx: 3,
+        scope: "head",
+        path: null,
+        hideWhitespace: false,
+      }),
+      expected: { family: "search", prKey: null, scope: null, snapshotId: null },
     },
     {
       name: "repoCommitDiffKey",

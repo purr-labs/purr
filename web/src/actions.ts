@@ -738,6 +738,8 @@ export const openCommitSession = (
   useUi.setState((state) => ({
     activeCommit: commitRef,
     commitTabs: nextCommits,
+    commitBlobPanelId: null,
+    commitActiveSurface: "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,
     blamePanelOpen: false,
   }));
@@ -755,9 +757,42 @@ const replaceActiveCommit = (next: CommitRefPayload): void => {
     const shown: CommitTab = { ...next, tab };
     return {
       activeCommit: shown,
+      commitActiveSurface: "diff",
       commitTabs: current
         ? tabs.map((other) => (other.tab === tab ? shown : other))
         : [...tabs, shown],
+    };
+  });
+};
+
+/**
+ * Selects, scrolls to and flashes `line` of `path` in the active commit tab
+ * (on `side`; widened to the whole file first when `fullContext`). Each call
+ * bumps `focus.seq`, so a second jump to the same line lands again.
+ */
+export const focusCommitFileLine = (
+  path: string,
+  line: number,
+  options: { side?: Side; fullContext?: boolean } = {},
+): void => {
+  useUi.setState((state) => {
+    const current = state.activeCommit;
+    if (!current) return state;
+    const shown: CommitTab = {
+      ...current,
+      path,
+      focus: {
+        path,
+        line,
+        side: options.side ?? "RIGHT",
+        ...(options.fullContext ? { fullContext: true } : {}),
+        seq: (current.focus?.seq ?? 0) + 1,
+      },
+    };
+    return {
+      activeCommit: shown,
+      commitActiveSurface: "diff",
+      commitTabs: (state.commitTabs ?? []).map((tab) => (tab.tab === current.tab ? shown : tab)),
     };
   });
 };
@@ -767,6 +802,8 @@ export const activateCommitTab = (tab: CommitTab): void => {
   const currentPr = useUi.getState().pr;
   useUi.setState((state) => ({
     activeCommit: tab,
+    commitBlobPanelId: null,
+    commitActiveSurface: "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,
     blamePanelOpen: false,
   }));
@@ -812,6 +849,7 @@ export const closeCommitSession = (tab: CommitTab): void => {
     return {
       commitTabs: nextCommits,
       activeCommit: wasActive ? (nextCommits[0] ?? null) : state.activeCommit,
+      ...(wasActive ? { commitBlobPanelId: null, commitActiveSurface: "diff" as const } : {}),
     };
   });
 };
@@ -821,6 +859,8 @@ export const returnToPrReview = (): void => {
   const lastPr = useUi.getState().lastReviewRef;
   useUi.setState({
     activeCommit: null,
+    commitBlobPanelId: null,
+    commitActiveSurface: "diff",
     pr: lastPr ?? useUi.getState().tabs[0] ?? null,
   });
 };
@@ -4591,12 +4631,26 @@ export const jumpToSearchResult = recordedJump(
     }: { scope: string; revs: { left: string; right: string }; split?: boolean },
   ): void => {
     useUi.setState({ searchPanelOpen: false });
+    const side: Side = result.side ?? "RIGHT";
+    if (useUi.getState().activeCommit !== null) {
+      // A commit tab's search searched that commit: a hit in a file it
+      // changes lands in its diff, any other in the file at the commit.
+      const unchanged = result.kind === "repo" && result.inDiff !== true;
+      if (unchanged || (split && side !== "LEFT")) {
+        openBlobPanel(result.path, revs.right, result.line);
+        return;
+      }
+      focusCommitFileLine(result.path, result.line, {
+        side,
+        fullContext: result.kind === "context" || result.kind === "repo",
+      });
+      return;
+    }
     if (useUi.getState().scope !== scope) switchScope(scope);
     if (result.kind === "repo" && result.inDiff !== true) {
       openBlobPanel(result.path, revs.right, result.line);
       return;
     }
-    const side: Side = result.side ?? "RIGHT";
     if (result.kind === "context" || result.kind === "repo") {
       // An OVERRIDE, not the pref: the jump needs the target line rendered; the
       // user did not ask to read every file at full context from now on.
@@ -4635,6 +4689,15 @@ export const jumpToSymbolLine = recordedJump(
 /**
  * Jumps to a definition candidate (`GET definition`, spec §4) through the
  * visit history (`recordedJump` -> `recordJump`) so Back (`g`) returns to the caller.
+ *
+ * `rev` is the revision the candidate was found at, and its `line` a line
+ * of that revision. `surface` says where the lookup started:
+ * - `commit` (a commit tab): a file the commit changes lands in its diff,
+ *   any other opens at `rev`.
+ * - `blob` (a file at a revision): unless `rev` is the revision the view's
+ *   scope shows on its right, the file opens at `rev` — the diff shows
+ *   another revision of it, whose lines can differ.
+ * - `diff`: lands in the scope's diff, or at `rev` when outside it.
  */
 export const jumpToDefinition = recordedJump(
   (
@@ -4644,10 +4707,34 @@ export const jumpToDefinition = recordedJump(
       rev,
       side = "RIGHT",
       split = false,
-    }: { scope?: string; rev?: string; side?: Side; split?: boolean } = {},
+      surface = "diff",
+    }: {
+      scope?: string;
+      rev?: string;
+      side?: Side;
+      split?: boolean;
+      surface?: "diff" | "blob" | "commit";
+    } = {},
   ): void => {
+    const activeCommit = useUi.getState().activeCommit;
+    if (activeCommit !== null) {
+      const at = rev ?? activeCommit.oid;
+      if (candidate.prStatus === "none" || split) {
+        openBlobPanel(candidate.path, at, candidate.line);
+        return;
+      }
+      focusCommitFileLine(candidate.path, candidate.line, { side, fullContext: true });
+      return;
+    }
     if (useUi.getState().scope !== scope) switchScope(scope);
     const session = getSession();
+    if (surface === "blob" && rev && session) {
+      const shown = scopeRevs(session, scope).head;
+      if (rev !== shown && !(rev === "head" && shown === session.head)) {
+        openBlobPanel(candidate.path, rev, candidate.line);
+        return;
+      }
+    }
     const inScope = session
       ? filesInScope(session, scope).find((f) =>
           side === "LEFT"

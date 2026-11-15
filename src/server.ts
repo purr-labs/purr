@@ -186,7 +186,11 @@ import {
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
-import { findDefinitions } from "./definition.ts";
+import {
+  findDefinitions,
+  type DefinitionLookupDeps,
+  type DefinitionRequest,
+} from "./definition.ts";
 import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
 import type { ObservationHandle } from "./poller/types.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
@@ -900,6 +904,13 @@ const prCommitRefsCacheOf = createWeakOwnerMemo<
 
 /** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
 const resolveRev = (dir: string, rev: string): Promise<string | null> => git.resolveRev(rev, dir);
+/** `rev`'s commit oid in `dir` (a tag peels to its commit), or null when it names no commit. */
+const resolveCommit = async (dir: string, rev: string): Promise<string | null> =>
+  (
+    await git.gitOrNull(
+      ...git.inDir(dir, ["rev-parse", "--verify", "--end-of-options", `${rev}^{commit}`]),
+    )
+  )?.trim() || null;
 
 const asHighlightBulkSides = (body: unknown): { rev: string; path: string }[] => {
   if (!isRecord(body) || !Array.isArray(body.sides)) {
@@ -3911,35 +3922,21 @@ export const startServer = async ({
   // rev/path pair against the session's known revs and delegates to
   // `HighlightService.outline`, whose transient failures reject with
   // `OutlineUnavailableError` (definition lookup treats that as unavailable).
-  const defaultOutlineFor = async (
-    session: Session,
-    commit: string,
-    path: string,
-    priority: HighlightPriority = "background",
-  ): Promise<ServerBlobOutline | null> => {
-    const [outline] = await highlightSides.outline(
-      session.dir,
-      [{ rev: commit, path }],
-      priority,
-      knownHighlightRevs(session),
-    );
-    return outline ?? null;
-  };
-  const outlineForFor = (
-    session: Session,
-  ): ((
-    commit: string,
-    path: string,
-    priority?: HighlightPriority,
-  ) => Promise<ServerBlobOutline | null>) =>
-    explicitOutlineFor ??
-    ((commit, path, priority) => defaultOutlineFor(session, commit, path, priority));
-  const definitionRoute = async (
-    session: Session,
-    url: URL,
-    scopes: RequestScopes,
-    signal?: AbortSignal,
-  ): Promise<DefinitionPayload> => {
+  // `session` (when a PR's) names the revs it already knows; without one, the
+  // repo resolves any rev.
+  const outlineForIn =
+    (dir: string, session: Session | undefined): DefinitionLookupDeps["outlineFor"] =>
+    async (commit, path, priority = "background") => {
+      const [outline] = await highlightSides.outline(
+        dir,
+        [{ rev: commit, path }],
+        priority,
+        knownHighlightRevs(session),
+      );
+      return outline ?? null;
+    };
+  /** The validated `path`, `line` and `column` a definition request names. */
+  const definitionPositionOf = (url: URL): { path: string; line: number; column: number } => {
     const path = requireRepoPath(url.searchParams.get("path"));
     const lineRaw = url.searchParams.get("line");
     const colRaw = url.searchParams.get("column");
@@ -3951,21 +3948,84 @@ export const startServer = async ({
     if (!Number.isInteger(column) || column < 0 || column > MAX_LINE_NUMBER) {
       throw new BadRequest("column must be a non-negative integer");
     }
-
+    return { path, line, column };
+  };
+  /**
+   * One definition lookup in `dir`, shared by the PR and repo routes: they
+   * differ only in which revs `session` knows and which diff `scopeDiffFiles`
+   * ranks candidates against (none: every candidate is `prStatus: "none"`).
+   */
+  const runDefinitionLookup = (
+    dir: string,
+    session: Session | undefined,
+    request: DefinitionRequest,
+    scopeDiffFiles?: DefinitionLookupDeps["scopeDiffFiles"],
+  ): Promise<DefinitionPayload> =>
+    findDefinitions(request, {
+      fileText: async (commit, filePath) => {
+        const blob = await git.fileBlobAt(commit, filePath, dir);
+        if (!blob || blob.binary) return null;
+        return blob.content;
+      },
+      outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
+      resolveFor: (commit, filePath, l, c, query) =>
+        highlightSides.resolve(
+          dir,
+          { rev: commit, path: filePath },
+          l,
+          c,
+          knownHighlightRevs(session),
+          query,
+        ),
+      grepFiles: (commit, name, sig) =>
+        diffSearch.grepFilesWithWord(name, {
+          rev: commit,
+          dir,
+          ...(sig ? { signal: sig } : {}),
+        }),
+      ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
+    });
+  const definitionRoute = async (
+    session: Session,
+    url: URL,
+    scopes: RequestScopes,
+    signal?: AbortSignal,
+  ): Promise<DefinitionPayload> => {
+    const position = definitionPositionOf(url);
     const rawRev = url.searchParams.get("rev");
     const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
     const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
 
-    let rawTargetRev: string;
+    let resolvedRev: string;
     let isLeft = rawSide === "LEFT";
+    let isHistoricOutsidePr = false;
     if (!rawRev || rawRev === "head") {
-      rawTargetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
+      const targetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
+      resolvedRev = (await git.resolveRev(targetRev, session.dir)) ?? targetRev;
     } else if (rawRev === "base") {
       isLeft = true;
-      rawTargetRev = resolvedScopeValue.left;
+      resolvedRev =
+        (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
     } else {
       await ensureScopeRevs(session, [rawRev], scopeDeps);
-      rawTargetRev = await requireKnownRev(session, rawRev);
+      const prCommits = await prCommitRefsOf(session);
+      if (
+        isPrRev(
+          { base: session.base, head: session.head, commits: prCommits },
+          rawRev,
+          knownScopeRevs(session),
+        )
+      ) {
+        resolvedRev = (await git.resolveRev(rawRev, session.dir)) ?? rawRev;
+      } else {
+        // A pinned blob panel inside a PR can inspect an older blame commit in
+        // `session.dir` (same as `GET blob` and `GET highlight`); reject any
+        // rev that is not a real commit in the clone.
+        const historicCommit = await resolveCommit(session.dir, rawRev);
+        if (!historicCommit) throw new BadRequest("rev must be a commit of this pull request");
+        resolvedRev = historicCommit;
+        isHistoricOutsidePr = true;
+      }
       if (
         rawSide === undefined &&
         (rawRev === session.base || rawRev === resolvedScopeValue.left || rawRev.endsWith("^"))
@@ -3974,50 +4034,82 @@ export const startServer = async ({
       }
     }
 
-    const resolvedRev = (await git.resolveRev(rawTargetRev, session.dir)) ?? rawTargetRev;
-
-    return findDefinitions(
-      {
-        commit: resolvedRev,
-        path,
-        line,
-        column,
-        isLeft,
-        ...(signal ? { signal } : {}),
-      },
-      {
-        fileText: async (commit, filePath) => {
-          const blob = await git.fileBlobAt(commit, filePath, session.dir);
-          if (!blob || blob.binary) return null;
-          return blob.content;
-        },
-        outlineFor: outlineForFor(session),
-        resolveFor: (commit, filePath, l, c, query) =>
-          highlightSides.resolve(
-            session.dir,
-            { rev: commit, path: filePath },
-            l,
-            c,
-            knownHighlightRevs(session),
-            query,
-          ),
-        grepFiles: (commit, name, sig) =>
-          diffSearch.grepFilesWithWord(name, {
-            rev: commit,
-            dir: session.dir,
-            ...(sig ? { signal: sig } : {}),
-          }),
-        scopeDiffFiles: async () => {
-          const load = await marks.scopeDiffLoad(
-            session,
-            { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
-            "shown",
-          );
-          return load.files;
-        },
-      },
+    return runDefinitionLookup(
+      session.dir,
+      isHistoricOutsidePr ? undefined : session,
+      { commit: resolvedRev, ...position, isLeft, ...(signal ? { signal } : {}) },
+      isHistoricOutsidePr
+        ? undefined
+        : async () => {
+            const load = await marks.scopeDiffLoad(
+              session,
+              { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
+              "shown",
+            );
+            return load.files;
+          },
     );
   };
+  /** Seeds the highlight cache with the blob oids a search answered with. */
+  const rememberSearchBlobs = (dir: string, response: SearchResponse): void => {
+    highlightSides.remember(
+      dir,
+      response.results.flatMap((r) => {
+        if (!r.blob) return [];
+        const isLeft = r.kind === "del" || r.side === "LEFT";
+        return [
+          {
+            rev: isLeft ? response.revs.left : response.revs.right,
+            path: isLeft ? (r.oldPath ?? r.path) : r.path,
+            oid: r.blob,
+          },
+        ];
+      }),
+    );
+  };
+  /**
+   * GET /api/repos/:owner/:repo/definition: a definition lookup at any
+   * revision of the clone, outside a PR. `diffOid` (with `parent`, as the
+   * commit routes take it) ranks candidates against that commit's diff.
+   */
+  const repoDefinitionRoute = async (
+    dir: string,
+    url: URL,
+    signal: AbortSignal,
+  ): Promise<DefinitionPayload> => {
+    const position = definitionPositionOf(url);
+    const rev = requireString(url.searchParams.get("rev"), "rev");
+    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
+    // A commit, not any object: the lookup greps and reads files there.
+    const commit = await resolveCommit(dir, rev);
+    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
+    const diffOid = url.searchParams.get("diffOid");
+    let scopeDiffFiles: DefinitionLookupDeps["scopeDiffFiles"];
+    if (diffOid) {
+      const diffCommit = await resolveCommit(dir, diffOid);
+      if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
+      // Validated now: a bad parent is the request's 400, not a lookup failure.
+      const { parent } = await review.commitParentFor(
+        dir,
+        diffCommit,
+        url.searchParams.get("parent"),
+      );
+      scopeDiffFiles = async () =>
+        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files;
+    }
+    return runDefinitionLookup(
+      dir,
+      undefined,
+      {
+        commit,
+        ...position,
+        isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
+        signal,
+      },
+      scopeDiffFiles,
+    );
+  };
+
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
@@ -6199,20 +6291,7 @@ export const startServer = async ({
         },
         opts?.signal,
       );
-      highlightSides.remember(
-        session.dir,
-        response.results.flatMap((r) => {
-          if (!r.blob) return [];
-          const isLeft = r.kind === "del" || r.side === "LEFT";
-          return [
-            {
-              rev: isLeft ? response.revs.left : response.revs.right,
-              path: isLeft ? (r.oldPath ?? r.path) : r.path,
-              oid: r.blob,
-            },
-          ];
-        }),
-      );
+      rememberSearchBlobs(session.dir, response);
       return response;
     },
 
@@ -8320,6 +8399,37 @@ export const startServer = async ({
 
         if (tail === "highlight") {
           return sendJson(res, 200, await highlightOneSide(dir, url));
+        }
+
+        if (tail === "definition") {
+          const payload = await repoDefinitionRoute(dir, url, requestSignal(res));
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, payload);
+        }
+
+        if (tail === "search") {
+          // A commit searches what its commit view renders: its diff against
+          // `parent` (as the commit routes take it), and its tree.
+          const signal = requestSignal(res);
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const commit = await resolveCommit(dir, rev);
+          if (!commit) throw new BadRequest(`unknown commit: ${rev}`);
+          const response = await diffSearch.runSearch(
+            await diffSearch.commitSearchSourcesFor(dir, commit, {
+              ws: isWhitespaceHidden(url.searchParams.get("ws")),
+              parent: url.searchParams.get("parent"),
+            }),
+            {
+              q: url.searchParams.get("q"),
+              mode: url.searchParams.get("mode"),
+              ctx: url.searchParams.get("ctx"),
+              path: url.searchParams.get("path"),
+            },
+            signal,
+          );
+          rememberSearchBlobs(dir, response);
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, response);
         }
 
         if (tail === "blob") {

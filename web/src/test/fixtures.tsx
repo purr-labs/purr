@@ -716,6 +716,8 @@ const initialUi = (): Partial<UiState> => ({
   lastReviewRef: fixtureRef,
   activeCommit: null,
   commitTabs: [],
+  commitBlobPanelId: null,
+  commitActiveSurface: "diff",
   // Tests render into an already-decided route; only a real boot with a restored
   // active tab starts unsettled (see `routeSettled` in store.ts).
   routeSettled: true,

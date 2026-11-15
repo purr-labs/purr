@@ -22,6 +22,8 @@ export interface PanelState {
   readonly rev?: string | null;
   /** Optional line number to scroll to / highlight in blob panels. */
   readonly line?: number | null;
+  /** Monotonic counter bumped on each openBlobSplit call so re-jumping to the same place resets blame visits and re-scrolls. */
+  readonly jumpSeq?: number;
   /** Pinned panels are exempt from PR scopeMemory retargeting. */
   readonly pinned?: boolean;
 }
@@ -106,7 +108,9 @@ export const openBlobSplit = (
   const existing = layout.panels.find((p) => p.kind === "blob" && p.path === path && p.rev === rev);
   if (existing) {
     return {
-      panels: layout.panels.map((p) => (p.id === existing.id ? { ...p, line: line ?? p.line } : p)),
+      panels: layout.panels.map((p) =>
+        p.id === existing.id ? { ...p, line: line ?? p.line, jumpSeq: (p.jumpSeq ?? 0) + 1 } : p,
+      ),
       active: existing.id,
     };
   }
@@ -121,6 +125,7 @@ export const openBlobSplit = (
     dir: null,
     rev,
     line: line ?? null,
+    jumpSeq: 1,
     pinned: true,
   });
   return { panels, active: id };

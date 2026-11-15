@@ -163,3 +163,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.scrollArea > [data-find-document] {
+  padding-bottom: var(--find-tail, 0px);
+}
+.scrollArea[data-find-open] > [data-find-document] {
+  padding-bottom: max(
+    var(--find-bar-h, 64px),
+    calc(var(--find-pane-h, 0px) / 2),
+    var(--find-tail, 0px)
+  );
+}

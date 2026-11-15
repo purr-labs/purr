@@ -1,14 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { SessionPayload } from "@purr/api-types";
+import type { CommitDetailPayload, HighlightPayload, SessionPayload } from "@purr/api-types";
 
-import { highlightKey, searchKey, searchPrefix, sessionKey } from "../queries.ts";
+import {
+  commitDetailKey,
+  highlightKey,
+  repoCommitDetailKey,
+  repoHighlightKey,
+  repoSearchKey,
+  searchKey,
+  searchPrefix,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import {
+  emptyChurn,
   fixtureRef,
   makeCommit,
   makeFile,
@@ -2436,6 +2446,175 @@ describe("SearchPanel", () => {
       expect(textEl.querySelector("[onclick]")).toBeNull();
       expect(textEl.querySelector(".toolbar-btn")).toBeNull();
       expect(textEl.querySelector(".hl-keyword")?.innerHTML).toBe("<mark>const</mark>");
+    });
+  });
+
+  describe("in a commit tab", () => {
+    const OID = "c0ffee1234567890";
+    const tab = { owner: "octo", repo: "lib", oid: OID, parent: "p2", tab: "t1" };
+    const detail = (owner: string, repo: string): CommitDetailPayload => ({
+      owner,
+      repo,
+      oid: OID,
+      short: OID.slice(0, 7),
+      subject: "commit",
+      body: "",
+      author: "a",
+      authorTime: "2026-11-01T00:00:00Z",
+      parents: ["p2"],
+      parent: "p2",
+      files: [makeFile("src/app/a.ts"), makeFile("lib/b.ts")],
+      churn: emptyChurn,
+    });
+    const repoResults = makeSearchResponse(
+      [
+        makeSearchResult({
+          path: "src/app/a.ts",
+          line: 7,
+          side: "RIGHT",
+          text: "widget();",
+          matchStart: 0,
+          matchEnd: 6,
+          kind: "repo",
+          inDiff: true,
+          blob: "a-blob",
+        }),
+        makeSearchResult({
+          path: "src/other.ts",
+          line: 12,
+          side: "RIGHT",
+          text: "use(widget);",
+          matchStart: 4,
+          matchEnd: 10,
+          kind: "repo",
+          inDiff: false,
+        }),
+      ],
+      { revs: { left: "p2", right: OID } },
+    );
+    const params = {
+      q: "widget",
+      mode: "repo" as const,
+      ctx: 3,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    };
+    const highlight: HighlightPayload = {
+      blob: "a-blob",
+      language: "typescript",
+      lines: ["", "", "", "", "", "", '<span class="hl-fn">widget</span>();'],
+    };
+
+    it("with no PR open: searches the commit, lists its folders, groups by the commit's diff, highlights in its repository and opens hits in the commit or at it", () => {
+      resetUi({
+        pr: null,
+        tabs: [],
+        activeCommit: tab,
+        commitTabs: [tab],
+        searchPanelOpen: true,
+        searchMode: "repo",
+        scope: "head",
+        path: null,
+      });
+      const client = renderPanel();
+      act(() => {
+        client.setQueryData(repoCommitDetailKey("octo", "lib", OID, "p2"), detail("octo", "lib"));
+        client.setQueryData(repoSearchKey("octo", "lib", OID, "p2", params), repoResults);
+        client.setQueryData(
+          repoHighlightKey("octo", "lib", "a-blob", OID, "src/app/a.ts"),
+          highlight,
+        );
+      });
+      settle();
+
+      const revTrigger = screen.getByRole("button", { name: /^Search revision/ });
+      expect(revTrigger.textContent).toContain("@c0ffee1");
+      fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
+      // The commit's own changed folders, not the PR's.
+      expect(
+        screen
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent?.trim())
+          .toSorted(),
+      ).toEqual(["lib/", "src/app/"]);
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+
+      type("widget");
+      settle();
+      expect(document.querySelector("[data-search-section='changed']")?.textContent).toBe(
+        "Changed in this scope · 1 file",
+      );
+      expect(document.querySelector("[data-search-section='unchanged']")?.textContent).toBe(
+        "Not in this scope · 1 file",
+      );
+      const changed = document.querySelector<HTMLElement>("[data-group-path='src/app/a.ts']")!;
+      expect(changed.querySelector(".hl-fn mark, mark .hl-fn, .hl-fn")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Search all changes" })).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: /widget\(\);/ }));
+      expect(useUi.getState().searchPanelOpen).toBe(false);
+      expect(useUi.getState().activeCommit?.focus).toEqual({
+        path: "src/app/a.ts",
+        line: 7,
+        side: "RIGHT",
+        fullContext: true,
+        seq: 1,
+      });
+
+      act(() => useUi.setState({ searchPanelOpen: true }));
+      fireEvent.click(screen.getByRole("button", { name: /use\(widget\);/ }));
+      expect(useUi.getState().panels.panels.find((p) => p.kind === "blob")).toMatchObject({
+        path: "src/other.ts",
+        rev: OID,
+        line: 12,
+      });
+    });
+
+    it("with the PR open behind it: searches the commit, not the PR, and a PR's picks don't carry over", () => {
+      const sameRepoTab = { ...tab, repo: "purr", path: "src/app/a.ts" };
+      resetUi({
+        pr: fixtureRef,
+        activeCommit: sameRepoTab,
+        commitTabs: [sameRepoTab],
+        searchPanelOpen: true,
+        searchMode: "repo",
+        scope: "head",
+        path: "src/widget.ts",
+      });
+      const client = renderPanel(makeSession({ headFiles: [makeFile("src/widget.ts")] }));
+      act(() => {
+        client.setQueryData(
+          commitDetailKey(fixtureRef, "unbound", OID, "p2"),
+          detail("octo", "purr"),
+        );
+        client.setQueryData(
+          repoSearchKey("octo", "purr", OID, "p2", { ...params, path: "src/app/a.ts" }),
+          repoResults,
+        );
+        client.setQueryData(
+          searchKey(fixtureRef, "unbound", { ...params, path: "src/app/a.ts" }),
+          makeSearchResponse([
+            makeSearchResult({ text: "from the PR", matchStart: 0, matchEnd: 4 }),
+          ]),
+        );
+        client.setQueryData(highlightKey(fixtureRef, "a-blob", OID, "src/app/a.ts"), highlight);
+      });
+      // The commit tab's own file is the default path, not the PR view's.
+      expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+        "src/app/a.ts",
+      );
+      type("widget");
+      settle();
+      expect(screen.queryByText(/from the PR/)).toBeNull();
+      expect(document.querySelector("[data-search-section='changed']")).toBeTruthy();
+      expect(document.querySelector("[data-group-path='src/app/a.ts'] .hl-fn")).toBeTruthy();
+
+      // Back in the PR, the picks follow the PR's view again.
+      act(() => useUi.setState({ activeCommit: null }));
+      expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+        "src/widget.ts",
+      );
     });
   });
 });

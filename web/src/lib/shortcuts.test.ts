@@ -313,5 +313,33 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(canRunShortcutScope("prOrCommit", bare("v"), { ...openGate, inCommitTab: true })).toBe(
       true,
     );
+    expect(canRunShortcutScope("prOrCommit", bare("s"), { ...openGate, inCommitTab: true })).toBe(
+      true,
+    );
+    expect(
+      canRunShortcutScope(
+        "code",
+        { key: "F12", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        { ...openGate, activePanelKind: "blob" },
+      ),
+    ).toBe(true);
+    expect(
+      canRunShortcutScope(
+        "code",
+        { key: "F12", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        { ...openGate, prReady: false, hasPr: false, inCommitTab: true },
+      ),
+    ).toBe(true);
+    expect(resolveFindCommand(fEv, null, { ...openGate, activePanelKind: "blob" }, false)).toBe(
+      "open",
+    );
+    expect(
+      resolveFindCommand(
+        fEv,
+        null,
+        { ...openGate, prReady: false, hasPr: false, inCommitTab: true },
+        false,
+      ),
+    ).toBe("open");
   });
 });

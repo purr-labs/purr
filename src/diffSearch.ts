@@ -256,6 +256,28 @@ export interface SearchSources {
 }
 
 /**
+ * Right-side blob oids for `paths`: the shown diff's new blobs first (no git
+ * call for a changed file), then `git.blobsAt` for the rest. A failed lookup
+ * leaves its paths out rather than failing the search.
+ */
+const blobsAtRightOf =
+  (shown: () => Promise<DiffFile[]>, right: string, dir: string) =>
+  async (paths: readonly string[]): Promise<Record<string, string>> => {
+    if (paths.length === 0) return {};
+    const files = await shown().catch((): DiffFile[] => []);
+    const known: Record<string, string> = {};
+    for (const file of files) {
+      if (file.path && file.newBlob) known[file.path] = file.newBlob;
+    }
+    const missing = paths.filter((p) => !known[p]);
+    if (missing.length === 0) return known;
+    const fromGit = await git
+      .blobsAt(right, missing, dir)
+      .catch((): Record<string, string> => ({}));
+    return { ...known, ...fromGit };
+  };
+
+/**
  * The view's own diffs for `resolved`: changed lines read the cached
  * whole-scope load coverage uses (with `ws`, its hidden overlay); context
  * reads GET diff's whole-scope producer at `-U<ctx>`; membership reads the
@@ -287,20 +309,37 @@ export const searchSourcesFor = (
       (await review.diffFor(session, { scope: resolved, context: ctx, ignoreWhitespace: ws }))
         .files,
     scopePaths: async () => scopePathsOf(await load("shown")),
-    blobsAtRight: async (paths) => {
-      if (paths.length === 0) return {};
-      const shown = await load("shown").catch(() => []);
-      const known: Record<string, string> = {};
-      for (const file of shown) {
-        if (file.path && file.newBlob) known[file.path] = file.newBlob;
-      }
-      const missing = paths.filter((p) => !known[p]);
-      if (missing.length === 0) return known;
-      const fromGit = await git
-        .blobsAt(resolved.right, missing, session.dir)
-        .catch((): Record<string, string> => ({}));
-      return { ...known, ...fromGit };
-    },
+    blobsAtRight: blobsAtRightOf(() => load("shown"), resolved.right, session.dir),
+  };
+};
+
+/**
+ * A commit's search sources: the diffs the commit view renders (`commitDiffFor`
+ * against `parent`, the first parent when absent, the empty tree for a root),
+ * so a commit searches what its view shows. `oid` is a resolved commit. A
+ * `parent` that names no parent of `oid` rejects with `UnknownParentError`.
+ * Each whitespace mode's diff loads at most once per search.
+ */
+export const commitSearchSourcesFor = async (
+  dir: string,
+  oid: string,
+  { ws, parent: requested }: { ws: boolean; parent?: string | null },
+): Promise<SearchSources> => {
+  const { parent } = await review.commitParentFor(dir, oid, requested);
+  const diffOf = async (options: { context?: number; ignoreWhitespace: boolean }) =>
+    (await review.commitDiffFor(dir, oid, { ...options, parent })).files;
+  let shownLoad: Promise<DiffFile[]> | undefined;
+  let hiddenLoad: Promise<DiffFile[]> | undefined;
+  const shown = (): Promise<DiffFile[]> => (shownLoad ??= diffOf({ ignoreWhitespace: false }));
+  const hidden = (): Promise<DiffFile[]> => (hiddenLoad ??= diffOf({ ignoreWhitespace: true }));
+  return {
+    left: parent ?? git.EMPTY_TREE_SHA,
+    right: oid,
+    dir,
+    changedFiles: ws ? hidden : shown,
+    contextFiles: (ctx) => diffOf({ context: ctx, ignoreWhitespace: ws }),
+    scopePaths: async () => scopePathsOf(await shown()),
+    blobsAtRight: blobsAtRightOf(shown, oid, dir),
   };
 };
 

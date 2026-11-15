@@ -30,6 +30,10 @@ const SCROLL_WRITE =
 
 /** Every file allowed to write a scroll, how many times, and what it scrolls. */
 const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
+  "lib/findGeometry.ts": {
+    writes: 1,
+    scrolls: "registered code surfaces, for an explicit find landing",
+  },
   "lib/placeKeeper.ts": { writes: 5, scrolls: "the diff pane: the one owner" },
   "lib/useReaderPlace.ts": { writes: 4, scrolls: "the diff pane, in a reader-place session" },
   "components/MoveComparison.tsx": {

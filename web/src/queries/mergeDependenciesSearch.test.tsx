@@ -92,7 +92,7 @@ import {
   type SearchParams,
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
-import { definitionQuery } from "./definition.ts";
+import { definitionQuery, useDefinition } from "./definition.ts";
 import {
   dequeueFromMergeQueue,
   disableAutoMerge,
@@ -603,6 +603,144 @@ describe("merge, dependencies, search, browse, and global queries", () => {
       });
       await waitFor(() => expect(calls).toBeGreaterThan(before));
       stop();
+    });
+
+    it("a commit tab searches its commit through the repository route, keeping the previous results while the next query loads", async () => {
+      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
+      useUi.setState({
+        activeCommit: { owner: "octo", repo: "other", oid: "c0ffee", parent: "p2", tab: "t1" },
+      });
+      const urls: string[] = [];
+      let release: (() => void) | null = null;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string | URL | Request) => {
+          const href = toUrlString(url);
+          urls.push(href);
+          if (href.includes("q=second")) {
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => makeSearchResponse([]),
+          };
+        }),
+      );
+
+      const r = renderHook(({ params }) => useSearch(params, true), {
+        wrapper: createWrapper(queryClient),
+        initialProps: {
+          params: { ...defaultSearchParams, q: "first", scope: "since:abc", path: "src/" },
+        },
+      });
+      await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
+      const url = new URL(urls[0]!, "http://localhost");
+      expect(url.pathname).toBe("/api/repos/octo/other/search");
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        rev: "c0ffee",
+        parent: "p2",
+        q: "first",
+        mode: "diff",
+        path: "src/",
+      });
+      expect(urls.some((u) => u.includes("/api/pr/"))).toBe(false);
+
+      r.rerender({
+        params: { ...defaultSearchParams, q: "second", scope: "since:abc", path: "src/" },
+      });
+      await waitFor(() => expect(urls.some((u) => u.includes("q=second"))).toBe(true));
+      expect(r.result.current.isPlaceholderData).toBe(true);
+      await act(async () => {
+        release?.();
+      });
+      await waitFor(() => expect(r.result.current.isPlaceholderData).toBe(false));
+    });
+
+    it("a commit tab on its first parent sends no parent; leaving it returns to the PR route", async () => {
+      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
+      useUi.setState({
+        activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", tab: "t1" },
+      });
+      const urls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string | URL | Request) => {
+          urls.push(toUrlString(url));
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => makeSearchResponse([]),
+          };
+        }),
+      );
+      const r = renderHook(() => useSearch({ ...defaultSearchParams, mode: "repo" }, true), {
+        wrapper: createWrapper(queryClient),
+      });
+      await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
+      const commitUrl = new URL(urls[0]!, "http://localhost");
+      expect(commitUrl.pathname).toBe("/api/repos/octo/purr/search");
+      expect(commitUrl.searchParams.has("parent")).toBe(false);
+
+      await act(async () => {
+        useUi.setState({ activeCommit: null });
+      });
+      await waitFor(() =>
+        expect(urls.some((u) => u.startsWith("/api/pr/octo/purr/7/search"))).toBe(true),
+      );
+    });
+
+    it("definition lookups take the PR route in the PR's repository and the repository route elsewhere", async () => {
+      queryClient.setQueryData(sessionQuery(pr).queryKey, makeSession({ snapshotId: "A" }));
+      const urls: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string | URL | Request) => {
+          urls.push(toUrlString(url));
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ name: "x", complete: true, candidates: [] }),
+          };
+        }),
+      );
+      const base = { commit: "c1", scope: "head", path: "a.ts", line: 2, column: 4 };
+      const r = renderHook(({ p }) => useDefinition(p), {
+        wrapper: createWrapper(queryClient),
+        initialProps: { p: { ...base, owner: "octo", repo: "purr" } as typeof base },
+      });
+      await waitFor(() => expect(r.result.current.isSuccess).toBe(true));
+      expect(urls.at(-1)).toMatch(/^\/api\/pr\/octo\/purr\/7\/definition\?/);
+
+      // A file of another repository, opened beside the PR.
+      r.rerender({ p: { ...base, owner: "octo", repo: "lib" } as typeof base });
+      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/lib\/definition\?/));
+
+      // A commit tab: its repository, with the diff's commit and parent.
+      await act(async () => {
+        useUi.setState({
+          activeCommit: { owner: "octo", repo: "purr", oid: "c0ffee", parent: "p2", tab: "t1" },
+        });
+      });
+      r.rerender({
+        p: { ...base, commit: "p2", side: "LEFT", diffOid: "c0ffee", parent: "p2" } as typeof base,
+      });
+      await waitFor(() => expect(urls.at(-1)).toMatch(/^\/api\/repos\/octo\/purr\/definition\?/));
+      const url = new URL(urls.at(-1)!, "http://localhost");
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        rev: "p2",
+        side: "LEFT",
+        path: "a.ts",
+        line: "2",
+        column: "4",
+        diffOid: "c0ffee",
+        parent: "p2",
+      });
     });
 
     it.each(["search", "annotations"])("%s waits for a session pin", async (kind) => {

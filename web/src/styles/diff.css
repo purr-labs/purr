@@ -1718,17 +1718,17 @@ td.code.annotation-range-notice {
   margin-top: var(--space-3);
 }
 
-.diff mark.find-match {
+mark.find-match {
   background: var(--find-match-bg);
   color: inherit;
   border-radius: 2px;
 }
-.diff mark.find-current {
+mark.find-current {
   background: var(--find-current-bg);
   outline: 1px solid var(--accent);
 }
-.diff mark.find-current,
-.diff mark.find-current * {
+mark.find-current,
+mark.find-current * {
   color: var(--text);
 }
 /* Find's padding (spec §10.6): open, room to centre the last match, never
@@ -2414,8 +2414,8 @@ td.code .marker {
   color: inherit;
 }
 
-/* ⌘-hover identifier underline in diff code cells (spec §4). */
-.diff [data-def-hover] {
+/* ⌘-hover identifier underline in code cells across all surfaces (spec §4). */
+[data-def-hover] {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;

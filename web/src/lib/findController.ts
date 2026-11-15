@@ -16,7 +16,15 @@ import {
   type FindMatch,
 } from "./find.ts";
 import { appFindEnv } from "./findEnv.ts";
-import { findFilesOf, matchExists, sameSources, type FindSources } from "./findSources.ts";
+import {
+  COMMIT_MAIN_PANEL_ID,
+  getFindSurface,
+  subscribeFindSurfaces,
+  findFilesOf,
+  matchExists,
+  sameSources,
+  type FindSources,
+} from "./findSources.ts";
 
 export const FIND_DEBOUNCE_MS = 100;
 
@@ -479,6 +487,13 @@ let watching = false;
 const watchPanels = (): void => {
   if (watching) return;
   watching = true;
+  subscribeFindSurfaces(() => {
+    if (!controllers.has(COMMIT_MAIN_PANEL_ID) || getFindSurface(COMMIT_MAIN_PANEL_ID)) return;
+    // Strict Mode withdraws and reinstalls registrations in the same commit.
+    queueMicrotask(() => {
+      if (!getFindSurface(COMMIT_MAIN_PANEL_ID)) disposeFindController(COMMIT_MAIN_PANEL_ID);
+    });
+  });
   let pr = useUi.getState().pr;
   useUi.subscribe((state) => {
     const prChanged = (state.pr ? prKey(state.pr) : null) !== (pr ? prKey(pr) : null);
@@ -487,9 +502,11 @@ const watchPanels = (): void => {
     const ids = [...controllers.keys()];
     for (const id of ids) {
       const gone =
-        prChanged ||
-        (!state.panels.panels.some((panel) => panel.id === id) &&
-          !(id === "main" && state.panels.panels.length === 0));
+        id === COMMIT_MAIN_PANEL_ID
+          ? state.activeCommit === null
+          : prChanged ||
+            (!state.panels.panels.some((panel) => panel.id === id) &&
+              !(id === "main" && state.panels.panels.length === 0));
       if (gone) disposeFindController(id);
     }
   });
@@ -511,8 +528,10 @@ export const peekFindController = (panelId: string): FindController | undefined 
   controllers.get(panelId);
 
 export const disposeFindController = (panelId: string): void => {
-  controllers.get(panelId)?.dispose();
+  const controller = controllers.get(panelId);
   controllers.delete(panelId);
+  controller?.close();
+  controller?.dispose();
 };
 
 /** A stable slice of `panelId`'s snapshot (return snapshot fields or primitives). */

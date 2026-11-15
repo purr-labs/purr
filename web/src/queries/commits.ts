@@ -166,17 +166,19 @@ export const commitDiffQuery = (
   path: string | undefined,
   hideWhitespace: boolean | undefined,
   parent: string = "first",
+  context?: number,
 ): QueryDef<DiffResponse, DefaultError, ReturnType<typeof commitDiffKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
     route: "GET commit/diff",
     snapshotId,
-    queryKey: commitDiffKey(pr, snapshotId, oid, path, hideWhitespace, parent),
+    queryKey: commitDiffKey(pr, snapshotId, oid, path, hideWhitespace, parent, context),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams({ oid });
       if (path) params.set("path", path);
+      if (context !== undefined && context !== 3) params.set("context", String(context));
       if (hideWhitespace) params.set("ws", "hide");
       if (parent && parent !== "first") params.set("parent", parent);
       return snapshotApi<DiffResponse>(pr, `${prPath(pr)}/commit/diff?${params}`, snapshotId);
@@ -190,15 +192,17 @@ export const repoCommitDiffQuery = (
   path: string | undefined,
   hideWhitespace: boolean | undefined,
   parent: string = "first",
+  context?: number,
 ): QueryDef<DiffResponse, DefaultError, ReturnType<typeof repoCommitDiffKey>> =>
   defineQuery({
     class: "snapshot",
     account: "local",
-    queryKey: repoCommitDiffKey(owner, repo, oid, path, hideWhitespace, parent),
+    queryKey: repoCommitDiffKey(owner, repo, oid, path, hideWhitespace, parent, context),
     staleTime: 5 * 60_000,
     queryFn: () => {
       const params = new URLSearchParams();
       if (path) params.set("path", path);
+      if (context !== undefined && context !== 3) params.set("context", String(context));
       if (hideWhitespace) params.set("ws", "hide");
       if (parent && parent !== "first") params.set("parent", parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
@@ -219,7 +223,13 @@ export const useCommitDiff = (
   owner: string,
   repo: string,
   oid: string | null,
-  options: { path?: string; ws?: boolean; enabled?: boolean; parent?: string } = {},
+  options: {
+    path?: string;
+    context?: number;
+    ws?: boolean;
+    enabled?: boolean;
+    parent?: string;
+  } = {},
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const isPrBound = Boolean(pr && pr.owner === owner && pr.repo === repo);
@@ -231,8 +241,24 @@ export const useCommitDiff = (
   const queryOpts = useMemo(() => {
     if (!hasIdentity) return commitDiffDisabledQueryOptions;
     const query = isPrBound
-      ? commitDiffQuery(pr!, snapshotId!, oid, options.path, options.ws, options.parent)
-      : repoCommitDiffQuery(owner, repo, oid, options.path, options.ws, options.parent);
+      ? commitDiffQuery(
+          pr!,
+          snapshotId!,
+          oid,
+          options.path,
+          options.ws,
+          options.parent,
+          options.context,
+        )
+      : repoCommitDiffQuery(
+          owner,
+          repo,
+          oid,
+          options.path,
+          options.ws,
+          options.parent,
+          options.context,
+        );
     return {
       ...query,
       enabled: enabled && hasIdentity,
@@ -246,6 +272,7 @@ export const useCommitDiff = (
     repo,
     oid,
     options.path,
+    options.context,
     options.ws,
     options.parent,
     enabled,

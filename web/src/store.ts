@@ -575,6 +575,10 @@ export interface UiState extends PrSnapshot {
   activeCommit: CommitTab | null;
   /** Open commit inspection tabs. */
   commitTabs: readonly CommitTab[];
+  /** Side blob panel opened inside CommitViewer ("File after", unchanged definition/search hit). */
+  commitBlobPanelId: string | null;
+  /** Which pane inside CommitViewer currently holds keyboard focus for Find / F12. */
+  commitActiveSurface: "diff" | "blob";
   /**
    * Transient target for "Return to review" in Browse mode. Remembers the last
    * foreground review session visited in memory. Cleared when that PR is closed
@@ -950,6 +954,8 @@ export const useUi = create<UiState>(() => ({
   tabs: initialTabs,
   activeCommit: null,
   commitTabs: [],
+  commitBlobPanelId: null,
+  commitActiveSurface: "diff",
   lastReviewRef: initialPr,
   // A restored active tab is PROVISIONAL until `GET /api/boot` says whether
   // `purr <pr>` named a different PR (see `usePrRoute`). Every PR-scoped query
@@ -2069,9 +2075,10 @@ export const openSplitPanel = (path: string | null): string => {
 
 /** Opens a pinned historical blob panel for `path` at `rev`. */
 export const openBlobPanel = (path: string, rev: string, line?: number | null): string => {
-  const currentPanels = useUi.getState().panels;
+  const state = useUi.getState();
+  const currentPanels = state.panels;
   const sourcePanelId = currentPanels.active;
-  const pr = useUi.getState().pr;
+  const pr = state.pr;
   const panels = openBlobSplit(currentPanels, path, rev, line);
   const newPanelId = panels.active;
 
@@ -2081,6 +2088,9 @@ export const openBlobPanel = (path: string, rev: string, line?: number | null): 
 
   useUi.setState({
     panels,
+    ...(state.activeCommit !== null
+      ? { commitBlobPanelId: newPanelId, commitActiveSurface: "blob" as const }
+      : {}),
     focusLine: line != null ? `RIGHT:${line}` : null,
     composer: null,
     fileComposerPath: null,
@@ -2088,6 +2098,12 @@ export const openBlobPanel = (path: string, rev: string, line?: number | null): 
     noteForm: null,
   });
   return panels.active;
+};
+
+/** Sets which surface ("diff" | "blob") is active inside CommitViewer. */
+export const setCommitActiveSurface = (surface: "diff" | "blob"): void => {
+  if (useUi.getState().commitActiveSurface === surface) return;
+  useUi.setState({ commitActiveSurface: surface });
 };
 
 /** Makes a panel active: `path` (and so the hash and keyboard nav) follow it. */
@@ -2131,6 +2147,9 @@ export const closePanelById = (id: string): void => {
     return {
       panels,
       find: nextFind,
+      ...(state.commitBlobPanelId === id
+        ? { commitBlobPanelId: null, commitActiveSurface: "diff" as const }
+        : {}),
       // A closed panel's id can never come back (ids are minted, never reused),
       // so every scope's memory of it is dead weight — and would otherwise be
       // restored onto a panel that no longer exists.

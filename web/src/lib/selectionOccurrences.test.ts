@@ -1335,7 +1335,7 @@ describe("selectionOccurrences real pane rendering", () => {
       );
       expect(blobCells).toHaveLength(2);
 
-      const commitFirstText = commitCells[0]!.firstChild!;
+      const commitFirstText = commitCells[0]!.querySelector(".code-body")!.firstChild!;
       act(() => {
         document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
         selectRange(commitFirstText, 6, commitFirstText, 10); // first "item"

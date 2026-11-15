@@ -1,4 +1,5 @@
-// Definition peek and ⌘-hover / ⌘-click / F12 in diff code cells (spec §4).
+// Definition peek and ⌘-hover / ⌘-click / F12 in code cells (spec §4): the PR
+// diff, a file at a revision, and a commit's diff alike.
 //
 // Performance discipline (AGENTS.md §2):
 // - `mousemove` does zero DOM traversal and zero React state updates unless ⌘/Ctrl
@@ -35,6 +36,7 @@ import {
 } from "../lib/shortcuts.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import {
+  cellAt,
   codeCellOf,
   isSelectionInCellAt,
   subscribeSettledSelection,
@@ -42,7 +44,7 @@ import {
 import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useDefinition } from "../queries/definition.ts";
 import { useBlob, useConsumerSession, type DefinitionParams } from "../queries.ts";
-import { openFindUses, useUi, type OccurrenceState } from "../store.ts";
+import { openFindUses, useUi, type OccurrenceAt, type OccurrenceState } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Kbd } from "../ui/Kbd/Kbd.tsx";
 import { HoverSurface } from "./Hovercard.tsx";
@@ -97,9 +99,17 @@ const BARE_RESERVED_KEYWORDS = new Set([
   "yield",
 ]);
 
+/**
+ * Where a code cell sits: a PR diff (`DiffPane`), a file at a revision
+ * (`BlobPane`), or a commit's diff (`CommitViewer`). Each renders its table's
+ * identity as attributes (see `cellLocationOf`).
+ */
+export type DefinitionSurface = "diff" | "blob" | "commit";
+
 export interface DefinitionPeekTarget extends DefinitionParams {
   side: Side;
   name: string;
+  surface: DefinitionSurface;
   position: { top?: number; bottom?: number; left: number; maxHeight?: number };
 }
 
@@ -246,24 +256,71 @@ const firstEligibleIdentifierInRange = (
   return null;
 };
 
-interface ResolvedCellToken {
-  cell: HTMLElement;
+/** A code cell's file, side, line and revision, and the repository and diff it belongs to. */
+interface CellLocation {
+  surface: DefinitionSurface;
   path: string;
   side: Side;
   line: number;
   commit: string;
+  owner?: string;
+  repo?: string;
+  diffOid?: string;
+  parent?: string;
+}
+
+interface ResolvedCellToken extends CellLocation {
+  cell: HTMLElement;
   column: number;
   ident: IdentifierSpan;
   cellText: CodeCellText;
 }
 
-const cellLocationOf = (
-  cell: HTMLElement,
-): { path: string; side: Side; line: number; commit: string } | null => {
+const positiveLine = (raw: string | null): number | null => {
+  const line = Number(raw);
+  return raw !== null && Number.isInteger(line) && line >= 1 ? line : null;
+};
+
+const repoOfTable = (table: HTMLElement): { owner?: string; repo?: string } => ({
+  ...(table.dataset.owner ? { owner: table.dataset.owner } : {}),
+  ...(table.dataset.repo ? { repo: table.dataset.repo } : {}),
+});
+
+const cellLocationOf = (cell: HTMLElement): CellLocation | null => {
   if (cell.classList.contains("md-prose-cell")) return null;
+  const table = cell.closest<HTMLElement>("table");
+  if (!table || table.classList.contains("md-diff-table")) return null;
+
+  const commitOid = table.dataset.commit;
+  if (commitOid) {
+    const side: Side = cell.getAttribute("data-side") === "LEFT" ? "LEFT" : "RIGHT";
+    const line = positiveLine(cell.getAttribute("data-line"));
+    const path =
+      (side === "LEFT" ? table.dataset.oldPath || table.dataset.path : table.dataset.path) ?? "";
+    if (line === null || !path) return null;
+    const parent = table.dataset.parent || undefined;
+    return {
+      surface: "commit",
+      path,
+      side,
+      line,
+      commit: side === "LEFT" ? (parent ?? `${commitOid}^`) : commitOid,
+      ...repoOfTable(table),
+      diffOid: commitOid,
+      ...(parent ? { parent } : {}),
+    };
+  }
+
+  const rev = table.dataset.rev;
+  if (rev) {
+    const line = positiveLine(cell.getAttribute("data-line"));
+    const path = table.dataset.path ?? "";
+    if (line === null || !path) return null;
+    return { surface: "blob", path, side: "RIGHT", line, commit: rev, ...repoOfTable(table) };
+  }
+
   const row = cell.closest("tr");
-  const table = cell.closest<HTMLElement>("table[data-path]");
-  if (!row || !table || table.classList.contains("md-diff-table")) return null;
+  if (!row || table.dataset.path === undefined) return null;
   const cellSide = cell.getAttribute("data-side");
   const lineKey =
     (cellSide === "LEFT"
@@ -280,7 +337,7 @@ const cellLocationOf = (
   if (!path) return null;
   const commit =
     side === "LEFT" ? table.dataset.revLeft || "base" : table.dataset.revRight || "head";
-  return { path, side, line, commit };
+  return { surface: "diff", path, side, line, commit };
 };
 
 const tokenRangeRect = (token: ResolvedCellToken): DOMRect | null => {
@@ -449,11 +506,18 @@ const resolveTokenFromFocusedLine = (pane: HTMLElement): ResolvedCellToken | nul
   const [side, lineStr] = focusLine.split(":");
   const attr = side === "LEFT" ? "data-left-key" : "data-right-key";
   const row = pane.querySelector<HTMLElement>(`tr[${attr}="${side}:${lineStr}"]`);
-  const cell = row?.querySelector<HTMLElement>(
+  const sideCell =
     side === "LEFT" || side === "RIGHT"
       ? `td[data-code-cell][data-side="${side}"], td[data-code-cell]:not([data-side])`
-      : "td[data-code-cell]",
-  );
+      : "td[data-code-cell]";
+  // A blob or commit table numbers its cells (`data-line`) instead of its rows.
+  const cell =
+    row?.querySelector<HTMLElement>(sideCell) ??
+    (positiveLine(lineStr ?? null) !== null
+      ? pane.querySelector<HTMLElement>(
+          `td[data-code-cell][data-line="${lineStr}"]:is(${sideCell})`,
+        )
+      : null);
   if (!cell) return null;
   const loc = cellLocationOf(cell);
   if (!loc) return null;
@@ -540,16 +604,19 @@ const tokenPosition = (
 
 const PrStatusBadge = ({
   status,
+  subject,
   compact = false,
 }: {
   status: DefinitionCandidate["prStatus"];
+  /** What `prStatus` answers for: the PR, or the commit a commit tab shows. */
+  subject: "PR" | "commit";
   compact?: boolean;
 }): ReactNode => {
   if (status === "none") return null;
   if (status === "added") {
     return (
       <span className={cx(styles["peek-badge"], styles["peek-badge-added"])} data-pr-status="added">
-        {compact ? "A" : "A added in this PR"}
+        {compact ? "A" : `A added in this ${subject}`}
       </span>
     );
   }
@@ -558,30 +625,37 @@ const PrStatusBadge = ({
       className={cx(styles["peek-badge"], styles["peek-badge-modified"])}
       data-pr-status="modified"
     >
-      {compact ? "M" : "M modified in this PR"}
+      {compact ? "M" : `M modified in this ${subject}`}
     </span>
   );
 };
 
 /**
  * Resolves syntax-highlighted HTML lines (or plain-text fallback lines) for a
- * file at `commit` through the standard `useBlobHighlight` and `useBlob` queries.
- * On `LEFT` (`side === "LEFT"`), `blob` is `""` so `useBlobHighlight` never
- * mismatches `oldBlob` against `scopeFile.blob` (F7).
+ * file at `commit` through the standard `useBlobHighlight` and `useBlob` queries,
+ * in the target's repository (else the commit tab's, else the PR's).
+ * Only a PR diff's RIGHT side names the scope file's blob: on `LEFT`, and on
+ * a blob or commit surface (another revision than the scope's), `blob` is
+ * `""`, so `useBlobHighlight` never mismatches it (F7).
  */
 const useCandidateFileLines = (
-  commit: string,
-  side: Side,
+  target: Pick<DefinitionPeekTarget, "commit" | "side" | "surface" | "owner" | "repo">,
   path: string,
   enabled = true,
 ): { htmlLines: readonly string[] | null; plainLines: readonly string[] | null } => {
+  const { commit, side, surface } = target;
   const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
   const scope = useUi((state) => state.scope);
   const session = useConsumerSession();
+  const owner = target.owner || activeCommit?.owner || pr?.owner || "";
+  const repo = target.repo || activeCommit?.repo || pr?.repo || "";
+  const repoRef = useMemo(() => (owner && repo ? { owner, repo } : undefined), [owner, repo]);
 
   const scopeFile = useMemo(
-    () => (session && side === "RIGHT" ? fileInScope(session, scope, path) : null),
-    [session, side, scope, path],
+    () =>
+      session && side === "RIGHT" && surface === "diff" ? fileInScope(session, scope, path) : null,
+    [session, side, surface, scope, path],
   );
   const highlightSide = useMemo(
     () =>
@@ -594,15 +668,9 @@ const useCandidateFileLines = (
         : null,
     [enabled, side, scopeFile?.blob, commit, path],
   );
-  const htmlLines = useBlobHighlight(highlightSide, undefined, BACKGROUND_HIGHLIGHT);
+  const htmlLines = useBlobHighlight(highlightSide, repoRef, BACKGROUND_HIGHLIGHT);
 
-  const blob = useBlob(
-    pr?.owner ?? "",
-    pr?.repo ?? "",
-    path,
-    commit,
-    enabled && htmlLines === null && pr !== null,
-  );
+  const blob = useBlob(owner, repo, path, commit, enabled && htmlLines === null);
 
   return {
     htmlLines,
@@ -611,15 +679,13 @@ const useCandidateFileLines = (
 };
 
 const DefinitionSnippet = ({
-  commit,
-  side,
+  target,
   candidate,
 }: {
-  commit: string;
-  side: Side;
+  target: DefinitionPeekTarget;
   candidate: DefinitionCandidate;
 }): ReactNode => {
-  const { htmlLines, plainLines } = useCandidateFileLines(commit, side, candidate.path, true);
+  const { htmlLines, plainLines } = useCandidateFileLines(target, candidate.path, true);
   const rows = useMemo(() => {
     const total = htmlLines?.length ?? plainLines?.length ?? 0;
     if (total === 0) return null;
@@ -664,13 +730,11 @@ const DefinitionSnippet = ({
 };
 
 const CandidateLinePreview = ({
-  commit,
-  side,
+  target,
   candidate,
   fetchEnabled,
 }: {
-  commit: string;
-  side: Side;
+  target: DefinitionPeekTarget;
   candidate: DefinitionCandidate;
   fetchEnabled: boolean;
 }): ReactNode => {
@@ -678,7 +742,7 @@ const CandidateLinePreview = ({
   if (fetchEnabled && !latched) {
     setLatched(true);
   }
-  const { htmlLines, plainLines } = useCandidateFileLines(commit, side, candidate.path, latched);
+  const { htmlLines, plainLines } = useCandidateFileLines(target, candidate.path, latched);
   const rawHtml = htmlLines?.[candidate.line - 1];
   const plainText = plainLines?.[candidate.line - 1];
   if (rawHtml !== undefined) {
@@ -727,9 +791,10 @@ export const DefinitionPeekCard = ({
         rev: target.commit,
         side: target.side,
         split,
+        surface: target.surface,
       });
     },
-    [onClose, target.scope, target.commit, target.side],
+    [onClose, target.scope, target.commit, target.side, target.surface],
   );
 
   const handleFindUses = useCallback((): void => {
@@ -806,6 +871,7 @@ export const DefinitionPeekCard = ({
   );
 
   const single = candidates.length === 1 ? candidates[0]! : null;
+  const subject = target.surface === "commit" ? "commit" : "PR";
   const allNameMatches =
     candidates.length > 0 && candidates.every((cand) => (cand.match ?? "name") === "name");
 
@@ -850,7 +916,7 @@ export const DefinitionPeekCard = ({
                 <code className={styles["peek-path"]}>
                   {single.path}:{single.line}
                 </code>
-                <PrStatusBadge status={single.prStatus} />
+                <PrStatusBadge status={single.prStatus} subject={subject} />
                 {single.match === "name" && (
                   <span className={styles["peek-label"]}>· matched by name</span>
                 )}
@@ -867,7 +933,7 @@ export const DefinitionPeekCard = ({
                 </Button>
               </div>
             </div>
-            <DefinitionSnippet commit={target.commit} side={target.side} candidate={single} />
+            <DefinitionSnippet target={target} candidate={single} />
           </>
         ) : candidates.length > 1 ? (
           <>
@@ -909,14 +975,13 @@ export const DefinitionPeekCard = ({
                     <code className={styles["peek-candidate-loc"]}>
                       {cand.path}:{cand.line}
                     </code>
-                    <PrStatusBadge status={cand.prStatus} compact />
+                    <PrStatusBadge status={cand.prStatus} subject={subject} compact />
                     {!allNameMatches && (cand.match ?? "name") === "name" && (
                       <span className={styles["peek-label"]}>matched by name</span>
                     )}
                   </span>
                   <CandidateLinePreview
-                    commit={target.commit}
-                    side={target.side}
+                    target={target}
                     candidate={cand}
                     fetchEnabled={idx < MAX_LIST_HIGHLIGHT_REQUESTS || idx === activeIndex}
                   />
@@ -946,7 +1011,8 @@ export const DefinitionPeekCard = ({
           {candidates.length > 0 && (
             <>
               <span className={styles["peek-key"]}>
-                <Kbd>{shortcutText("peek.open")}</Kbd> open in diff
+                <Kbd>{shortcutText("peek.open")}</Kbd>{" "}
+                {target.surface === "blob" ? "open" : "open in diff"}
               </span>
               <span className={styles["peek-key"]}>
                 <Kbd>{shortcutText("peek.openSplit")}</Kbd> open in split
@@ -1067,26 +1133,48 @@ const selectionEndPosition = (
   };
 };
 
-const findOccurrenceCellInPane = (
-  pane: HTMLElement,
-  at: Extract<NonNullable<OccurrenceState["at"]>, { kind: "diff" }>,
-): HTMLElement | null => {
+const cssValue = (value: string): string =>
+  typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(value)
+    : value.replace(/["\\]/g, "\\$&");
+
+/** The pane an occurrence was selected in. */
+const occurrencePane = (at: OccurrenceAt): string => (at.kind === "blob" ? at.panelId : at.pane);
+
+/** Whether `cell` is the cell an occurrence names: same surface, pane, file, side and line. */
+const cellIsOccurrence = (cell: HTMLElement, at: OccurrenceAt): boolean => {
+  const here = cellAt(cell);
+  if (!here || here.kind !== at.kind || here.line !== at.line || here.path !== at.path) {
+    return false;
+  }
+  if (occurrencePane(here) !== occurrencePane(at)) return false;
+  if (here.kind === "blob" && at.kind === "blob") return here.rev === at.rev;
+  if (here.kind === "commit" && at.kind === "commit") {
+    return here.oid === at.oid && here.side === at.side;
+  }
+  return here.kind === "diff" && at.kind === "diff" && here.side === at.side;
+};
+
+const findOccurrenceCellInPane = (pane: HTMLElement, at: OccurrenceAt): HTMLElement | null => {
   const sel = (pane.ownerDocument.defaultView ?? window).getSelection();
   if (sel && !sel.isCollapsed && sel.anchorNode && pane.contains(sel.anchorNode)) {
     const directCell = codeCellOf(sel.anchorNode, sel.anchorOffset);
-    if (directCell) {
-      const loc = cellLocationOf(directCell);
-      if (loc && loc.path === at.path && loc.side === at.side && loc.line === at.line) {
-        return directCell;
-      }
-    }
+    if (directCell && cellIsOccurrence(directCell, at)) return directCell;
+  }
+  const escapedPath = cssValue(at.path);
+  if (at.kind === "blob" || at.kind === "commit") {
+    const table =
+      at.kind === "blob"
+        ? `table[data-rev="${cssValue(at.rev)}"][data-path="${escapedPath}"]`
+        : `table[data-commit="${cssValue(at.oid)}"][data-path="${escapedPath}"]`;
+    const side = at.kind === "commit" ? `[data-side="${at.side}"]` : "";
+    const cell = pane.querySelector<HTMLElement>(
+      `${table} td[data-code-cell][data-line="${at.line}"]${side}`,
+    );
+    return cell && cellIsOccurrence(cell, at) ? cell : null;
   }
   const attr = at.side === "LEFT" ? "data-left-key" : "data-right-key";
   const lineKey = `${at.side}:${at.line}`;
-  const escapedPath =
-    typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(at.path)
-      : at.path.replace(/["\\]/g, "\\$&");
   const scopeRoot =
     pane.querySelector<HTMLElement>(`[data-section-path="${escapedPath}"]`) ??
     pane.querySelector<HTMLElement>(`table[data-path="${escapedPath}"]`) ??
@@ -1102,17 +1190,11 @@ const resolveTokenFromOccurrence = (
   pane: HTMLElement,
   occurrence: OccurrenceState | null,
 ): ResolvedCellToken | null => {
-  if (
-    !occurrence ||
-    occurrence.slotKey === "" ||
-    !occurrence.wholeWord ||
-    !occurrence.at ||
-    occurrence.at.kind !== "diff"
-  ) {
+  if (!occurrence || occurrence.slotKey === "" || !occurrence.wholeWord || !occurrence.at) {
     return null;
   }
-  const paneId = pane.getAttribute("data-panel-id") ?? "main";
-  if (occurrence.at.pane !== paneId) return null;
+  const paneId = pane.getAttribute("data-panel-id");
+  if (paneId !== null && occurrencePane(occurrence.at) !== paneId) return null;
 
   const cell = findOccurrenceCellInPane(pane, occurrence.at);
   if (!cell) return null;
@@ -1141,11 +1223,15 @@ const resolveTokenFromOccurrence = (
 };
 
 const selectionOccurrenceKey = (occ: OccurrenceState | null): string | null => {
-  if (!occ || occ.slotKey === "" || !occ.wholeWord || !occ.at || occ.at.kind !== "diff") {
-    return null;
-  }
+  if (!occ || occ.slotKey === "" || !occ.wholeWord || !occ.at) return null;
   const { at } = occ;
-  return `${at.pane}\0${at.path}\0${at.side}\0${at.line}\0${at.anchorOffset}\0${at.focusOffset}`;
+  const where =
+    at.kind === "blob"
+      ? `blob\0${at.rev}`
+      : at.kind === "commit"
+        ? `commit\0${at.oid}\0${at.side}`
+        : `diff\0${at.side}`;
+  return `${occurrencePane(at)}\0${where}\0${at.path}\0${at.line}\0${at.anchorOffset}\0${at.focusOffset}`;
 };
 
 interface SelectionActionsTarget {
@@ -1207,7 +1293,7 @@ const SelectionActionsBar = ({
 /**
  * Delegated ⌘-hover identifier underline, ⌘-click / F12 definition peek, and
  * settled single-identifier selection actions ("Definition" / "Find uses") for
- * a diff pane container.
+ * a pane of code tables: a PR diff, a file at a revision, or a commit's diff.
  */
 export const useDefinitionPeek = (
   paneRef: RefObject<HTMLDivElement | null>,
@@ -1239,7 +1325,7 @@ export const useDefinitionPeek = (
     state.occurrence !== null &&
     state.occurrence.slotKey !== "" &&
     state.occurrence.wholeWord &&
-    state.occurrence.at?.kind === "diff"
+    state.occurrence.at !== null
       ? state.occurrence
       : null,
   );
@@ -1356,6 +1442,7 @@ export const useDefinitionPeek = (
       dismissCurrentSelectionTarget();
       const position = tokenPosition(token);
       setPeekTarget({
+        surface: token.surface,
         commit: token.commit,
         scope: useUi.getState().scope,
         side: token.side,
@@ -1363,6 +1450,10 @@ export const useDefinitionPeek = (
         line: token.line,
         column: token.ident.start,
         name: token.ident.name,
+        ...(token.owner ? { owner: token.owner } : {}),
+        ...(token.repo ? { repo: token.repo } : {}),
+        ...(token.diffOid ? { diffOid: token.diffOid } : {}),
+        ...(token.parent ? { parent: token.parent } : {}),
         position,
       });
     },
@@ -1395,9 +1486,19 @@ export const useDefinitionPeek = (
     [],
   );
 
+  const attachedPaneRef = useRef<{ el: HTMLDivElement; cleanup: () => void } | null>(null);
+  const callbacksRef = useRef({ clearHover, openForToken, verifyTokenAtPoint });
+  callbacksRef.current = { clearHover, openForToken, verifyTokenAtPoint };
+
+  // Syncs delegated listeners to `paneRef.current` whenever the host DOM node
+  // mounts, swaps, or unmounts (e.g. after async detail loading in CommitViewer)
+  // without triggering an extra React render pass.
   useEffect(() => {
     const pane = paneRef.current;
-    if (!pane) return undefined;
+    if (attachedPaneRef.current?.el === pane) return;
+    attachedPaneRef.current?.cleanup();
+    attachedPaneRef.current = null;
+    if (!pane) return;
 
     const onMouseMove = (event: MouseEvent): void => {
       lastPointerRef.current = {
@@ -1406,11 +1507,11 @@ export const useDefinitionPeek = (
         clientY: event.clientY,
       };
       if (!event.metaKey && !event.ctrlKey) {
-        clearHover();
+        callbacksRef.current.clearHover();
         return;
       }
       const token = resolveTokenFromEventTarget(event.target, event.clientX, event.clientY);
-      if (!token || !verifyTokenAtPoint(token, event.clientX, event.clientY)) {
+      if (!token || !callbacksRef.current.verifyTokenAtPoint(token, event.clientX, event.clientY)) {
         if (hoverRef.current !== null) {
           clearHoverRecord(hoverRef.current);
           hoverRef.current = null;
@@ -1435,11 +1536,11 @@ export const useDefinitionPeek = (
     };
 
     const onMouseLeave = (): void => {
-      clearHover();
+      callbacksRef.current.clearHover();
     };
 
     const onScroll = (): void => {
-      clearHover();
+      callbacksRef.current.clearHover();
       if (peekOpenRef.current) setPeekTarget(null);
       if (selectionOpenRef.current) setSelectionTarget(null);
     };
@@ -1449,41 +1550,54 @@ export const useDefinitionPeek = (
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
-      clearHover();
+      callbacksRef.current.clearHover();
       const token = resolveTokenFromEventTarget(event.target, event.clientX, event.clientY);
-      if (!token || !verifyTokenAtPoint(token, event.clientX, event.clientY)) return;
+      if (!token || !callbacksRef.current.verifyTokenAtPoint(token, event.clientX, event.clientY)) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      openForToken(token);
+      callbacksRef.current.openForToken(token);
     };
 
     const onKeyUp = (event: KeyboardEvent): void => {
       if (event.key === "Meta" || event.key === "Control" || (!event.metaKey && !event.ctrlKey)) {
-        clearHover();
+        callbacksRef.current.clearHover();
       }
     };
 
     const onBlur = (): void => {
-      clearHover();
+      callbacksRef.current.clearHover();
     };
 
     pane.addEventListener("mousemove", onMouseMove);
     pane.addEventListener("mouseleave", onMouseLeave);
-    pane.addEventListener("scroll", onScroll, { passive: true });
+    pane.addEventListener("scroll", onScroll, { capture: true, passive: true });
     pane.addEventListener("click", onClick, true);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
 
-    return () => {
-      clearHover();
-      pane.removeEventListener("mousemove", onMouseMove);
-      pane.removeEventListener("mouseleave", onMouseLeave);
-      pane.removeEventListener("scroll", onScroll);
-      pane.removeEventListener("click", onClick, true);
-      window.removeEventListener("keyup", onKeyUp);
-      window.removeEventListener("blur", onBlur);
+    attachedPaneRef.current = {
+      el: pane,
+      cleanup: () => {
+        callbacksRef.current.clearHover();
+        pane.removeEventListener("mousemove", onMouseMove);
+        pane.removeEventListener("mouseleave", onMouseLeave);
+        pane.removeEventListener("scroll", onScroll, true);
+        pane.removeEventListener("click", onClick, true);
+        window.removeEventListener("keyup", onKeyUp);
+        window.removeEventListener("blur", onBlur);
+      },
     };
-  }, [paneRef, clearHover, openForToken, verifyTokenAtPoint]);
+  });
+
+  useEffect(
+    () => () => {
+      attachedPaneRef.current?.cleanup();
+      attachedPaneRef.current = null;
+    },
+    [],
+  );
 
   useDocumentShortcuts((event: KeyboardEvent): void => {
     const pane = paneRef.current;
@@ -1493,14 +1607,14 @@ export const useDefinitionPeek = (
     const ui = useUi.getState();
     const activePanel = ui.panels.panels.find((p) => p.id === ui.panels.active);
     if (
-      !canRunShortcutScope("diff", event, {
+      !canRunShortcutScope("code", event, {
         activeModal: ui.activeModal,
         drawerOpen: ui.drawerOpen,
         searchPanelOpen: ui.searchPanelOpen,
         lightboxOpen: ui.lightboxImage !== null,
         sessionsMenuOpen: ui.sessionsMenuOpen,
         prReady: true,
-        hasPr: ui.pr !== null,
+        hasPr: ui.pr !== null || ui.activeCommit === null,
         inCommitTab: ui.activeCommit !== null,
         activePanelKind: activePanel ? (activePanel.kind ?? "diff") : "diff",
       })

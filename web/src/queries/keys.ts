@@ -42,6 +42,13 @@ export interface DefinitionParams {
   path: string;
   line: number;
   column: number;
+  /** The repository the token was read in, when the surface names one (blob, commit). */
+  owner?: string;
+  repo?: string;
+  /** The commit whose diff is shown (commit surface): candidates' `prStatus` answers for it. */
+  diffOid?: string;
+  /** That diff's parent when it is not the first parent. */
+  parent?: string;
 }
 
 export interface BrowseParams {
@@ -1124,17 +1131,30 @@ export const commitDiffKey = (
   path?: string,
   hideWhitespace?: boolean,
   parent = "first",
+  context?: number,
 ) =>
-  [
-    "pr",
-    typeof pr === "string" ? pr : prKey(pr),
-    "commitDiff",
-    snapshotId,
-    oid,
-    path ?? "",
-    hideWhitespace ?? false,
-    parent,
-  ] as const;
+  context !== undefined && context !== 3
+    ? ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "commitDiff",
+        snapshotId,
+        oid,
+        path ?? "",
+        hideWhitespace ?? false,
+        parent,
+        context,
+      ] as const)
+    : ([
+        "pr",
+        typeof pr === "string" ? pr : prKey(pr),
+        "commitDiff",
+        snapshotId,
+        oid,
+        path ?? "",
+        hideWhitespace ?? false,
+        parent,
+      ] as const);
 
 export const repoCommitDiffKey = (
   owner: string,
@@ -1143,7 +1163,30 @@ export const repoCommitDiffKey = (
   path: string | undefined,
   hideWhitespace: boolean | undefined,
   parent = "first",
-) => ["repo", owner, repo, "commitDiff", oid, path ?? "", hideWhitespace ?? false, parent] as const;
+  context?: number,
+) =>
+  context !== undefined && context !== 3
+    ? ([
+        "repo",
+        owner,
+        repo,
+        "commitDiff",
+        oid,
+        path ?? "",
+        hideWhitespace ?? false,
+        parent,
+        context,
+      ] as const)
+    : ([
+        "repo",
+        owner,
+        repo,
+        "commitDiff",
+        oid,
+        path ?? "",
+        hideWhitespace ?? false,
+        parent,
+      ] as const);
 
 export const historyKey = (
   ref: PrRefPayload | string,
@@ -1192,6 +1235,46 @@ export const definitionKey = (
     p.path,
     p.line,
     p.column,
+  ] as const;
+
+/** The parent a repository route is asked with: "" for the first parent. */
+export const repoParentParam = (parent: string | undefined): string =>
+  parent && parent !== "first" ? parent : "";
+
+export const repoSearchKey = (
+  owner: string,
+  repo: string,
+  rev: string,
+  parent: string,
+  p: SearchParams,
+) =>
+  [
+    "repo",
+    owner,
+    repo,
+    "search",
+    rev,
+    repoParentParam(parent),
+    p.q,
+    p.mode,
+    p.mode === "context" ? p.ctx : null,
+    p.path,
+    p.mode === "repo" ? null : p.hideWhitespace,
+  ] as const;
+
+export const repoDefinitionKey = (owner: string, repo: string, p: DefinitionParams) =>
+  [
+    "repo",
+    owner,
+    repo,
+    "definition",
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.line,
+    p.column,
+    p.diffOid ?? "",
+    repoParentParam(p.parent),
   ] as const;
 
 export const definitionPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>

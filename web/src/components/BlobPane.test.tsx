@@ -5,6 +5,8 @@ import type { BlobPayload } from "@purr/api-types";
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { openBlobPanel, useUi } from "../store.ts";
+import { FindBar } from "./FindBar.tsx";
+import { findController } from "../lib/findController.ts";
 import { BlobPane } from "./BlobPane.tsx";
 
 // Lookups keep their answers in the shared query cache.
@@ -215,6 +217,8 @@ describe("BlobPane blame", () => {
     await waitFor(() =>
       expect(screen.getAllByRole("button", { name: "Blame before this change" })).toHaveLength(2),
     );
+    const controller = findController(panelId);
+    const originalDoc = controller.getSnapshot().docId;
     fireEvent.click(screen.getAllByRole("button", { name: "Blame before this change" })[1]!);
     await waitFor(() => expect(screen.getByText("Likely previous version")).toBeTruthy());
     const lookup = new URL(
@@ -227,9 +231,11 @@ describe("BlobPane blame", () => {
       "5",
     ]);
     expect(screen.getByText("src/old.ts")).toBeTruthy();
+    await waitFor(() => expect(controller.getSnapshot().docId).not.toBe(originalDoc));
     expect(screen.getByText(`@${parent.slice(0, 7)}`)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(screen.getByText("src/widget.ts")).toBeTruthy();
+    await waitFor(() => expect(controller.getSnapshot().docId).toBe(originalDoc));
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     expect(screen.getByText("src/old.ts")).toBeTruthy();
   });
@@ -681,4 +687,155 @@ describe("BlobPane server-side syntax highlighting", () => {
     ).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/api/pr/"))).toBe(false);
   });
+});
+
+it("finds whole-file matches, reveals next/previous, and omits whole-file handoff", async () => {
+  resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+  const panelId = openBlobPanel("src/widget.ts", blobData.rev);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({ status: 200, ok: true, json: async () => blobData }),
+  );
+  const { container } = renderWithData(
+    <div>
+      <BlobPane panelId={panelId} />
+      <FindBar panelId={panelId} />
+    </div>,
+    { session },
+  );
+  await screen.findByRole("table");
+  const scroller = container.querySelector<HTMLElement>("[data-find-root]")!;
+  scroller.scrollTo = vi.fn();
+  const controller = findController(panelId);
+  act(() =>
+    useUi.setState({
+      occurrence: {
+        term: "const",
+        wholeWord: true,
+        slotKey: "1:const",
+        at: {
+          kind: "blob",
+          panelId,
+          path: blobData.path,
+          rev: blobData.rev,
+          line: 1,
+          textLength: blobData.lines[0]!.length,
+          anchorOffset: 0,
+          focusOffset: 5,
+        },
+      },
+    }),
+  );
+  expect(window.getSelection()?.toString()).toBe("const");
+  act(() => controller.open("const"));
+  await waitFor(() => expect(controller.getSnapshot().index.matches).toHaveLength(3));
+  expect(container.querySelectorAll("mark.find-match")).toHaveLength(3);
+  expect(container.querySelectorAll("mark.find-current")).toHaveLength(1);
+  expect(container.querySelectorAll("mark.occurrence")).toHaveLength(3);
+  expect(window.getSelection()?.toString()).toBe("const");
+  expect(screen.queryByText("Search whole file…")).toBeNull();
+  act(() => controller.next());
+  await waitFor(() => expect(controller.getSnapshot().current?.line).toBe(2));
+  await waitFor(() => expect(controller.getSnapshot().reveal?.state).toBe("applied"));
+  act(() => controller.prev());
+  await waitFor(() => expect(controller.getSnapshot().current?.line).toBe(1));
+});
+
+it("reports 0 unloaded files on binary blobs and supports selection actions + F12 definition peek", async () => {
+  resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+  const binaryPanelId = openBlobPanel("src/logo.png", blobData.rev);
+  const codeBlob: BlobPayload = {
+    ...blobData,
+    path: "src/caller.ts",
+    content: "const total = computeWidget();\n",
+    lines: ["const total = computeWidget();"],
+    totalLines: 1,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("logo.png")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({ ...blobData, path: "src/logo.png", lines: [], binary: true }),
+        };
+      }
+      if (url.includes("/definition")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            name: "computeWidget",
+            complete: true,
+            candidates: [
+              {
+                name: "computeWidget",
+                kind: "function",
+                path: "src/helpers.ts",
+                line: 12,
+                prStatus: "modified",
+                match: "local",
+              },
+            ],
+          }),
+        };
+      }
+      return { status: 200, ok: true, json: async () => codeBlob };
+    }),
+  );
+
+  const { unmount } = renderWithData(
+    <div>
+      <BlobPane panelId={binaryPanelId} />
+      <FindBar panelId={binaryPanelId} />
+    </div>,
+    { session },
+  );
+  await screen.findByText("Binary file cannot be displayed in text viewer.");
+  const binCtrl = findController(binaryPanelId);
+  act(() => binCtrl.open("needle"));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No matches"));
+  unmount();
+
+  const codePanelId = openBlobPanel("src/caller.ts", blobData.rev, 1);
+  renderWithData(<BlobPane panelId={codePanelId} />, { session });
+  await screen.findByRole("table");
+
+  // Select "computeWidget" (offsets 14..27) -> SelectionActionsBar appears with Definition & Find uses
+  act(() =>
+    useUi.setState({
+      occurrence: {
+        term: "computeWidget",
+        wholeWord: true,
+        slotKey: "1:computeWidget",
+        at: {
+          kind: "blob",
+          panelId: codePanelId,
+          path: "src/caller.ts",
+          rev: blobData.rev,
+          line: 1,
+          textLength: codeBlob.lines[0]!.length,
+          anchorOffset: 14,
+          focusOffset: 27,
+        },
+      },
+    }),
+  );
+
+  const toolbar = await screen.findByRole("toolbar", { name: "Actions for computeWidget" });
+  expect(toolbar).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Definition" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Definition of computeWidget" });
+  await waitFor(() => expect(dialog.textContent).toContain("src/helpers.ts:12"));
+
+  // Because blobData.rev !== session.head ("head-sha"), Open stays pinned at blobData.rev!
+  fireEvent.click(screen.getByRole("button", { name: "Open" }));
+  const opened = useUi
+    .getState()
+    .panels.panels.find((p) => p.kind === "blob" && p.path === "src/helpers.ts");
+  expect(opened?.rev).toBe(blobData.rev);
+  expect(opened?.line).toBe(12);
 });

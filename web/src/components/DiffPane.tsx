@@ -226,14 +226,13 @@ import {
 } from "../lib/wrapEstimate.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
 import type { Segment } from "../lib/intraline.ts";
-import { findSegments } from "../lib/find.ts";
-import { findMarkedHtml, occurrenceMarkedHtml } from "../lib/findMarks.ts";
 import {
-  occurrenceKeyForCell,
-  occurrenceKeyForText,
-  occurrenceSegmentsForKey,
-  RestoreSelection,
-} from "../lib/selectionOccurrences.ts";
+  cellMarksKey,
+  renderMarkedCellHtml,
+  hasFindCurrent,
+  hasOccurrenceMark,
+} from "../lib/findMarks.ts";
+import { RestoreSelection } from "../lib/selectionOccurrences.ts";
 import { cssEscape } from "../lib/cssEscape.ts";
 import { publishReaderAnchor } from "../lib/readerAnchors.ts";
 import {
@@ -378,7 +377,6 @@ import {
   editDraftKey,
   effectiveContext,
   fileDraftKey,
-  findCurrentStart,
   focusOn,
   lineDraftKey,
   loadLargeDiff,
@@ -3837,46 +3835,18 @@ const diffCellMarksKey = (
   line: number | null,
   text: string,
 ): string => {
-  const occ = state.occurrence;
-  const f = state.find[pane];
-  const findOpen = f !== undefined && f.open;
-  if (occ === null && !findOpen) return "";
-  const occKey =
-    occ === null
-      ? ""
-      : occ.slotKey !== ""
-        ? occurrenceKeyForText(occ, text)
-        : occurrenceKeyForCell(occ, text, { kind: "diff", pane, path, side, line });
-  if (!findOpen) return occKey;
-  const start = line !== null ? findCurrentStart(state, pane, path, side, line) : -1;
-  if (start === -1 && findSegments(text, f.query).length === 0) return occKey;
-  return `${occKey}\n${start}\n${f.query}`;
-};
-
-const renderDiffCellHtml = (baseHtml: string, text: string, marksKey: string): string => {
-  if (marksKey === "") return baseHtml;
-  const nl = marksKey.indexOf("\n");
-  if (nl === -1) {
-    return occurrenceMarkedHtml(baseHtml, occurrenceSegmentsForKey(text, marksKey));
-  }
-  const nl2 = marksKey.indexOf("\n", nl + 1);
-  const occKey = marksKey.slice(0, nl);
-  const findStart = Number(marksKey.slice(nl + 1, nl2));
-  const findQuery = marksKey.slice(nl2 + 1);
-  return findMarkedHtml(
-    baseHtml,
-    findSegments(text, findQuery),
-    findStart,
-    occurrenceSegmentsForKey(text, occKey),
+  if (state.occurrence === null && !state.find[pane]?.open) return "";
+  return cellMarksKey(
+    state,
+    { kind: "diff", pane, path, side, line },
+    pane,
+    path,
+    side,
+    line,
+    text,
   );
 };
-
-const hasFindCurrent = (marksKey: string): boolean => {
-  const nl = marksKey.indexOf("\n");
-  return nl !== -1 && !marksKey.startsWith("-1\n", nl + 1);
-};
-
-const hasOccurrenceMark = (marksKey: string): boolean => marksKey !== "" && marksKey[0] !== "\n";
+const renderDiffCellHtml = renderMarkedCellHtml;
 
 const splitPairMarksKey = (
   state: UiState,

@@ -6,7 +6,19 @@ import { useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeSession, resetUi, seedSession } from "../test/fixtures.tsx";
 import { publishReviewModel } from "./reviewModels.ts";
 import { publishCollapsedSections } from "./collapsedSections.ts";
-import { findFilesOf, matchExists, readFindSources, sameSources } from "./findSources.ts";
+import {
+  findFilesOf,
+  matchExists,
+  readFindSources,
+  sameSources,
+  activeFindPanelId,
+  COMMIT_MAIN_PANEL_ID,
+  getFindSurface,
+  registerFindSurface,
+  notifyFindSurface,
+  subscribeFindSurfaces,
+  type FindSources,
+} from "./findSources.ts";
 
 const path = "src/a.ts";
 const line = (n: number, text = "needle") => ({
@@ -248,4 +260,77 @@ describe("readFindSources", () => {
     ).toBe(true);
     off();
   });
+});
+
+it("compares blob sources by identity and validates RIGHT cells from their lines", () => {
+  const blob = {
+    owner: "octo",
+    repo: "purr",
+    rev: "abc",
+    oid: "blob",
+    path: "a.ts",
+    content: "needle",
+    lines: ["needle"],
+    totalLines: 1,
+    binary: false,
+    size: 6,
+  };
+  const sources: FindSources = {
+    view: "split",
+    files: [
+      {
+        path: "a.ts",
+        blob,
+        eligibility: "loaded",
+        response: null,
+        file: null,
+        hunks: null,
+        whitespace: undefined,
+      },
+    ],
+  };
+  expect(findFilesOf(sources).files[0]!.lines).toBe(blob.lines);
+  expect(findFilesOf(sources).notLoaded).toBe(0);
+  expect(
+    matchExists(sources, { section: "a.ts", side: "RIGHT", line: 1, start: 0 }, "needle"),
+  ).toBe(true);
+  expect(matchExists(sources, { section: "a.ts", side: "LEFT", line: 1, start: 0 }, "needle")).toBe(
+    false,
+  );
+  expect(
+    sameSources(sources, { ...sources, files: [{ ...sources.files[0]!, blob: { ...blob } }] }),
+  ).toBe(false);
+});
+
+it("routes commit and blob surfaces and withdraws only the matching registration", () => {
+  resetUi({ pr: null, activeCommit: { owner: "octo", repo: "purr", oid: "abc", tab: "commit" } });
+  let changes = 0;
+  const unsub = subscribeFindSurfaces(() => {
+    changes++;
+  });
+  const surface = {
+    docId: () => "commit",
+    activePath: () => "a.ts",
+    readSources: (): FindSources => ({ view: "unified", files: [] }),
+  };
+  const offCommit = registerFindSurface(COMMIT_MAIN_PANEL_ID, surface);
+  const oldBlob = registerFindSurface("blob", surface);
+  const offBlob = registerFindSurface("blob", { ...surface });
+  try {
+    expect(activeFindPanelId(useUi.getState())).toBe(COMMIT_MAIN_PANEL_ID);
+    useUi.setState({ commitBlobPanelId: "blob", commitActiveSurface: "blob" });
+    expect(activeFindPanelId(useUi.getState())).toBe("blob");
+    useUi.setState({ commitActiveSurface: "diff" });
+    expect(activeFindPanelId(useUi.getState())).toBe(COMMIT_MAIN_PANEL_ID);
+    oldBlob();
+    expect(getFindSurface("blob")).toBeDefined();
+    notifyFindSurface("blob");
+    expect(changes).toBe(4);
+    useUi.setState({ searchPanelOpen: true });
+    expect(activeFindPanelId(useUi.getState())).toBeNull();
+  } finally {
+    offCommit();
+    offBlob();
+    unsub();
+  }
 });

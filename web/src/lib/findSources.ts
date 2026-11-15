@@ -1,7 +1,8 @@
+import { useLayoutEffect, useRef } from "react";
 // What find searches in a panel, file by file, as descriptors whose identity
 // says whether a file's matches can be reused (spec §10.3–10.4).
 
-import type { DiffFile, DiffHunk, DiffResponse, FileView } from "@purr/api-types";
+import type { BlobPayload, DiffFile, DiffHunk, DiffResponse, FileView } from "@purr/api-types";
 
 import { cachedDiff, cachedSession, diffQuery } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -13,10 +14,61 @@ import { isGated } from "./largeDiff.ts";
 import { reviewModel, type RenderedFindModel } from "./reviewModels.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 
+export const COMMIT_MAIN_PANEL_ID = "commit-main";
+
+export interface RegisteredFindSurface {
+  readonly docId: () => string | null;
+  readonly activePath: () => string | null;
+  readonly anchorKey?: () => { section: string; key: string } | null;
+  readonly canSearchWholeFile?: () => boolean;
+  readonly readSources: (state: UiState) => FindSources;
+  readonly searchWholeFile?: (query: string, path: string | null) => void;
+}
+const surfaces = new Map<string, RegisteredFindSurface>();
+const listeners = new Set<() => void>();
+export const notifyFindSurface = (_panelId: string): void => {
+  listeners.forEach((listener) => listener());
+};
+export const subscribeFindSurfaces = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+};
+export const getFindSurface = (panelId: string): RegisteredFindSurface | undefined =>
+  surfaces.get(panelId);
+export const registerFindSurface = (
+  panelId: string,
+  surface: RegisteredFindSurface,
+): (() => void) => {
+  surfaces.set(panelId, surface);
+  notifyFindSurface(panelId);
+  return () => {
+    if (surfaces.get(panelId) !== surface) return;
+    surfaces.delete(panelId);
+    notifyFindSurface(panelId);
+  };
+};
+export const activeFindPanelId = (state: UiState): string | null => {
+  if (state.activeModal !== null || state.searchPanelOpen) return null;
+  if (state.activeCommit !== null) {
+    if (
+      state.commitActiveSurface === "blob" &&
+      state.commitBlobPanelId &&
+      surfaces.has(state.commitBlobPanelId)
+    ) {
+      return state.commitBlobPanelId;
+    }
+    return surfaces.has(COMMIT_MAIN_PANEL_ID) ? COMMIT_MAIN_PANEL_ID : null;
+  }
+  return state.pr !== null ? state.panels.active || "main" : null;
+};
+
 export type Eligibility = "loaded" | "gated" | "collapsed" | "missing";
 
 export interface FindSource {
   readonly path: string;
+  readonly blob?: BlobPayload | null;
   readonly eligibility: Eligibility;
   readonly response: DiffResponse | null;
   readonly file: DiffFile | null;
@@ -115,6 +167,7 @@ export const sameSources = (a: FindSources, b: FindSources): boolean =>
       f.response === g.response &&
       f.file === g.file &&
       f.hunks === g.hunks &&
+      f.blob === g.blob &&
       f.whitespace === g.whitespace &&
       f.renderedFind === g.renderedFind
     );
@@ -133,11 +186,12 @@ export const matchExists = (
 ): boolean => {
   if (query === "") return false;
   const file = sources.files.find((f) => f.path === target.section);
-  if (!file || file.eligibility !== "loaded" || file.hunks === null) return false;
+  if (!file || file.eligibility !== "loaded" || (file.hunks === null && !file.blob)) return false;
   const text = cellText(
     {
       path: file.path,
-      hunks: file.hunks,
+      hunks: file.hunks ?? [],
+      lines: file.blob?.lines,
       whitespace: file.whitespace,
       renderedFind: file.renderedFind,
     },
@@ -153,16 +207,39 @@ export const findFilesOf = (sources: FindSources): { files: FindFile[]; notLoade
   const files: FindFile[] = [];
   let notLoaded = 0;
   for (const s of sources.files) {
-    if (s.eligibility !== "loaded" || s.hunks === null) {
+    if (s.eligibility !== "loaded" || (s.hunks === null && !s.blob)) {
       notLoaded++;
       continue;
     }
     files.push({
       path: s.path,
-      hunks: s.hunks,
+      hunks: s.hunks ?? [],
+      lines: s.blob?.lines,
       whitespace: s.whitespace,
       renderedFind: s.renderedFind,
     });
   }
   return { files, notLoaded };
+};
+
+export const useRegisteredFindSurface = (panelId: string, surface: RegisteredFindSurface): void => {
+  const latest = useRef(surface);
+  useLayoutEffect(() => {
+    latest.current = surface;
+    notifyFindSurface(panelId);
+  }, [panelId, surface]);
+  useLayoutEffect(
+    () =>
+      registerFindSurface(panelId, {
+        docId: () => latest.current.docId(),
+        activePath: () => latest.current.activePath(),
+        anchorKey: () => latest.current.anchorKey?.() ?? null,
+        canSearchWholeFile: () => latest.current.canSearchWholeFile?.() ?? true,
+        readSources: (state) => latest.current.readSources(state),
+        get searchWholeFile() {
+          return latest.current.searchWholeFile;
+        },
+      }),
+    [panelId],
+  );
 };

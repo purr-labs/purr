@@ -3,6 +3,7 @@ import type { DiffHunk, DiffLine } from "@purr/api-types";
 import * as diff from "./diff.ts";
 import {
   FIND_CAP,
+  cellText,
   buildFindIndex,
   fileMatches,
   fileRows,
@@ -256,5 +257,41 @@ describe("buildFindIndex per-file reuse", () => {
     const index = buildFindIndex([a, b], "unified", "needle", 3);
     expect(index.matches).toHaveLength(3);
     expect(index.capped).toBe(false);
+  });
+});
+
+describe("whole file find", () => {
+  const whole = {
+    path: "file.ts",
+    hunks: [],
+    whitespace: undefined,
+    lines: ["Foo foo", "bar FOO"],
+  };
+  it.each(["split", "unified"] as const)(
+    "indexes RIGHT cells in %s with stable current indexing",
+    (view) => {
+      const index = buildFindIndex([whole], view, "foo");
+      expect(index.matches.map((m) => [m.side, m.line, m.start])).toEqual([
+        ["RIGHT", 1, 0],
+        ["RIGHT", 1, 4],
+        ["RIGHT", 2, 4],
+      ]);
+      expect(index.rowOfKey("file.ts", "RIGHT:2")).toBe(1);
+      expect(index.rowOfKey("file.ts", "LEFT:1")).toBeUndefined();
+      expect(indexOfCurrent(index, index.matches[2]!)).toBe(2);
+      expect(cellText(whole, view, "RIGHT", 2)).toBe("bar FOO");
+      expect(cellText(whole, view, "LEFT", 2)).toBeUndefined();
+      expect(buildFindIndex([whole], view, "/FOO/").matches).toHaveLength(1);
+      expect(buildFindIndex([whole], view, "/foo/i").matches).toHaveLength(3);
+    },
+  );
+  it("caps whole file matches", () => {
+    const index = buildFindIndex(
+      [{ ...whole, lines: Array.from({ length: FIND_CAP + 1 }, () => "foo") }],
+      "split",
+      "foo",
+    );
+    expect(index.matches).toHaveLength(FIND_CAP);
+    expect(index.capped).toBe(true);
   });
 });

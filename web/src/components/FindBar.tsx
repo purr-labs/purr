@@ -9,7 +9,12 @@ import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
 import { queryProblemText } from "../lib/searchSheet.ts";
 import { findController } from "../lib/findController.ts";
 import { onSplitStrip } from "../lib/findGeometry.ts";
-import { panelPlace } from "../lib/findSources.ts";
+import {
+  activeFindPanelId,
+  getFindSurface,
+  panelPlace,
+  subscribeFindSurfaces,
+} from "../lib/findSources.ts";
 import { useUi } from "../store.ts";
 import styles from "./FindBar.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
@@ -24,7 +29,16 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const wrap = useUi((s) => s.wrap);
   const view = useUi((s) => s.view);
-  const path = useUi((s) => panelPlace(s, panelId).path);
+  const panelPath = useUi((s) => panelPlace(s, panelId).path);
+  const surfacePath = useSyncExternalStore(
+    subscribeFindSurfaces,
+    () => getFindSurface(panelId)?.activePath() ?? null,
+  );
+  const canSearchWholeFile = useSyncExternalStore(
+    subscribeFindSurfaces,
+    () => getFindSurface(panelId)?.canSearchWholeFile?.() ?? true,
+  );
+  const path = surfacePath ?? panelPath;
   const barRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -45,7 +59,8 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
       return;
     }
     const ui = useUi.getState();
-    if (ui.panels.active !== panelId) return;
+    const activePid = activeFindPanelId(ui) ?? ui.panels.active;
+    if (activePid !== panelId) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (isTypingTarget(target) && !target?.closest("[data-find-bar]")) return;
     if (ui.lineSelection !== null || ui.noteForm !== null || ui.blamePanelOpen) return;
@@ -59,7 +74,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
   // passive effect) centres the first match.
   useLayoutEffect(() => {
     const wrapper = barRef.current?.parentElement;
-    const diffEl = wrapper?.querySelector<HTMLElement>("[data-diff-root]");
+    const diffEl = wrapper?.querySelector<HTMLElement>("[data-diff-root], [data-find-root]");
     if (!wrapper || !diffEl) return undefined;
     let frame: number | null = null;
     let strip: HTMLElement | null = null;
@@ -183,7 +198,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
           onClick={() => controller.close()}
         />
       </div>
-      {query ? (
+      {query && canSearchWholeFile ? (
         <Button variant="quiet" size="sm" onClick={() => controller.searchWholeFile()}>
           Search whole file…
         </Button>

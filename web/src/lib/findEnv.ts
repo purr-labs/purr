@@ -9,7 +9,12 @@ import { effectiveContext, openSearchSheet, projectFind, useUi, type UiState } f
 import { subscribeCollapsedSections } from "./collapsedSections.ts";
 import type { FindEnv } from "./findController.ts";
 import { clearFindTail, closeFindTail } from "./findGeometry.ts";
-import { panelPlace, readFindSources } from "./findSources.ts";
+import {
+  getFindSurface,
+  subscribeFindSurfaces,
+  panelPlace,
+  readFindSources,
+} from "./findSources.ts";
 import { isGestureActive, onGestureIdle } from "./gesture.ts";
 import { readerAnchor } from "./readerAnchors.ts";
 import { subscribeReviewModels } from "./reviewModels.ts";
@@ -31,6 +36,10 @@ const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
   const { path, dir } = panelPlace(state, panelId);
   return [
     state.pr,
+    state.activeCommit,
+    state.commitBlobPanelId,
+    state.commitActiveSurface,
+    state.panels,
     state.scope,
     state.view,
     effectiveContext(state),
@@ -50,18 +59,27 @@ const inputsOf = (state: UiState, panelId: string): readonly unknown[] => {
 
 export const appFindEnv = (panelId: string): FindEnv => ({
   docId: () => {
+    const surface = getFindSurface(panelId);
+    if (surface) return surface.docId();
     const state = useUi.getState();
     const { path, dir } = panelPlace(state, panelId);
     return docIdOf(state.pr, state.scope, path, dir);
   },
-  sources: () => readFindSources(panelId),
+  sources: () => getFindSurface(panelId)?.readSources(useUi.getState()) ?? readFindSources(panelId),
   anchorRow: (index) => {
+    const surfaceAnchor = getFindSurface(panelId)?.anchorKey?.();
+    if (surfaceAnchor) {
+      return index.rowOfKey(surfaceAnchor.section, surfaceAnchor.key) ?? 0;
+    }
     const anchor = readerAnchor(panelId);
     if (!anchor) return 0;
     const section = anchor.sectionPath ?? panelPlace(useUi.getState(), panelId).path ?? "";
     return index.rowOfKey(section, anchor.key) ?? 0;
   },
-  activePath: () => panelPlace(useUi.getState(), panelId).path,
+  activePath: () => {
+    const surface = getFindSurface(panelId);
+    return surface ? surface.activePath() : panelPlace(useUi.getState(), panelId).path;
+  },
   watch: (onChange) => {
     let last = inputsOf(useUi.getState(), panelId);
     const offUi = useUi.subscribe((state) => {
@@ -73,21 +91,28 @@ export const appFindEnv = (panelId: string): FindEnv => ({
     const offQueries = queryClient.getQueryCache().subscribe((event) => {
       const key = event.query.queryKey;
       const pr = useUi.getState().pr;
-      if (!pr || keyPr(key) !== prKey(pr)) return;
+
       const relevant =
         event.type === "added" ||
         event.type === "removed" ||
         (event.type === "updated" && event.action.type === "success");
       if (!relevant) return;
       const area = keyArea(key);
+      if (area === "blob" || area === "commitDiff") {
+        onChange();
+        return;
+      }
+      if (!pr || keyPr(key) !== prKey(pr)) return;
       if (area === "session" || area === "range" || isArea(key, "diff")) onChange();
     });
+    const offSurfaces = subscribeFindSurfaces(onChange);
     const offModels = subscribeReviewModels(onChange);
     const offCollapsed = subscribeCollapsedSections(onChange);
     return () => {
       offUi();
       offQueries();
       offModels();
+      offSurfaces();
       offCollapsed();
     };
   },
@@ -102,7 +127,11 @@ export const appFindEnv = (panelId: string): FindEnv => ({
   isGestureActive,
   onGestureIdle,
   project: (projection) => projectFind(panelId, projection),
-  handOff: openSearchSheet,
+  handOff: ({ query, path }) => {
+    const surface = getFindSurface(panelId);
+    if (surface?.searchWholeFile) surface.searchWholeFile(query, path);
+    else openSearchSheet({ query, path });
+  },
   tail: {
     close: () => closeFindTail(panelId),
     clear: () => clearFindTail(panelId),

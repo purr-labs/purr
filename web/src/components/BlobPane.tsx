@@ -12,13 +12,10 @@ import type { BlameLine, LineBeforePayload } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, History, Pin, GitCommit, Undo2, X } from "lucide-react";
 
 import { retryText } from "../lib/lineHistory.ts";
-import { occurrenceMarkedHtml } from "../lib/findMarks.ts";
-import {
-  occurrenceKeyForCell,
-  occurrenceKeyForText,
-  occurrenceSegmentsForKey,
-  RestoreSelection,
-} from "../lib/selectionOccurrences.ts";
+import { cellMarksKey, renderMarkedCellHtml, hasOccurrenceMark } from "../lib/findMarks.ts";
+import { useRegisteredFindSurface } from "../lib/findSources.ts";
+import { firstVisibleCellKey, useSurfaceFindReveal } from "../lib/findGeometry.ts";
+import { RestoreSelection } from "../lib/selectionOccurrences.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import {
   fetchLineBefore,
@@ -31,8 +28,9 @@ import {
 } from "../queries.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { closePanelById, setActivePanel, useUi } from "../store.ts";
+import { closePanelById, setActivePanel, setCommitActiveSurface, useUi } from "../store.ts";
 import { openCommitSession } from "../actions.ts";
+import { useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./BlobPane.module.css";
@@ -97,20 +95,19 @@ const BlobRow = memo(function BlobRow({
   askFor,
   blameBefore,
 }: BlobRowProps) {
-  const occKey = useUi((s) =>
-    s.occurrence === null
-      ? ""
-      : s.occurrence.slotKey !== ""
-        ? occurrenceKeyForText(s.occurrence, lineText)
-        : occurrenceKeyForCell(s.occurrence, lineText, {
-            kind: "blob",
-            panelId,
-            path,
-            rev,
-            line: lineNum,
-          }),
-  );
-  const html = occurrenceMarkedHtml(rowHtml, occurrenceSegmentsForKey(lineText, occKey));
+  const marksKey = useUi((s) => {
+    if (s.occurrence === null && !s.find[panelId]?.open) return "";
+    return cellMarksKey(
+      s,
+      { kind: "blob", panelId, path, rev, line: lineNum },
+      panelId,
+      path,
+      "RIGHT",
+      lineNum,
+      lineText,
+    );
+  });
+  const html = renderMarkedCellHtml(rowHtml, lineText, marksKey);
   const innerHtml = useMemo(() => ({ __html: html }), [html]);
   const ask = blamed && blockStart ? askFor(blamed) : null;
   const kept = useCachedLineBefore(ask);
@@ -150,11 +147,12 @@ const BlobRow = memo(function BlobRow({
       <td className={styles.lineno}>{lineNum}</td>
       <td
         data-code-cell
+        data-side="RIGHT"
         data-line={lineNum}
         className={styles.code}
         dangerouslySetInnerHTML={innerHtml}
       />
-      {occKey !== "" && (
+      {hasOccurrenceMark(marksKey) && (
         <RestoreSelection cell={{ kind: "blob", panelId, path, rev, line: lineNum }} html={html} />
       )}
     </tr>
@@ -176,7 +174,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     panel?.path && panel.rev
       ? { path: panel.path, rev: panel.rev, line: panel.line ?? null }
       : null;
-  const originKey = origin ? `${origin.path}\u0000${origin.rev}\u0000${origin.line ?? ""}` : "";
+  const originKey = origin
+    ? `${origin.path}\u0000${origin.rev}\u0000${origin.line ?? ""}\u0000${panel?.jumpSeq ?? 0}`
+    : "";
   // `asked` is the lookup the pane is waiting on: a click replaces it, and so
   // does any move (Back, Forward, an answer landing, another origin). An
   // answer lands only while its own lookup is still the one asked, so a later
@@ -266,6 +266,44 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
 
   const query = useBlob(owner, repo, path, rev, Boolean(path && rev && owner && repo));
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const active = useUi((s) =>
+    s.activeCommit !== null
+      ? s.commitActiveSurface === "blob" && s.commitBlobPanelId === panelId
+      : s.panels.active === panelId || (panelId === "main" && s.panels.panels.length === 0),
+  );
+  const definitionPeek = useDefinitionPeek(paneRef, active);
+  const findOpen = useUi((s) => !!s.find[panelId]?.open);
+  const findDoc = path && rev ? `blob:${owner}/${repo}@${rev}:${path}` : null;
+  const surface = useMemo(
+    () => ({
+      docId: () => findDoc,
+      activePath: () => path,
+      anchorKey: () => firstVisibleCellKey(scroller.current),
+      canSearchWholeFile: () => false,
+      readSources: () => ({
+        view: "unified" as const,
+        files:
+          !path || query.data?.binary || (query.isError && !query.data)
+            ? []
+            : [
+                {
+                  path,
+                  eligibility: query.data ? ("loaded" as const) : ("missing" as const),
+                  blob: query.data,
+                  response: null,
+                  file: null,
+                  hunks: null,
+                  whitespace: undefined,
+                },
+              ],
+      }),
+    }),
+    [findDoc, path, query.data, query.isError],
+  );
+  useRegisteredFindSurface(panelId, surface);
+  useSurfaceFindReveal(panelId, scroller, findDoc, Boolean(panel && path && rev && place));
   const highlightSide = useMemo(
     () => (path && rev && owner && repo && !query.data?.binary ? { blob: "", rev, path } : null),
     [path, rev, owner, repo, query.data?.binary],
@@ -296,7 +334,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     if (targetLineRef.current) {
       targetLineRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
     }
-  }, [query.data, targetLine]);
+  }, [query.data, targetLine, panel?.jumpSeq]);
 
   if (!panel || !path || !rev || !place) {
     return (
@@ -316,12 +354,17 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
 
   return (
     <div
+      ref={paneRef}
+      data-panel-id={panelId}
       className={styles.container}
       role="region"
       aria-label={`${path} at ${shortRev}`}
       onPointerDownCapture={() => {
         if (panelId && useUi.getState().panels.active !== panelId) {
           setActivePanel(panelId);
+        }
+        if (useUi.getState().activeCommit !== null) {
+          setCommitActiveSurface("blob");
         }
       }}
     >
@@ -438,56 +481,71 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             </button>
           </Notice>
         )}
-      <div className={styles.scrollArea}>
-        {query.isPending && (
-          <div className={styles.emptyState}>
-            <LoadingLine text="Loading historical snapshot…" />
-          </div>
-        )}
-        {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
-          <div className={styles.emptyState}>
-            {isSnapshotChangedError(query.error)
-              ? SNAPSHOT_CHANGED_NOTICE
-              : `Failed to load file at ${shortRev}: ${query.error.message}`}
-          </div>
-        )}
-        {query.data && query.data.binary && (
-          <div className={styles.emptyState}>Binary file cannot be displayed in text viewer.</div>
-        )}
-        {(!query.isError || isSnapshotChangedError(query.error)) &&
-          query.data &&
-          !query.data.binary && (
-            <table className={styles.table} data-panel-id={panelId} data-path={path} data-rev={rev}>
-              <tbody>
-                {query.data.lines.map((lineText, idx) => {
-                  const lineNum = idx + 1;
-                  const blamed = blameOn ? blameByLine.get(lineNum) : undefined;
-                  const blockStart =
-                    blamed !== undefined && !continues(blameByLine.get(lineNum - 1), blamed);
-                  return (
-                    <BlobRow
-                      key={lineNum}
-                      panelId={panelId}
-                      path={path}
-                      rev={rev}
-                      lineText={lineText}
-                      lineHtml={lineHtml(highlightedLines, lineNum, lineText)}
-                      lineNum={lineNum}
-                      isTarget={targetLine === lineNum}
-                      targetLineRef={targetLine === lineNum ? targetLineRef : undefined}
-                      isAdded={commitAddedLines.has(lineNum)}
-                      blameOn={blameOn}
-                      blamed={blamed}
-                      blockStart={blockStart}
-                      askFor={askFor}
-                      blameBefore={blameBefore}
-                    />
-                  );
-                })}
-              </tbody>
-            </table>
+      <div
+        className={styles.scrollArea}
+        ref={scroller}
+        data-find-root
+        data-find-open={findOpen || undefined}
+      >
+        <div data-find-document>
+          {query.isPending && (
+            <div className={styles.emptyState}>
+              <LoadingLine text="Loading historical snapshot…" />
+            </div>
           )}
+          {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
+            <div className={styles.emptyState}>
+              {isSnapshotChangedError(query.error)
+                ? SNAPSHOT_CHANGED_NOTICE
+                : `Failed to load file at ${shortRev}: ${query.error.message}`}
+            </div>
+          )}
+          {query.data && query.data.binary && (
+            <div className={styles.emptyState}>Binary file cannot be displayed in text viewer.</div>
+          )}
+          {(!query.isError || isSnapshotChangedError(query.error)) &&
+            query.data &&
+            !query.data.binary && (
+              <table
+                className={styles.table}
+                data-owner={owner}
+                data-repo={repo}
+                data-panel-id={panelId}
+                data-path={path}
+                data-rev={rev}
+              >
+                <tbody>
+                  {query.data.lines.map((lineText, idx) => {
+                    const lineNum = idx + 1;
+                    const blamed = blameOn ? blameByLine.get(lineNum) : undefined;
+                    const blockStart =
+                      blamed !== undefined && !continues(blameByLine.get(lineNum - 1), blamed);
+                    return (
+                      <BlobRow
+                        key={lineNum}
+                        panelId={panelId}
+                        path={path}
+                        rev={rev}
+                        lineText={lineText}
+                        lineHtml={lineHtml(highlightedLines, lineNum, lineText)}
+                        lineNum={lineNum}
+                        isTarget={targetLine === lineNum}
+                        targetLineRef={targetLine === lineNum ? targetLineRef : undefined}
+                        isAdded={commitAddedLines.has(lineNum)}
+                        blameOn={blameOn}
+                        blamed={blamed}
+                        blockStart={blockStart}
+                        askFor={askFor}
+                        blameBefore={blameBefore}
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+        </div>
       </div>
+      {definitionPeek}
     </div>
   );
 };

@@ -28,6 +28,7 @@ export const findSegments = (text: string, query: string): readonly Segment[] =>
 export interface FindFile {
   path: string;
   hunks: readonly DiffHunk[];
+  lines?: readonly string[];
   whitespace: DiffFile["whitespace"];
   renderedFind?: RenderedFindModel;
 }
@@ -103,7 +104,21 @@ const perFile = new WeakMap<
   Map<string, Map<DiffFile["whitespace"], BuiltRows>>
 >();
 
+const perLines = new WeakMap<readonly string[], BuiltRows>();
+
 export const fileRows = (file: FindFile, view: "unified" | "split"): BuiltRows => {
+  if (file.lines) {
+    const hit = perLines.get(file.lines);
+    if (hit) return hit;
+    const keys = new Map<string, number>();
+    const cells = file.lines.map((text, i) => {
+      keys.set(`RIGHT:${i + 1}`, i);
+      return [{ side: "RIGHT" as const, line: i + 1, text }];
+    });
+    const built = { cells, keys };
+    perLines.set(file.lines, built);
+    return built;
+  }
   const effective = effectiveView(view, file);
   if (file.renderedFind) {
     return file.renderedFind[effective];
@@ -165,6 +180,7 @@ export const cellText = (
   side: Side,
   line: number,
 ): string | undefined => {
+  if (file.lines) return side === "RIGHT" ? file.lines[line - 1] : undefined;
   const built = fileRows(file, view);
   let byKey = cellTexts.get(built);
   if (!byKey) {

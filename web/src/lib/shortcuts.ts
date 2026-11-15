@@ -22,6 +22,7 @@ export type ShortcutScope =
   | "global"
   | "pr"
   | "prOrCommit"
+  | "code"
   | "diff"
   | "inbox"
   | "browse"
@@ -321,7 +322,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.search": {
-    scope: "pr",
+    scope: "prOrCommit",
     chords: [{ key: "s" }],
     help: {
       section: "Global",
@@ -583,7 +584,7 @@ export const SHORTCUTS = {
     help: { aliasOf: "pr.toggleHunkSymbol" },
   },
   "pr.focusFileFilter": {
-    scope: "pr",
+    scope: "prOrCommit",
     chords: [{ key: "/" }],
     help: {
       section: "Files & diff",
@@ -621,7 +622,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.definitionPeek": {
-    scope: "diff",
+    scope: "code",
     chords: [{ key: "F12" }],
     help: {
       section: "Files & diff",
@@ -645,7 +646,7 @@ export const SHORTCUTS = {
     help: { aliasOf: "pr.definitionPeek" },
   },
   "pr.findOpen": {
-    scope: "diff",
+    scope: "code",
     chords: [{ mod: true, key: "f" }],
     help: {
       section: "Files & diff",
@@ -654,7 +655,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.findNext": {
-    scope: "diff",
+    scope: "code",
     chords: [{ mod: true, key: "g" }],
     help: {
       section: "Files & diff",
@@ -663,7 +664,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.findPrev": {
-    scope: "diff",
+    scope: "code",
     chords: [{ shift: true, mod: true, key: "g" }],
     help: {
       section: "Files & diff",
@@ -910,7 +911,14 @@ export const scopesOverlap = (a: ShortcutScope, b: ShortcutScope): boolean => {
     );
   }
 
-  if (pair("pr", "prOrCommit") || pair("pr", "diff") || pair("prOrCommit", "diff")) {
+  if (
+    pair("pr", "prOrCommit") ||
+    pair("pr", "code") ||
+    pair("pr", "diff") ||
+    pair("prOrCommit", "code") ||
+    pair("prOrCommit", "diff") ||
+    pair("code", "diff")
+  ) {
     return true;
   }
 
@@ -1216,6 +1224,14 @@ export const canRunShortcutScope = (
       return state.prReady && !state.inCommitTab;
     }
 
+    case "code": {
+      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      return (
+        state.inCommitTab ||
+        (state.prReady && (state.activePanelKind === "diff" || state.activePanelKind === "blob"))
+      );
+    }
+
     case "diff": {
       if (!canRunShortcutScope("pr", event, state)) return false;
       return state.activePanelKind === "diff";
@@ -1253,7 +1269,14 @@ export const resolveFindCommand = (
 ): FindShortcutCommand | null => {
   if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return null;
   if (state.signedOut || hasBlockingOverlay(state)) return null;
-  if (!state.prReady || state.inCommitTab || state.activePanelKind !== "diff") return null;
+  if (
+    !(
+      state.inCommitTab ||
+      (state.prReady && (state.activePanelKind === "diff" || state.activePanelKind === "blob"))
+    )
+  ) {
+    return null;
+  }
   const htmlTarget = target instanceof HTMLElement ? target : null;
   if (isTypingTarget(htmlTarget) && !htmlTarget?.closest("[data-find-bar]")) return null;
 
