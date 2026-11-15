@@ -36,7 +36,7 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-import { escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
+import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";
 import { NO_PARTICIPANT_KINDS, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { sanitizeHtml } from "./lib/sanitizeHtml.ts";
@@ -232,13 +232,19 @@ const imageRule: RendererRule = (tokens, idx, options, env, self) => {
 const fenceRule: RendererRule = (tokens, idx, _options, env) => {
   const token = tokens[idx]!;
   const language = languageForFence(token.info ?? "");
+  let isHostedFence = false;
   if (isRenderEnv(env) && env.fences) {
     env.fences.push({ language, text: token.content });
+    isHostedFence = true;
   }
-  // Renders optimistic plain-text swatches immediately (including for plain
-  // fences and offline/unrouted renders); when `useFenceHighlight` resolves
-  // for a supported language, server AST-highlighted markup replaces this.
-  return `<pre><code class="hl-fence">${escapeHtmlWithSwatches(token.content)}</code></pre>\n`;
+  // When `useFenceHighlight` will highlight a supported language via the server
+  // AST, keep the placeholder plain so AST-excluded `#` tokens never flash a
+  // swatch; plain fences and standalone `markdown()` callers render plain-text swatches.
+  const body =
+    isHostedFence && language !== null
+      ? escapeHtml(token.content)
+      : escapeHtmlWithSwatches(token.content);
+  return `<pre><code class="hl-fence">${body}</code></pre>\n`;
 };
 
 /**

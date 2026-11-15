@@ -29,7 +29,7 @@ export interface ColorMatch {
 export interface LineColorAstContext {
   /** Columns where `#` is non-color language syntax (e.g. JS `#private`, CSS `#id`, `#comment`). */
   excludedHashCols?: ReadonlySet<number>;
-  /** Columns where CSS/SCSS parsed an explicit `(color_value)` node (e.g. `color: #123;`). */
+  /** Columns where CSS/SCSS parsed an explicit `(color_value)` node (e.g. `color: #123;`, `color: #bed;`). */
   cssColorCols?: ReadonlySet<number>;
 }
 
@@ -45,6 +45,7 @@ const RGB_PREV_FORBIDDEN_RE = /[\p{L}\p{N}_$-]/u;
 const NUMBER_RE = /^(?:\d+(?:\.\d+)?|\.\d+)$/;
 const PERCENT_RE = /^(?:\d+(?:\.\d+)?|\.\d+)%$/;
 const PURE_DIGITS_RE = /^\d+$/;
+const PURE_HEX_LETTERS_RE = /^[a-fA-F]+$/;
 
 const byteHex = (n: number): string => {
   const clamped = Math.max(0, Math.min(255, Math.round(n)));
@@ -57,10 +58,10 @@ const formatRgbaHex = (r: number, g: number, b: number, a: number): string => {
   return alphaByte === 255 ? rgb : `${rgb}${byteHex(alphaByte)}`;
 };
 
-const isRepeatedDigit = (digits: string): boolean => {
-  const first = digits[0];
-  for (let i = 1; i < digits.length; i++) {
-    if (digits[i] !== first) return false;
+const isRepeatedChar = (chars: string): boolean => {
+  const first = chars[0]?.toLowerCase();
+  for (let i = 1; i < chars.length; i++) {
+    if (chars[i]?.toLowerCase() !== first) return false;
   }
   return true;
 };
@@ -94,14 +95,21 @@ const normalizeHexLiteral = (
   const next = end < text.length ? text[end]! : "";
   if (next !== "" && HEX_NEXT_FORBIDDEN_RE.test(next)) return null;
 
-  // Non-repeated 3- or 4-digit decimal tokens (`#153`, `#252`, `#1005`) are issue/PR
-  // references in prose, comments, and strings unless CSS/SCSS parsed an explicit
-  // `(color_value)` node (`color: #123;`) or the token is a standalone quoted literal.
-  if ((len === 3 || len === 4) && PURE_DIGITS_RE.test(rawHex) && !isRepeatedDigit(rawHex)) {
+  // Non-repeated 3- or 4-char single-class tokens:
+  // - Pure digits (`#153`, `#252`, `#1005`) are issue/PR numbers unless CSS/SCSS parsed
+  //   an explicit `(color_value)` node (`color: #123;`) or the token is a standalone
+  //   quoted literal (`"#123"`).
+  // - Pure `[a-fA-F]` letters (`#fade`, `#cafe`, `#dead`, `#bed`, `#add`, `#fab`) are
+  //   English words, CSS ID selectors (`querySelector("#add")`), or URL fragments
+  //   (`href="#bed"`) even when quoted, so they require an explicit CSS `(color_value)`
+  //   node (`color: #bed;`, `border-color: #cafe;`).
+  if ((len === 3 || len === 4) && !isRepeatedChar(rawHex)) {
     const isCssAstColor = astContext?.cssColorCols?.has(hashIndex) ?? false;
-    const isQuotedLiteral = (prev === '"' && next === '"') || (prev === "'" && next === "'");
-    if (!isCssAstColor && !isQuotedLiteral) {
-      return null;
+    if (PURE_HEX_LETTERS_RE.test(rawHex)) {
+      if (!isCssAstColor) return null;
+    } else if (PURE_DIGITS_RE.test(rawHex)) {
+      const isQuotedLiteral = (prev === '"' && next === '"') || (prev === "'" && next === "'");
+      if (!isCssAstColor && !isQuotedLiteral) return null;
     }
   }
 

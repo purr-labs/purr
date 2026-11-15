@@ -7,7 +7,7 @@
 // Rows render escaped text until it arrives; the swap changes colour only,
 // never height.
 import type { DiffFile, DiffResponse, HighlightPayload, SessionPayload } from "@purr/api-types";
-import { escapeHtmlWithSwatches } from "@purr/highlight";
+import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { useQuery, type NotifyOnChangeProps, type UseQueryOptions } from "@tanstack/react-query";
 import { useContext, useDeferredValue, useMemo } from "react";
 
@@ -44,14 +44,23 @@ export interface HighlightRepoRef {
 
 /**
  * A line's HTML on one side: the server's AST-highlighted (and swatch-annotated)
- * line when loaded, else escaped text with plain-text color swatches (covering
- * `.txt` / unindexed extensions and avoiding cold-load shift on `#rrggbb`/`rgb()`).
+ * line when loaded. When `path` is provided and maps to a tree-sitter language,
+ * cold-load fallback renders plain escaped text so AST-excluded `#` tokens
+ * (`#bed` selectors, `this.#f0a`, `href="#10b981"`, `#f0a` comments) never
+ * flash a swatch and shift horizontal layout before server highlighting lands;
+ * plain-text files (`.txt`, unknown extensions) get client-side swatches.
  */
 export const lineHtml = (
   lines: readonly string[] | null,
   number: number | null,
   text: string,
-): string => (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtmlWithSwatches(text);
+  path?: string | null,
+): string => {
+  const serverLine = number !== null ? lines?.[number - 1] : undefined;
+  if (serverLine !== undefined) return serverLine;
+  if (path && languageFor(path) !== null) return escapeHtml(text);
+  return escapeHtmlWithSwatches(text);
+};
 
 export const useBlobHighlight = (
   side: HighlightSide | null,

@@ -270,6 +270,21 @@ const findCommentAncestor = (node: Node): Node | null => {
   return null;
 };
 
+const HREF_ATTR_NAME_RE = /^(?:xlink:)?href$|^xlinkHref$/i;
+
+const isHrefAttributeAncestor = (node: Node): boolean => {
+  let cur: Node | null = node;
+  for (let depth = 0; cur && depth < 4; depth++) {
+    const t = cur.type;
+    if (t === "attribute" || t === "Attribute" || t === "jsx_attribute") {
+      const attrName = cur.namedChild(0)?.text;
+      if (attrName !== undefined && HREF_ATTR_NAME_RE.test(attrName)) return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+};
+
 const hasStringOrTextAncestor = (node: Node): boolean => {
   let cur: Node | null = node;
   for (let depth = 0; cur && depth < 4; depth++) {
@@ -344,16 +359,26 @@ const classifyHashAt = (
   }
 
   // Markup, config, shell, and Markdown: allow attribute values, scalars, text,
-  // and env assignments while excluding Bash `${#var}` length expansions.
+  // and env assignments while excluding Bash `${#var}` length expansions and
+  // HTML/XML/SVG `href` / `xlink:href` fragment targets.
   if (isMarkupOrConfigGrammar(grammarId)) {
     if (grammarId === "bash" && parentType === "expansion") return "exclude";
+    if ((grammarId === "html" || grammarId === "xml") && isHrefAttributeAncestor(node)) {
+      return "exclude";
+    }
     return "allow";
   }
 
   // Programming languages: allow `#hex` exclusively inside string/template/JSX-text
-  // literals (plus quoted strings inside C/C++ `#define` values); bare code tokens
-  // (`#fade`, SQL `#temp`, Rust macro tokens, C `#param` stringification) are excluded.
-  if (hasStringOrTextAncestor(node)) return "allow";
+  // literals (plus quoted strings inside C/C++ `#define` values), excluding JSX
+  // `href` / `xlinkHref` fragment attributes and bare code tokens (`#fade`, SQL
+  // `#temp`, Rust macro tokens, C `#param` stringification).
+  if (hasStringOrTextAncestor(node)) {
+    if ((grammarId === "tsx" || grammarId === "javascript") && isHrefAttributeAncestor(node)) {
+      return "exclude";
+    }
+    return "allow";
+  }
   if (
     (grammarId === "c" || grammarId === "cpp") &&
     type === "preproc_arg" &&

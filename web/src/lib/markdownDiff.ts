@@ -910,7 +910,8 @@ const parseSideBlocks = (
             const ln = Math.min(end1, start1 + idx + 1);
             lineRange = [ln, ln];
           }
-          const escaped = escapeHtmlWithSwatches(codeText);
+          const escaped =
+            language !== null ? escapeHtml(codeText) : escapeHtmlWithSwatches(codeText);
           const wrapOpen = '<pre><code class="hl-fence">';
           const wrapClose = "</code></pre>";
           return {

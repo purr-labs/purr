@@ -42,11 +42,19 @@ describe("scanLineColors", () => {
     ).toEqual(["#1e293b", "#ff0055"]);
   });
 
-  it("matches grayscale shorthands and quoted/CSS-AST 3-digit decimals while rejecting PR/issue numbers", () => {
-    expect(scanLineColors("fill=\"#000\" stroke='#333' gray: #999")).toHaveLength(3);
+  it("matches repeated shorthands, mixed alphanumerics, quoted 3-digit decimals, and CSS-AST color_value while rejecting PR numbers, selectors, and bare hex words", () => {
+    expect(
+      scanLineColors("fill=\"#000\" stroke='#333' gray: #999 white: #fff mixed: #FfF alpha: #aaaa"),
+    ).toHaveLength(6);
     expect(scanLineColors("exact \"#123\" and '#456'")).toHaveLength(2);
-    expect(scanLineColors("color: #123;", { cssColorCols: new Set([7]) })).toEqual([
+    expect(
+      scanLineColors("color: #123; border-color: #bed; outline: #cafe;", {
+        cssColorCols: new Set([7, 27, 42]),
+      }),
+    ).toEqual([
       { start: 7, end: 11, insertAt: 7, cssHex: "#112233" },
+      { start: 27, end: 31, insertAt: 27, cssHex: "#bbeedd" },
+      { start: 42, end: 47, insertAt: 42, cssHex: "#ccaaffee" },
     ]);
 
     expect(
@@ -55,6 +63,10 @@ describe("scanLineColors", () => {
           "PR #153, Stack #131, // #252, Blocked by #1005, `#187`, octo/purr#128, vscode#333964",
           'issueNotes: "Tracked in PR #153, #252, and Stack #131 (octo/purr#128)",',
           "Related tracking: PR #153 and https://example.com/palette#10b981.",
+          "# Theme tokens in TOML (#fade comment opener is ignored; #bed, #cab, #cafe, #dead, #face, #beef)",
+          'Prose inline code `#fade` and `#bed` and multi-word string "selector #bed or #fade note"',
+          'querySelector("#add") and page.locator(\'#bed\') and selector = "#fade"',
+          "#fade internal note",
         ].join("\n"),
       ),
     ).toEqual([]);
@@ -120,21 +132,40 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
     expect(sliceHtml(decorated, 8, 14)).toBe("ff0055");
   });
 
-  it("renders swatches across plain-text lines, search results, markdown inline code/prose/fences, and markdown diffs while skipping links", () => {
-    expect(lineHtml(null, 1, "background: #10b981;")).toBe(
+  it("renders swatches across plain-text lines, search results, markdown inline code/prose/fences, and markdown diffs while deferring known-language code to server AST", () => {
+    expect(lineHtml(null, 1, "background: #10b981;", "notes.txt")).toBe(
       'background: <span class="color-swatch" style="--swatch-color:#10b981"></span>#10b981;',
+    );
+    expect(lineHtml(null, 1, "#f0a { color: #10b981; }", "tokens.css")).toBe(
+      "#f0a { color: #10b981; }",
     );
 
     expect(
-      resultLineHtml(null, {
-        line: 1,
-        text: "color: rgb(255, 0, 85);",
-        matchStart: 7,
-        matchEnd: 22,
-      }),
+      resultLineHtml(
+        null,
+        {
+          line: 1,
+          text: "color: rgb(255, 0, 85);",
+          matchStart: 7,
+          matchEnd: 22,
+        },
+        "notes.txt",
+      ),
     ).toBe(
       'color: <span class="color-swatch" style="--swatch-color:#ff0055"></span><mark>rgb(255, 0, 85)</mark>;',
     );
+    expect(
+      resultLineHtml(
+        null,
+        {
+          line: 1,
+          text: "this.#f0a = 1;",
+          matchStart: 5,
+          matchEnd: 9,
+        },
+        "palette.ts",
+      ),
+    ).toBe("this.<mark>#f0a</mark> = 1;");
 
     const comment = markdown(
       "Switched `#0969da` to rgba(16, 185, 129, 0.5) in #123456 and [#ff0055](https://example.com) and www.example.com/#10b981",
@@ -160,14 +191,18 @@ describe("escapeHtmlWithSwatches & Markdown / Diff surfaces", () => {
     expect((comment.html.match(/color-swatch/g) ?? []).length).toBe(2);
 
     const fileMd = markdownFile(
-      "```css\n.a { color: #3b82f6; }\n```\n\nRelated tracking: PR #153 and [docs](https://example.com/palette#10b981).\n",
+      "```css\n#f0a { color: #3b82f6; }\n```\n\n```text\nplain #3b82f6\n```\n\nRelated tracking: PR #153 and [docs](https://example.com/palette#10b981).\n",
     );
+    expect(fileMd.html).toContain('<code class="hl-fence">#f0a { color: #3b82f6; }\n</code>');
     expect(fileMd.html).toContain(
-      '<span class="color-swatch" style="--swatch-color:#3b82f6"></span>#3b82f6',
+      'plain <span class="color-swatch" style="--swatch-color:#3b82f6"></span>#3b82f6',
     );
     expect(fileMd.html).toContain("Related tracking: PR #153");
     expect((fileMd.html.match(/color-swatch/g) ?? []).length).toBe(1);
-    expect(fileMd.fences).toEqual([{ language: "css", text: ".a { color: #3b82f6; }\n" }]);
+    expect(fileMd.fences).toEqual([
+      { language: "css", text: "#f0a { color: #3b82f6; }\n" },
+      { language: null, text: "plain #3b82f6\n" },
+    ]);
 
     const mdDiff = buildMarkdownDiff({
       file: {

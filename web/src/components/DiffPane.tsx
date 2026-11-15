@@ -4028,8 +4028,8 @@ const UnifiedRow = memo(function UnifiedRow({
   const highlighted = useContext(BlobHighlightContext);
   const baseHtml = markedLineHtml(
     line.type === "del"
-      ? lineHtml(highlighted.left, line.oldNumber, line.text)
-      : lineHtml(highlighted.right, line.newNumber, line.text),
+      ? lineHtml(highlighted.left, line.oldNumber, line.text, path)
+      : lineHtml(highlighted.right, line.newNumber, line.text, path),
     marks,
   );
   const html = renderDiffCellHtml(baseHtml, line.text, marksKey);
@@ -4749,7 +4749,7 @@ const SplitCell = ({
               mirror={side === "LEFT"}
             />
           )}
-          <CodeHtml html={html ?? lineHtml(null, null, line.text)} />
+          <CodeHtml html={html ?? lineHtml(null, null, line.text, path)} />
           {isFolded && fold && (
             <SymbolFoldPill fold={fold} path={path} lineText={line.text} mirror={side === "LEFT"} />
           )}
@@ -4885,14 +4885,14 @@ const SplitRow = memo(function SplitRow({
   const highlighted = useContext(BlobHighlightContext);
   const leftHtml = left
     ? renderDiffCellHtml(
-        markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text), leftMarks),
+        markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text, path), leftMarks),
         left.text,
         leftMarksKey,
       )
     : null;
   const rightHtml = right
     ? renderDiffCellHtml(
-        markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text), rightMarks),
+        markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text, path), rightMarks),
         right.text,
         rightMarksKey,
       )

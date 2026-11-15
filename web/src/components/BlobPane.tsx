@@ -527,7 +527,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                         path={path}
                         rev={rev}
                         lineText={lineText}
-                        lineHtml={lineHtml(highlightedLines, lineNum, lineText)}
+                        lineHtml={lineHtml(highlightedLines, lineNum, lineText, path)}
                         lineNum={lineNum}
                         isTarget={targetLine === lineNum}
                         targetLineRef={targetLine === lineNum ? targetLineRef : undefined}

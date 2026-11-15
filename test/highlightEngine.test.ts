@@ -1713,13 +1713,14 @@ void test("multi-paragraph Markdown block quotes emit a linear number of spans a
 });
 
 void test("AST-driven color swatches cover CSS, SVG, TOML, YAML, INI, and TS while excluding private fields and selectors", async () => {
-  // CSS: `color_value` (including non-repeated 3-digit `#123`) and `rgb(a)` get swatches;
-  // `id_selector` (`#bed`, `#cab:hover`) does not.
+  // CSS: `color_value` (including non-repeated 3-digit `#123` and pure-letter `#cafe`) and `rgb(a)`
+  // get swatches; `id_selector` (`#bed`, `#cab:hover`) does not.
   const cssLines = (await sharedEngine.highlightLines(
     [
       "#bed, #cab:hover {",
       "  --demo-bg: #ffffff;",
       "  color: #123;",
+      "  border-color: #cafe;",
       "  background: rgba(9, 105, 218, 0.5);",
       "}",
       "",
@@ -1729,7 +1730,8 @@ void test("AST-driven color swatches cover CSS, SVG, TOML, YAML, INI, and TS whi
   assert.doesNotMatch(cssLines[0]!, /color-swatch/);
   assert.match(cssLines[1]!, /style="--swatch-color:#ffffff"/);
   assert.match(cssLines[2]!, /style="--swatch-color:#112233"/);
-  assert.match(cssLines[3]!, /style="--swatch-color:#0969da80"/);
+  assert.match(cssLines[3]!, /style="--swatch-color:#ccaaffee"/);
+  assert.match(cssLines[4]!, /style="--swatch-color:#0969da80"/);
 
   // TypeScript: private fields in declarations, member access, and `in` expressions
   // (`#fade in x`) are `private_property_identifier` AST nodes and never get swatches,
@@ -1762,23 +1764,49 @@ void test("AST-driven color swatches cover CSS, SVG, TOML, YAML, INI, and TS whi
     assert.doesNotMatch(line, /<span [^>]*>[^<]*<span /);
   }
 
-  // SVG (via xml), TOML, YAML, INI, Bash, and Python comments
+  // SVG (via xml), HTML, JSX, TOML, YAML, INI, Bash, and Python comments:
+  // `href` / `xlink:href` / `xlinkHref` fragment targets never get swatches.
   const svgLines = (await sharedEngine.highlightLines(
-    '<svg><rect fill="#10b981" stroke="rgb(9 105 218 / 50%)"/></svg>\n',
+    '<svg><use href="#10b981" xlink:href="#0969da"/><rect fill="#10b981" stroke="rgb(9 105 218 / 50%)"/></svg>\n',
     languageFor("icon.svg"),
   ))!;
+  assert.equal((svgLines[0]!.match(/color-swatch/g) ?? []).length, 2);
   assert.match(
     svgLines[0]!,
     /fill<\/span>=<span class="color-swatch" style="--swatch-color:#10b981"><\/span>&quot;/,
   );
   assert.match(svgLines[0]!, /style="--swatch-color:#0969da80"/);
 
+  const htmlHrefLines = (await sharedEngine.highlightLines(
+    '<a href="#10b981" data-color="#ff0055">jump</a>\n',
+    "html",
+  ))!;
+  assert.equal((htmlHrefLines[0]!.match(/color-swatch/g) ?? []).length, 1);
+  assert.match(htmlHrefLines[0]!, /style="--swatch-color:#ff0055"/);
+
+  const tsxHrefLines = (await sharedEngine.highlightLines(
+    'const el = <a href="#10b981" xlinkHref="#0969da" color="#ff0055" />;\nconst sel = document.querySelector("#add");\n',
+    "tsx",
+  ))!;
+  assert.equal((tsxHrefLines[0]!.match(/color-swatch/g) ?? []).length, 1);
+  assert.match(tsxHrefLines[0]!, /style="--swatch-color:#ff0055"/);
+  assert.doesNotMatch(tsxHrefLines[1]!, /color-swatch/);
+
   const tomlLines = (await sharedEngine.highlightLines(
-    'accent = "#10b981"\n#fade comment\n',
+    [
+      "# Theme tokens in TOML (#fade comment opener is ignored; #ff0055 inside comment gets a swatch)",
+      'accent = "#10b981"',
+      'selector = "#fade"',
+      "#fade comment",
+      "",
+    ].join("\n"),
     "toml",
   ))!;
-  assert.match(tomlLines[0]!, /style="--swatch-color:#10b981"/);
-  assert.doesNotMatch(tomlLines[1]!, /color-swatch/);
+  assert.equal((tomlLines[0]!.match(/color-swatch/g) ?? []).length, 1);
+  assert.match(tomlLines[0]!, /style="--swatch-color:#ff0055"/);
+  assert.match(tomlLines[1]!, /style="--swatch-color:#10b981"/);
+  assert.doesNotMatch(tomlLines[2]!, /color-swatch/);
+  assert.doesNotMatch(tomlLines[3]!, /color-swatch/);
 
   const yamlLines = (await sharedEngine.highlightLines(
     "accent: '#0af'\nring: rgb(16, 185, 129)\n",

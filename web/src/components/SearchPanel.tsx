@@ -12,7 +12,7 @@ import {
 } from "react";
 import { X } from "lucide-react";
 import type { FileView, SearchMode, SearchResponse, SearchResult } from "@purr/api-types";
-import { escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
+import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { queryProblem, type QueryProblem } from "@purr/search-query";
 
 import { jumpToSearchResult } from "../actions.ts";
@@ -77,10 +77,15 @@ const resultSign = (kind: SearchResult["kind"]): string =>
 export const resultLineHtml = (
   lines: readonly string[] | null,
   result: Pick<SearchResult, "line" | "text" | "matchStart" | "matchEnd">,
+  path?: string | null,
 ): string => {
   const serverLine = result.line >= 1 ? lines?.[result.line - 1] : undefined;
   const baseHtml =
-    serverLine !== undefined ? sanitizeHtml(serverLine) : escapeHtmlWithSwatches(result.text);
+    serverLine !== undefined
+      ? sanitizeHtml(serverLine)
+      : path && languageFor(path) !== null
+        ? escapeHtml(result.text)
+        : escapeHtmlWithSwatches(result.text);
   const markedHtml =
     result.matchStart !== undefined &&
     result.matchEnd !== undefined &&
@@ -295,9 +300,13 @@ const SearchGroup = ({
   const rowHtmls = useMemo(
     () =>
       group.results.map((result) => ({
-        __html: resultLineHtml(isLeftResult(result) ? leftLines : rightLines, result),
+        __html: resultLineHtml(
+          isLeftResult(result) ? leftLines : rightLines,
+          result,
+          isLeftResult(result) ? leftPath : group.path,
+        ),
       })),
-    [group.results, leftLines, rightLines],
+    [group.results, leftLines, rightLines, leftPath, group.path],
   );
 
   return (

@@ -36,7 +36,7 @@
 // pending or offline-outbox comment, which github.com couldn't act on either).
 
 import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
-import { escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
+import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 
 import { markdown } from "../markdown.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
@@ -167,17 +167,19 @@ export const SuggestionDiff = ({
     () =>
       removed.map((text, index) => {
         const number = firstLine === null ? null : firstLine + index;
-        return sanitizeHtml(lineHtml(removedLines, number, text));
+        return sanitizeHtml(lineHtml(removedLines, number, text, path));
       }),
-    [removed, firstLine, removedLines],
+    [removed, firstLine, removedLines, path],
   );
   const addedHtml = useMemo(
     () =>
       added.map((text, index) => {
         const raw = addedLines?.[index];
-        return sanitizeHtml(raw ?? escapeHtmlWithSwatches(text));
+        return sanitizeHtml(
+          raw ?? (language !== null ? escapeHtml(text) : escapeHtmlWithSwatches(text)),
+        );
       }),
-    [added, addedLines],
+    [added, addedLines, language],
   );
   return (
     <div className="suggestion">

@@ -1120,11 +1120,21 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   {leadingRows.map((pair, index) => {
                     const leftHtml =
                       pair.sourceText !== null
-                        ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                        ? lineHtml(
+                            sourceHighlight,
+                            pair.sourceLineNumber,
+                            pair.sourceText,
+                            effectiveMove.source.path,
+                          )
                         : null;
                     const rightHtml =
                       pair.targetText !== null
-                        ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                        ? lineHtml(
+                            targetHighlight,
+                            pair.targetLineNumber,
+                            pair.targetText,
+                            effectiveMove.target.path,
+                          )
                         : null;
 
                     return (
@@ -1225,11 +1235,21 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
 
                       const srcFullHtml =
                         pair.sourceText !== null
-                          ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                          ? lineHtml(
+                              sourceHighlight,
+                              pair.sourceLineNumber,
+                              pair.sourceText,
+                              effectiveMove.source.path,
+                            )
                           : null;
                       const tgtFullHtml =
                         pair.targetText !== null
-                          ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                          ? lineHtml(
+                              targetHighlight,
+                              pair.targetLineNumber,
+                              pair.targetText,
+                              effectiveMove.target.path,
+                            )
                           : null;
 
                       const movedSrcHtml =
@@ -1587,11 +1607,21 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   {trailingRows.map((pair, index) => {
                     const leftHtml =
                       pair.sourceText !== null
-                        ? lineHtml(sourceHighlight, pair.sourceLineNumber, pair.sourceText)
+                        ? lineHtml(
+                            sourceHighlight,
+                            pair.sourceLineNumber,
+                            pair.sourceText,
+                            effectiveMove.source.path,
+                          )
                         : null;
                     const rightHtml =
                       pair.targetText !== null
-                        ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
+                        ? lineHtml(
+                            targetHighlight,
+                            pair.targetLineNumber,
+                            pair.targetText,
+                            effectiveMove.target.path,
+                          )
                         : null;
 
                     return (
