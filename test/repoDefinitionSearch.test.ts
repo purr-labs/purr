@@ -17,7 +17,17 @@ import { startServer } from "../src/server.ts";
 import { HighlightService, OutlineUnavailableError } from "../src/highlightService.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { EMPTY_TREE_SHA } from "../src/git.ts";
-import type { DefinitionCandidate, DefinitionPayload, SearchResponse } from "@purr/api-types";
+import type {
+  BlobLinesPayload,
+  DefinitionCandidate,
+  DefinitionPayload,
+  FileSymbolsPayload,
+  HistoryPayload,
+  LineHistoryRecord,
+  MoveComparisonResponse,
+  MovesResponse,
+  SearchResponse,
+} from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -400,4 +410,168 @@ void test("GET /api/repos/.../search searches a commit's diff, context and tree"
   assert.equal(await status({ rev: c1, mode: "diff", q: "x", parent: side }), 400, "bad parent");
   const invalid = await search({ rev: c1, mode: "diff", q: "/(/" });
   assert.match((await json<{ error: string }>(invalid)).error, /^invalid regex/);
+});
+
+void test("GET /api/repos/.../commits/:oid/symbols, /lines, and /raw serve commit outlines, formatting runs, line slices, and raw blobs", async (t) => {
+  const { fixture, repoUrl } = await setUp(t);
+  const { dir, c0, c1, c2 } = fixture;
+
+  // Add a formatting-only commit on src/keep.ts to verify synchronous formattingOnlyRuns.
+  write(dir, "src/keep.ts", ["export function stable(): number {", "  return (0);", "}"]);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "reformat keep");
+  const cFmt = git(dir, "rev-parse", "HEAD");
+  // Pure whitespace/newline reformat on src/keep.ts:
+  write(dir, "src/keep.ts", ["export function stable(", "): number {", "  return (0);", "}"]);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "wrap signature");
+  const cWrap = git(dir, "rev-parse", "HEAD");
+
+  // 1. Modified file symbols in c1 (`src/shift.ts` adds `first` above `shifted`).
+  const shiftRes = await fetch(
+    `${repoUrl}/commits/${c1}/symbols?${query({ path: "src/shift.ts" })}`,
+  );
+  assert.equal(shiftRes.status, 200);
+  const shiftSymbols = await json<FileSymbolsPayload>(shiftRes);
+  assert.ok(shiftSymbols.newOutline, "newOutline extracted");
+  assert.ok(shiftSymbols.oldOutline, "oldOutline extracted");
+  assert.deepEqual(
+    shiftSymbols.changed.map((s) => `${s.path.at(-1)?.name}:${s.status}`),
+    ["first:added"],
+  );
+
+  // 2. Root commit (`c0`): oldOutline is null, newOutline & added symbols populated.
+  const rootRes = await fetch(`${repoUrl}/commits/${c0}/symbols?${query({ path: "src/lib.ts" })}`);
+  assert.equal(rootRes.status, 200);
+  const rootSymbols = await json<FileSymbolsPayload>(rootRes);
+  assert.equal(rootSymbols.oldOutline, null);
+  assert.equal(rootSymbols.newOutline?.symbols[0]?.name, "helper");
+  assert.equal(rootSymbols.changed[0]?.status, "added");
+
+  // 3. Renamed file (`c2` renamed src/lib.ts -> src/core.ts).
+  const renameRes = await fetch(
+    `${repoUrl}/commits/${c2}/symbols?${query({ path: "src/core.ts" })}`,
+  );
+  assert.equal(renameRes.status, 200);
+  const renameSymbols = await json<FileSymbolsPayload>(renameRes);
+  assert.equal(renameSymbols.oldOutline?.symbols[0]?.name, "helper");
+  assert.equal(renameSymbols.newOutline?.symbols[0]?.name, "helper");
+
+  // 4. Pure signature/whitespace reformat commit reports `formattingOnlyRuns` directly.
+  const fmtRes = await fetch(
+    `${repoUrl}/commits/${cWrap}/symbols?${query({ path: "src/keep.ts", parent: cFmt })}`,
+  );
+  assert.equal(fmtRes.status, 200);
+  let fmtSymbols = await json<FileSymbolsPayload>(fmtRes);
+  const fmtDeadline = Date.now() + 5_000;
+  while (fmtSymbols.formattingOnlyRuns.length === 0 && Date.now() < fmtDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+    const retryRes = await fetch(
+      `${repoUrl}/commits/${cWrap}/symbols?${query({ path: "src/keep.ts", parent: cFmt })}`,
+    );
+    fmtSymbols = await json<FileSymbolsPayload>(retryRes);
+  }
+  assert.ok(fmtSymbols.formattingOnlyRuns.length > 0, "formatting-only run detected");
+
+  // 5. GET /lines slices 1-based inclusive ranges and clamps past EOF.
+  const linesRes = await fetch(
+    `${repoUrl}/lines?${query({ rev: c1, path: "far.txt", from: 2, to: 4 })}`,
+  );
+  assert.equal(linesRes.status, 200);
+  const linesPayload = await json<BlobLinesPayload>(linesRes);
+  assert.deepEqual(linesPayload.lines, ["a", "b", "c"]);
+  assert.equal(linesPayload.from, 2);
+  assert.equal(linesPayload.to, 4);
+
+  const clampedRes = await fetch(
+    `${repoUrl}/lines?${query({ rev: c1, path: "far.txt", from: 7, to: 50 })}`,
+  );
+  assert.equal(clampedRes.status, 200);
+  assert.deepEqual((await json<BlobLinesPayload>(clampedRes)).lines, ["f", "tail changed"]);
+
+  // 6. GET /raw serves raw bytes with attachment CSP headers and 404s on missing path.
+  const rawRes = await fetch(`${repoUrl}/raw?${query({ rev: c1, path: "README.md" })}`);
+  assert.equal(rawRes.status, 200);
+  assert.equal(await rawRes.text(), "hello   world\n");
+  const missingRaw = await fetch(`${repoUrl}/raw?${query({ rev: c1, path: "missing.png" })}`);
+  assert.equal(missingRaw.status, 404);
+
+  // 7. GET /history and GET /line-history work outside any PR session.
+  const histRes = await fetch(`${repoUrl}/history?${query({ rev: c1, path: "src/lib.ts" })}`);
+  assert.equal(histRes.status, 200);
+  const histPayload = await json<HistoryPayload>(histRes);
+  assert.deepEqual(
+    histPayload.commits.map((c) => c.oid),
+    [c1, c0],
+  );
+
+  const lhRes = await fetch(
+    `${repoUrl}/line-history?${query({ rev: c1, path: "src/lib.ts", line: 2, side: "RIGHT" })}`,
+  );
+  assert.equal(lhRes.status, 200);
+  const lhRecords = (await lhRes.text())
+    .trim()
+    .split("\n")
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for the server's own NDJSON records
+    .map((line) => JSON.parse(line) as LineHistoryRecord);
+  assert.equal(lhRecords[0]?.kind, "walk");
+  assert.ok(
+    lhRecords.some((r) => r.kind === "blame" && "blame" in r.top && r.top.blame.oid === c1),
+  );
+  assert.equal(lhRecords.at(-1)?.kind, "end");
+
+  // 8. GET /commits/:oid/moves and /commits/:oid/moves/compare detect cross-file moves and serve comparison lines.
+  write(dir, "src/from.ts", [
+    "export function relocatedHelper(alpha: number, beta: number): number {",
+    "  const subtotal = alpha * 3 + beta * 5;",
+    "  const adjusted = subtotal - Math.min(alpha, beta);",
+    "  return adjusted * 2;",
+    "}",
+  ]);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "seed from.ts");
+  const cMoveBase = git(dir, "rev-parse", "HEAD");
+
+  write(dir, "src/from.ts", ["export const placeholder = 1;"]);
+  write(dir, "src/to.ts", [
+    "export function relocatedHelper(alpha: number, beta: number): number {",
+    "  const subtotal = alpha * 3 + beta * 5;",
+    "  const adjusted = subtotal - Math.min(alpha, beta);",
+    "  return adjusted * 2 + 1;",
+    "}",
+  ]);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "move relocatedHelper to to.ts");
+  const cMoved = git(dir, "rev-parse", "HEAD");
+
+  const movesRes = await fetch(`${repoUrl}/commits/${cMoved}/moves`);
+  assert.equal(movesRes.status, 200);
+  const movesPayload = await json<MovesResponse>(movesRes);
+  assert.equal(movesPayload.base, cMoveBase);
+  assert.equal(movesPayload.head, cMoved);
+  assert.ok(movesPayload.moves.length >= 1, "cross-file move detected");
+  // Phase B completes in background and transitions `/commits/:oid/moves` to `complete: true`.
+  let completedMoves = movesPayload;
+  const deadline = Date.now() + 5_000;
+  while (!completedMoves.complete && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 50));
+    const pollRes = await fetch(`${repoUrl}/commits/${cMoved}/moves`);
+    completedMoves = await json<MovesResponse>(pollRes);
+  }
+  assert.equal(completedMoves.complete, true, "Phase B reaches complete: true");
+  const detectedMove = completedMoves.moves.find((m) => m.target.path === "src/to.ts")!;
+  assert.ok(detectedMove);
+
+  const cmpRes = await fetch(
+    `${repoUrl}/commits/${cMoved}/moves/compare?${query({
+      id: detectedMove.id,
+      base: cMoveBase,
+      head: cMoved,
+    })}`,
+  );
+  assert.equal(cmpRes.status, 200);
+  const cmpPayload = await json<MoveComparisonResponse>(cmpRes);
+  assert.equal(cmpPayload.move.id, detectedMove.id);
+  assert.ok(cmpPayload.sourceLines.some((l) => l.includes("relocatedHelper")));
+  assert.ok(cmpPayload.targetLines.some((l) => l.includes("adjusted * 2 + 1")));
 });

@@ -35,6 +35,7 @@ import { escapeHtml } from "@purr/highlight";
 
 import { retryThreadPlacement } from "../actions.ts";
 import { isMarkdownFilename, isSvgFilename } from "../lib/diff.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { fileInScope } from "../lib/files.ts";
 import { pushDismissible, useDismissible } from "../lib/dismissStack.ts";
 import { shortcutText } from "../lib/shortcuts.ts";
@@ -184,19 +185,30 @@ export const useDiffFileSymbols = (
   failedSymbols?: readonly OutlineSymbol[],
   pinnedLineKeys?: ReadonlySet<string>,
 ): FileSymbolsContextValue => {
+  const surface = useContext(DiffSurfaceContext);
   const { pr, scope } = useUi.getState();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
   const session =
-    sessionProp ??
-    (isMatch ? ctxSession : pr ? queryClient.getQueryData(sessionQuery(pr).queryKey) : undefined);
+    surface.kind === "commit"
+      ? undefined
+      : (sessionProp ??
+        (isMatch
+          ? ctxSession
+          : pr
+            ? queryClient.getQueryData(sessionQuery(pr).queryKey)
+            : undefined));
 
   const path = file?.displayPath ?? file?.path ?? file?.oldPath ?? "";
   const unsupportedFile = path !== "" && (isMarkdownFilename(path) || isSvgFilename(path));
   const generated =
-    session && path !== "" ? Boolean(fileInScope(session, scope, path)?.generated) : false;
+    surface.kind === "commit"
+      ? Boolean(surface.generated)
+      : session && path !== ""
+        ? Boolean(fileInScope(session, scope, path)?.generated)
+        : false;
 
   const query = useFileSymbols(path !== "" && !unsupportedFile ? path : null, {
     enabled: Boolean(file && path !== "" && !unsupportedFile && !generated && !placeholder),

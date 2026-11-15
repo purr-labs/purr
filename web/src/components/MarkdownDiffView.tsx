@@ -52,6 +52,7 @@ import {
 import { isHighlightableSnippet, useHighlightSnippetsTarget } from "../lib/useSnippetHighlight.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
 import { useBlob } from "../queries/blob.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import {
   highlightSnippetQuery,
   type CachedHighlightSnippet,
@@ -1728,15 +1729,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
   moveStatusBanner,
   fileThreads,
 }: MarkdownDiffViewProps): ReactNode {
+  const surface = useContext(DiffSurfaceContext);
   const panelId = useContext(PanelIdContext);
   const pr = useUi((state) => state.pr);
   const view = useUi((state) => state.view);
   const theme = useTheme((state) => state.effective);
   const session = useConsumerSession();
   const boot = useBoot(false).data;
-  const owner = pr?.owner ?? "";
-  const repo = pr?.repo ?? "";
-  const prNumber = pr?.number ?? 0;
+  const owner = surface.kind === "commit" ? surface.owner : (pr?.owner ?? "");
+  const repo = surface.kind === "commit" ? surface.repo : (pr?.repo ?? "");
+  const prNumber = surface.kind === "commit" ? 0 : (pr?.number ?? 0);
 
   const repoBaseUrl = useMemo(() => {
     const fromPrUrl = session?.pr.url.replace(/\/pull\/\d+.*$/, "");
@@ -1794,7 +1796,9 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       rev,
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+        return prNumber > 0
+          ? `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string =>
         `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,
@@ -1810,7 +1814,9 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
       rev,
       resolveImageUrl: (p: string): string => {
         if (/^(?:https?:|mailto:|data:)/i.test(p) || p.startsWith("/")) return p;
-        return `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
+        return prNumber > 0
+          ? `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${String(prNumber)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`
+          : `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/raw?path=${encodeURIComponent(p)}&rev=${encodeURIComponent(rev)}`;
       },
       resolveLinkUrl: (p: string, hash: string): string =>
         `${repoBaseUrl}/blob/${encodeURIComponent(rev)}/${encodeRepoPath(p)}${hash}`,

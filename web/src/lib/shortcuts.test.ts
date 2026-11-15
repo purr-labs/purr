@@ -341,5 +341,24 @@ describe("shortcut registry & collision infrastructure", () => {
         false,
       ),
     ).toBe("open");
+
+    expect(
+      canRunShortcutScope("diffOrCommit", bare("x"), {
+        ...openGate,
+        prReady: false,
+        hasPr: false,
+        inCommitTab: true,
+        activePanelKind: "diff",
+      }),
+    ).toBe(true);
+    expect(
+      canRunShortcutScope("diffOrCommit", bare("x"), {
+        ...openGate,
+        prReady: false,
+        hasPr: false,
+        inCommitTab: true,
+        activePanelKind: "blob",
+      }),
+    ).toBe(false);
   });
 });

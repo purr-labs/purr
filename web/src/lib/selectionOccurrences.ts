@@ -181,22 +181,6 @@ export const cellAt = (
     table?.getAttribute("data-panel-id") ??
     cell.closest("[data-panel-id]")?.getAttribute("data-panel-id") ??
     "main";
-  const commitOid = table?.getAttribute("data-commit");
-  if (commitOid) {
-    const line = Number(cell.getAttribute("data-line"));
-    if (!Number.isInteger(line)) return null;
-    return {
-      kind: "commit",
-      pane,
-      oid: commitOid,
-      path: table?.getAttribute("data-path") ?? "",
-      side: cell.getAttribute("data-side") === "LEFT" ? "LEFT" : "RIGHT",
-      line,
-      textLength,
-      anchorOffset,
-      focusOffset,
-    };
-  }
   const rev = table?.getAttribute("data-rev");
   if (rev) {
     const line = Number(cell.getAttribute("data-line"));
@@ -600,9 +584,6 @@ const cellIdentityKey = (cell: CellIdentity): string => {
   const line = String(cell.line);
   if (cell.kind === "diff")
     return `d\u0000${cell.pane}\u0000${cell.path}\u0000${cell.side}\u0000${line}`;
-  if (cell.kind === "commit") {
-    return `c\u0000${cell.pane}\u0000${cell.oid}\u0000${cell.path}\u0000${cell.side}\u0000${line}`;
-  }
   return `b\u0000${cell.panelId}\u0000${cell.path}\u0000${cell.rev}\u0000${line}`;
 };
 

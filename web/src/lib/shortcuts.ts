@@ -24,6 +24,7 @@ export type ShortcutScope =
   | "prOrCommit"
   | "code"
   | "diff"
+  | "diffOrCommit"
   | "inbox"
   | "browse"
   | "editor"
@@ -353,7 +354,7 @@ export const SHORTCUTS = {
 
   // Navigation
   "pr.nextFile": {
-    scope: "pr",
+    scope: "prOrCommit",
     chords: [{ key: "j" }],
     help: {
       section: "Navigation",
@@ -362,7 +363,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.prevFile": {
-    scope: "pr",
+    scope: "prOrCommit",
     chords: [{ key: "k" }],
     help: {
       section: "Navigation",
@@ -543,7 +544,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.toggleBlameGutter": {
-    scope: "diff",
+    scope: "diffOrCommit",
     chords: [{ key: "b" }],
     help: {
       section: "Files & diff",
@@ -561,7 +562,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.cycleContext": {
-    scope: "diff",
+    scope: "diffOrCommit",
     chords: [{ key: "x" }],
     help: {
       section: "Files & diff",
@@ -570,7 +571,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.toggleHunkSymbol": {
-    scope: "diff",
+    scope: "diffOrCommit",
     chords: [{ shift: true, key: "X" }],
     help: {
       section: "Files & diff",
@@ -579,7 +580,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.foldRowActivate": {
-    scope: "diff",
+    scope: "diffOrCommit",
     chords: [{ key: "Enter" }, { key: " " }],
     help: { aliasOf: "pr.toggleHunkSymbol" },
   },
@@ -613,7 +614,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.changedSymbols": {
-    scope: "diff",
+    scope: "diffOrCommit",
     chords: [{ shift: true, mod: true, key: "o" }],
     help: {
       section: "Files & diff",
@@ -915,9 +916,13 @@ export const scopesOverlap = (a: ShortcutScope, b: ShortcutScope): boolean => {
     pair("pr", "prOrCommit") ||
     pair("pr", "code") ||
     pair("pr", "diff") ||
+    pair("pr", "diffOrCommit") ||
     pair("prOrCommit", "code") ||
     pair("prOrCommit", "diff") ||
-    pair("code", "diff")
+    pair("prOrCommit", "diffOrCommit") ||
+    pair("code", "diff") ||
+    pair("code", "diffOrCommit") ||
+    pair("diff", "diffOrCommit")
   ) {
     return true;
   }
@@ -1235,6 +1240,12 @@ export const canRunShortcutScope = (
     case "diff": {
       if (!canRunShortcutScope("pr", event, state)) return false;
       return state.activePanelKind === "diff";
+    }
+
+    case "diffOrCommit": {
+      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      if (state.inCommitTab) return state.activePanelKind !== "blob";
+      return state.prReady && state.activePanelKind === "diff";
     }
 
     case "inbox": {

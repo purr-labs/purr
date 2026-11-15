@@ -323,7 +323,10 @@ export const gutterGestureProps = (
     if (canDragLine && !canDragLine(line)) return;
     clearGutterClickSuppression();
     event.preventDefault();
-    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
+    const ui = useUi.getState();
+    const isPanelSwitch = Boolean(
+      panelId && ui.activeCommit === null && ui.panels.active !== panelId,
+    );
     if (
       !isPanelSwitch &&
       keepCoveringSelection &&
@@ -347,7 +350,10 @@ export const gutterGestureProps = (
     if (canDragLine && !canDragLine(line)) return;
     clearGutterClickSuppression();
     event.preventDefault();
-    const isPanelSwitch = Boolean(panelId && useUi.getState().panels.active !== panelId);
+    const ui = useUi.getState();
+    const isPanelSwitch = Boolean(
+      panelId && ui.activeCommit === null && ui.panels.active !== panelId,
+    );
     if (
       !isPanelSwitch &&
       keepCoveringSelection &&

@@ -154,7 +154,9 @@ describe("CommitViewer", () => {
     expect(
       screen.getByText(
         (_content, node) =>
-          node?.tagName === "TD" && node.textContent === "+ const newBlame = true;",
+          node?.parentElement?.classList.contains("code-body") === true &&
+          !node.classList.contains("marker") &&
+          node.textContent === "+ const newBlame = true;",
       ),
     ).toBeTruthy();
   });
@@ -260,7 +262,9 @@ describe("CommitViewer", () => {
       expect(
         screen.getByText(
           (_content, node) =>
-            node?.tagName === "TD" && node.textContent === "+ export const Viewer = true;",
+            node?.parentElement?.classList.contains("code-body") === true &&
+            !node.classList.contains("marker") &&
+            node.textContent === "+ export const Viewer = true;",
         ),
       ).toBeTruthy(),
     );
@@ -553,7 +557,7 @@ describe("CommitViewer stepping through a line's history", () => {
     expect(texts.findIndex((t) => t.includes("second"))).toBeGreaterThan(
       texts.findIndex((t) => t.includes("one")),
     );
-    const focused = container.querySelector('[data-new-line="41"]');
+    const focused = container.querySelector('[data-right-key="RIGHT:41"]');
     await waitFor(() => expect(focused?.className).toMatch(/flash/));
     expect(scrolled.mock.contexts).toContain(focused);
   });
@@ -592,8 +596,14 @@ describe("CommitViewer stepping through a line's history", () => {
     );
     renderWithData(<CommitViewer commit={navRef} />, { session });
     expect(await screen.findByText("Likely previous version")).toBeTruthy();
-    const earlier = await screen.findByRole("button", { name: /Earlier change to this line/ });
-    await waitFor(() => expect(earlier.hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: /Earlier change to this line/ })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    const earlier = screen.getByRole("button", { name: /Earlier change to this line/ });
     const step = requests.find((url) => url.includes("/line-history"))!;
     const params = new URL(step, "http://x").searchParams;
     expect([
@@ -686,7 +696,9 @@ describe("CommitViewer stepping through a line's history", () => {
     details.release();
     await screen.findByText("forty-one");
     await waitFor(() =>
-      expect(scrolled.mock.contexts).toContain(container.querySelector('[data-new-line="41"]')),
+      expect(scrolled.mock.contexts).toContain(
+        container.querySelector('[data-right-key="RIGHT:41"]'),
+      ),
     );
   });
 
@@ -920,18 +932,21 @@ describe("CommitViewer server-side syntax highlighting", () => {
     const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
     await waitFor(() => expect(screen.getByText("@@ -1 +1 @@ class BlameGutter")).toBeTruthy());
 
-    // 1. Unified view before highlight arrives: escaped text, no syntax spans
+    // 1. Unified view before highlight arrives: escaped text (with intraline diff marks), no syntax spans
     const unifiedRows = container.querySelectorAll("tbody tr");
     expect(unifiedRows).toHaveLength(4); // 1 hunk header + 3 lines
-    expect(unifiedRows[1]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
-      "const shared = 1 &lt; 2;",
-    );
-    expect(unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
-      "const oldVal = true;",
-    );
-    expect(unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".code-body")!.innerHTML).toBe(
-      "const newVal = false;",
-    );
+    expect(
+      unifiedRows[1]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
+        .innerHTML,
+    ).toBe("const shared = 1 &lt; 2;");
+    expect(
+      unifiedRows[2]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
+        .textContent,
+    ).toBe("const oldVal = true;");
+    expect(
+      unifiedRows[3]!.querySelectorAll("td")[2]!.querySelector(".code-body > span:not(.marker)")!
+        .textContent,
+    ).toBe("const newVal = false;");
     expect(container.querySelector('[class*="hl-"]')).toBeNull();
 
     // PR-scoped highlight route was requested for both parent and commit
@@ -1065,7 +1080,7 @@ it.each(["split", "unified"] as const)(
     );
     const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
     await screen.findByText("@@ -1 +1 @@ class BlameGutter");
-    const scroller = container.querySelector<HTMLElement>("[data-find-root]")!;
+    const scroller = container.querySelector<HTMLElement>("[data-diff-root]")!;
     scroller.scrollTo = vi.fn();
     const controller = findController(COMMIT_MAIN_PANEL_ID);
     act(() => controller.open("const"));
@@ -1097,7 +1112,7 @@ it("replaces find sources when selecting another commit file", async () => {
   );
   const { container } = renderWithData(<CommitViewer commit={commitRef} />, { session });
   await screen.findByText("@@ -1 +1 @@ class BlameGutter");
-  container.querySelector<HTMLElement>("[data-find-root]")!.scrollTo = vi.fn();
+  container.querySelector<HTMLElement>("[data-diff-root]")!.scrollTo = vi.fn();
   const controller = findController(COMMIT_MAIN_PANEL_ID);
   act(() => controller.open("const"));
   await waitFor(() => expect(controller.getSnapshot().index.matches).toHaveLength(2));
@@ -1205,9 +1220,8 @@ it("supports DefinitionPeek, side-by-side BlobPane for unchanged files, and full
         wholeWord: true,
         slotKey: "1:newBlame",
         at: {
-          kind: "commit",
+          kind: "diff",
           pane: COMMIT_MAIN_PANEL_ID,
-          oid: commitRef.oid,
           path: "src/blame.ts",
           side: "RIGHT",
           line: 2,
@@ -1284,7 +1298,7 @@ it("attaches ⌘-hover and ⌘-click definition listeners after CommitViewer fin
 
   await screen.findByText("@@ -1 +1 @@ class BlameGutter");
   const rightAddCell = container.querySelector<HTMLElement>(
-    'td[data-code-cell][data-side="RIGHT"][data-line="2"]',
+    'tr[data-right-key="RIGHT:2"] td[data-code-cell][data-side="RIGHT"]',
   )!;
   expect(rightAddCell).toBeTruthy();
 
@@ -1298,7 +1312,7 @@ it("attaches ⌘-hover and ⌘-click definition listeners after CommitViewer fin
   await waitFor(() => expect(dialog.textContent).toContain("src/blame.ts:2"));
 
   // Scrolling the nested `.diffScroll` container closes the popper
-  const scroller = container.querySelector<HTMLElement>("[data-find-root]")!;
+  const scroller = container.querySelector<HTMLElement>("[data-diff-root]")!;
   fireEvent.scroll(scroller);
   expect(screen.queryByRole("dialog", { name: "Definition of newBlame" })).toBeNull();
 });
@@ -1327,7 +1341,7 @@ it("scrolls unwrapped lines per-side in split view and per-file in unified view 
   expect(leftBar).not.toBeNull();
   expect(rightBar).not.toBeNull();
 
-  const tableWrap = container.querySelector<HTMLElement>("[data-commit-table-wrap]")!;
+  const tableWrap = container.querySelector<HTMLElement>(".diff-table-wrap")!;
   expect(tableWrap).not.toBeNull();
 
   Object.defineProperty(leftBar!, "scrollLeft", { value: 48, writable: true });
@@ -1344,4 +1358,638 @@ it("scrolls unwrapped lines per-side in split view and per-file in unified view 
   act(() => useUi.setState({ view: "unified" }));
   rerender(<CommitViewer commit={tab} />);
   expect(container.querySelector("[data-split-strip]")).toBeNull();
+});
+
+it("supports hunk symbol breadcrumbs, formatting-only hunk marking, symbol expansion/folding, context cycling, changed-symbols menu, and blame gutter without review checkboxes", async () => {
+  const tab = { ...commitRef, path: "src/blame.ts", tab: "commit-1" };
+  resetUi({ pr: null, activeCommit: tab, commitTabs: [tab], view: "unified", wrap: true });
+
+  const expandableDiff: DiffResponse = {
+    revs: { left: "parent-sha", right: commitRef.oid },
+    whitespaceOnly: false,
+    files: [
+      {
+        path: "src/blame.ts",
+        oldPath: "src/blame.ts",
+        displayPath: "src/blame.ts",
+        oldBlob: "old-blob-1",
+        newBlob: "new-blob-1",
+        status: "modified",
+        binary: false,
+        additions: 2,
+        deletions: 2,
+        hunks: [
+          {
+            header: "class BlameGutter",
+            oldStart: 5,
+            newStart: 5,
+            lines: [
+              { type: "context", text: "    const a = 1;", oldNumber: 5, newNumber: 5 },
+              { type: "del", text: "    return a;", oldNumber: 6, newNumber: null },
+              { type: "add", text: "    return a + 1;", oldNumber: null, newNumber: 6 },
+            ],
+          },
+          {
+            header: "function reformatted()",
+            oldStart: 12,
+            newStart: 12,
+            lines: [
+              { type: "del", text: "  return   42;", oldNumber: 12, newNumber: null },
+              { type: "add", text: "  return 42;", oldNumber: null, newNumber: 12 },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const symbolsPayload = {
+    oldBlob: "old-blob-1",
+    newBlob: "new-blob-1",
+    oldOutline: {
+      blob: "old-blob-1",
+      language: "typescript",
+      symbols: [
+        {
+          id: "1:class:BlameGutter",
+          name: "BlameGutter",
+          kind: "class",
+          startLine: 1,
+          endLine: 9,
+          headerEndLine: 1,
+          children: [
+            {
+              id: "2:method:unchangedHelper",
+              name: "unchangedHelper",
+              kind: "method",
+              startLine: 2,
+              endLine: 3,
+              headerEndLine: 2,
+              children: [],
+            },
+            {
+              id: "4:method:compute",
+              name: "compute",
+              kind: "method",
+              startLine: 4,
+              endLine: 7,
+              headerEndLine: 4,
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "11:function:reformatted",
+          name: "reformatted",
+          kind: "function",
+          startLine: 11,
+          endLine: 13,
+          headerEndLine: 11,
+          children: [],
+        },
+      ],
+    },
+    newOutline: {
+      blob: "new-blob-1",
+      language: "typescript",
+      symbols: [
+        {
+          id: "1:class:BlameGutter",
+          name: "BlameGutter",
+          kind: "class",
+          startLine: 1,
+          endLine: 9,
+          headerEndLine: 1,
+          children: [
+            {
+              id: "2:method:unchangedHelper",
+              name: "unchangedHelper",
+              kind: "method",
+              startLine: 2,
+              endLine: 3,
+              headerEndLine: 2,
+              children: [],
+            },
+            {
+              id: "4:method:compute",
+              name: "compute",
+              kind: "method",
+              startLine: 4,
+              endLine: 7,
+              headerEndLine: 4,
+              children: [],
+            },
+          ],
+        },
+        {
+          id: "11:function:reformatted",
+          name: "reformatted",
+          kind: "function",
+          startLine: 11,
+          endLine: 13,
+          headerEndLine: 11,
+          children: [],
+        },
+      ],
+    },
+    changed: [
+      {
+        path: [
+          { side: "RIGHT", startLine: 1, endLine: 9, kind: "class", name: "BlameGutter" },
+          { side: "RIGHT", startLine: 4, endLine: 7, kind: "method", name: "compute" },
+        ],
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+      },
+      {
+        path: [
+          { side: "RIGHT", startLine: 11, endLine: 13, kind: "function", name: "reformatted" },
+        ],
+        status: "formattingOnly",
+        additions: 1,
+        deletions: 1,
+      },
+    ],
+    formattingOnlyRuns: [{ oldStart: 12, oldEnd: 12, newStart: 12, newEnd: 12 }],
+  };
+
+  const fullFileLines = [
+    "export class BlameGutter {",
+    "  unchangedHelper() {",
+    "    return 0;",
+    "  }",
+    "  compute() {", // Wait: 1-based lines 1..9! Let's align exact 1-based lines:
+  ];
+  void fullFileLines;
+  const blobLinesByNum = [
+    "export class BlameGutter {", // 1
+    "  unchangedHelper() {", // 2
+    "    return 0;", // 3
+    "  compute() {", // 4
+    "    const a = 1;", // 5
+    "    return a + 1;", // 6
+    "  }", // 7
+    "  // footer", // 8
+    "}", // 9
+    "", // 10
+    "export function reformatted() {", // 11
+    "  return 42;", // 12
+    "}", // 13
+  ];
+
+  const diffContextsRequested: Array<string | null> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url, "http://localhost");
+      if (parsed.pathname.endsWith("/symbols")) {
+        return { status: 200, ok: true, json: async () => symbolsPayload };
+      }
+      if (parsed.pathname.endsWith("/lines")) {
+        const from = Number(parsed.searchParams.get("from"));
+        const to = Number(parsed.searchParams.get("to"));
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            rev: parsed.searchParams.get("rev") ?? commitRef.oid,
+            path: parsed.searchParams.get("path") ?? "src/blame.ts",
+            from,
+            to,
+            lines: blobLinesByNum.slice(from - 1, to),
+          }),
+        };
+      }
+      if (parsed.pathname.endsWith("/blame")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            path: "src/blame.ts",
+            rev: commitRef.oid,
+            from: 1,
+            to: 13,
+            lines: [
+              {
+                line: 6,
+                oid: "9".repeat(40),
+                short: "9999999",
+                author: "Bob",
+                authorTime: "2026-08-01T00:00:00Z",
+                summary: "touch compute",
+              },
+            ],
+            ignoredRevs: 0,
+            ignoredUnavailable: 0,
+            ignoredInvalid: 0,
+            ignoreList: null,
+            history: "full",
+          }),
+        };
+      }
+      if (parsed.pathname.endsWith("/diff")) {
+        diffContextsRequested.push(parsed.searchParams.get("context"));
+        return { status: 200, ok: true, json: async () => expandableDiff };
+      }
+      return { status: 200, ok: true, json: async () => commitDetail };
+    }),
+  );
+
+  const { container } = renderWithData(<CommitViewer commit={tab} />);
+
+  // 1. Hunk symbol breadcrumbs & "formatting only" hunk note render; ZERO review checkboxes exist
+  await waitFor(() => expect(screen.getByText("compute")).toBeTruthy());
+  expect(screen.getByText("formatting only")).toBeTruthy();
+  expect(container.querySelector("input.hunk-check")).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /hunk reviewed/i })).toBeNull();
+
+  // 2. ChangedSymbolsMenu trigger appears in the commit file bar (`2 changed`)
+  const symbolsTrigger = await screen.findByTestId("changed-symbols-trigger");
+  expect(symbolsTrigger.textContent).toContain("2 changed");
+
+  // 3. Expanding the enclosing `BlameGutter` container splices lines 1..9 and folds unchanged `unchangedHelper`
+  const classSegmentBtn = screen.getByRole("button", { name: "BlameGutter" });
+  expect(classSegmentBtn.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(classSegmentBtn);
+
+  await waitFor(() =>
+    expect(container.querySelector('tr[data-right-key="RIGHT:1"]')?.textContent).toContain(
+      "export class BlameGutter {",
+    ),
+  );
+  expect(screen.getByRole("button", { name: "BlameGutter" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  // Unchanged sibling method `unchangedHelper` is folded with a fold pill!
+  const foldRow = container.querySelector<HTMLElement>(
+    'tr[data-fold-symbol-id="2:method:unchangedHelper"]',
+  );
+  expect(foldRow).not.toBeNull();
+
+  // 4. Context bar buttons (`12` / `Full`) request updated context from `/commits/:oid/diff`
+  fireEvent.click(screen.getByRole("button", { name: "12" }));
+  await waitFor(() => expect(diffContextsRequested).toContain("12"));
+
+  // 5. Blame toggle mounts `.blame-col` heatmap cells using repo blame
+  fireEvent.click(screen.getByRole("button", { name: "Blame" }));
+  await waitFor(() =>
+    expect(container.querySelector("td.blame-col .blame-col-sha")?.textContent).toBe("9999999"),
+  );
+});
+
+it("renders moved-code banners & MoveComparison (with #421 layoutMoveLines and no review checkboxes), gates generated files behind Load diff, and runs LineSteps without a PR", async () => {
+  const navCommit = {
+    ...commitRef,
+    path: "src/blame.ts",
+    tab: "commit-moves",
+    nav: {
+      walk: {
+        id: "walk-repo-1",
+        start: { rev: commitRef.oid, path: "src/blame.ts", line: 2, side: "RIGHT" as const },
+        deep: false,
+        scope: "head",
+      },
+      index: 0,
+      label: "Previous touch",
+    },
+  };
+  resetUi({ pr: null, activeCommit: navCommit, commitTabs: [navCommit], view: "unified" });
+
+  const detailWithGenerated = {
+    ...commitDetail,
+    parent: "parent-sha",
+    files: [
+      commitDetail.files[0]!,
+      {
+        path: "src/generated.pb.ts",
+        oldPath: "src/generated.pb.ts",
+        status: "modified" as const,
+        additions: 400,
+        deletions: 100,
+        reviewed: false,
+        blob: "gen-blob",
+        generated: true,
+      },
+    ],
+  };
+
+  const moveItem = {
+    id: "move-1",
+    kind: "modified" as const,
+    source: { path: "src/viewer.ts", startLine: 10, endLine: 12 },
+    target: { path: "src/blame.ts", startLine: 2, endLine: 4 },
+  };
+
+  const moveDiff: DiffResponse = {
+    revs: { left: "parent-sha", right: commitRef.oid },
+    whitespaceOnly: false,
+    files: [
+      {
+        path: "src/blame.ts",
+        oldPath: "src/blame.ts",
+        displayPath: "src/blame.ts",
+        oldBlob: "old-b",
+        newBlob: "new-b",
+        status: "modified",
+        binary: false,
+        additions: 3,
+        deletions: 0,
+        hunks: [
+          {
+            header: "",
+            oldStart: 1,
+            newStart: 1,
+            lines: [
+              { type: "context", text: "import { x } from './x';", oldNumber: 1, newNumber: 1 },
+              { type: "add", text: "export function movedFn() {", oldNumber: null, newNumber: 2 },
+              { type: "add", text: "  return x + 2;", oldNumber: null, newNumber: 3 },
+              { type: "add", text: "}", oldNumber: null, newNumber: 4 },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url, "http://localhost");
+      if (parsed.pathname.endsWith("/moves/compare")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            base: "parent-sha",
+            head: commitRef.oid,
+            move: moveItem,
+            sourceLines: ["export function movedFn() {", "  return x + 1;", "}"],
+            targetLines: ["export function movedFn() {", "  return x + 2;", "}"],
+          }),
+        };
+      }
+      if (parsed.pathname.endsWith("/moves")) {
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            base: "parent-sha",
+            head: commitRef.oid,
+            moves: [moveItem],
+            limited: false,
+            complete: true,
+            skippedFiles: 0,
+            skippedPaths: [],
+          }),
+        };
+      }
+      if (parsed.pathname.endsWith("/line-history")) {
+        const body = [
+          JSON.stringify({
+            kind: "walk",
+            id: "walk-repo-1",
+            history: "full",
+            start: navCommit.nav.walk.start,
+            deep: false,
+          }),
+          JSON.stringify({
+            kind: "entry",
+            entry: {
+              index: 1,
+              commit: {
+                oid: "7".repeat(40),
+                short: "7777777",
+                author: "Carol",
+                date: "2026-07-01T00:00:00Z",
+                subject: "earlier repo step",
+                inPr: false,
+              },
+              parent: "6".repeat(40),
+              before: null,
+              after: { path: "src/blame.ts", lines: [], focusLine: 2 },
+              hunk: "",
+              change: "modified",
+              confidence: "exact",
+            },
+          }),
+          JSON.stringify({ kind: "end", reason: "more", nextIndex: 2 }),
+        ].join("\n");
+        return new Response(`${body}\n`, { status: 200 });
+      }
+      if (parsed.pathname.endsWith("/diff")) {
+        return { status: 200, ok: true, json: async () => moveDiff };
+      }
+      return { status: 200, ok: true, json: async () => detailWithGenerated };
+    }),
+  );
+
+  renderWithData(<CommitViewer commit={navCommit} />);
+
+  // 1. LineSteps works via repo `/line-history` even with `pr === null`!
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /Earlier change to this line/ }).hasAttribute("disabled"),
+    ).toBe(false),
+  );
+
+  // 2. Moved-code banner renders on `src/blame.ts` and opens `MoveComparison` without review checkboxes
+  const compareBtn = await screen.findByRole("button", { name: /Compare/i });
+  fireEvent.click(compareBtn);
+
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(dialog.textContent).toContain("return x + 1;"));
+  expect(dialog.textContent).toContain("return x + 2;");
+  expect(screen.queryByText(/Mark both sides reviewed/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+  // 3. Selecting a generated file in the commit sidebar gates it behind `LargeDiffGate` ("Load diff")
+  fireEvent.click(screen.getByText("src/generated.pb.ts"));
+  expect(await screen.findByRole("button", { name: "Load diff" })).toBeTruthy();
+});
+
+it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-head mounted when chunk 0 recycles, and converges incomplete Phase A moves to complete Phase B", async () => {
+  const { handleMoveIndexUpdated } = await import("../lib/events.ts");
+  const tab = { ...commitRef, path: "src/blame.ts", tab: "commit-regressions" };
+  resetUi({ pr: null, activeCommit: tab, commitTabs: [tab], view: "unified" });
+
+  // Build a 120-line hunk (3 RowChunks of 50, 50, 20 rows) so scrolling past chunk 0 recycles chunk 0.
+  const longHunkLines = Array.from({ length: 120 }, (_, idx) => ({
+    type: idx === 2 ? ("add" as const) : ("context" as const),
+    text: `export const line_${idx + 1} = ${idx + 1};`,
+    oldNumber: idx === 2 ? null : idx < 2 ? idx + 1 : idx,
+    newNumber: idx + 1,
+  }));
+  const longDiff: DiffResponse = {
+    revs: { left: "parent-sha", right: commitRef.oid },
+    whitespaceOnly: false,
+    files: [
+      {
+        path: "src/blame.ts",
+        oldPath: "src/blame.ts",
+        displayPath: "src/blame.ts",
+        oldBlob: "old-long",
+        newBlob: "new-long",
+        status: "modified",
+        binary: false,
+        additions: 1,
+        deletions: 0,
+        hunks: [{ header: "function bigScope()", oldStart: 1, newStart: 1, lines: longHunkLines }],
+      },
+    ],
+  };
+
+  let movesFetchCount = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const parsed = new URL(url, "http://localhost");
+      if (parsed.pathname.endsWith("/moves")) {
+        movesFetchCount += 1;
+        const complete = movesFetchCount >= 2;
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            base: "parent-sha",
+            head: commitRef.oid,
+            moves: complete
+              ? [
+                  {
+                    id: "m-phase-b",
+                    kind: "exact",
+                    source: { path: "src/other.ts", startLine: 10, endLine: 12 },
+                    target: { path: "src/blame.ts", startLine: 3, endLine: 3 },
+                  },
+                ]
+              : [],
+            limited: false,
+            complete,
+            skippedFiles: 0,
+            skippedPaths: [],
+          }),
+        };
+      }
+      if (parsed.pathname.endsWith("/diff")) {
+        return { status: 200, ok: true, json: async () => longDiff };
+      }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ ...commitDetail, parent: "parent-sha" }),
+      };
+    }),
+  );
+
+  // Mock IntersectionObserver so we can drive chunk 0 out of the viewport (simulating scrolling deep into an expanded scope)
+  const ioCallbacks = new Map<Element, IntersectionObserverCallback>();
+  const OriginalIO = globalThis.IntersectionObserver;
+  class FakeIO {
+    private cb: IntersectionObserverCallback;
+    constructor(cb: IntersectionObserverCallback) {
+      this.cb = cb;
+    }
+    observe(el: Element): void {
+      ioCallbacks.set(el, this.cb);
+    }
+    unobserve(el: Element): void {
+      ioCallbacks.delete(el);
+    }
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  globalThis.IntersectionObserver = FakeIO as unknown as typeof IntersectionObserver;
+
+  try {
+    const { container } = renderWithData(<CommitViewer commit={tab} />);
+
+    // 1. Canonical JumpBar classes on the file bar & its controls (Bug #1)
+    const fileBar = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>("[data-commit-file-bar]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(fileBar.classList.contains("jumpbar")).toBe(true);
+    expect(fileBar.querySelector(".jb-actions")).toBeTruthy();
+    expect(fileBar.querySelector(".jb-context-seg")).toBeTruthy();
+
+    // 2. Scroll the viewport down to line 105 (chunk 2) so chunk 0 no longer holds the reader anchor
+    await waitFor(() =>
+      expect(container.querySelector("tr.hunk-head")?.textContent).toContain("function bigScope()"),
+    );
+    const scroller = container.querySelector<HTMLElement>("[data-diff-root]")!;
+    const chunks = container.querySelectorAll<HTMLElement>("tbody[data-right-range]");
+    const chunk0 = chunks[0]!;
+    const chunk2 = chunks[2]!;
+    act(() => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const entry = {
+        target: chunk2,
+        isIntersecting: true,
+        boundingClientRect: new DOMRect(0, 0, 800, 400),
+      } as unknown as IntersectionObserverEntry;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      ioCallbacks.get(chunk2)?.([entry], {} as IntersectionObserver);
+    });
+    await waitFor(() => expect(chunk2.classList.contains("row-chunk-placeholder")).toBe(false));
+
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 400));
+    scroller.scrollTop = 2100;
+    for (const tr of container.querySelectorAll<HTMLElement>("tr[data-right-key]")) {
+      const lineNum = Number(tr.getAttribute("data-right-key")!.slice("RIGHT:".length));
+      vi.spyOn(tr, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, lineNum * 20 - 2100, 800, 20),
+      );
+    }
+    fireEvent.wheel(scroller);
+    fireEvent.scroll(scroller);
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(r));
+    });
+
+    // 3. Phase A starts incomplete ("Move analysis is still running…"), then SSE `move-index-updated` (number: 0)
+    //    transitions it to `complete: true` and clears the spinner (Bug #3)
+    await screen.findByText(/Move analysis is still running/i);
+    act(() => {
+      handleMoveIndexUpdated(
+        JSON.stringify({
+          owner: tab.owner,
+          repo: tab.repo,
+          number: 0,
+          scope: `commit:${tab.oid}`,
+          base: "parent-sha",
+          head: tab.oid,
+        }),
+      );
+    });
+    await waitFor(() => expect(screen.queryByText(/Move analysis is still running/i)).toBeNull());
+    expect(movesFetchCount).toBeGreaterThanOrEqual(2);
+
+    // 4. Sticky hunk header (`tr.hunk-head`) stays mounted even after chunk 0 recycles to a placeholder (Bug #2)
+    act(() => {
+      const cb = ioCallbacks.get(chunk0);
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const entry = {
+        target: chunk0,
+        isIntersecting: false,
+        boundingClientRect: new DOMRect(0, -3500, 800, 1000),
+      } as unknown as IntersectionObserverEntry;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      cb?.([entry], {} as IntersectionObserver);
+    });
+
+    await waitFor(() => expect(chunk0.classList.contains("row-chunk-placeholder")).toBe(true));
+    const stickyHead = container.querySelector("tr.hunk-head");
+    expect(stickyHead).toBeTruthy();
+    expect(stickyHead?.textContent).toContain("function bigScope()");
+  } finally {
+    globalThis.IntersectionObserver = OriginalIO;
+  }
 });

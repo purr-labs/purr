@@ -14,6 +14,7 @@ import type {
   WhitespaceMode,
 } from "@purr/api-types";
 import type { PendingReview } from "../lib/pendingReview.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { isFetchedScope, type SessionWithRanges } from "../lib/scope.ts";
 import { DiscardedResponseError, isOwnerChanged, isSnapshotChangedError } from "../api.ts";
 import { prPath } from "../lib/prRef.ts";
@@ -353,7 +354,7 @@ export const useConsumerSession = (ref?: PrRefPayload | null): SessionWithRanges
   const account = useAccountRevision();
   const contextValue = useContext(SessionContext);
   const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
-  const uiPr = useUi((state) => (ref !== undefined ? null : state.routeSettled ? state.pr : null));
+  const uiPr = useRoutedPr();
   const pr = ref !== undefined ? ref : uiPr;
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
@@ -417,8 +418,11 @@ export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | 
   return useSessionProjection(ref ?? emptyProjectionRef, composed);
 };
 
-export const useRoutedPr = (): PrRefPayload | null =>
-  useUi((state) => (state.routeSettled ? state.pr : null));
+export const useRoutedPr = (): PrRefPayload | null => {
+  const surface = useContext(DiffSurfaceContext);
+  const pr = useUi((state) => (state.routeSettled ? state.pr : null));
+  return surface.kind === "commit" ? null : pr;
+};
 
 /* oxlint-disable typescript/no-unsafe-type-assertion */
 const contextSuccessQuery = (session: SessionWithRanges): UseQueryResult<SessionWithRanges> =>

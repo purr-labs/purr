@@ -291,26 +291,6 @@ const cellLocationOf = (cell: HTMLElement): CellLocation | null => {
   const table = cell.closest<HTMLElement>("table");
   if (!table || table.classList.contains("md-diff-table")) return null;
 
-  const commitOid = table.dataset.commit;
-  if (commitOid) {
-    const side: Side = cell.getAttribute("data-side") === "LEFT" ? "LEFT" : "RIGHT";
-    const line = positiveLine(cell.getAttribute("data-line"));
-    const path =
-      (side === "LEFT" ? table.dataset.oldPath || table.dataset.path : table.dataset.path) ?? "";
-    if (line === null || !path) return null;
-    const parent = table.dataset.parent || undefined;
-    return {
-      surface: "commit",
-      path,
-      side,
-      line,
-      commit: side === "LEFT" ? (parent ?? `${commitOid}^`) : commitOid,
-      ...repoOfTable(table),
-      diffOid: commitOid,
-      ...(parent ? { parent } : {}),
-    };
-  }
-
   const rev = table.dataset.rev;
   if (rev) {
     const line = positiveLine(cell.getAttribute("data-line"));
@@ -333,8 +313,22 @@ const cellLocationOf = (cell: HTMLElement): CellLocation | null => {
   const line = Number(lineKey.slice(side.length + 1));
   if (!Number.isInteger(line) || line < 1) return null;
   const path =
-    (side === "LEFT" ? (table.dataset.oldPath ?? table.dataset.path) : table.dataset.path) ?? "";
+    (side === "LEFT" ? table.dataset.oldPath || table.dataset.path : table.dataset.path) ?? "";
   if (!path) return null;
+  const diffOid = table.dataset.diffOid || table.dataset.commit;
+  if (diffOid) {
+    const parent = table.dataset.parent || undefined;
+    return {
+      surface: "commit",
+      path,
+      side,
+      line,
+      commit: side === "LEFT" ? (parent ?? `${diffOid}^`) : diffOid,
+      ...repoOfTable(table),
+      diffOid,
+      ...(parent ? { parent } : {}),
+    };
+  }
   const commit =
     side === "LEFT" ? table.dataset.revLeft || "base" : table.dataset.revRight || "head";
   return { surface: "diff", path, side, line, commit };
@@ -1149,9 +1143,6 @@ const cellIsOccurrence = (cell: HTMLElement, at: OccurrenceAt): boolean => {
   }
   if (occurrencePane(here) !== occurrencePane(at)) return false;
   if (here.kind === "blob" && at.kind === "blob") return here.rev === at.rev;
-  if (here.kind === "commit" && at.kind === "commit") {
-    return here.oid === at.oid && here.side === at.side;
-  }
   return here.kind === "diff" && at.kind === "diff" && here.side === at.side;
 };
 
@@ -1162,16 +1153,12 @@ const findOccurrenceCellInPane = (pane: HTMLElement, at: OccurrenceAt): HTMLElem
     if (directCell && cellIsOccurrence(directCell, at)) return directCell;
   }
   const escapedPath = cssValue(at.path);
-  if (at.kind === "blob" || at.kind === "commit") {
-    const table =
-      at.kind === "blob"
-        ? `table[data-rev="${cssValue(at.rev)}"][data-path="${escapedPath}"]`
-        : `table[data-commit="${cssValue(at.oid)}"][data-path="${escapedPath}"]`;
-    const side = at.kind === "commit" ? `[data-side="${at.side}"]` : "";
-    const cell = pane.querySelector<HTMLElement>(
-      `${table} td[data-code-cell][data-line="${at.line}"]${side}`,
+  if (at.kind === "blob") {
+    const table = `table[data-rev="${cssValue(at.rev)}"][data-path="${escapedPath}"]`;
+    const direct = pane.querySelector<HTMLElement>(
+      `${table} td[data-code-cell][data-line="${at.line}"]`,
     );
-    return cell && cellIsOccurrence(cell, at) ? cell : null;
+    return direct && cellIsOccurrence(direct, at) ? direct : null;
   }
   const attr = at.side === "LEFT" ? "data-left-key" : "data-right-key";
   const lineKey = `${at.side}:${at.line}`;
@@ -1225,12 +1212,7 @@ const resolveTokenFromOccurrence = (
 const selectionOccurrenceKey = (occ: OccurrenceState | null): string | null => {
   if (!occ || occ.slotKey === "" || !occ.wholeWord || !occ.at) return null;
   const { at } = occ;
-  const where =
-    at.kind === "blob"
-      ? `blob\0${at.rev}`
-      : at.kind === "commit"
-        ? `commit\0${at.oid}\0${at.side}`
-        : `diff\0${at.side}`;
+  const where = at.kind === "blob" ? `blob\0${at.rev}` : `diff\0${at.side}`;
   return `${occurrencePane(at)}\0${where}\0${at.path}\0${at.line}\0${at.anchorOffset}\0${at.focusOffset}`;
 };
 

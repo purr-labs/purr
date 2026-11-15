@@ -501,14 +501,6 @@ export type CellIdentity =
       readonly line: number | null;
     }
   | {
-      readonly kind: "commit";
-      readonly pane: string;
-      readonly oid: string;
-      readonly path: string;
-      readonly side: Side;
-      readonly line: number | null;
-    }
-  | {
       readonly kind: "blob";
       readonly panelId: string;
       readonly path: string;
@@ -2294,6 +2286,22 @@ export const beginLineSelection = (
   panelId?: string,
 ): void => {
   useUi.setState((state) => {
+    if (state.activeCommit !== null) {
+      const anchor = extend
+        ? (state.lineSelection ??
+          (state.focusLine?.startsWith(`${side}:`)
+            ? startSelection(path, side, Number(state.focusLine.slice(side.length + 1)))
+            : null))
+        : null;
+      return {
+        commitActiveSurface: "diff" as const,
+        lineSelection: extend
+          ? extendSelection(anchor, path, side, line)
+          : startSelection(path, side, line),
+        ...(extend ? {} : { focusLine: `${side}:${line}` }),
+      };
+    }
+
     let panels = state.panels;
     let currentPath = path;
     let dir = state.dir;
@@ -2350,6 +2358,13 @@ export const clearLineSelection = (): void => {
 /** Sets the focused gutter line, shared by click-to-focus and Notes-panel jumps. */
 export const focusOn = (side: Side, line: number, targetPath?: string, panelId?: string): void =>
   useUi.setState((state) => {
+    if (state.activeCommit !== null) {
+      return {
+        commitActiveSurface: "diff" as const,
+        focusLine: `${side}:${line}`,
+      };
+    }
+
     let panels = state.panels;
     let path = targetPath ?? state.path;
     let dir = state.dir;
@@ -2910,9 +2925,6 @@ export const sameCell = (a: CellIdentity | null, b: CellIdentity | null): boolea
   if (a === null || b === null || a.kind !== b.kind) return false;
   if (a.line === null || a.line !== b.line || a.path !== b.path) return false;
   if (a.kind === "diff" && b.kind === "diff") return a.side === b.side && a.pane === b.pane;
-  if (a.kind === "commit" && b.kind === "commit") {
-    return a.side === b.side && a.oid === b.oid && a.pane === b.pane;
-  }
   if (a.kind === "blob" && b.kind === "blob") return a.rev === b.rev && a.panelId === b.panelId;
   return false;
 };

@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useContext, useMemo } from "react";
 import {
   useQueries,
   type DefaultError,
@@ -6,10 +6,12 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { BlobLinesPayload, PrRefPayload } from "@purr/api-types";
+import { api } from "../api.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { prPath } from "../lib/prRef.ts";
 import { useUi } from "../store.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { blobLinesDisabledKey, blobLinesKey } from "./keys.ts";
+import { blobLinesDisabledKey, blobLinesKey, repoBlobLinesKey } from "./keys.ts";
 import { useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
@@ -49,6 +51,28 @@ export const blobLinesQuery = (
     },
   });
 
+export const repoBlobLinesQuery = (
+  owner: string,
+  repo: string,
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+): QueryDef<BlobLinesPayload, DefaultError, ReturnType<typeof repoBlobLinesKey>> =>
+  defineQuery({
+    class: "snapshot",
+    account: "local",
+    placement: true,
+    queryKey: repoBlobLinesKey(owner, repo, rev, path, from, to),
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: () => {
+      const params = new URLSearchParams({ rev, path, from: String(from), to: String(to) });
+      return api<BlobLinesPayload>(
+        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/lines?${params}`,
+      );
+    },
+  });
+
 const SNAPSHOT_DISABLED_OPTIONS = { enabled: false } as const;
 const LINES_NOTIFY_PROPS: NotifyOnChangeProps = ["data", "isError"];
 const EMPTY_LINES_RECORD: Record<string, BlobLinesState> = {};
@@ -65,24 +89,52 @@ export const useBlobLines = (
   requests: readonly BlobLinesRequest[],
   enabled: boolean = true,
 ): ((request: BlobLinesRequest) => BlobLinesState) => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const pr = useUi((state) => state.pr);
   const snapshotId = useSnapshotId(pr, SNAPSHOT_DISABLED_OPTIONS);
-  const hasIdentity = pr !== null && snapshotId !== undefined;
+  const hasCommitIdentity =
+    commitTarget !== null && commitTarget.owner !== "" && commitTarget.repo !== "";
+  const hasPrIdentity = commitTarget === null && pr !== null && snapshotId !== undefined;
+  const hasIdentity = hasCommitIdentity || hasPrIdentity;
+
+  const commitOwner = commitTarget?.owner ?? "";
+  const commitRepo = commitTarget?.repo ?? "";
 
   const queries = useMemo(
     () =>
       requests.map(({ rev, path, from, to }) => {
-        if (!hasIdentity) {
-          return blobLinesDisabledQueryOptions;
+        if (hasCommitIdentity) {
+          const query = repoBlobLinesQuery(commitOwner, commitRepo, rev, path, from, to);
+          return {
+            ...query,
+            enabled: enabled && hasCommitIdentity,
+            notifyOnChangeProps: LINES_NOTIFY_PROPS,
+          };
         }
-        const query = blobLinesQuery(pr, snapshotId, rev, path, from, to);
-        return {
-          ...query,
-          enabled: enabled && hasIdentity,
-          notifyOnChangeProps: LINES_NOTIFY_PROPS,
-        };
+        if (hasPrIdentity && pr !== null && snapshotId !== undefined) {
+          const query = blobLinesQuery(pr, snapshotId, rev, path, from, to);
+          return {
+            ...query,
+            enabled: enabled && hasPrIdentity,
+            notifyOnChangeProps: LINES_NOTIFY_PROPS,
+          };
+        }
+        return blobLinesDisabledQueryOptions;
       }),
-    [requests, hasIdentity, pr?.owner, pr?.repo, pr?.number, snapshotId, enabled],
+    [
+      requests,
+      hasCommitIdentity,
+      commitOwner,
+      commitRepo,
+      hasPrIdentity,
+      pr?.owner,
+      pr?.repo,
+      pr?.number,
+      snapshotId,
+      enabled,
+    ],
   );
 
   const combine = useCallback(

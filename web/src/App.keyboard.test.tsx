@@ -455,8 +455,9 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
       expect(useUi.getState().blameGutterOpen).toBe(beforeBlame);
     }
 
-    // In a CommitViewer tab (`activeCommit !== null`), `v` still toggles Unified/Split,
-    // while PR file/review shortcuts (`j`, `b`) do not mutate the hidden PR.
+    // In a CommitViewer tab (`activeCommit !== null`), `v` and `j` operate on the
+    // commit view without mutating the hidden PR's `path`, while PR-only review
+    // shortcuts (`r`, `i`) are blocked.
     act(() => {
       useUi.setState({
         activeModal: null,
@@ -474,8 +475,15 @@ describe("Keyboard gating, Escape peeling, and Inbox Undo", () => {
     });
     const evCommitMove = new KeyboardEvent("keydown", { key: "j", cancelable: true });
     document.dispatchEvent(evCommitMove);
-    expect(evCommitMove.defaultPrevented).toBe(false);
+    expect(evCommitMove.defaultPrevented).toBe(true);
     expect(useUi.getState().path).toBe("a.ts");
+
+    const evCommitReview = new KeyboardEvent("keydown", { key: "r", cancelable: true });
+    const evCommitInbox = new KeyboardEvent("keydown", { key: "i", cancelable: true });
+    document.dispatchEvent(evCommitReview);
+    document.dispatchEvent(evCommitInbox);
+    expect(evCommitReview.defaultPrevented).toBe(false);
+    expect(evCommitInbox.defaultPrevented).toBe(false);
 
     const beforeView = useUi.getState().view;
     const evCommitView = new KeyboardEvent("keydown", { key: "v", cancelable: true });

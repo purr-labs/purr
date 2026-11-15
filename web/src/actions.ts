@@ -287,8 +287,10 @@ import {
   type UiState,
 } from "./store.ts";
 import { correspond, findOutlineSymbol, hunkLabel } from "@purr/symbols";
+import { COMMIT_MAIN_PANEL_ID, panelModelPath } from "./lib/reviewModels.ts";
 import { pickFocusedHunkSymbolId } from "./lib/symbolExpand.ts";
-import { symbolsQuery } from "./queries/symbols.ts";
+import { commitDetailQuery, repoCommitDetailQuery } from "./queries/commits.ts";
+import { cachedActiveFileSymbols } from "./queries/symbols.ts";
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -797,6 +799,24 @@ export const focusCommitFileLine = (
   });
 };
 
+/** Selects `path` in the active commit tab (clearing any one-shot line focus). */
+export const selectCommitFile = (path: string): void => {
+  useUi.setState((state) => {
+    const current = state.activeCommit;
+    if (!current) return state;
+    const { focus: _focus, ...rest } = current;
+    const shown: CommitTab = { ...rest, path };
+    return {
+      activeCommit: shown,
+      commitActiveSurface: "diff",
+      focusLine: null,
+      flashLine: null,
+      lineSelection: null,
+      commitTabs: (state.commitTabs ?? []).map((tab) => (tab.tab === current.tab ? shown : tab)),
+    };
+  });
+};
+
 /** Returns to a commit tab exactly as it was left: its parent, line and history. */
 export const activateCommitTab = (tab: CommitTab): void => {
   const currentPr = useUi.getState().pr;
@@ -1159,7 +1179,31 @@ export const retryScopeView = (ref: PrRefPayload, scope: string): void => {
  * into files the document doesn't show.
  */
 export const moveFile = (delta: number): void => {
-  const { dir } = useUi.getState();
+  const state = useUi.getState();
+  if (state.activeCommit) {
+    const c = state.activeCommit;
+    const parent = c.parent ?? "first";
+    const session =
+      state.pr && state.pr.owner === c.owner && state.pr.repo === c.repo
+        ? queryClient.getQueryData(sessionQuery(state.pr).queryKey)
+        : undefined;
+    const detail =
+      (state.pr && state.pr.owner === c.owner && state.pr.repo === c.repo && session
+        ? queryClient.getQueryData(
+            commitDetailQuery(state.pr, session.snapshotId ?? "unbound", c.oid, parent).queryKey,
+          )
+        : undefined) ??
+      queryClient.getQueryData(repoCommitDetailQuery(c.owner, c.repo, c.oid, parent).queryKey);
+    if (!detail || detail.files.length === 0) return;
+    const sorted = detail.files.toSorted((a, b) => a.path.localeCompare(b.path));
+    const currentPath = panelModelPath(COMMIT_MAIN_PANEL_ID) ?? c.path ?? sorted[0]!.path;
+    const index = sorted.findIndex((f) => f.path === currentPath);
+    const next =
+      sorted[Math.min(Math.max((index === -1 ? 0 : index) + delta, 0), sorted.length - 1)];
+    if (next) selectCommitFile(next.path);
+    return;
+  }
+  const { dir } = state;
   const ordered = orderedVisible();
   const files = dir === null ? ordered : filesUnderDir(ordered, dir);
   const index = files.findIndex((file) => file.path === useUi.getState().path);
@@ -4348,6 +4392,11 @@ export const jumpToNote = recordedJump(
  */
 export const jumpToMoveLocation = recordedJump(
   (location: MoveLocation, side: Side, options: { split?: boolean } = {}): void => {
+    if (useUi.getState().activeCommit) {
+      loadLargeDiff(location.path);
+      focusCommitFileLine(location.path, location.startLine, { side });
+      return;
+    }
     const session = getSession();
     const currentScope = useUi.getState().scope;
     const inScope = session
@@ -4676,6 +4725,14 @@ export const jumpToSymbolLine = recordedJump(
     line: number,
     options: { split?: boolean; widenContext?: boolean } = {},
   ): void => {
+    const { activeCommit } = useUi.getState();
+    if (activeCommit) {
+      if (options.widenContext) {
+        useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
+      }
+      focusCommitFileLine(path, line, { side, fullContext: options.widenContext });
+      return;
+    }
     if (options.split) openInSplit(path);
     else selectFile(path);
     loadLargeDiff(path);
@@ -5299,16 +5356,23 @@ export const toggleWrap = (): void => {
   setWrap(!useUi.getState().wrap);
 };
 
-export const toggleFocusedRowSymbolFold = (): boolean => {
-  const { pr, path, scope, focusLine, hideWhitespace } = useUi.getState();
-  if (!pr || !path) return false;
+const activeDiffSurfaceTarget = (): { panelId?: string; path: string | null } => {
+  const state = useUi.getState();
+  if (state.activeCommit) {
+    return {
+      panelId: COMMIT_MAIN_PANEL_ID,
+      path: panelModelPath(COMMIT_MAIN_PANEL_ID) ?? state.activeCommit.path ?? null,
+    };
+  }
+  return { panelId: undefined, path: state.path };
+};
 
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
-  const snapshotId = session?.snapshotId ?? "unbound";
-  const mode = hideWhitespace ? "hidden" : "shown";
-  const cachedSymbols = queryClient.getQueryData(
-    symbolsQuery(pr, snapshotId, scope, path, mode).queryKey,
-  );
+export const toggleFocusedRowSymbolFold = (): boolean => {
+  const state = useUi.getState();
+  const { panelId, path } = activeDiffSurfaceTarget();
+  if ((!state.pr && !state.activeCommit) || !path) return false;
+
+  const cachedSymbols = cachedActiveFileSymbols(state, path);
   const newOutline = cachedSymbols?.newOutline ?? null;
 
   const activeEl =
@@ -5325,12 +5389,13 @@ export const toggleFocusedRowSymbolFold = (): boolean => {
     return true;
   }
 
+  const { focusLine } = state;
   if (!focusLine) return false;
   const [side, lineStr] = focusLine.split(":");
   const lineNum = Number(lineStr);
   if (!Number.isFinite(lineNum)) return false;
 
-  const model = displayedModel(undefined, path);
+  const model = displayedModel(panelId, path);
   if (model?.foldsByRightLine && model.foldsByRightLine.size > 0) {
     let rightLine: number | null = side === "RIGHT" ? lineNum : null;
     if (rightLine === null) {
@@ -5358,10 +5423,12 @@ export const toggleFocusedRowSymbolFold = (): boolean => {
 
 export const toggleFocusedHunkSymbol = (): void => {
   if (toggleFocusedRowSymbolFold()) return;
-  const { pr, path, scope, focusLine, hideWhitespace, symbolView } = useUi.getState();
-  if (!pr || !path) return;
+  const state = useUi.getState();
+  const { panelId, path } = activeDiffSurfaceTarget();
+  const { focusLine, symbolView } = state;
+  if ((!state.pr && !state.activeCommit) || !path) return;
 
-  const model = displayedModel(undefined, path);
+  const model = displayedModel(panelId, path);
   if (!model || model.hunks.length === 0) return;
 
   let targetHunk: DiffHunk | undefined;
@@ -5379,12 +5446,7 @@ export const toggleFocusedHunkSymbol = (): void => {
   targetHunk ??= model.hunks[0];
   if (!targetHunk) return;
 
-  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
-  const snapshotId = session?.snapshotId ?? "unbound";
-  const mode = hideWhitespace ? "hidden" : "shown";
-  const cachedSymbols = queryClient.getQueryData(
-    symbolsQuery(pr, snapshotId, scope, path, mode).queryKey,
-  );
+  const cachedSymbols = cachedActiveFileSymbols(state, path);
   const oldOutline = cachedSymbols?.oldOutline ?? null;
   const newOutline = cachedSymbols?.newOutline ?? null;
   if (!newOutline) return;

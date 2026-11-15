@@ -55,6 +55,7 @@ import {
   serveLineHistory,
   type LineHistoryParams,
 } from "./lineHistoryRoute.ts";
+import type { ProducerSession } from "./lineHistoryProducer.ts";
 import type { Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
@@ -4105,6 +4106,140 @@ export const startServer = async ({
       }),
     );
   };
+  const buildFileSymbolsPayload = async (
+    dir: string,
+    {
+      leftRev,
+      rightRev,
+      diffFile,
+      path,
+      knownRevs,
+      onFormattingComplete,
+    }: {
+      leftRev: string;
+      rightRev: string;
+      diffFile:
+        | {
+            oldPath: string | null;
+            path: string | null;
+            status: DiffResponse["files"][number]["status"];
+            binary: boolean;
+            hunks: DiffResponse["files"][number]["hunks"];
+            oldBlob?: string | null;
+            newBlob?: string | null;
+            blob?: string | null;
+          }
+        | undefined;
+      path: string;
+      knownRevs?: ReturnType<typeof knownHighlightRevs>;
+      onFormattingComplete?: (runs: LineRun[]) => void;
+    },
+  ): Promise<FileSymbolsPayload> => {
+    const oldPath = diffFile ? (diffFile.oldPath ?? diffFile.path ?? path) : path;
+    const newPath = diffFile ? (diffFile.path ?? diffFile.oldPath ?? path) : path;
+    const runs: LineRun[] =
+      diffFile && !diffFile.binary && diffFile.hunks.length > 0
+        ? extractChangeBlocks(diffFile.hunks)
+        : [];
+
+    const warmSides: { rev: string; path: string }[] = [];
+    if (diffFile?.status !== "added" && oldPath && leftRev) {
+      warmSides.push({ rev: leftRev, path: oldPath });
+    }
+    if (diffFile?.status !== "removed" && newPath && rightRev) {
+      warmSides.push({ rev: rightRev, path: newPath });
+    }
+    if (warmSides.length > 0) {
+      void highlightSides.highlight(dir, warmSides, "foreground", knownRevs).catch(() => undefined);
+    }
+
+    const sideOutline = (rev: string, sidePath: string): Promise<ServerBlobOutline | null> =>
+      rev
+        ? highlightSides
+            .outline(dir, [{ rev, path: sidePath }], "background", knownRevs)
+            .then(([out]) => out ?? null)
+            .catch(() => null)
+        : Promise.resolve(null);
+    const [oldOutline, newOutline, formattingOnlyRuns, movesRes] = await Promise.all([
+      sideOutline(leftRev, oldPath),
+      sideOutline(rightRev, newPath),
+      leftRev && rightRev
+        ? highlightSides
+            .formatting(
+              dir,
+              { rev: leftRev, path: oldPath },
+              { rev: rightRev, path: newPath },
+              runs,
+              onFormattingComplete ? "background" : "foreground",
+              knownRevs,
+              onFormattingComplete,
+            )
+            .catch(() => [])
+        : Promise.resolve<LineRun[]>([]),
+      leftRev && rightRev
+        ? moveService.peek(
+            {
+              repoDir: dir,
+              baseRev: leftRev,
+              headRev: rightRev,
+            },
+            { allowIncomplete: true },
+          )
+        : Promise.resolve(null),
+    ]);
+    const rows = diffFile ? diffFile.hunks.flatMap((h) => h.lines) : [];
+    const changed =
+      oldOutline === null && newOutline === null
+        ? []
+        : changedSymbols(oldOutline, newOutline, rows, {
+            moves: movesRes?.moves,
+            oldPath: diffFile ? diffFile.oldPath : oldPath,
+            newPath: diffFile ? diffFile.path : newPath,
+            formattingOnlyRuns,
+          });
+    const oldBlob =
+      diffFile?.oldBlob && diffFile.oldBlob !== store.ABSENT_BLOB
+        ? diffFile.oldBlob
+        : (oldOutline?.blob ?? null);
+    const newBlob =
+      diffFile?.newBlob && diffFile.newBlob !== store.ABSENT_BLOB
+        ? diffFile.newBlob
+        : diffFile?.blob && diffFile.blob !== store.ABSENT_BLOB
+          ? diffFile.blob
+          : (newOutline?.blob ?? null);
+    return {
+      oldBlob,
+      newBlob,
+      oldOutline: toWireBlobOutline(oldOutline),
+      newOutline: toWireBlobOutline(newOutline),
+      changed,
+      formattingOnlyRuns,
+    };
+  };
+
+  const repoProducerSessions = createCache<string, ProducerSession>(
+    {
+      name: "repoLineHistoryProducers",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 64,
+    },
+    { account, scope: serverDisposerScope, now },
+    (dir) => dir,
+  );
+  const repoProducerSessionFor = (dir: string): ProducerSession => {
+    const cached = repoProducerSessions.peek(dir)?.value;
+    if (cached) return cached;
+    const created: ProducerSession = {
+      dir,
+      pr: { commits: [] },
+      owner: { scope: serverDisposerScope, account },
+    };
+    repoProducerSessions.put(dir, { kind: "ok", value: created });
+    return created;
+  };
+
   /**
    * GET /api/repos/:owner/:repo/definition: a definition lookup at any
    * revision of the clone, outside a PR. `diffOid` (with `parent`, as the
@@ -6113,93 +6248,24 @@ export const startServer = async ({
           entry.session,
         );
       }
-      const oldPath = diffFile ? (diffFile.oldPath ?? diffFile.path ?? path) : path;
-      const newPath = diffFile ? (diffFile.path ?? diffFile.oldPath ?? path) : path;
-      const knownRevs = knownHighlightRevs(entry.session);
-      const runs: LineRun[] =
-        diffFile && !diffFile.binary && diffFile.hunks.length > 0
-          ? extractChangeBlocks(diffFile.hunks)
-          : [];
       const scopeParam = scopes.raw["query.commit"] ?? "head";
-
-      const warmSides: { rev: string; path: string }[] = [];
-      if (diffFile?.status !== "added" && oldPath) {
-        warmSides.push({ rev: resolved.left, path: oldPath });
-      }
-      if (diffFile?.status !== "removed" && newPath) {
-        warmSides.push({ rev: resolved.right, path: newPath });
-      }
-      if (warmSides.length > 0) {
-        void highlightSides
-          .highlight(entry.session.dir, warmSides, "foreground", knownRevs)
-          .catch(() => undefined);
-      }
-
-      const sideOutline = (rev: string, sidePath: string): Promise<ServerBlobOutline | null> =>
-        highlightSides
-          .outline(entry.session.dir, [{ rev, path: sidePath }], "background", knownRevs)
-          .then(([out]) => out ?? null)
-          .catch(() => null);
-      const [oldOutline, newOutline, formattingOnlyRuns, movesRes] = await Promise.all([
-        sideOutline(resolved.left, oldPath),
-        sideOutline(resolved.right, newPath),
-        highlightSides
-          .formatting(
-            entry.session.dir,
-            { rev: resolved.left, path: oldPath },
-            { rev: resolved.right, path: newPath },
-            runs,
-            "background",
-            knownRevs,
-            (formattingRuns) => {
-              if (formattingRuns.length === 0) return;
-              publishFormattingUpdated({
-                owner: ref.owner,
-                repo: ref.repo,
-                number: ref.number,
-                scope: scopeParam,
-                path,
-              });
-            },
-          )
-          .catch(() => []),
-        moveService.peek(
-          {
-            repoDir: entry.session.dir,
-            baseRev: resolved.left,
-            headRev: resolved.right,
-          },
-          { allowIncomplete: true },
-        ),
-      ]);
-      const rows = diffFile ? diffFile.hunks.flatMap((h) => h.lines) : [];
-      const changed =
-        oldOutline === null && newOutline === null
-          ? []
-          : changedSymbols(oldOutline, newOutline, rows, {
-              moves: movesRes?.moves,
-              oldPath: diffFile ? diffFile.oldPath : oldPath,
-              newPath: diffFile ? diffFile.path : newPath,
-              formattingOnlyRuns,
-            });
-      const oldBlob =
-        diffFile?.oldBlob && diffFile.oldBlob !== store.ABSENT_BLOB
-          ? diffFile.oldBlob
-          : (oldOutline?.blob ?? null);
-      const newBlob =
-        diffFile?.newBlob && diffFile.newBlob !== store.ABSENT_BLOB
-          ? diffFile.newBlob
-          : diffFile?.blob && diffFile.blob !== store.ABSENT_BLOB
-            ? diffFile.blob
-            : (newOutline?.blob ?? null);
-      return {
-        oldBlob,
-        newBlob,
-        oldOutline: toWireBlobOutline(oldOutline),
-        newOutline: toWireBlobOutline(newOutline),
-        changed,
-        formattingOnlyRuns,
-      };
+      return buildFileSymbolsPayload(entry.session.dir, {
+        leftRev: resolved.left === git.EMPTY_TREE_SHA ? "" : resolved.left,
+        rightRev: resolved.right,
+        diffFile,
+        path,
+        knownRevs: knownHighlightRevs(entry.session),
+        onFormattingComplete: (formattingRuns) => {
+          if (formattingRuns.length === 0) return;
+          publishFormattingUpdated({
+            owner: ref.owner,
+            repo: ref.repo,
+            number: ref.number,
+            scope: scopeParam,
+            path,
+          });
+        },
+      });
     },
 
     // Definition candidates for the identifier at (commit, path, line, column) (§4).
@@ -8564,6 +8630,184 @@ export const startServer = async ({
             ...blame,
             history: historyScope,
           };
+          return sendJson(res, 200, payload);
+        }
+
+        if (tail === "lines") {
+          const path = requireRepoPath(url.searchParams.get("path"));
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const resolved = await resolveRev(dir, rev);
+          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+          const { from, to } = requireLineRange(
+            url.searchParams.get("from"),
+            url.searchParams.get("to"),
+          );
+          const all = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
+          return sendJson(res, 200, review.sliceBlobLines(all, { rev, path, from, to }));
+        }
+
+        if (tail === "raw") {
+          const path = requireRepoPath(url.searchParams.get("path"));
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const resolved = await resolveRev(dir, rev);
+          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+          const buf = await git.rawBlob(resolved, path, dir);
+          if (buf === null) {
+            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+          }
+          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+          sendUntrustedBytes(
+            res,
+            buf,
+            contentType,
+            "private, immutable, max-age=31536000",
+            posix.basename(path),
+          );
+          return;
+        }
+
+        if (tail === "history") {
+          const path = requireRepoPath(url.searchParams.get("path"));
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const resolved = await resolveRev(dir, rev);
+          if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
+          try {
+            const { commits, truncated, history } = await git.fileHistory(resolved, path, dir);
+            return sendJson(res, 200, {
+              path,
+              commits,
+              truncated,
+              history,
+            } satisfies HistoryPayload);
+          } catch (error) {
+            if (error instanceof git.HistoryError) throw new BadRequest(error.message);
+            throw error;
+          }
+        }
+
+        if (tail === "line-history") {
+          const rawRev = requireString(url.searchParams.get("rev"), "rev");
+          const rev = await resolveRev(dir, rawRev);
+          if (!rev) throw new BadRequest(`unknown revision: ${rawRev}`);
+          const path = requireRepoPath(url.searchParams.get("path"));
+          let params: LineHistoryParams;
+          try {
+            params = parseLineHistoryParams(url, rev, path);
+          } catch (error) {
+            if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
+            throw error;
+          }
+          try {
+            return await serveLineHistory(res, repoProducerSessionFor(dir), params, {
+              correspond: correspondenceService(),
+            });
+          } catch (error) {
+            if (error instanceof git.BlameConfigError && !res.headersSent) {
+              throw new BadRequest(error.message);
+            }
+            throw error;
+          }
+        }
+
+        const commitMovesCompareMatch = /^commits\/([0-9a-f]{7,64})\/moves\/compare$/.exec(tail);
+        if (commitMovesCompareMatch?.[1]) {
+          const oid = commitMovesCompareMatch[1];
+          const resolved = (
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+          )?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+          const id = url.searchParams.get("id");
+          const base = url.searchParams.get("base");
+          const head = url.searchParams.get("head");
+          if (!id || !base || !head) {
+            throw new BadRequest("id, base, and head query parameters are required");
+          }
+          const { parent } = await review.commitParentFor(
+            dir,
+            resolved,
+            url.searchParams.get("parent"),
+          );
+          const baseRev = parent ?? git.EMPTY_TREE_SHA;
+          const payload = await moveService.getMoveComparison({
+            repoDir: dir,
+            baseRev,
+            headRev: resolved,
+            id,
+            expectedBase: base,
+            expectedHead: head,
+            prRef: { owner, repo, number: 0 },
+          });
+          return sendJson(res, 200, payload);
+        }
+
+        const commitMovesMatch = /^commits\/([0-9a-f]{7,64})\/moves$/.exec(tail);
+        if (commitMovesMatch?.[1]) {
+          const oid = commitMovesMatch[1];
+          const resolved = (
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+          )?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+          const { parent } = await review.commitParentFor(
+            dir,
+            resolved,
+            url.searchParams.get("parent"),
+          );
+          const baseRev = parent ?? git.EMPTY_TREE_SHA;
+          if (baseRev === git.EMPTY_TREE_SHA) {
+            return sendJson(res, 200, {
+              base: baseRev,
+              head: resolved,
+              moves: [],
+              limited: false,
+              complete: true,
+              skippedFiles: 0,
+              skippedPaths: [],
+            } satisfies MovesResponse);
+          }
+          const payload = await moveService.getMoves({
+            repoDir: dir,
+            baseRev,
+            headRev: resolved,
+            prRef: { owner, repo, number: 0 },
+            scopeParam: `commit:${resolved}`,
+          });
+          return sendJson(res, 200, payload);
+        }
+
+        const commitSymbolsMatch = /^commits\/([0-9a-f]{7,64})\/symbols$/.exec(tail);
+        if (commitSymbolsMatch?.[1]) {
+          const oid = commitSymbolsMatch[1];
+          const resolved = (
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+          )?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+          const path = requireRepoPath(url.searchParams.get("path"));
+          const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
+          const diff = await review.commitDiffFor(dir, resolved, {
+            path,
+            ignoreWhitespace,
+            parent: url.searchParams.get("parent"),
+          });
+          rememberDiffResponses(dir, [diff]);
+          const diffFile =
+            diff.files.find(
+              (f) => f.path === path || f.oldPath === path || f.displayPath === path,
+            ) ?? diff.files[0];
+          const payload = await buildFileSymbolsPayload(dir, {
+            leftRev: diff.revs.left === git.EMPTY_TREE_SHA ? "" : diff.revs.left,
+            rightRev: diff.revs.right,
+            diffFile,
+            path,
+            onFormattingComplete: () => {
+              publishFormattingUpdated({
+                owner,
+                repo,
+                number: 0,
+                scope: `commit:${resolved}`,
+                path,
+              });
+            },
+          });
           return sendJson(res, 200, payload);
         }
 

@@ -2261,6 +2261,21 @@ export interface BlobLinesOptions {
 
 /** The most (rev, path) file contents kept per session for `blobLinesFor`. */
 
+export const sliceBlobLines = (
+  all: readonly string[],
+  options: BlobLinesOptions,
+): BlobLinesPayload => {
+  const to = Math.min(options.to, all.length);
+  const empty = to < options.from;
+  return {
+    rev: options.rev,
+    path: options.path,
+    from: options.from,
+    to: empty ? options.from - 1 : to,
+    lines: empty ? [] : all.slice(options.from - 1, to),
+  };
+};
+
 /**
  * The GET .../lines route: lines `from..to` of `path` at `rev`, `to` clipped
  * to the file's last line (empty past the end, or for a file absent there).
@@ -2281,15 +2296,7 @@ export const blobLinesFor = async (
       cache.put(session, key, { kind: "ok", value: all });
     }
   }
-  const to = Math.min(options.to, all.length);
-  const empty = to < options.from;
-  return {
-    rev: options.rev,
-    path: options.path,
-    from: options.from,
-    to: empty ? options.from - 1 : to,
-    lines: empty ? [] : all.slice(options.from - 1, to),
-  };
+  return sliceBlobLines(all, options);
 };
 
 /** The GET .../history route's payload. */

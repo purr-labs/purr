@@ -123,7 +123,7 @@ const EMPTY_CHANGED_SYMBOLS: readonly ChangedSymbol[] = [];
 
 export interface ChangedSymbolsMenuProps {
   path: string;
-  file: FileView | null;
+  file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
 }
 
 export const ChangedSymbolsMenu = ({ path, file }: ChangedSymbolsMenuProps): ReactNode => {
@@ -149,7 +149,7 @@ const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): Reac
 
   useEffect(() => {
     const unsubscribe = useUi.subscribe((state, prev) => {
-      if (state.scope !== prev.scope) {
+      if (state.scope !== prev.scope || state.activeCommit?.oid !== prev.activeCommit?.oid) {
         setOpen((cur) => (cur ? false : cur));
       }
     });
@@ -226,7 +226,7 @@ const ChangedSymbolsOpenPopup = ({
   onClose,
 }: {
   path: string;
-  file: FileView | null;
+  file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
   payload: FileSymbolsPayload;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;

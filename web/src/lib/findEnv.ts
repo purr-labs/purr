@@ -73,7 +73,11 @@ export const appFindEnv = (panelId: string): FindEnv => ({
     }
     const anchor = readerAnchor(panelId);
     if (!anchor) return 0;
-    const section = anchor.sectionPath ?? panelPlace(useUi.getState(), panelId).path ?? "";
+    const surface = getFindSurface(panelId);
+    const section =
+      anchor.sectionPath ??
+      (surface ? surface.activePath() : panelPlace(useUi.getState(), panelId).path) ??
+      "";
     return index.rowOfKey(section, anchor.key) ?? 0;
   },
   activePath: () => {

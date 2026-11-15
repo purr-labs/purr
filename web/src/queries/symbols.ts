@@ -7,13 +7,14 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { FileSymbolsPayload, PrRefPayload, WhitespaceMode } from "@purr/api-types";
-import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { SupersededAnswer } from "../lib/adoption.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { prPath } from "../lib/prRef.ts";
 import { queryClient } from "../queryClient.ts";
-import { useUi } from "../store.ts";
+import { useUi, type UiState } from "../store.ts";
 import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
-import { prKey, symbolsDisabledKey, symbolsKey } from "./keys.ts";
+import { prKey, repoSymbolsKey, symbolsDisabledKey, symbolsKey } from "./keys.ts";
 import { extractSessionContext, SessionContext, sessionQuery } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
 
@@ -71,10 +72,65 @@ export const symbolsQuery = (
       }),
   });
 
+export const repoSymbolsUrl = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path: string,
+  ws: WhitespaceMode = "shown",
+  parent: string = "first",
+): string => {
+  const params = new URLSearchParams({ path });
+  if (ws === "hidden") params.set("ws", "hide");
+  if (parent && parent !== "first") params.set("parent", parent);
+  return `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/symbols?${params}`;
+};
+
+export const repoSymbolsQuery = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path: string,
+  ws: WhitespaceMode = "shown",
+  parent: string = "first",
+): QueryDef<FileSymbolsPayload, DefaultError, ReturnType<typeof repoSymbolsKey>> =>
+  defineQuery({
+    class: "snapshot",
+    account: "local",
+    queryKey: repoSymbolsKey(owner, repo, oid, path, ws, parent),
+    staleTime: 5 * 60_000,
+    retry: symbolsRetry,
+    terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
+    queryFn: ({ signal }): Promise<FileSymbolsPayload> =>
+      api<FileSymbolsPayload>(repoSymbolsUrl(owner, repo, oid, path, ws, parent), { signal }),
+  });
+
+export const cachedActiveFileSymbols = (
+  state: Pick<UiState, "pr" | "scope" | "hideWhitespace" | "activeCommit">,
+  path: string,
+): FileSymbolsPayload | undefined => {
+  const ws: WhitespaceMode = state.hideWhitespace ? "hidden" : "shown";
+  if (state.activeCommit) {
+    const c = state.activeCommit;
+    return queryClient.getQueryData(
+      repoSymbolsQuery(c.owner, c.repo, c.oid, path, ws, c.parent ?? "first").queryKey,
+    );
+  }
+  if (!state.pr) return undefined;
+  const session = queryClient.getQueryData(sessionQuery(state.pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  return queryClient.getQueryData(
+    symbolsQuery(state.pr, snapshotId, state.scope, path, ws).queryKey,
+  );
+};
+
 export const useFileSymbols = (
   path: string | null,
   options?: { enabled?: boolean; snapshotId?: string },
 ): UseQueryResult<FileSymbolsPayload> => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const pr = useUi((state) => state.pr);
   const stateKey = useUi((state) =>
     state.booted && !state.hideWhitespace
@@ -89,6 +145,7 @@ export const useFileSymbols = (
 
   const contextValue = useContext(SessionContext);
   const snapshotId = (() => {
+    if (commitTarget !== null) return undefined;
     if (options?.snapshotId !== undefined) return options.snapshotId;
     if (pr === null) return undefined;
     const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
@@ -100,20 +157,59 @@ export const useFileSymbols = (
   })();
   const enabledOpt = options?.enabled ?? true;
 
-  const isEnabled =
-    enabledOpt && pr !== null && booted && path !== null && path !== "" && snapshotId !== undefined;
+  const isCommitEnabled =
+    enabledOpt &&
+    commitTarget !== null &&
+    commitTarget.owner !== "" &&
+    commitTarget.repo !== "" &&
+    commitTarget.oid !== "" &&
+    path !== null &&
+    path !== "";
+  const isPrEnabled =
+    enabledOpt &&
+    commitTarget === null &&
+    pr !== null &&
+    booted &&
+    path !== null &&
+    path !== "" &&
+    snapshotId !== undefined;
 
-  const queryOptions = useMemo(
-    () =>
-      isEnabled
-        ? {
-            ...symbolsQuery(pr, snapshotId, scope, path, ws),
-            enabled: true,
-            notifyOnChangeProps: SYMBOLS_NOTIFY_PROPS,
-          }
-        : DISABLED_SYMBOLS_OPTIONS,
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, path, ws, isEnabled],
-  );
+  const commitOwner = commitTarget?.owner ?? "";
+  const commitRepo = commitTarget?.repo ?? "";
+  const commitOid = commitTarget?.oid ?? "";
+  const commitParent = commitTarget?.parent ?? "first";
+
+  const queryOptions = useMemo(() => {
+    if (isCommitEnabled && path !== null) {
+      return {
+        ...repoSymbolsQuery(commitOwner, commitRepo, commitOid, path, ws, commitParent),
+        enabled: true,
+        notifyOnChangeProps: SYMBOLS_NOTIFY_PROPS,
+      };
+    }
+    if (isPrEnabled && pr !== null && path !== null && snapshotId !== undefined) {
+      return {
+        ...symbolsQuery(pr, snapshotId, scope, path, ws),
+        enabled: true,
+        notifyOnChangeProps: SYMBOLS_NOTIFY_PROPS,
+      };
+    }
+    return DISABLED_SYMBOLS_OPTIONS;
+  }, [
+    isCommitEnabled,
+    commitOwner,
+    commitRepo,
+    commitOid,
+    commitParent,
+    isPrEnabled,
+    pr?.owner,
+    pr?.repo,
+    pr?.number,
+    snapshotId,
+    scope,
+    path,
+    ws,
+  ]);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(queryOptions as UseQueryOptions<FileSymbolsPayload>);

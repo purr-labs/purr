@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -30,6 +31,7 @@ import { useDismissible } from "../lib/dismissStack.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
 import { sliceHtml } from "../lib/markRanges.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import {
   buildContextLineRequests,
   buildLeadingContextRows,
@@ -397,8 +399,16 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
         : null,
     [targetRev, effectiveMove.target.path],
   );
-  const sourceHighlight = useBlobHighlight(sourceSide);
-  const targetHighlight = useBlobHighlight(targetSide);
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((s) => s.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
+  const isCommitSurface = commitTarget !== null;
+  const highlightRepo = useMemo(
+    () => (commitTarget ? { owner: commitTarget.owner, repo: commitTarget.repo } : undefined),
+    [commitTarget?.owner, commitTarget?.repo],
+  );
+  const sourceHighlight = useBlobHighlight(sourceSide, highlightRepo);
+  const targetHighlight = useBlobHighlight(targetSide, highlightRepo);
 
   const lineRequests = useMemo(
     () => buildContextLineRequests(effectiveMove, effectiveBase, effectiveHead, contextLines),
@@ -906,68 +916,69 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   </span>
                 )}
               </div>
-              {!isSinceReview ? (
-                (() => {
-                  const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
-                  const isMarkBothDisabled = coverage.totalLines === 0 || isRevisionsUnavailable;
-                  const markBothReason = isRevisionsUnavailable
-                    ? "Review marks are not ready yet"
-                    : coverage.totalLines === 0
-                      ? "Only partial lines moved — review them in the file diff"
-                      : undefined;
-                  const group = getMoveGroup(effectiveMove);
-                  const groupLabel =
-                    group?.groupRole === "target"
-                      ? "Mark consolidation reviewed"
-                      : "Mark all copies reviewed";
-                  return (
-                    <label
-                      className={`${styles.markBoth} ${isMarkBothDisabled ? styles.markBothDisabled : ""}`}
-                      title={markBothReason}
-                      onMouseDown={(e) => e.stopPropagation()}
-                    >
-                      <input
-                        ref={markBothCheckboxRef}
-                        type="checkbox"
-                        disabled={isMarkBothDisabled}
-                        checked={coverage.state === "checked"}
-                        onChange={(e) => {
-                          e.stopPropagation();
-                          if (isMarkBothDisabled) return;
-                          void handleToggleBoth();
-                        }}
-                        aria-label={
-                          markBothReason ?? (isGroup ? groupLabel : "Mark both sides reviewed")
-                        }
-                      />
-                      <span>{isGroup ? groupLabel : "Mark both sides reviewed"}</span>
-                    </label>
-                  );
-                })()
-              ) : (
-                <label
-                  className={`${styles.markBoth} ${isMarkNewPlaceDisabled ? styles.markBothDisabled : ""}`}
-                  title={isChangedEmpty ? "Nothing to review here in All changes" : undefined}
-                  onMouseDown={(e) => e.stopPropagation()}
-                >
-                  <input
-                    type="checkbox"
-                    disabled={isMarkNewPlaceDisabled}
-                    checked={isTargetFullyCovered}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (isMarkNewPlaceDisabled) return;
-                      void handleMarkNewPlaceReviewed();
-                    }}
-                    aria-label={
-                      isChangedEmpty
-                        ? "Nothing to review here in All changes"
-                        : "Mark new place reviewed"
-                    }
-                  />
-                  <span>Mark new place reviewed</span>
-                </label>
-              )}
+              {!isCommitSurface &&
+                (!isSinceReview ? (
+                  (() => {
+                    const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
+                    const isMarkBothDisabled = coverage.totalLines === 0 || isRevisionsUnavailable;
+                    const markBothReason = isRevisionsUnavailable
+                      ? "Review marks are not ready yet"
+                      : coverage.totalLines === 0
+                        ? "Only partial lines moved — review them in the file diff"
+                        : undefined;
+                    const group = getMoveGroup(effectiveMove);
+                    const groupLabel =
+                      group?.groupRole === "target"
+                        ? "Mark consolidation reviewed"
+                        : "Mark all copies reviewed";
+                    return (
+                      <label
+                        className={`${styles.markBoth} ${isMarkBothDisabled ? styles.markBothDisabled : ""}`}
+                        title={markBothReason}
+                        onMouseDown={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          ref={markBothCheckboxRef}
+                          type="checkbox"
+                          disabled={isMarkBothDisabled}
+                          checked={coverage.state === "checked"}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            if (isMarkBothDisabled) return;
+                            void handleToggleBoth();
+                          }}
+                          aria-label={
+                            markBothReason ?? (isGroup ? groupLabel : "Mark both sides reviewed")
+                          }
+                        />
+                        <span>{isGroup ? groupLabel : "Mark both sides reviewed"}</span>
+                      </label>
+                    );
+                  })()
+                ) : (
+                  <label
+                    className={`${styles.markBoth} ${isMarkNewPlaceDisabled ? styles.markBothDisabled : ""}`}
+                    title={isChangedEmpty ? "Nothing to review here in All changes" : undefined}
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <input
+                      type="checkbox"
+                      disabled={isMarkNewPlaceDisabled}
+                      checked={isTargetFullyCovered}
+                      onChange={(e) => {
+                        e.stopPropagation();
+                        if (isMarkNewPlaceDisabled) return;
+                        void handleMarkNewPlaceReviewed();
+                      }}
+                      aria-label={
+                        isChangedEmpty
+                          ? "Nothing to review here in All changes"
+                          : "Mark new place reviewed"
+                      }
+                    />
+                    <span>Mark new place reviewed</span>
+                  </label>
+                ))}
               <button
                 type="button"
                 className="move-comparison-close-btn"

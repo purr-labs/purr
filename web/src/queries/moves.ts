@@ -1,5 +1,5 @@
 import { queryClient } from "../queryClient.ts";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
 import type {
   MoveComparisonResponse,
@@ -7,7 +7,8 @@ import type {
   MovesResponse,
   PrRefPayload,
 } from "@purr/api-types";
-import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { prPath } from "../lib/prRef.ts";
 import { formatScope, parseScope } from "../lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
@@ -24,6 +25,8 @@ import {
   movedSinceReviewKey,
   movesDisabledKey,
   movesKey,
+  repoMoveComparisonKey,
+  repoMovesKey,
 } from "./keys.ts";
 import { sessionQuery, useSnapshotId } from "./session.ts";
 import { snapshotApi } from "./snapshot.ts";
@@ -152,29 +155,118 @@ export const invalidateMovedSinceReview = (ref: PrRefPayload, snapshotId?: strin
   });
 };
 
+export const repoMovesQuery = (
+  owner: string,
+  repo: string,
+  oid: string,
+  parent = "first",
+): QueryDef<MovesResponse, DefaultError, ReturnType<typeof repoMovesKey>> =>
+  defineQuery({
+    class: "resolution",
+    account: "local",
+    queryKey: repoMovesKey(owner, repo, oid, parent),
+    staleTime: 5 * 60_000,
+    // Phase A returns `complete: false` while Phase B finishes in the background worker;
+    // SSE `move-index-updated` pushes completion immediately, and this short interval
+    // guarantees convergence even if SSE is reconnecting or absent.
+    refetchInterval: (query) => (query.state.data?.complete === false ? 500 : false),
+    retry: movesRetry,
+    terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
+    queryFn: async (): Promise<MovesResponse> => {
+      const params = new URLSearchParams();
+      if (parent && parent !== "first") params.set("parent", parent);
+      const qs = params.toString();
+      const scopeKey = `commit:${owner}/${repo}@${oid}^${parent}`;
+      const seq = nextMovesRequestSeq(scopeKey);
+      const res = await api<MovesResponse>(
+        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
+      );
+      return tagMovesResponse(res, seq);
+    },
+  });
+
+export const repoMoveComparisonQuery = (
+  owner: string,
+  repo: string,
+  oid: string,
+  id: string,
+  base: string,
+  head: string,
+  parent = "first",
+): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof repoMoveComparisonKey>> =>
+  defineQuery({
+    class: "resolution",
+    account: "local",
+    queryKey: repoMoveComparisonKey(owner, repo, oid, id, base, head, parent),
+    staleTime: 5 * 60_000,
+    retry: false,
+    queryFn: (): Promise<MoveComparisonResponse> => {
+      const params = new URLSearchParams({ id, base, head });
+      if (parent && parent !== "first") params.set("parent", parent);
+      return api<MoveComparisonResponse>(
+        `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
+      );
+    },
+  });
+
 export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<MovesResponse> => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const booted = useUi((state) => state.booted);
   const isEnabled = options.enabled ?? true;
-  const snapshotOptions = useMemo(() => ({ enabled: isEnabled }), [isEnabled]);
+  const snapshotOptions = useMemo(
+    () => ({ enabled: isEnabled && commitTarget === null }),
+    [isEnabled, commitTarget],
+  );
   const snapshotId = useSnapshotId(pr, snapshotOptions);
 
-  const hasIdentity = pr !== null && booted && snapshotId !== undefined;
-  const optionsResult = useMemo(
-    () =>
-      hasIdentity
-        ? {
-            ...movesQuery(pr, snapshotId, scope),
-            enabled: isEnabled,
-          }
-        : {
-            queryKey: movesDisabledKey(snapshotId, scope),
-            queryFn: (): Promise<MovesResponse> => Promise.reject(new Error("no moves query")),
-            enabled: false,
-          },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, isEnabled, hasIdentity],
-  );
+  const hasCommitIdentity =
+    commitTarget !== null &&
+    commitTarget.owner !== "" &&
+    commitTarget.repo !== "" &&
+    commitTarget.oid !== "";
+  const hasPrIdentity = commitTarget === null && pr !== null && booted && snapshotId !== undefined;
+
+  const commitOwner = commitTarget?.owner ?? "";
+  const commitRepo = commitTarget?.repo ?? "";
+  const commitOid = commitTarget?.oid ?? "";
+  const commitParent = commitTarget?.parent ?? "first";
+
+  const optionsResult = useMemo(() => {
+    if (hasCommitIdentity) {
+      return {
+        ...repoMovesQuery(commitOwner, commitRepo, commitOid, commitParent),
+        enabled: isEnabled,
+      };
+    }
+    if (hasPrIdentity && pr !== null && snapshotId !== undefined) {
+      return {
+        ...movesQuery(pr, snapshotId, scope),
+        enabled: isEnabled,
+      };
+    }
+    return {
+      queryKey: movesDisabledKey(snapshotId, scope),
+      queryFn: (): Promise<MovesResponse> => Promise.reject(new Error("no moves query")),
+      enabled: false,
+    };
+  }, [
+    hasCommitIdentity,
+    commitOwner,
+    commitRepo,
+    commitOid,
+    commitParent,
+    hasPrIdentity,
+    pr?.owner,
+    pr?.repo,
+    pr?.number,
+    snapshotId,
+    scope,
+    isEnabled,
+  ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);
 };
@@ -184,31 +276,77 @@ export const useMoveComparison = (
   expectedBase?: string,
   expectedHead?: string,
 ): UseQueryResult<MoveComparisonResponse> => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const booted = useUi((state) => state.booted);
   const base = expectedBase && expectedBase.length > 0 ? expectedBase : undefined;
   const head = expectedHead && expectedHead.length > 0 ? expectedHead : undefined;
-  const snapshotId = useSnapshotId(pr);
+  const snapshotOptions = useMemo(() => ({ enabled: commitTarget === null }), [commitTarget]);
+  const snapshotId = useSnapshotId(pr, snapshotOptions);
 
-  const isEnabled =
-    pr !== null && booted && Boolean(id && base && head) && snapshotId !== undefined;
+  const hasCommitInputs =
+    commitTarget !== null &&
+    commitTarget.owner !== "" &&
+    commitTarget.repo !== "" &&
+    commitTarget.oid !== "" &&
+    Boolean(id && base && head);
+  const isPrEnabled =
+    commitTarget === null &&
+    pr !== null &&
+    booted &&
+    Boolean(id && base && head) &&
+    snapshotId !== undefined;
 
-  const optionsResult = useMemo(
-    () =>
-      isEnabled
-        ? {
-            ...moveComparisonQuery(pr, snapshotId, id!, scope, base!, head!),
-            enabled: true,
-          }
-        : {
-            queryKey: moveComparisonDisabledKey(),
-            queryFn: (): Promise<MoveComparisonResponse> =>
-              Promise.reject(new Error("no comparison")),
-            enabled: false,
-          },
-    [pr?.owner, pr?.repo, pr?.number, snapshotId, id, scope, base, head, isEnabled],
-  );
+  const commitOwner = commitTarget?.owner ?? "";
+  const commitRepo = commitTarget?.repo ?? "";
+  const commitOid = commitTarget?.oid ?? "";
+  const commitParent = commitTarget?.parent ?? "first";
+
+  const optionsResult = useMemo(() => {
+    if (hasCommitInputs && id && base && head) {
+      return {
+        ...repoMoveComparisonQuery(
+          commitOwner,
+          commitRepo,
+          commitOid,
+          id,
+          base,
+          head,
+          commitParent,
+        ),
+        enabled: true,
+      };
+    }
+    if (isPrEnabled && pr !== null && snapshotId !== undefined && id && base && head) {
+      return {
+        ...moveComparisonQuery(pr, snapshotId, id, scope, base, head),
+        enabled: true,
+      };
+    }
+    return {
+      queryKey: moveComparisonDisabledKey(),
+      queryFn: (): Promise<MoveComparisonResponse> => Promise.reject(new Error("no comparison")),
+      enabled: false,
+    };
+  }, [
+    hasCommitInputs,
+    commitOwner,
+    commitRepo,
+    commitOid,
+    commitParent,
+    isPrEnabled,
+    pr?.owner,
+    pr?.repo,
+    pr?.number,
+    snapshotId,
+    id,
+    scope,
+    base,
+    head,
+  ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);
 };

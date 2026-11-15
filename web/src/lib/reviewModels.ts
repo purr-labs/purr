@@ -82,6 +82,17 @@ const listeners = new Set<() => void>();
 /** A table's key: its pane (none in single-pane tests) and its path. */
 const keyOf = (panelId: string | undefined, path: string): string => `${panelId ?? ""}\0${path}`;
 
+export const COMMIT_MAIN_PANEL_ID = "commit-main";
+
+/** Returns the path of the single published model in `panelId`, if any. */
+export const panelModelPath = (panelId: string): string | null => {
+  const prefix = `${panelId}\0`;
+  for (const [key, model] of models) {
+    if (key.startsWith(prefix)) return model.path;
+  }
+  return null;
+};
+
 /** Publishes `model` for the table at `path` in `panelId`; the returned call withdraws it. */
 export const publishReviewModel = (
   panelId: string | undefined,

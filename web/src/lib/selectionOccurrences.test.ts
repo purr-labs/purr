@@ -243,9 +243,8 @@ describe("selectionOccurrences pure matcher", () => {
         wholeWord: false,
         slotKey: "0:foo",
         at: {
-          kind: "commit",
-          pane: "main",
-          oid: "abc",
+          kind: "diff",
+          pane: "commit-main",
           path: "a.ts",
           side: "LEFT",
           line: 3,
@@ -257,11 +256,11 @@ describe("selectionOccurrences pure matcher", () => {
       expect(occurrenceKeyForText(occSub, "const foobar = 1;")).toBe("0:foo");
     });
 
-    it("cellAt reads structured identity (including panel, textLength, and offsets) from diff, commit, and blob table/row attributes", () => {
+    it("cellAt reads structured identity (including panel, textLength, and offsets) from diff and blob table/row attributes", () => {
       const host = document.createElement("div");
       host.innerHTML = `
         <div data-panel-id="split-1"><table data-path="a.ts"><tr data-left-key="LEFT:7"><td id="diff-cell" data-code-cell data-side="LEFT"></td></tr></table></div>
-        <table data-panel-id="commit-tab-1" data-commit="abc1234" data-path="a.ts"><tr><td id="commit-cell" data-code-cell data-side="RIGHT" data-line="3"></td></tr></table>
+        <div data-panel-id="commit-tab-1"><table data-commit="abc1234" data-path="a.ts"><tr data-right-key="RIGHT:3"><td id="commit-cell" data-code-cell data-side="RIGHT"></td></tr></table></div>
         <table data-panel-id="blob-2" data-path="a.ts" data-rev="rev1"><tr><td id="blob-cell" data-code-cell data-line="9"></td></tr></table>
       `;
       expect(cellAt(host.querySelector<HTMLElement>("#diff-cell")!, 20, 2, 7)).toEqual({
@@ -275,9 +274,8 @@ describe("selectionOccurrences pure matcher", () => {
         focusOffset: 7,
       });
       expect(cellAt(host.querySelector<HTMLElement>("#commit-cell")!, 15, 10, 4)).toEqual({
-        kind: "commit",
+        kind: "diff",
         pane: "commit-tab-1",
-        oid: "abc1234",
         path: "a.ts",
         side: "RIGHT",
         line: 3,
@@ -1335,7 +1333,9 @@ describe("selectionOccurrences real pane rendering", () => {
       );
       expect(blobCells).toHaveLength(2);
 
-      const commitFirstText = commitCells[0]!.querySelector(".code-body")!.firstChild!;
+      const commitFirstText = commitCells[0]!.querySelector(
+        ".code-body > span:not(.marker)",
+      )!.firstChild!;
       act(() => {
         document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
         selectRange(commitFirstText, 6, commitFirstText, 10); // first "item"

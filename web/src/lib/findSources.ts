@@ -11,10 +11,10 @@ import { collapsedSections } from "./collapsedSections.ts";
 import { cellText, findSegments, type FindFile } from "./find.ts";
 import { fileInScope } from "./files.ts";
 import { isGated } from "./largeDiff.ts";
-import { reviewModel, type RenderedFindModel } from "./reviewModels.ts";
+import { COMMIT_MAIN_PANEL_ID, reviewModel, type RenderedFindModel } from "./reviewModels.ts";
 import { sectionOrder } from "./sectionOrder.ts";
 
-export const COMMIT_MAIN_PANEL_ID = "commit-main";
+export { COMMIT_MAIN_PANEL_ID };
 
 export interface RegisteredFindSurface {
   readonly docId: () => string | null;

@@ -110,29 +110,11 @@ export const revealMatchInScroller = (scroller: HTMLElement, row: Element): void
   const marked = mark?.getBoundingClientRect();
   const top =
     scroller.scrollTop + rect.top - bounds.top - (scroller.clientHeight - rect.height) / 2;
-
-  const markCell = mark?.closest<HTMLElement>("td[data-code-cell]");
-  const markSide = markCell?.getAttribute("data-side") === "LEFT" ? "left" : "right";
-  const splitBar =
-    marked && markCell
-      ? scroller.querySelector<HTMLElement>(`[data-split-scrollbar="${markSide}"]`)
-      : null;
-  let left = scroller.scrollLeft;
-  if (splitBar && marked && markCell) {
-    const cellRect = markCell.getBoundingClientRect();
-    const nextSplitLeft =
-      splitBar.scrollLeft +
-      Math.min(0, marked.left - cellRect.left) +
-      Math.max(0, marked.right - cellRect.right);
-    if (nextSplitLeft !== splitBar.scrollLeft) {
-      splitBar.scrollLeft = Math.max(0, nextSplitLeft);
-    }
-  } else if (marked) {
-    left =
-      scroller.scrollLeft +
+  const left = marked
+    ? scroller.scrollLeft +
       Math.min(0, marked.left - bounds.left) +
-      Math.max(0, marked.right - bounds.left - scroller.clientWidth);
-  }
+      Math.max(0, marked.right - bounds.left - scroller.clientWidth)
+    : scroller.scrollLeft;
   scroller.scrollTo({ top, left });
 };
 

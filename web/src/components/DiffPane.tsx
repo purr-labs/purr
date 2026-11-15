@@ -60,6 +60,7 @@ import type {
   CheckAnnotationLevel,
   CodeMove,
   CommentMode,
+  CommitRefPayload,
   DiffFile,
   DiffHunk,
   DiffLine,
@@ -69,6 +70,7 @@ import type {
   NotePayload,
   ReactionGroup,
   ReviewCommentPayload,
+  ReviewPayload,
   ReviewThreadPayload,
   SessionPayload,
   Side,
@@ -116,6 +118,10 @@ import {
   switchScope,
   updateComment,
 } from "../actions.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
+import { FULL_CONTEXT } from "../lib/diff.ts";
+import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
+import { useRepoFileBlame } from "../queries/blame.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
 import {
@@ -152,7 +158,11 @@ import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { ApiError, DiscardedResponseError, isSnapshotChangedError } from "../api.ts";
-import { SnapshotNoticeContent, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
+import {
+  SNAPSHOT_CHANGED_NOTICE,
+  SnapshotNoticeContent,
+  SnapshotRefreshButton,
+} from "./SnapshotChangedNotice.tsx";
 import { ImageDiffView, RENDERED_VIEW_OPTIONS } from "./ImageDiffView.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { originalExcerpt } from "../lib/inbox.ts";
@@ -334,6 +344,7 @@ import {
   highlightSides,
   prefetchDiff,
   useBlobLines,
+  useCommitDiff,
   useCommentAnchor,
   useDiff,
   useFileBlame,
@@ -372,6 +383,8 @@ export { PrefetchContext } from "../lib/prefetchContext.ts";
 import {
   beginLineSelection,
   closeFileComposer,
+  setCommitActiveSurface,
+  setHideWhitespace,
   closeNoteForm,
   dragLineSelection,
   editDraftKey,
@@ -2289,7 +2302,7 @@ const chunkEstimate = <Row,>(
 };
 
 /** The pane's scroll container, for the few writes a thread card makes to keep its place. */
-const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
+export const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
 const NO_DEPENDENCY_ITEMS: ReadonlyMap<string, readonly DependencyChangeItem[]> = new Map();
 const DependencyItemsContext =
@@ -2310,9 +2323,11 @@ const PlacementsProvider = <F extends PlacementFile>({
   noteGroups?: ReadonlyMap<string, NotePayload[]>;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
   const { scope, placements, shown, symbolMeta, annotationPlacements, expansionMount } =
     usePlacementsWithSymbols(file, revs, noteGroups, typeof children === "function");
-  const matching = useDependencyItemsFor(file.displayPath ?? "");
+  const matching = useDependencyItemsFor(isCommit ? "" : (file.displayPath ?? ""));
   const dependencyItemsMap = useMemo(() => {
     if (!matching || matching.length === 0) return NO_DEPENDENCY_ITEMS;
     const map = new Map<string, DependencyChangeItem[]>();
@@ -2331,16 +2346,20 @@ const PlacementsProvider = <F extends PlacementFile>({
         <DependencyItemsContext.Provider value={dependencyItemsMap}>
           <SymbolMetaContext.Provider value={symbolMeta}>
             {expansionMount}
-            <PlaceBlock>
-              <UnplacedThreadsBlock placements={placements} scope={scope} />
-            </PlaceBlock>
-            <PlaceBlock>
-              <UnplacedAnnotationsBlock
-                placements={annotationPlacements}
-                scope={scope}
-                shown={shown}
-              />
-            </PlaceBlock>
+            {!isCommit && (
+              <>
+                <PlaceBlock>
+                  <UnplacedThreadsBlock placements={placements} scope={scope} />
+                </PlaceBlock>
+                <PlaceBlock>
+                  <UnplacedAnnotationsBlock
+                    placements={annotationPlacements}
+                    scope={scope}
+                    shown={shown}
+                  />
+                </PlaceBlock>
+              </>
+            )}
             {typeof children === "function" ? children(shown) : children}
           </SymbolMetaContext.Provider>
         </DependencyItemsContext.Provider>
@@ -3277,6 +3296,7 @@ const LineActionsStrip = ({
   line: number;
   isChanged?: boolean;
 }): ReactNode => {
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
   const panelId = useContext(PanelIdContext);
   const blameOpen = useUi(
     (state) =>
@@ -3303,9 +3323,9 @@ const LineActionsStrip = ({
       }}
       onMouseEnter={onMouseEnter}
     >
-      <CommentButton path={path} side={side} line={line} />
-      {isChanged && <MarkButton path={path} side={side} line={line} />}
-      <NoteAddButton path={path} side={side} line={line} />
+      {!isCommit && <CommentButton path={path} side={side} line={line} />}
+      {!isCommit && isChanged && <MarkButton path={path} side={side} line={line} />}
+      {!isCommit && <NoteAddButton path={path} side={side} line={line} />}
       <BlameButton path={path} oldPath={oldPath} side={side} line={line} />
     </span>
   );
@@ -3726,10 +3746,14 @@ const HunkHead = ({
   hideHeaderText?: boolean;
   hunkId?: string;
 }): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommitSurface = surface.kind === "commit";
   const panelId = useContext(PanelIdContext);
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
 
-  const { changed: totalChanged, left } = hunkProgress(hunk, { coveredNew, coveredOld });
+  const { changed: totalChanged, left } = isCommitSurface
+    ? { changed: 0, left: 0 }
+    : hunkProgress(hunk, { coveredNew, coveredOld });
   const totalCovered = totalChanged - left;
 
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
@@ -3823,6 +3847,22 @@ const CodeHtml = memo(function CodeHtml({ html }: { html: string }): ReactNode {
   return <span dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
+const isDiffPaneActive = (
+  state: UiState,
+  panelId: string | undefined,
+  isCommit: boolean,
+): boolean =>
+  isCommit
+    ? state.commitActiveSurface === "diff"
+    : panelId
+      ? state.panels.active === panelId
+      : true;
+
+const isRowPathMatch = (state: UiState, pane: string, path: string, isCommit: boolean): boolean =>
+  isCommit ||
+  state.dir === null ||
+  (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path;
+
 /**
  * Combined per-cell selector for find + occurrence marks: returns `""` immediately
  * when neither find nor occurrence is active (zero allocations while scrolling).
@@ -3901,6 +3941,7 @@ const UnifiedRow = memo(function UnifiedRow({
   oneSided?: OneSided | null;
   fold?: SymbolFoldInfo;
 }): ReactNode {
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
@@ -3930,17 +3971,15 @@ const UnifiedRow = memo(function UnifiedRow({
   // panel showing the same file must not mirror them.
   const focused = useUi(
     (state) =>
-      (panelId ? state.panels.active === panelId : true) &&
-      (state.dir === null ||
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+      isDiffPaneActive(state, panelId, isCommit) &&
+      isRowPathMatch(state, pane, path, isCommit) &&
       number !== null &&
       state.focusLine === `${side}:${number}`,
   );
   const flashed = useUi(
     (state) =>
-      (panelId ? state.panels.active === panelId : true) &&
-      (state.dir === null ||
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+      isDiffPaneActive(state, panelId, isCommit) &&
+      isRowPathMatch(state, pane, path, isCommit) &&
       state.flashLine !== null &&
       (state.flashLine === leftKey || state.flashLine === rightKey),
   );
@@ -3948,6 +3987,7 @@ const UnifiedRow = memo(function UnifiedRow({
   // opening/closing the composer re-renders just that row.
   const composer = useUi((state) => {
     if (
+      isCommit ||
       (panelId ? state.panels.active !== panelId : false) ||
       (state.dir !== null &&
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
@@ -3963,6 +4003,7 @@ const UnifiedRow = memo(function UnifiedRow({
   });
   const noteFormOpen = useUi(
     (state) =>
+      !isCommit &&
       (panelId ? state.panels.active === panelId : true) &&
       (state.dir === null ||
         (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
@@ -4296,6 +4337,7 @@ export const RowChunk = ({
   layout,
   initiallyMounted,
   targetAnchor,
+  head,
   render,
 }: {
   path: string;
@@ -4309,6 +4351,12 @@ export const RowChunk = ({
   layout: string;
   initiallyMounted: boolean;
   targetAnchor?: string | null;
+  /**
+   * Optional sticky `<HunkHead>` row for the first chunk of a hunk. Kept mounted
+   * inside the `<tbody>` even when the body rows recycle to a placeholder so the
+   * sticky header never vanishes when scrolling deep into an expanded hunk.
+   */
+  head?: ReactNode;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
   render: () => ReactNode;
 }): ReactNode => {
@@ -4320,6 +4368,9 @@ export const RowChunk = ({
   );
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
+  const hasHeadRef = useRef(Boolean(head));
+  hasHeadRef.current = Boolean(head);
+  const headHeightRef = useRef<number | null>(null);
   // The chunk's height lookups and requests are at the pane's width now.
   const paneWidth = useContext(PaneWidthContext);
   const heightLayout = withWidth(layout, paneWidth.current ?? 0);
@@ -4330,13 +4381,15 @@ export const RowChunk = ({
   requestRef.current = { path, ranges, id, layout: heightLayout };
   const ref = useRef<HTMLTableSectionElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
   const chunkPanel = useContext(PanelIdContext);
   const chunkPanelId = chunkPanel ?? "main";
   const mustMount = useUi((state) => {
     if (mounted) return false;
     // Find's current match (and so its pending reveal) mounts in any section
     // of the active panel, not only the active file's.
-    const panelActive = chunkPanel === undefined || state.panels.active === chunkPanel;
+    const panelActive = isDiffPaneActive(state, chunkPanel, isCommit);
     const f = state.find[chunkPanelId];
     if (
       panelActive &&
@@ -4346,14 +4399,10 @@ export const RowChunk = ({
       keyInRanges(`${f.current.side}:${f.current.line}`, ranges)
     )
       return true;
-    if (
-      !panelActive ||
-      (state.dir !== null &&
-        (state.panels.panels.find((p) => p.id === chunkPanelId)?.path ?? state.path) !== path)
-    )
-      return false;
+    if (!panelActive || !isRowPathMatch(state, chunkPanelId, path, isCommit)) return false;
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
+    if (isCommit) return false;
     // A Back/Forward restore pins its anchor's chunk (spec 2026-10-05 §3.7).
     const pin = state.restorePin;
     if (
@@ -4384,6 +4433,9 @@ export const RowChunk = ({
           recycler.cancel(element);
           if (!mountedRef.current) startTransition(() => setMounted(true));
         } else if (mountedRef.current) {
+          if (hasHeadRef.current && element.firstElementChild) {
+            headHeightRef.current = element.firstElementChild.getBoundingClientRect().height;
+          }
           recycler.requestUnmount(element, {
             ...requestRef.current,
             height: entry.boundingClientRect.height,
@@ -4417,6 +4469,11 @@ export const RowChunk = ({
     io.observe(element);
   }, [mounted]);
   const measured = recycler.heightOf(id, heightLayout);
+  const headDeduction = head
+    ? measured !== undefined
+      ? (headHeightRef.current ?? ROW_HEIGHT)
+      : ROW_HEIGHT
+    : 0;
   return (
     <tbody
       ref={ref}
@@ -4440,13 +4497,14 @@ export const RowChunk = ({
           (Number.isFinite(ranges.rightMax) && ranges.rightMax >= 0 ? ranges.rightMax : 0),
       )}
     >
+      {head}
       {mounted || mustMount ? (
         render()
       ) : (
         <tr
           aria-hidden="true"
           {...{ [PLACEHOLDER_ATTRIBUTE]: "" }}
-          style={{ height: measured ?? estimate }}
+          style={{ height: Math.max(0, (measured ?? estimate) - headDeduction) }}
         >
           <td colSpan={columns} />
         </tr>
@@ -4471,9 +4529,28 @@ const UnifiedRows = memo(function UnifiedRows({
   oneSided?: OneSided | null;
   narrow?: boolean;
 }): ReactNode {
+  const surface = useContext(DiffSurfaceContext);
+  const highlightRepo = useMemo(
+    () =>
+      surface.kind === "commit"
+        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        : undefined,
+    [
+      surface.kind,
+      surface.kind === "commit" ? surface.owner : "",
+      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.generated : false,
+    ],
+  );
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
-  const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
+  const highlighted = useFileHighlight(
+    file,
+    useContext(RowRevsContext),
+    placeholder,
+    undefined,
+    highlightRepo,
+  );
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
@@ -4553,19 +4630,19 @@ const UnifiedRows = memo(function UnifiedRows({
             layout={blockLayout}
             initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
             targetAnchor={targetAnchor}
-            render={() => (
-              <>
-                {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-                {chunk.rows.map((line, lineIndex) =>
-                  row(
-                    line,
-                    chunk.hunkIndex,
-                    lineIndex,
-                    file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
-                  ),
-                )}
-              </>
-            )}
+            head={
+              chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+            }
+            render={() =>
+              chunk.rows.map((line, lineIndex) =>
+                row(
+                  line,
+                  chunk.hunkIndex,
+                  lineIndex,
+                  file.hunks[chunk.hunkIndex]?.lines[chunk.hunkOffset + lineIndex - 1],
+                ),
+              )
+            }
           />
         ))}
       </BlobHighlightContext.Provider>
@@ -4746,6 +4823,7 @@ const SplitRow = memo(function SplitRow({
   noteGroups: Map<string, NotePayload[]>;
   rightFold?: SymbolFoldInfo;
 }): ReactNode {
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
   const pairMarksKey = useUi((s) => splitPairMarksKey(s, pane, path, left, right));
@@ -4766,22 +4844,21 @@ const SplitRow = memo(function SplitRow({
   }
   const focused = useUi(
     (state) =>
-      (panelId ? state.panels.active === panelId : true) &&
-      (state.dir === null ||
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+      isDiffPaneActive(state, panelId, isCommit) &&
+      isRowPathMatch(state, pane, path, isCommit) &&
       ((anchor !== null && state.focusLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.focusLine === `LEFT:${leftAnchor}`)),
   );
   const flashed = useUi(
     (state) =>
-      (panelId ? state.panels.active === panelId : true) &&
-      (state.dir === null ||
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+      isDiffPaneActive(state, panelId, isCommit) &&
+      isRowPathMatch(state, pane, path, isCommit) &&
       state.flashLine !== null &&
       ((anchor !== null && state.flashLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.flashLine === `LEFT:${leftAnchor}`)),
   );
   const open = useUi((state) =>
+    !isCommit &&
     (panelId ? state.panels.active === panelId : true) &&
     (state.dir === null ||
       (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
@@ -4790,6 +4867,7 @@ const SplitRow = memo(function SplitRow({
       : null,
   );
   const noteFormTarget = useUi((state) =>
+    !isCommit &&
     (panelId ? state.panels.active === panelId : true) &&
     (state.dir === null ||
       (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path)
@@ -4912,9 +4990,28 @@ const SplitRows = memo(function SplitRows({
   noteGroups: Map<string, NotePayload[]>;
   narrow?: boolean;
 }): ReactNode {
+  const surface = useContext(DiffSurfaceContext);
+  const highlightRepo = useMemo(
+    () =>
+      surface.kind === "commit"
+        ? { owner: surface.owner, repo: surface.repo, generated: surface.generated }
+        : undefined,
+    [
+      surface.kind,
+      surface.kind === "commit" ? surface.owner : "",
+      surface.kind === "commit" ? surface.repo : "",
+      surface.kind === "commit" ? surface.generated : false,
+    ],
+  );
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
-  const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
+  const highlighted = useFileHighlight(
+    file,
+    useContext(RowRevsContext),
+    placeholder,
+    undefined,
+    highlightRepo,
+  );
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
@@ -5000,19 +5097,19 @@ const SplitRows = memo(function SplitRows({
             layout={blockLayout}
             initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
             targetAnchor={targetAnchor}
-            render={() => (
-              <>
-                {chunk.head && <HunkHead hunk={chunk.head} columns={totalCols} path={path} />}
-                {chunk.rows.map((pair, pairIndex) =>
-                  row(
-                    pair,
-                    chunk.hunkIndex,
-                    pairIndex,
-                    pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
-                  ),
-                )}
-              </>
-            )}
+            head={
+              chunk.head ? <HunkHead hunk={chunk.head} columns={totalCols} path={path} /> : null
+            }
+            render={() =>
+              chunk.rows.map((pair, pairIndex) =>
+                row(
+                  pair,
+                  chunk.hunkIndex,
+                  pairIndex,
+                  pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
+                ),
+              )
+            }
           />
         ))}
       </BlobHighlightContext.Provider>
@@ -5468,14 +5565,20 @@ export const SplitResizeHandle = ({
 export const useLargeDiffGate = (
   path: string | null,
   sessionProp?: SessionPayload,
+  filesOverride?: readonly FileView[],
 ): { reason: CollapseReason; collapsed: boolean } => {
   const consumerSession = useConsumerSession();
   const session = sessionProp ?? consumerSession;
   const scope = useUi((state) => state.scope);
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
   const file = useMemo(
-    () => (session && path !== null ? fileInScope(session, scope, path) : null),
-    [session, scope, path],
+    () =>
+      filesOverride && path !== null
+        ? (filesOverride.find((f) => f.path === path || f.oldPath === path) ?? null)
+        : session && path !== null
+          ? fileInScope(session, scope, path)
+          : null,
+    [filesOverride, session, scope, path],
   );
   const reason = file ? collapseReason(file) : null;
   return { reason, collapsed: file !== null && isGated(file, loadedLargeDiffs) };
@@ -5742,6 +5845,845 @@ const ReplayConflictNote = ({ session }: { session?: SessionWithRanges }): React
   );
 };
 
+const measureWidestSplitSides = (wrapEl: HTMLElement | null): { left: number; right: number } => {
+  if (!wrapEl) return { left: 0, right: 0 };
+  const widestOf = (selector: string): number => {
+    const bodies = wrapEl.querySelectorAll<HTMLElement>(selector);
+    const longest: HTMLElement[] = [];
+    let shortestKept = -1;
+    for (const el of bodies) {
+      const len = el.textContent?.length ?? 0;
+      if (longest.length < WIDEST_LINE_SAMPLE) {
+        longest.push(el);
+        if (longest.length === WIDEST_LINE_SAMPLE) {
+          longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+          shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
+        }
+        continue;
+      }
+      if (len <= shortestKept) continue;
+      longest[WIDEST_LINE_SAMPLE - 1] = el;
+      longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
+      shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
+    }
+    let widest = 0;
+    for (const el of longest) {
+      const sw = el.scrollWidth;
+      if (sw > widest) widest = sw;
+    }
+    return widest;
+  };
+  return {
+    left: widestOf("td.code.left .code-body, td.code[data-side='LEFT'] .code-body"),
+    right: widestOf("td.code.right .code-body, td.code[data-side='RIGHT'] .code-body"),
+  };
+};
+
+const useDiffTableGeometry = ({
+  file,
+  view,
+  wrap,
+  oneSided,
+  effective,
+  blameGutterOpen,
+}: {
+  file: DiffFile | null;
+  view: LayoutViewMode;
+  wrap: boolean;
+  oneSided: OneSided | null;
+  effective: LayoutViewMode;
+  blameGutterOpen: boolean;
+}) => {
+  // Not persisted — a lightweight per-pane, per-file preference (see
+  // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
+  const [splitRatio, setSplitRatio] = useState(50);
+  const splitTableRef = useRef<HTMLTableElement | null>(null);
+  useSplitSelectionIsolation(splitTableRef, effective === "split");
+  // Called unconditionally (rules of hooks) even though the table itself is
+  // reached by only some of the early returns below — the gated-then-loaded
+  // path in particular remounts the table fresh once `loadLargeDiff` lifts
+  // the gate, and this hook's callback ref re-measures it from scratch then.
+  const wrapContainerRef = useRef<HTMLDivElement | null>(null);
+  // The table wrap is a block of the place keeper: in the single-file view it
+  // is what holds the rows, beside the banners and threads above it.
+  usePlaceBlock(wrapContainerRef, { kind: "block" });
+  const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
+  const colgroupRef = useRef<HTMLTableColElement | null>(null);
+  const [splitContentWidths, setSplitContentWidths] = useState<{ left: number; right: number }>({
+    left: 0,
+    right: 0,
+  });
+
+  // Everything the imperative width paint needs that lives in React state, so
+  // the paint can read the CURRENT values without the observer callback having
+  // to be torn down and re-subscribed whenever one of them changes.
+  const paintInputs = useRef({ blameOpen: blameGutterOpen, view: effective });
+  paintInputs.current = { blameOpen: blameGutterOpen, view: effective };
+  const ratioRef = useRef(splitRatio);
+  const draggingRatioRef = useRef(false);
+  if (!draggingRatioRef.current) ratioRef.current = splitRatio;
+  const lastPaintedWidthRef = useRef<number | null>(null);
+  const contentWidthsRef = useRef(splitContentWidths);
+  contentWidthsRef.current = splitContentWidths;
+
+  const paintSplitWidth = useCallback((widthPx: number): void => {
+    wrapContainerRef.current?.style.setProperty("--diff-pane-width", `${widthPx}px`);
+    const { blameOpen, view: currentView } = paintInputs.current;
+    const ratio = ratioRef.current;
+    if (currentView !== "split") return;
+    lastPaintedWidthRef.current = widthPx;
+    const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
+    // Columns: blame-adjusted (mirrors `SplitColgroup`).
+    const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH - blameExtra);
+    const left = colTotal * (ratio / 100);
+    const right = colTotal - left;
+    // Scrollbars: NOT blame-adjusted (mirrors `codeTotal` below).
+    const barTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH);
+    const barLeft = barTotal * (ratio / 100);
+    const barRight = barTotal - barLeft;
+    const cols = colgroupRef.current?.children;
+    if (cols) {
+      // [gutter, leftCode, (blame), gutter, rightCode] — same order the
+      // measured branch of `SplitColgroup` emits.
+      const leftCol = cols[1];
+      const rightCol = cols[blameOpen ? 4 : 3];
+      if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
+      if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
+    }
+    const leftBar = leftScrollbarRef.current;
+    const rightBar = rightScrollbarRef.current;
+    const content = contentWidthsRef.current;
+    if (leftBar) {
+      leftBar.style.width = `${GUTTER_WIDTH + barLeft}px`;
+      const spacer = leftBar.firstElementChild;
+      if (spacer instanceof HTMLElement) {
+        spacer.style.width = `${Math.max(GUTTER_WIDTH + barLeft, GUTTER_WIDTH + content.left)}px`;
+      }
+    }
+    if (rightBar) {
+      rightBar.style.width = `${GUTTER_WIDTH + barRight}px`;
+      const spacer = rightBar.firstElementChild;
+      if (spacer instanceof HTMLElement) {
+        spacer.style.width = `${Math.max(GUTTER_WIDTH + barRight, GUTTER_WIDTH + content.right)}px`;
+      }
+    }
+  }, []);
+
+  const { wrapRef, tableWidthPx } = useSplitTableWidth(paintSplitWidth);
+  const [charPx, setCharPx] = useState<number | null>(cachedMonoCharPx);
+  useEffect(() => {
+    if (charPx !== null || tableWidthPx === null || !splitTableRef.current) return;
+    const measured = monoCharPx(getComputedStyle(splitTableRef.current).font);
+    if (measured !== null) setCharPx(measured);
+  });
+  const wrapChars = useMemo(
+    () =>
+      wrap && charPx !== null && tableWidthPx !== null
+        ? wrapCharsFor({
+            tableWidthPx,
+            blameOpen: blameGutterOpen,
+            splitRatio,
+            charPx,
+            gutters: view === "split" && oneSided ? 1 : 2,
+          })
+        : null,
+    [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
+  );
+
+  const paintSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = true;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+    },
+    [paintSplitWidth],
+  );
+
+  const commitSplitRatio = useCallback(
+    (ratio: number): void => {
+      draggingRatioRef.current = false;
+      ratioRef.current = ratio;
+      const width = lastPaintedWidthRef.current;
+      if (width !== null) paintSplitWidth(width);
+      setSplitRatio(ratio);
+    },
+    [paintSplitWidth],
+  );
+
+  const codeTotal = Math.max(0, (tableWidthPx ?? 800) - 2 * GUTTER_WIDTH);
+  const leftPx = codeTotal * (splitRatio / 100);
+  const rightPx = codeTotal - leftPx;
+  const leftColWidth = GUTTER_WIDTH + leftPx;
+  const rightColWidth = GUTTER_WIDTH + rightPx;
+
+  const setCombinedWrapRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      wrapContainerRef.current = node;
+      if (node && tableWidthPx !== null) {
+        node.style.setProperty("--diff-pane-width", `${tableWidthPx}px`);
+      }
+      wrapRef(node);
+    },
+    [wrapRef, tableWidthPx],
+  );
+
+  useLayoutEffect(() => {
+    if (effective !== "split" || wrap) return;
+    const { left: maxLeft, right: maxRight } = measureWidestSplitSides(wrapContainerRef.current);
+    setSplitContentWidths((prev) =>
+      prev.left === maxLeft && prev.right === maxRight ? prev : { left: maxLeft, right: maxRight },
+    );
+  }, [file, effective, wrap]);
+
+  return {
+    splitRatio,
+    splitTableRef,
+    wrapContainerRef,
+    leftScrollbarRef,
+    rightScrollbarRef,
+    colgroupRef,
+    splitContentWidths,
+    tableWidthPx,
+    wrapChars,
+    paintSplitRatio,
+    commitSplitRatio,
+    leftColWidth,
+    rightColWidth,
+    setCombinedWrapRef,
+  };
+};
+
+interface DiffTableDataAttrs {
+  "data-panel-id"?: string;
+  "data-owner"?: string;
+  "data-repo"?: string;
+  "data-commit"?: string;
+  "data-parent"?: string;
+}
+
+const DiffFileContent = ({
+  path,
+  activeFile,
+  diffRevs,
+  rowIdentity,
+  leftCommit,
+  diffSource,
+  scope,
+  view,
+  wrap,
+  oneSided,
+  effective,
+  blameGutter,
+  blameGutterOpen,
+  markdownMode,
+  svgMode,
+  isPlaceholderData,
+  targetAnchor,
+  loading,
+  session,
+  noteGroups,
+  marksPayload,
+  moveContextValue,
+  banner,
+  moveStatusBanner,
+  fileThreads,
+  afterTable,
+  tableDataAttrs,
+  geometry,
+}: {
+  path: string;
+  activeFile: DiffFile;
+  diffRevs: DiffResponse["revs"];
+  rowIdentity: { left: string; right: string; leftCommit: string | null } | null;
+  leftCommit: string | null;
+  diffSource: { response: DiffResponse; file: DiffFile } | null;
+  scope: string;
+  view: LayoutViewMode;
+  wrap: boolean;
+  oneSided: OneSided | null;
+  effective: LayoutViewMode;
+  blameGutter: BlameGutterState;
+  blameGutterOpen: boolean;
+  markdownMode: RenderedDiffViewMode;
+  svgMode: RenderedDiffViewMode;
+  isPlaceholderData: boolean;
+  targetAnchor?: string | null;
+  loading: ReactNode;
+  session?: SessionWithRanges;
+  noteGroups: Map<string, NotePayload[]>;
+  marksPayload?: MarksPayload;
+  moveContextValue: MoveUI.MoveContextValue;
+  banner: ReactNode;
+  moveStatusBanner: ReactNode;
+  fileThreads: ReactNode;
+  afterTable?: ReactNode;
+  tableDataAttrs?: DiffTableDataAttrs;
+  geometry: ReturnType<typeof useDiffTableGeometry>;
+}): ReactNode => {
+  const {
+    splitRatio,
+    splitTableRef,
+    wrapContainerRef,
+    leftScrollbarRef,
+    rightScrollbarRef,
+    colgroupRef,
+    splitContentWidths,
+    tableWidthPx,
+    wrapChars,
+    paintSplitRatio,
+    commitSplitRatio,
+    leftColWidth,
+    rightColWidth,
+    setCombinedWrapRef,
+  } = geometry;
+
+  const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
+  const isSvg = isSvgFilename(filePath);
+  const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
+  const canToggleRaw = (isSvg || isMarkdown) && (!activeFile.binary || activeFile.hunks.length > 0);
+  const hasModeChange = Boolean(
+    activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
+  );
+  const modeChangedNote = hasModeChange ? (
+    <PlaceBlock>
+      <ModeChangedNote oldMode={activeFile.oldMode!} newMode={activeFile.newMode!} />
+    </PlaceBlock>
+  ) : null;
+
+  if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
+    if (isMarkdown && markdownMode === "rendered") {
+      return (
+        <BlameGutterContext.Provider value={blameGutter}>
+          <FilePathContext.Provider value={path}>
+            <RowRevsContext.Provider value={rowIdentity}>
+              <MarkdownDiffView
+                file={activeFile}
+                revs={diffRevs}
+                source={diffSource}
+                scope={scope}
+                path={path}
+                targetAnchor={targetAnchor ?? null}
+                loading={loading ?? DEFAULT_DIFF_LOADING}
+                noteGroups={noteGroups}
+                marksPayload={marksPayload}
+                splitRatio={splitRatio}
+                onSplitRatioChange={commitSplitRatio}
+                onRenderedModeChange={setMarkdownMode}
+                banner={banner}
+                modeChangedNote={modeChangedNote}
+                moveStatusBanner={moveStatusBanner}
+                fileThreads={fileThreads}
+              />
+            </RowRevsContext.Provider>
+          </FilePathContext.Provider>
+        </BlameGutterContext.Provider>
+      );
+    }
+    if (isSvg && svgMode === "rendered") {
+      return (
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
+          {banner}
+          {modeChangedNote}
+          {moveStatusBanner}
+          {fileThreads}
+          <ImageDiffView
+            file={activeFile}
+            scope={scope}
+            session={session}
+            revs={diffRevs}
+            svgMode="rendered"
+            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
+          />
+        </PlacementsProvider>
+      );
+    }
+    return (
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
+        {banner}
+        {modeChangedNote}
+        {moveStatusBanner}
+        {fileThreads}
+        {(isSvg || isMarkdown) && canToggleRaw && (
+          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+            <Segmented<RenderedDiffViewMode>
+              value="raw"
+              onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+              options={RENDERED_VIEW_OPTIONS}
+              size="mini"
+              aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+            />
+          </div>
+        )}
+        <div className="empty renamed-without-changes">File renamed without changes</div>
+      </PlacementsProvider>
+    );
+  }
+  if (isMarkdown && markdownMode === "rendered") {
+    return (
+      <BlameGutterContext.Provider value={blameGutter}>
+        <FilePathContext.Provider value={path}>
+          <RowRevsContext.Provider value={rowIdentity}>
+            <MarkdownDiffView
+              file={activeFile}
+              revs={diffRevs}
+              source={diffSource}
+              scope={scope}
+              path={path}
+              targetAnchor={targetAnchor ?? null}
+              loading={loading ?? DEFAULT_DIFF_LOADING}
+              noteGroups={noteGroups}
+              marksPayload={marksPayload}
+              splitRatio={splitRatio}
+              onSplitRatioChange={commitSplitRatio}
+              onRenderedModeChange={setMarkdownMode}
+              banner={banner}
+              modeChangedNote={modeChangedNote}
+              moveStatusBanner={moveStatusBanner}
+              fileThreads={fileThreads}
+            />
+          </RowRevsContext.Provider>
+        </FilePathContext.Provider>
+      </BlameGutterContext.Provider>
+    );
+  }
+  if (isSvg && svgMode === "rendered") {
+    return (
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
+        {banner}
+        {modeChangedNote}
+        {moveStatusBanner}
+        {fileThreads}
+        <ImageDiffView
+          file={activeFile}
+          scope={scope}
+          session={session}
+          revs={diffRevs}
+          svgMode="rendered"
+          onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
+        />
+      </PlacementsProvider>
+    );
+  }
+  if (activeFile.binary) {
+    if (isImageFilename(filePath)) {
+      return (
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
+          {banner}
+          {modeChangedNote}
+          {moveStatusBanner}
+          {fileThreads}
+          <ImageDiffView
+            file={activeFile}
+            scope={scope}
+            session={session}
+            revs={diffRevs}
+            svgMode={isSvg ? svgMode : undefined}
+            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
+          />
+        </PlacementsProvider>
+      );
+    }
+    return (
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
+        {banner}
+        {modeChangedNote}
+        {moveStatusBanner}
+        {fileThreads}
+        <div className="empty">Binary file</div>
+      </PlacementsProvider>
+    );
+  }
+  return (
+    <BlameGutterContext.Provider value={blameGutter}>
+      <FilePathContext.Provider value={path}>
+        <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
+          {(shown) => (
+            <DiffFileContext.Provider value={shown}>
+              <RowRevsContext.Provider value={rowIdentity}>
+                <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                <MoveUI.MoveContext.Provider value={moveContextValue}>
+                  {banner}
+                  {activeFile.whitespace === "indentation" && (
+                    <PlaceBlock>
+                      <IndentationKeptNote />
+                    </PlaceBlock>
+                  )}
+                  {modeChangedNote}
+                  {moveStatusBanner}
+                  {fileThreads}
+                  {(isSvg || isMarkdown) && canToggleRaw && (
+                    <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+                      <Segmented<RenderedDiffViewMode>
+                        value="raw"
+                        onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
+                        options={RENDERED_VIEW_OPTIONS}
+                        size="mini"
+                        aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
+                      />
+                    </div>
+                  )}
+                  <div
+                    className="diff-table-wrap"
+                    ref={setCombinedWrapRef}
+                    onWheel={(event) => {
+                      if (effective !== "split" || wrap) return;
+                      if (Math.abs(event.deltaX) === 0) return;
+                      const target = event.target instanceof HTMLElement ? event.target : null;
+                      const cell = target?.closest("td[data-side]");
+                      const side =
+                        cell?.getAttribute("data-side") ??
+                        (event.clientX <
+                        (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                          ? "LEFT"
+                          : "RIGHT");
+                      if (side === "LEFT" && leftScrollbarRef.current) {
+                        leftScrollbarRef.current.scrollLeft += event.deltaX;
+                      } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                        rightScrollbarRef.current.scrollLeft += event.deltaX;
+                      }
+                    }}
+                  >
+                    <DiffTableWithMarks
+                      shown={shown}
+                      scope={scope}
+                      tablePath={path}
+                      revs={rowIdentity ?? undefined}
+                      source={diffSource}
+                      marksPayload={marksPayload}
+                    >
+                      <table
+                        ref={splitTableRef}
+                        className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
+                        data-one-sided={view === "split" && oneSided ? oneSided : undefined}
+                        data-path={path}
+                        data-old-path={activeFile.oldPath ?? path}
+                        data-rev-left={diffRevs.left}
+                        data-rev-right={diffRevs.right}
+                        data-left-commit={leftCommit ?? undefined}
+                        {...tableDataAttrs}
+                      >
+                        {effective === "split" ? (
+                          <SplitColgroup
+                            ratio={splitRatio}
+                            tableWidthPx={tableWidthPx}
+                            blameOpen={blameGutterOpen}
+                            colgroupRef={colgroupRef}
+                          />
+                        ) : (
+                          <UnifiedColgroup
+                            blameOpen={blameGutterOpen}
+                            oneSided={view === "split" ? oneSided : null}
+                          />
+                        )}
+                        <WrapCharsContext.Provider value={wrapChars}>
+                          {effective === "split" ? (
+                            <SplitRows
+                              file={shown}
+                              targetAnchor={targetAnchor}
+                              placeholder={isPlaceholderData}
+                              splitRatio={splitRatio}
+                              noteGroups={noteGroups}
+                              narrow={isNarrowHunkWidth(tableWidthPx)}
+                            />
+                          ) : (
+                            <UnifiedRows
+                              file={shown}
+                              targetAnchor={targetAnchor}
+                              placeholder={isPlaceholderData}
+                              noteGroups={noteGroups}
+                              oneSided={view === "split" ? oneSided : null}
+                              narrow={isNarrowHunkWidth(tableWidthPx)}
+                            />
+                          )}
+                        </WrapCharsContext.Provider>
+                      </table>
+                    </DiffTableWithMarks>
+                    {effective === "split" && (
+                      <SplitResizeHandle
+                        ratio={splitRatio}
+                        onLiveRatio={paintSplitRatio}
+                        onChange={commitSplitRatio}
+                        onReset={() => commitSplitRatio(50)}
+                      />
+                    )}
+                    {effective === "split" && !wrap && (
+                      <div
+                        data-split-strip
+                        ref={noteSplitStripRef}
+                        className="split-scrollbars"
+                        data-testid="split-scrollbars"
+                      >
+                        <div
+                          className="split-scrollbar left"
+                          data-testid="split-scrollbar-left"
+                          data-split-scrollbar="left"
+                          ref={leftScrollbarRef}
+                          style={{ width: leftColWidth }}
+                          onScroll={(e) => {
+                            wrapContainerRef.current?.style.setProperty(
+                              "--split-scroll-left",
+                              `${e.currentTarget.scrollLeft}px`,
+                            );
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                              height: 1,
+                            }}
+                          />
+                        </div>
+                        <div
+                          className="split-scrollbar right"
+                          data-testid="split-scrollbar-right"
+                          data-split-scrollbar="right"
+                          ref={rightScrollbarRef}
+                          style={{ width: rightColWidth }}
+                          onScroll={(e) => {
+                            wrapContainerRef.current?.style.setProperty(
+                              "--split-scroll-right",
+                              `${e.currentTarget.scrollLeft}px`,
+                            );
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: Math.max(
+                                rightColWidth,
+                                GUTTER_WIDTH + splitContentWidths.right,
+                              ),
+                              height: 1,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {afterTable}
+                </MoveUI.MoveContext.Provider>
+              </RowRevsContext.Provider>
+            </DiffFileContext.Provider>
+          )}
+        </PlacementsProvider>
+      </FilePathContext.Provider>
+    </BlameGutterContext.Provider>
+  );
+};
+
+/**
+ * Shared diff body for standalone historical commit inspection (`CommitDiffPane`).
+ * Renders the exact same table, hunk symbol headers, symbol expansion & folding,
+ * code-move markers & comparison, intraline word diff, split resize handle,
+ * blame gutter, line blame hover strip, and markdown/image/svg modes as
+ * `FileDiffBody`, without PR review marks or comment composers.
+ */
+export const CommitFileDiffBody = memo(function CommitFileDiffBody({
+  owner,
+  repo,
+  oid,
+  parent,
+  path,
+  file,
+  diffData,
+  targetAnchor,
+  isPlaceholderData = false,
+  panelId,
+}: {
+  owner: string;
+  repo: string;
+  oid: string;
+  parent?: string | null;
+  path: string;
+  file: DiffFile;
+  diffData: DiffResponse;
+  targetAnchor?: string | null;
+  isPlaceholderData?: boolean;
+  panelId?: string;
+}): ReactNode {
+  const view = useUi((state) => state.view);
+  const wrap = useUi((state) => state.wrap);
+  const markdownMode = useUi((state) => state.markdownDiffMode);
+  const svgMode = useUi((state) => state.svgDiffMode);
+  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+  const oneSided = isOneSided(file);
+  const effective = effectiveView(view, file);
+  const geometry = useDiffTableGeometry({
+    file,
+    view,
+    wrap,
+    oneSided,
+    effective,
+    blameGutterOpen,
+  });
+  const { wrapContainerRef } = geometry;
+
+  const diffRevs = diffData.revs;
+  const leftCommit = parent ?? file.leftCommit ?? null;
+  const rowIdentity = useMemo(
+    () => ({ left: diffRevs.left, right: diffRevs.right, leftCommit }),
+    [diffRevs.left, diffRevs.right, leftCommit],
+  );
+  const diffSource = useMemo(() => ({ response: diffData, file }), [diffData, file]);
+
+  const folderMoves = useContext(FolderMovesContext);
+  const movesQuery = folderMoves.movesQuery;
+  const [activeComparison, setActiveComparison] = useState<{
+    move: CodeMove;
+    opener: HTMLElement | null;
+    head?: string;
+    base?: string;
+  } | null>(null);
+
+  const isMovesDataCurrent = Boolean(
+    movesQuery.data &&
+    movesQuery.data.head === diffRevs.right &&
+    movesQuery.data.base === diffRevs.left,
+  );
+  const currentMoves = isMovesDataCurrent ? movesQuery.data : undefined;
+  const appliedMoves = useProgressiveMoves({
+    currentMoves,
+    targetRef: wrapContainerRef,
+  });
+  const isOpenStale = Boolean(
+    activeComparison &&
+    (activeComparison.head !== (appliedMoves?.head ?? movesQuery.data?.head) ||
+      activeComparison.base !== (appliedMoves?.base ?? movesQuery.data?.base)),
+  );
+  useEffect(() => {
+    setActiveComparison(null);
+  }, [oid, parent, appliedMoves?.head, appliedMoves?.base]);
+
+  const handleCompare = useCallback(
+    (move: CodeMove, opener: HTMLElement | null) => {
+      setActiveComparison({
+        move,
+        opener,
+        head: appliedMoves?.head ?? movesQuery.data?.head,
+        base: appliedMoves?.base ?? movesQuery.data?.base,
+      });
+    },
+    [appliedMoves?.head, appliedMoves?.base, movesQuery.data?.head, movesQuery.data?.base],
+  );
+  const fileMoves = useMemo(
+    () =>
+      getMovesForFile(
+        appliedMoves?.moves,
+        file.path ?? path,
+        file.oldPath,
+        file.displayPath,
+        file.status,
+        file.hunks,
+      ),
+    [appliedMoves?.moves, file.path, file.oldPath, file.displayPath, file.status, file.hunks, path],
+  );
+  const coverageFor = useCallback(
+    (m: CodeMove): MoveCoverageInfo =>
+      deriveMoveCoverage(m, undefined, undefined, `commit:${oid}`, appliedMoves?.moves),
+    [oid, appliedMoves?.moves],
+  );
+  const moveContextValue: MoveUI.MoveContextValue = useMemo(
+    () => ({
+      fileMoves,
+      onCompare: handleCompare,
+      base: appliedMoves?.base ?? diffRevs.left,
+      head: appliedMoves?.head ?? diffRevs.right,
+      coverageFor,
+      allMoves: appliedMoves?.moves,
+      sinceReview: undefined,
+      onCompareSinceReview: () => undefined,
+    }),
+    [
+      fileMoves,
+      handleCompare,
+      appliedMoves?.base,
+      appliedMoves?.head,
+      appliedMoves?.moves,
+      diffRevs.left,
+      diffRevs.right,
+      coverageFor,
+    ],
+  );
+  const moveStatusBanner = (
+    <PlaceBlock>
+      <MoveUI.MoveIndexStatusBanner
+        isLoading={movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent)}
+        isError={movesQuery.isError}
+        complete={currentMoves?.complete}
+        limited={currentMoves?.limited}
+        skippedFiles={currentMoves?.skippedFiles}
+        skippedPaths={currentMoves?.skippedPaths}
+        errorMessage={movesQuery.error?.message}
+        onRetry={() => {
+          void movesQuery.refetch();
+        }}
+      />
+    </PlaceBlock>
+  );
+  const afterTable =
+    activeComparison && !isOpenStale ? (
+      <MoveComparison
+        move={activeComparison.move}
+        expectedBase={activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""}
+        expectedHead={activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""}
+        onClose={() => setActiveComparison(null)}
+        opener={activeComparison.opener}
+      />
+    ) : null;
+
+  const fileBlame = useRepoFileBlame(owner, repo, path, oid, blameGutterOpen);
+  const blameMap = useMemo(() => {
+    if (!fileBlame.data?.lines) return null;
+    return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
+  }, [fileBlame.data]);
+  const blameGutter = useMemo(
+    () => ({ blameMap, active: blameGutterOpen }),
+    [blameMap, blameGutterOpen],
+  );
+  const tableDataAttrs = useMemo(
+    (): DiffTableDataAttrs => ({
+      "data-panel-id": panelId,
+      "data-owner": owner,
+      "data-repo": repo,
+      "data-commit": oid,
+      "data-parent": parent ?? "",
+    }),
+    [panelId, owner, repo, oid, parent],
+  );
+
+  return (
+    <DiffFileContent
+      path={path}
+      activeFile={file}
+      diffRevs={diffRevs}
+      rowIdentity={rowIdentity}
+      leftCommit={leftCommit}
+      diffSource={diffSource}
+      scope={`commit:${oid}`}
+      view={view}
+      wrap={wrap}
+      oneSided={oneSided}
+      effective={effective}
+      blameGutter={blameGutter}
+      blameGutterOpen={blameGutterOpen}
+      markdownMode={markdownMode}
+      svgMode={svgMode}
+      isPlaceholderData={isPlaceholderData}
+      targetAnchor={targetAnchor}
+      loading={DEFAULT_DIFF_LOADING}
+      noteGroups={EMPTY_NOTE_GROUPS}
+      moveContextValue={moveContextValue}
+      banner={null}
+      moveStatusBanner={moveStatusBanner}
+      fileThreads={null}
+      afterTable={afterTable}
+      tableDataAttrs={tableDataAttrs}
+      geometry={geometry}
+    />
+  );
+});
+
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
@@ -5791,191 +6733,16 @@ export const FileDiffBody = memo(function FileDiffBody({
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
   const oneSided = isOneSided(file);
   const effective = effectiveView(view, file);
-  // Not persisted — a lightweight per-pane, per-file preference (see
-  // `SplitResizeHandle`); resets to 50/50 whenever this body remounts.
-  const [splitRatio, setSplitRatio] = useState(50);
-  const splitTableRef = useRef<HTMLTableElement | null>(null);
-  useSplitSelectionIsolation(splitTableRef, effective === "split");
-  // Called unconditionally (rules of hooks) even though the table itself is
-  // reached by only some of the early returns below — the gated-then-loaded
-  // path in particular remounts the table fresh once `loadLargeDiff` lifts
-  // the gate, and this hook's callback ref re-measures it from scratch then.
-  const wrapContainerRef = useRef<HTMLDivElement | null>(null);
-  // The table wrap is a block of the place keeper: in the single-file view it
-  // is what holds the rows, beside the banners and threads above it.
-  usePlaceBlock(wrapContainerRef, { kind: "block" });
-  const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
-  const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
-  const colgroupRef = useRef<HTMLTableColElement | null>(null);
-  const [splitContentWidths, setSplitContentWidths] = useState<{ left: number; right: number }>({
-    left: 0,
-    right: 0,
-  });
-
-  // Everything the imperative width paint needs that lives in React state, so
-  // the paint can read the CURRENT values without the observer callback having
-  // to be torn down and re-subscribed whenever one of them changes.
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
-  const paintInputs = useRef({ blameOpen: blameGutterOpen, view: effective });
-  paintInputs.current = { blameOpen: blameGutterOpen, view: effective };
-  /**
-   * The split ratio the DOM is currently painted at.
-   *
-   * Separate from `splitRatio` state because a divider drag paints through
-   * this ref and commits to state only once, on pointerup — so mid-gesture the
-   * ref leads and the state lags. It is re-synced from state whenever a drag
-   * is NOT in progress, which covers the commit itself, a double-click reset,
-   * and a remount.
-   */
-  const ratioRef = useRef(splitRatio);
-  const draggingRatioRef = useRef(false);
-  if (!draggingRatioRef.current) ratioRef.current = splitRatio;
-  /** The last width `paintSplitWidth` painted, so a ratio-only change can
-   * repaint without waiting for another measurement. */
-  const lastPaintedWidthRef = useRef<number | null>(null);
-  const contentWidthsRef = useRef(splitContentWidths);
-  contentWidthsRef.current = splitContentWidths;
-
-  /**
-   * Writes a measured table width straight into the DOM — the two code `<col>`
-   * widths and the two fake scrollbars — bypassing React entirely. Mirrors
-   * exactly what `SplitColgroup`'s measured branch and the scrollbar styles
-   * below render from state; see `useSplitTableWidth`'s `apply` for why the hot
-   * path cannot go through state.
-   */
-  const paintSplitWidth = useCallback((widthPx: number): void => {
-    wrapContainerRef.current?.style.setProperty("--diff-pane-width", `${widthPx}px`);
-    const { blameOpen, view: currentView } = paintInputs.current;
-    const ratio = ratioRef.current;
-    if (currentView !== "split") return;
-    lastPaintedWidthRef.current = widthPx;
-    const blameExtra = blameOpen ? BLAME_GUTTER_WIDTH : 0;
-    // Columns: blame-adjusted (mirrors `SplitColgroup`).
-    const colTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH - blameExtra);
-    const left = colTotal * (ratio / 100);
-    const right = colTotal - left;
-    // Scrollbars: NOT blame-adjusted (mirrors `codeTotal` below).
-    const barTotal = Math.max(0, widthPx - 2 * GUTTER_WIDTH);
-    const barLeft = barTotal * (ratio / 100);
-    const barRight = barTotal - barLeft;
-    const cols = colgroupRef.current?.children;
-    if (cols) {
-      // [gutter, leftCode, (blame), gutter, rightCode] — same order the
-      // measured branch of `SplitColgroup` emits.
-      const leftCol = cols[1];
-      const rightCol = cols[blameOpen ? 4 : 3];
-      if (leftCol instanceof HTMLElement) leftCol.style.width = `${left}px`;
-      if (rightCol instanceof HTMLElement) rightCol.style.width = `${right}px`;
-    }
-    const leftBar = leftScrollbarRef.current;
-    const rightBar = rightScrollbarRef.current;
-    const content = contentWidthsRef.current;
-    if (leftBar) {
-      leftBar.style.width = `${GUTTER_WIDTH + barLeft}px`;
-      const spacer = leftBar.firstElementChild;
-      if (spacer instanceof HTMLElement) {
-        spacer.style.width = `${Math.max(GUTTER_WIDTH + barLeft, GUTTER_WIDTH + content.left)}px`;
-      }
-    }
-    if (rightBar) {
-      rightBar.style.width = `${GUTTER_WIDTH + barRight}px`;
-      const spacer = rightBar.firstElementChild;
-      if (spacer instanceof HTMLElement) {
-        spacer.style.width = `${Math.max(GUTTER_WIDTH + barRight, GUTTER_WIDTH + content.right)}px`;
-      }
-    }
-  }, []);
-
-  const { wrapRef, tableWidthPx } = useSplitTableWidth(paintSplitWidth);
-  // The diff font's character width, measured once per app (lib/wrapEstimate.ts):
-  // the first body to know its table's width reads the table's font after
-  // paint; every later one starts with the cached value.
-  const [charPx, setCharPx] = useState<number | null>(cachedMonoCharPx);
-  // After every render until measured: the table only exists once the diff
-  // has loaded, which no dependency of this body's would tell the effect.
-  useEffect(() => {
-    if (charPx !== null || tableWidthPx === null || !splitTableRef.current) return;
-    const measured = monoCharPx(getComputedStyle(splitTableRef.current).font);
-    if (measured !== null) setCharPx(measured);
+  const geometry = useDiffTableGeometry({
+    file,
+    view,
+    wrap,
+    oneSided,
+    effective,
+    blameGutterOpen,
   });
-  const wrapChars = useMemo(
-    () =>
-      wrap && charPx !== null && tableWidthPx !== null
-        ? wrapCharsFor({
-            tableWidthPx,
-            blameOpen: blameGutterOpen,
-            splitRatio,
-            charPx,
-            gutters: view === "split" && oneSided ? 1 : 2,
-          })
-        : null,
-    [wrap, charPx, tableWidthPx, blameGutterOpen, splitRatio, view, oneSided],
-  );
-
-  /**
-   * Paints a mid-drag split ratio straight to the DOM — the two code `<col>`
-   * widths and the two fake scrollbars — with no React render.
-   *
-   * The divider used to call `setSplitRatio` on every `pointermove`, so each
-   * event re-rendered `FileDiffBody`: a fresh `SplitColgroup`, a walk over
-   * every row element in the file (the memoized rows bail out, but React still
-   * reconciles the tree), and `useThreadPlacements`/`useNoteGroups` re-running
-   * their memo checks. Measured on a 2,000-row diff, that was a React commit
-   * per pointer event. Only the two column widths actually change, so the
-   * gesture paints those directly and tells React once, at the end.
-   */
-  const paintSplitRatio = useCallback(
-    (ratio: number): void => {
-      draggingRatioRef.current = true;
-      ratioRef.current = ratio;
-      const width = lastPaintedWidthRef.current;
-      if (width !== null) paintSplitWidth(width);
-    },
-    [paintSplitWidth],
-  );
-
-  /**
-   * Commit a ratio to React state, once — the end of a drag, or the
-   * double-click reset.
-   *
-   * It paints first and sets state second, deliberately. Committing a ratio
-   * React already holds (releasing a drag that ended where it began, or
-   * resetting a split that is already 50/50) re-renders nothing, so state
-   * alone cannot be relied on to bring the DOM into line. Painting makes the
-   * columns match unconditionally.
-   */
-  const commitSplitRatio = useCallback(
-    (ratio: number): void => {
-      draggingRatioRef.current = false;
-      ratioRef.current = ratio;
-      const width = lastPaintedWidthRef.current;
-      if (width !== null) paintSplitWidth(width);
-      setSplitRatio(ratio);
-    },
-    [paintSplitWidth],
-  );
-
-  // NB: unlike `SplitColgroup`'s measured branch, this does not subtract the
-  // blame gutter. That asymmetry is pre-existing — the fake scrollbars and the
-  // real columns disagree by 200px while blame is open — and is left exactly as
-  // it was: `paintSplitWidth` reproduces both formulas rather than unifying
-  // them, so this refactor changes no rendered geometry.
-  const codeTotal = Math.max(0, (tableWidthPx ?? 800) - 2 * GUTTER_WIDTH);
-  const leftPx = codeTotal * (splitRatio / 100);
-  const rightPx = codeTotal - leftPx;
-  const leftColWidth = GUTTER_WIDTH + leftPx;
-  const rightColWidth = GUTTER_WIDTH + rightPx;
-
-  const setCombinedWrapRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      wrapContainerRef.current = node;
-      if (node && tableWidthPx !== null) {
-        node.style.setProperty("--diff-pane-width", `${tableWidthPx}px`);
-      }
-      wrapRef(node);
-    },
-    [wrapRef, tableWidthPx],
-  );
+  const { wrapContainerRef, splitRatio, commitSplitRatio } = geometry;
   // Null until a deferred render has seen this body's diff (see `deferRows`).
   // Only a deferring body feeds its diff through: a body that does not defer
   // (single-file view, the active section) would otherwise pay a second,
@@ -6274,58 +7041,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   // needs a file shape for that, and a stable one (it keys memos on it).
   const bareFile = useMemo(() => ({ path, oldPath: path, displayPath: path }), [path]);
 
-  useLayoutEffect(() => {
-    if (effective !== "split" || wrap) return;
-    const wrapEl = wrapContainerRef.current;
-    if (!wrapEl) return;
-    /**
-     * The widest rendered line on one side, for that side's fake scrollbar.
-     *
-     * Only the few longest-by-CHARACTER-COUNT cells are measured. Character
-     * count is a free (layout-free) proxy for rendered width in a monospace
-     * cell, but only a proxy — tabs, and any proportional fallback glyph, break
-     * it — so the shortlist is measured for real rather than estimated. An
-     * UNDER-estimate here would make the end of the longest line unreachable,
-     * which is why this stays a measurement.
-     *
-     * The previous version walked every cell on the side, short-circuiting on a
-     * `len * 15` heuristic. The reads themselves were cheap (no interleaved
-     * writes, so one forced layout and the rest cached), but the traversal was
-     * proportional to the mounted rows of every section in the document.
-     */
-    const widestOf = (selector: string): number => {
-      const bodies = wrapEl.querySelectorAll<HTMLElement>(selector);
-      const longest: HTMLElement[] = [];
-      let shortestKept = -1;
-      for (const el of bodies) {
-        const len = el.textContent?.length ?? 0;
-        if (longest.length < WIDEST_LINE_SAMPLE) {
-          longest.push(el);
-          if (longest.length === WIDEST_LINE_SAMPLE) {
-            longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
-            shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
-          }
-          continue;
-        }
-        if (len <= shortestKept) continue;
-        longest[WIDEST_LINE_SAMPLE - 1] = el;
-        longest.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0));
-        shortestKept = longest[WIDEST_LINE_SAMPLE - 1]?.textContent?.length ?? -1;
-      }
-      let widest = 0;
-      for (const el of longest) {
-        const sw = el.scrollWidth;
-        if (sw > widest) widest = sw;
-      }
-      return widest;
-    };
-    const maxLeft = widestOf("td.code.left .code-body, td.code[data-side='LEFT'] .code-body");
-    const maxRight = widestOf("td.code.right .code-body, td.code[data-side='RIGHT'] .code-body");
-    setSplitContentWidths((prev) =>
-      prev.left === maxLeft && prev.right === maxRight ? prev : { left: maxLeft, right: maxRight },
-    );
-  }, [file, effective, wrap]);
-
   // Every presentation below shows these, rows or not (a binary, an image,
   // a rename without changes all carry the replay's label too).
   const replayConflict =
@@ -6478,357 +7193,57 @@ export const FileDiffBody = memo(function FileDiffBody({
     sessionFile?.status === "renamed" && sessionFile.oldPath
       ? { ...file, status: "renamed" as const, oldPath: sessionFile.oldPath }
       : file;
-  const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
-  const isSvg = isSvgFilename(filePath);
-  const isMarkdown = isMarkdownFilename(filePath) && !activeFile.binary;
-  const canToggleRaw = (isSvg || isMarkdown) && (!activeFile.binary || activeFile.hunks.length > 0);
-  const hasModeChange = Boolean(
-    activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
-  );
-  const modeChangedNote = hasModeChange ? (
-    <PlaceBlock>
-      <ModeChangedNote oldMode={activeFile.oldMode!} newMode={activeFile.newMode!} />
-    </PlaceBlock>
-  ) : null;
 
-  if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
-    if (isMarkdown && markdownMode === "rendered") {
-      return (
-        <BlameGutterContext.Provider value={blameGutter}>
-          <FilePathContext.Provider value={path}>
-            <RowRevsContext.Provider value={rowIdentity}>
-              <MarkdownDiffView
-                file={activeFile}
-                revs={diffRevs}
-                source={diffSource}
-                scope={scope}
-                path={path}
-                targetAnchor={targetAnchor ?? null}
-                loading={loading ?? DEFAULT_DIFF_LOADING}
-                noteGroups={noteGroups}
-                marksPayload={marksPayload}
-                splitRatio={splitRatio}
-                onSplitRatioChange={commitSplitRatio}
-                onRenderedModeChange={setMarkdownMode}
-                banner={banner}
-                modeChangedNote={modeChangedNote}
-                moveStatusBanner={moveStatusBanner}
-                fileThreads={fileThreads}
-              />
-            </RowRevsContext.Provider>
-          </FilePathContext.Provider>
-        </BlameGutterContext.Provider>
-      );
-    }
-    if (isSvg && svgMode === "rendered") {
-      return (
-        <PlacementsProvider file={activeFile} revs={diffRevs}>
-          {banner}
-          {modeChangedNote}
-          {moveStatusBanner}
-          {fileThreads}
-          <ImageDiffView
-            file={activeFile}
-            scope={scope}
-            session={session}
-            svgMode="rendered"
-            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
-          />
-        </PlacementsProvider>
-      );
-    }
-    return (
-      <PlacementsProvider file={activeFile} revs={diffRevs}>
-        {banner}
-        {modeChangedNote}
-        {moveStatusBanner}
-        {fileThreads}
-        {(isSvg || isMarkdown) && canToggleRaw && (
-          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
-            <Segmented<RenderedDiffViewMode>
-              value="raw"
-              onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
-              options={RENDERED_VIEW_OPTIONS}
-              size="mini"
-              aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
-            />
-          </div>
-        )}
-        <div className="empty renamed-without-changes">File renamed without changes</div>
-      </PlacementsProvider>
-    );
-  }
-  if (isMarkdown && markdownMode === "rendered") {
-    return (
-      <BlameGutterContext.Provider value={blameGutter}>
-        <FilePathContext.Provider value={path}>
-          <RowRevsContext.Provider value={rowIdentity}>
-            <MarkdownDiffView
-              file={activeFile}
-              revs={diffRevs}
-              source={diffSource}
-              scope={scope}
-              path={path}
-              targetAnchor={targetAnchor ?? null}
-              loading={loading ?? DEFAULT_DIFF_LOADING}
-              noteGroups={noteGroups}
-              marksPayload={marksPayload}
-              splitRatio={splitRatio}
-              onSplitRatioChange={commitSplitRatio}
-              onRenderedModeChange={setMarkdownMode}
-              banner={banner}
-              modeChangedNote={modeChangedNote}
-              moveStatusBanner={moveStatusBanner}
-              fileThreads={fileThreads}
-            />
-          </RowRevsContext.Provider>
-        </FilePathContext.Provider>
-      </BlameGutterContext.Provider>
-    );
-  }
-  if (isSvg && svgMode === "rendered") {
-    return (
-      <PlacementsProvider file={activeFile} revs={diffRevs}>
-        {banner}
-        {modeChangedNote}
-        {moveStatusBanner}
-        {fileThreads}
-        <ImageDiffView
-          file={activeFile}
-          scope={scope}
-          session={session}
-          svgMode="rendered"
-          onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
+  const afterTable =
+    activeComparison && !isOpenStale ? (
+      activeComparison.kind === "sinceReview" ? (
+        <MoveComparison
+          witness={activeComparison.witness}
+          source={{ kind: "sinceReview", witness: activeComparison.witness }}
+          onClose={() => setActiveComparison(null)}
+          opener={activeComparison.opener}
         />
-      </PlacementsProvider>
-    );
-  }
-  if (activeFile.binary) {
-    if (isImageFilename(filePath)) {
-      return (
-        <PlacementsProvider file={activeFile} revs={diffRevs}>
-          {banner}
-          {modeChangedNote}
-          {moveStatusBanner}
-          {fileThreads}
-          <ImageDiffView
-            file={activeFile}
-            scope={scope}
-            session={session}
-            svgMode={isSvg ? svgMode : undefined}
-            onSvgModeChange={canToggleRaw ? setSvgMode : undefined}
-          />
-        </PlacementsProvider>
-      );
-    }
-    return (
-      <PlacementsProvider file={activeFile} revs={diffRevs}>
-        {banner}
-        {modeChangedNote}
-        {moveStatusBanner}
-        {fileThreads}
-        <div className="empty">Binary file</div>
-      </PlacementsProvider>
-    );
-  }
+      ) : (
+        <MoveComparison
+          move={activeComparison.move}
+          expectedBase={activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""}
+          expectedHead={activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""}
+          onClose={() => setActiveComparison(null)}
+          opener={activeComparison.opener}
+        />
+      )
+    ) : null;
+
   return (
-    <BlameGutterContext.Provider value={blameGutter}>
-      <FilePathContext.Provider value={path}>
-        <PlacementsProvider file={activeFile} revs={diffRevs} noteGroups={noteGroups}>
-          {(shown) => (
-            <DiffFileContext.Provider value={shown}>
-              <RowRevsContext.Provider value={rowIdentity}>
-                <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
-                <MoveUI.MoveContext.Provider value={moveContextValue}>
-                  {banner}
-                  {activeFile.whitespace === "indentation" && (
-                    <PlaceBlock>
-                      <IndentationKeptNote />
-                    </PlaceBlock>
-                  )}
-                  {modeChangedNote}
-                  {moveStatusBanner}
-                  {fileThreads}
-                  {(isSvg || isMarkdown) && canToggleRaw && (
-                    <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
-                      <Segmented<RenderedDiffViewMode>
-                        value="raw"
-                        onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
-                        options={RENDERED_VIEW_OPTIONS}
-                        size="mini"
-                        aria-label={isMarkdown ? "Markdown diff view" : "SVG diff view"}
-                      />
-                    </div>
-                  )}
-                  <div
-                    className="diff-table-wrap"
-                    ref={setCombinedWrapRef}
-                    onWheel={(event) => {
-                      if (effective !== "split" || wrap) return;
-                      if (Math.abs(event.deltaX) === 0) return;
-                      const target = event.target instanceof HTMLElement ? event.target : null;
-                      const cell = target?.closest("td[data-side]");
-                      const side =
-                        cell?.getAttribute("data-side") ??
-                        (event.clientX <
-                        (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                          ? "LEFT"
-                          : "RIGHT");
-                      // Set ONLY the scrollbar position here; its onScroll owns the
-                      // --split-scroll-* var. Writing the var here too invalidated
-                      // the whole table subtree twice per wheel event.
-                      if (side === "LEFT" && leftScrollbarRef.current) {
-                        leftScrollbarRef.current.scrollLeft += event.deltaX;
-                      } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                        rightScrollbarRef.current.scrollLeft += event.deltaX;
-                      }
-                    }}
-                  >
-                    <DiffTableWithMarks
-                      shown={shown}
-                      scope={scope}
-                      tablePath={path}
-                      revs={rowIdentity ?? undefined}
-                      source={diffSource}
-                      marksPayload={marksPayload}
-                    >
-                      <table
-                        ref={splitTableRef}
-                        className={`diff-table${wrap ? "" : " nowrap"}${effective === "split" ? " split" : ""}`}
-                        data-one-sided={view === "split" && oneSided ? oneSided : undefined}
-                        data-path={path}
-                        data-old-path={activeFile.oldPath ?? path}
-                        // The rows' revs, for what the pane's strip portals into them.
-                        data-rev-left={diffRevs.left}
-                        data-rev-right={diffRevs.right}
-                        data-left-commit={leftCommit ?? undefined}
-                      >
-                        {effective === "split" ? (
-                          <SplitColgroup
-                            ratio={splitRatio}
-                            tableWidthPx={tableWidthPx}
-                            blameOpen={blameGutterOpen}
-                            colgroupRef={colgroupRef}
-                          />
-                        ) : (
-                          <UnifiedColgroup
-                            blameOpen={blameGutterOpen}
-                            oneSided={view === "split" ? oneSided : null}
-                          />
-                        )}
-                        <WrapCharsContext.Provider value={wrapChars}>
-                          {effective === "split" ? (
-                            <SplitRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={diff.isPlaceholderData}
-                              splitRatio={splitRatio}
-                              noteGroups={noteGroups}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          ) : (
-                            <UnifiedRows
-                              file={shown}
-                              targetAnchor={targetAnchor}
-                              placeholder={diff.isPlaceholderData}
-                              noteGroups={noteGroups}
-                              oneSided={view === "split" ? oneSided : null}
-                              narrow={isNarrowHunkWidth(tableWidthPx)}
-                            />
-                          )}
-                        </WrapCharsContext.Provider>
-                      </table>
-                    </DiffTableWithMarks>
-                    {effective === "split" && (
-                      <SplitResizeHandle
-                        ratio={splitRatio}
-                        onLiveRatio={paintSplitRatio}
-                        onChange={commitSplitRatio}
-                        onReset={() => commitSplitRatio(50)}
-                      />
-                    )}
-                    {effective === "split" && !wrap && (
-                      <div
-                        data-split-strip
-                        ref={noteSplitStripRef}
-                        className="split-scrollbars"
-                        data-testid="split-scrollbars"
-                      >
-                        <div
-                          className="split-scrollbar left"
-                          data-testid="split-scrollbar-left"
-                          data-split-scrollbar="left"
-                          ref={leftScrollbarRef}
-                          style={{ width: leftColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-left",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                        <div
-                          className="split-scrollbar right"
-                          data-testid="split-scrollbar-right"
-                          data-split-scrollbar="right"
-                          ref={rightScrollbarRef}
-                          style={{ width: rightColWidth }}
-                          onScroll={(e) => {
-                            wrapContainerRef.current?.style.setProperty(
-                              "--split-scroll-right",
-                              `${e.currentTarget.scrollLeft}px`,
-                            );
-                          }}
-                        >
-                          <div
-                            style={{
-                              width: Math.max(
-                                rightColWidth,
-                                GUTTER_WIDTH + splitContentWidths.right,
-                              ),
-                              height: 1,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  {activeComparison &&
-                    !isOpenStale &&
-                    (activeComparison.kind === "sinceReview" ? (
-                      <MoveComparison
-                        witness={activeComparison.witness}
-                        source={{ kind: "sinceReview", witness: activeComparison.witness }}
-                        onClose={() => setActiveComparison(null)}
-                        opener={activeComparison.opener}
-                      />
-                    ) : (
-                      <MoveComparison
-                        move={activeComparison.move}
-                        expectedBase={
-                          activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
-                        }
-                        expectedHead={
-                          activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
-                        }
-                        onClose={() => setActiveComparison(null)}
-                        opener={activeComparison.opener}
-                      />
-                    ))}
-                </MoveUI.MoveContext.Provider>
-              </RowRevsContext.Provider>
-            </DiffFileContext.Provider>
-          )}
-        </PlacementsProvider>
-      </FilePathContext.Provider>
-    </BlameGutterContext.Provider>
+    <DiffFileContent
+      path={path}
+      activeFile={activeFile}
+      diffRevs={diffRevs}
+      rowIdentity={rowIdentity}
+      leftCommit={leftCommit}
+      diffSource={diffSource}
+      scope={scope}
+      view={view}
+      wrap={wrap}
+      oneSided={oneSided}
+      effective={effective}
+      blameGutter={blameGutter}
+      blameGutterOpen={blameGutterOpen}
+      markdownMode={markdownMode}
+      svgMode={svgMode}
+      isPlaceholderData={diff.isPlaceholderData}
+      targetAnchor={targetAnchor}
+      loading={loading}
+      session={session}
+      noteGroups={noteGroups}
+      marksPayload={marksPayload}
+      moveContextValue={moveContextValue}
+      banner={banner}
+      moveStatusBanner={moveStatusBanner}
+      fileThreads={fileThreads}
+      afterTable={afterTable}
+      geometry={geometry}
+    />
   );
 });
 
@@ -7136,85 +7551,12 @@ export const DiffTableWithMarks = ({
 };
 
 const DEFAULT_DIFF_LOADING = <KrakenLoadingLine text="Loading diff…" className="empty" />;
+const NOOP_PREFETCH_FILES = (_files: readonly FileView[]): void => {};
 
-export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
-  const session = useSession();
-  const pr = useUi((state) => state.pr);
-  const scope = useUi((state) => state.scope);
-  const path = useUi((state) =>
-    panelId
-      ? (state.panels.panels.find((panel) => panel.id === panelId)?.path ?? null)
-      : state.path,
-  );
-  const dir = useUi((state) =>
-    panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
-  );
-  const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
-  const pane = panelId ?? "main";
-
-  // Single active-pane listener for folded-symbol row activation (`Enter` / `Space` / `X`),
-  // delegating to `toggleFocusedRowSymbolFold` so Folder View never attaches O(files) listeners.
-  useDocumentShortcuts(
-    (event: KeyboardEvent): void => {
-      if (event.defaultPrevented) return;
-      if (
-        !matchesShortcut(event, "pr.foldRowActivate") &&
-        !matchesShortcut(event, "pr.toggleHunkSymbol")
-      ) {
-        return;
-      }
-      const targetEl = event.target instanceof HTMLElement ? event.target : null;
-      if (
-        targetEl?.closest(
-          "button, a, input, textarea, select, summary, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [contenteditable]",
-        )
-      ) {
-        return;
-      }
-      const ui = useUi.getState();
-      const activePanel = ui.panels.panels.find((p) => p.id === ui.panels.active);
-      if (
-        !canRunShortcutScope("diff", event, {
-          activeModal: ui.activeModal,
-          drawerOpen: ui.drawerOpen,
-          searchPanelOpen: ui.searchPanelOpen,
-          lightboxOpen: ui.lightboxImage !== null,
-          sessionsMenuOpen: ui.sessionsMenuOpen,
-          prReady: true,
-          hasPr: ui.pr !== null,
-          inCommitTab: ui.activeCommit !== null,
-          activePanelKind: activePanel ? (activePanel.kind ?? "diff") : "diff",
-        })
-      ) {
-        return;
-      }
-      if (toggleFocusedRowSymbolFold()) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    },
-    { enabled: active },
-  );
-  // The tab's collapse overrides stay bounded by the threads its review has.
-  const review = useReview();
-  const reviewThreads = review.data?.threads;
-  useEffect(() => {
-    if (reviewThreads) pruneThreadCollapse(reviewThreads.map((thread) => thread.id));
-  }, [reviewThreads]);
-  // Every preference that moves rows within the document (see
-  // lib/displayPrefs.ts): each one holds the reader's place when it changes.
-  const prefs = useDisplayPrefs();
-  const booted = useUi((state) => state.booted);
-  // In folder view the sections fetch their own diffs; this query only feeds
-  // the single-file scroll gating below. A gated (collapsed) large diff is
-  // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
-  const gate = useLargeDiffGate(dir === null ? path : null, session.data);
-  const diff = useDiff(dir === null && !gate.collapsed ? path : null);
-  const isHeadScope = !scope || scope === "head";
-  const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
-  const movedSinceReviewQuery = useMovedSinceReview(pr, {
-    enabled: dir === null && !gate.collapsed && isHeadScope,
-  });
+const useMovesContextProjection = (
+  movesQuery: ReturnType<typeof useMoves>,
+  movedSinceReviewQuery: ReturnType<typeof useMovedSinceReview>,
+): FolderMovesContextValue => {
   const movesRefetchRef = useRef(movesQuery.refetch);
   movesRefetchRef.current = movesQuery.refetch;
   const stableMovesRefetch = useCallback(
@@ -7228,7 +7570,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       movedSinceReviewRefetchRef.current(...args),
     [],
   );
-  const movesContextValue = useMemo(
+  return useMemo(
     () => ({
       // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
       movesQuery: {
@@ -7276,6 +7618,503 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       stableMovedSinceReviewRefetch,
     ],
   );
+};
+
+interface DiffViewportProps {
+  panelId?: string;
+  pane: string;
+  active: boolean;
+  memoryKey: string;
+  navKey: string;
+  path: string | null;
+  dir: string | null;
+  hasContent: boolean;
+  hasFileRows: boolean;
+  isPlaceholderData: boolean;
+  findDoc: string | null;
+  findReady: boolean;
+  onActivate?: () => void;
+  onScrollNote?: () => void;
+  onTryRestore?: (restoreIntent: NonNullable<UiState["restoreIntent"]>, memoryKey: string) => void;
+  prefetchFiles?: (files: readonly FileView[]) => void;
+  sessionContextValue?: { prKey: string; session: SessionWithRanges };
+  reviewData?: ReviewPayload;
+  children: (targetAnchor: string | null) => ReactNode;
+}
+
+/**
+ * Shared scroll & reconciliation viewport for both `DiffPane` (PR single-file &
+ * folder views) and `CommitDiffPane` (standalone historical commit inspection).
+ * Owns `useReaderPlace`, `PlaceKeeper`, `ChunkRecycler`, `BlockHeights`,
+ * `scrollMemory`, `PaneLineActions`, `useDefinitionPeek`, `registerFindPane`,
+ * `flashLine` & Find reveal, and `pr.foldRowActivate`.
+ */
+const DiffViewport = ({
+  panelId,
+  pane,
+  active,
+  memoryKey,
+  navKey,
+  path,
+  dir,
+  hasContent,
+  hasFileRows,
+  isPlaceholderData,
+  findDoc,
+  findReady,
+  onActivate,
+  onScrollNote,
+  onTryRestore,
+  prefetchFiles = NOOP_PREFETCH_FILES,
+  sessionContextValue,
+  reviewData,
+  children,
+}: DiffViewportProps): ReactNode => {
+  // Single active-pane listener for folded-symbol row activation (`Enter` / `Space` / `X`),
+  // delegating to `toggleFocusedRowSymbolFold` so Folder View never attaches O(files) listeners.
+  useDocumentShortcuts(
+    (event: KeyboardEvent): void => {
+      if (event.defaultPrevented) return;
+      if (
+        !matchesShortcut(event, "pr.foldRowActivate") &&
+        !matchesShortcut(event, "pr.toggleHunkSymbol")
+      ) {
+        return;
+      }
+      const targetEl = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        targetEl?.closest(
+          "button, a, input, textarea, select, summary, [role='button'], [role='menuitem'], [role='option'], [role='tab'], [role='checkbox'], [contenteditable]",
+        )
+      ) {
+        return;
+      }
+      const ui = useUi.getState();
+      const activePanel = ui.panels.panels.find((p) => p.id === ui.panels.active);
+      if (
+        !canRunShortcutScope("diffOrCommit", event, {
+          activeModal: ui.activeModal,
+          drawerOpen: ui.drawerOpen,
+          searchPanelOpen: ui.searchPanelOpen,
+          lightboxOpen: ui.lightboxImage !== null,
+          sessionsMenuOpen: ui.sessionsMenuOpen,
+          prReady: ui.activeCommit === null,
+          hasPr: ui.pr !== null,
+          inCommitTab: ui.activeCommit !== null,
+          activePanelKind:
+            ui.activeCommit !== null
+              ? ui.commitBlobPanelId !== null && ui.commitActiveSurface === "blob"
+                ? "blob"
+                : "diff"
+              : activePanel
+                ? (activePanel.kind ?? "diff")
+                : "diff",
+        })
+      ) {
+        return;
+      }
+      if (toggleFocusedRowSymbolFold()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    { enabled: active },
+  );
+
+  // Every preference that moves rows within the document (see
+  // lib/displayPrefs.ts): each one holds the reader's place when it changes.
+  const prefs = useDisplayPrefs();
+  const container = useRef<HTMLDivElement>(null);
+  /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
+  const restorePending = (): boolean => useUi.getState().restoreIntent?.panelId === pane;
+
+  const restoredDocRef = useRef<string | null>(null);
+  const findReadyRef = useRef(findReady);
+  findReadyRef.current = findReady;
+  const findDocRef = useRef(findDoc);
+  findDocRef.current = findDoc;
+  /** A restoration finished for the rendered document: tell find once it is real. */
+  const noteRestored = useCallback((): void => {
+    restoredDocRef.current = findDocRef.current;
+    if (findReadyRef.current && findDocRef.current !== null) {
+      peekFindController(pane)?.placeRestored(findDocRef.current);
+    }
+  }, [pane]);
+  // Readiness that arrives after the restoration (the diff loaded later).
+  useEffect(() => {
+    if (findReady && findDoc !== null && restoredDocRef.current === findDoc) {
+      peekFindController(pane)?.placeRestored(findDoc);
+    }
+  }, [findReady, findDoc, pane]);
+
+  const contentKey = `${navKey} ${displayPrefsKey(prefs)} ${hasContent ? "y" : "n"}`;
+  const scrollSlot = `${memoryKey}|${contentKey}`;
+
+  const prevNavKeyRef = useRef(navKey);
+  const prevPrefsRef = useRef(prefs);
+  const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
+  const focusSectionPath = dir === null ? null : path;
+
+  const focusedLine = useUi((state) => (active ? state.focusLine : null));
+  const reader = useReaderPlace({
+    container,
+    active,
+    focusLine: focusedLine,
+    focusSectionPath,
+    memoryKey,
+    scrollSlot,
+    hasContent,
+    documentKey: navKey,
+    onGesture: () => peekFindController(pane)?.gesture(),
+    onRestored: noteRestored,
+  });
+
+  useEffect(
+    () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
+    [pane, reader],
+  );
+
+  useEffect(
+    () =>
+      registerFindPane(pane, () => {
+        const el = container.current;
+        const doc = el?.querySelector<HTMLElement>("[data-diff-document]");
+        return el && doc ? { pane: el, doc } : null;
+      }),
+    [pane],
+  );
+
+  const readerHold = useMemo(
+    () => ({ hold: reader.hold, extend: reader.extend, rowsChanged: reader.rowsChanged }),
+    [reader.hold, reader.extend, reader.rowsChanged],
+  );
+
+  const blockHeights = useMemo(createBlockHeights, []);
+  const recycler = useMemo(
+    () =>
+      createChunkRecycler({
+        inSession: reader.inSession,
+        place: reader.placeRef,
+        heights: blockHeights,
+      }),
+    [reader.inSession, reader.placeRef, blockHeights],
+  );
+  const placeKeeper = useMemo(
+    () =>
+      createPlaceKeeper({
+        scroller: () => container.current,
+        inSession: reader.inSession,
+        heights: blockHeights,
+      }),
+    [reader.inSession, blockHeights, container],
+  );
+
+  useLayoutEffect(() => {
+    if (!prefsChange || prevNavKeyRef.current !== navKey) return;
+    prevPrefsRef.current = prefs;
+    reader.hold(prefsChange.windowMs);
+    if (prefsChange.refetches && dir === null) reader.awaitData();
+  }, [prefs, navKey]);
+
+  const wasPlaceholderRef = useRef(isPlaceholderData);
+  useLayoutEffect(() => {
+    const was = wasPlaceholderRef.current;
+    wasPlaceholderRef.current = isPlaceholderData;
+    if (was && !isPlaceholderData) reader.dataArrived();
+  }, [isPlaceholderData]);
+
+  const [scrollKey, setScrollKey] = useState(contentKey);
+  useEffect(() => {
+    if (scrollKey === contentKey) return;
+    const prevNav = prevNavKeyRef.current;
+    const prefsChanged = prefsChange !== null;
+    prevNavKeyRef.current = navKey;
+    setScrollKey(contentKey);
+
+    if (prevNav === navKey && prefsChanged) {
+      return;
+    }
+    prevPrefsRef.current = prefs;
+
+    if (restorePending()) return;
+    if (container.current) {
+      placeKeeper.scrollPaneTo(scrollMemory.get(scrollSlot) ?? 0);
+      const currentFocus = active ? useUi.getState().focusLine : null;
+      if (currentFocus) {
+        const target = queryLineElement(container.current, currentFocus, focusSectionPath);
+        if (target) {
+          placeKeeper.revealInPane(target, { block: "center" });
+        }
+      }
+      reader.onScroll(container.current.scrollTop);
+      noteRestored();
+    }
+  }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
+
+  const restored = useRef(false);
+  const restoreIntent = useUi((state) => {
+    const intent = state.restoreIntent;
+    return intent !== null && intent.panelId === pane ? intent : null;
+  });
+  const consumedRestore = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    if (!restoreIntent || !active || !hasContent || !onTryRestore) return;
+    if (consumedRestore.current === restoreIntent.id) return;
+    onTryRestore(restoreIntent, memoryKey);
+    if (useUi.getState().restoreIntent !== restoreIntent) {
+      consumedRestore.current = restoreIntent.id;
+    }
+  });
+
+  useEffect(() => {
+    if (restored.current || !hasContent || !container.current) return;
+    restored.current = true;
+    if (restorePending()) return;
+    const remembered = scrollMemory.get(scrollSlot);
+    if (remembered !== undefined) {
+      placeKeeper.scrollPaneTo(remembered);
+    }
+    const currentFocus = active ? useUi.getState().focusLine : null;
+    if (currentFocus) {
+      const target = queryLineElement(container.current, currentFocus, focusSectionPath);
+      if (target) {
+        placeKeeper.revealInPane(target, { block: "center" });
+      }
+    }
+    reader.onScroll(container.current.scrollTop);
+    noteRestored();
+  }, [hasContent, scrollSlot, active, noteRestored]);
+
+  const panelCount = useUi((state) => state.panels.panels.length);
+  const sidebarOpen = useUi((state) => state.sidebarOpen);
+  const inspectorOpen = useUi((state) => state.inspector.open);
+  const commitBlobOpen = useUi((state) => state.commitBlobPanelId !== null);
+  const layoutSig = `${panelCount}|${sidebarOpen}|${inspectorOpen}|${commitBlobOpen}`;
+  const prevLayoutSigRef = useRef(layoutSig);
+
+  useLayoutEffect(() => {
+    if (prevLayoutSigRef.current === layoutSig) return;
+    prevLayoutSigRef.current = layoutSig;
+    reader.hold(LAYOUT_CORRECTION_MS);
+  }, [layoutSig]);
+
+  const flashLine = useUi((state) => (active ? state.flashLine : null));
+  useEffect(() => {
+    if (!flashLine || !active || !hasFileRows || !container.current) return undefined;
+    const find = (): Element | null =>
+      container.current ? queryLineElement(container.current, flashLine, focusSectionPath) : null;
+    const request = useUi.getState().revealRequest;
+    const owned =
+      request !== null &&
+      request.scroll === "line" &&
+      request.target === flashLine &&
+      request.panelId === pane &&
+      request.path === path;
+    if (!owned) {
+      const target = find();
+      if (target) placeKeeper.revealInPane(target, { block: "center" });
+      else toast("Target line not visible");
+      return undefined;
+    }
+    return whenPresent(find, LANDING_DEADLINE_MS, (target) => {
+      if (target) {
+        placeKeeper.revealInPane(target, { block: "center" });
+        ackRequest(request.id, true);
+      } else {
+        toast("Target line not visible");
+        ackRequest(request.id, false);
+      }
+    });
+  }, [flashLine, active, hasFileRows]);
+
+  const revealFindMarkX = useCallback(
+    (row: Element): void => {
+      const { wrap, view } = useUi.getState();
+      if (wrap) return;
+      const mark = row.querySelector('[data-find="current"]');
+      if (!mark) return;
+      const table = row.closest("table");
+      const isSplit = view === "split" && (table?.classList.contains("split") ?? true);
+      if (isSplit) {
+        const cell = mark.closest("td[data-side]");
+        const side = cell?.getAttribute("data-side");
+        if (!cell || !side) return;
+        const scrollbar = (
+          row.closest("[data-section-path]") ?? container.current
+        )?.querySelector<HTMLElement>(`[data-split-scrollbar="${side.toLowerCase()}"]`);
+        if (!scrollbar) return;
+        const cellRect = cell.getBoundingClientRect();
+        const markRect = mark.getBoundingClientRect();
+        if (markRect.left < cellRect.left) {
+          scrollbar.scrollLeft = Math.max(
+            0,
+            scrollbar.scrollLeft + (markRect.left - cellRect.left) - 40,
+          );
+        } else if (markRect.right > cellRect.right) {
+          scrollbar.scrollLeft = Math.max(
+            0,
+            scrollbar.scrollLeft + (markRect.right - diffOrCellRight(cellRect)) + 40,
+          );
+        }
+      } else {
+        if (!container.current) return;
+        const diffRect = container.current.getBoundingClientRect();
+        const markRect = mark.getBoundingClientRect();
+        if (markRect.left < diffRect.left) {
+          placeKeeper.scrollPaneLeft(
+            Math.max(0, container.current.scrollLeft + (markRect.left - diffRect.left) - 40),
+          );
+        } else if (markRect.right > diffRect.right) {
+          placeKeeper.scrollPaneLeft(
+            Math.max(0, container.current.scrollLeft + (markRect.right - diffRect.right) + 40),
+          );
+        }
+      }
+    },
+    [placeKeeper],
+  );
+
+  const findRequest = useFindSelector(pane, (s) => s.reveal);
+  useEffect(() => {
+    if (!findRequest || findRequest.state !== "pending" || !active) return undefined;
+    const { id, docId, target } = findRequest;
+    if (docId !== findDoc) return undefined;
+    const controller = findController(pane);
+    const key = `${target.side}:${target.line}`;
+    const find = (): Element | null =>
+      container.current
+        ? queryLineElement(container.current, key, dir !== null ? target.section : null)
+        : null;
+    return whenPresent(find, LANDING_DEADLINE_MS, (row) => {
+      if (!controller.isPending(id, docId)) return;
+      if (!row) {
+        controller.revokeReveal(id);
+        return;
+      }
+      reader.release();
+      placeKeeper.revealInPane(row, { block: "center" });
+      revealFindMarkX(row);
+      controller.ackReveal(id);
+    });
+  }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMarkX, reader]);
+
+  const fileStartRequest = useUi((state) => {
+    const request = state.revealRequest;
+    return active &&
+      dir === null &&
+      request !== null &&
+      request.scroll === "file-start" &&
+      request.panelId === pane &&
+      request.path === path
+      ? request
+      : null;
+  });
+  useEffect(() => {
+    if (!fileStartRequest) return;
+    placeKeeper.scrollPaneTo(0);
+    ackRequest(fileStartRequest.id, true);
+  }, [fileStartRequest]);
+
+  useEffect(() => {
+    return () => {
+      cleanupGutterDrag();
+    };
+  }, []);
+
+  const targetAnchor =
+    (active ? useUi.getState().focusLine : null) ??
+    reader.placeRef.current?.focusLine ??
+    reader.placeRef.current?.anchors[0]?.key ??
+    null;
+
+  const findOpen = useUi((s) => !!s.find[pane]?.open);
+  const definitionPeek = useDefinitionPeek(container, active);
+
+  return (
+    <PanelIdContext.Provider value={panelId}>
+      <div
+        data-diff-root
+        data-panel-id={pane}
+        className={`diff${findOpen ? " find-open" : ""}`}
+        ref={container}
+        onWheelCapture={reader.gesture}
+        onTouchStartCapture={reader.gesture}
+        onPointerDownCapture={() => {
+          reader.gesture();
+          onActivate?.();
+        }}
+        onClickCapture={() => {
+          onActivate?.();
+        }}
+        onScroll={(event) => {
+          reader.onScroll(event.currentTarget.scrollTop);
+          onScrollNote?.();
+        }}
+      >
+        <PaneErrorBoundary resetKey={navKey}>
+          <PaneLineActions pane={container} active={active} />
+          {definitionPeek}
+          <DiffScrollerContext.Provider value={container}>
+            <ReaderPlaceContext.Provider value={readerHold}>
+              <PaneWidthContext.Provider value={reader.paneWidthRef}>
+                <BlockHeightsContext.Provider value={blockHeights}>
+                  <PlaceKeeperContext.Provider value={placeKeeper}>
+                    <ChunkRecyclerContext.Provider value={recycler}>
+                      <PrefetchContext.Provider value={prefetchFiles}>
+                        <SessionContext.Provider value={sessionContextValue}>
+                          <ReviewContext.Provider value={reviewData}>
+                            <DocumentRoot>{children(targetAnchor)}</DocumentRoot>
+                          </ReviewContext.Provider>
+                        </SessionContext.Provider>
+                      </PrefetchContext.Provider>
+                    </ChunkRecyclerContext.Provider>
+                  </PlaceKeeperContext.Provider>
+                </BlockHeightsContext.Provider>
+              </PaneWidthContext.Provider>
+            </ReaderPlaceContext.Provider>
+          </DiffScrollerContext.Provider>
+        </PaneErrorBoundary>
+      </div>
+    </PanelIdContext.Provider>
+  );
+};
+
+const diffOrCellRight = (rect: DOMRect): number => rect.right;
+
+export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
+  const session = useSession();
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const path = useUi((state) =>
+    panelId
+      ? (state.panels.panels.find((panel) => panel.id === panelId)?.path ?? null)
+      : state.path,
+  );
+  const dir = useUi((state) =>
+    panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
+  );
+  const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
+  const pane = panelId ?? "main";
+
+  // The tab's collapse overrides stay bounded by the threads its review has.
+  const review = useReview();
+  const reviewThreads = review.data?.threads;
+  useEffect(() => {
+    if (reviewThreads) pruneThreadCollapse(reviewThreads.map((thread) => thread.id));
+  }, [reviewThreads]);
+
+  const booted = useUi((state) => state.booted);
+  // In folder view the sections fetch their own diffs; this query only feeds
+  // the single-file scroll gating below. A gated (collapsed) large diff is
+  // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
+  const gate = useLargeDiffGate(dir === null ? path : null, session.data);
+  const diff = useDiff(dir === null && !gate.collapsed ? path : null);
+  const isHeadScope = !scope || scope === "head";
+  const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
+  const movedSinceReviewQuery = useMovedSinceReview(pr, {
+    enabled: dir === null && !gate.collapsed && isHeadScope,
+  });
+  const movesContextValue = useMovesContextProjection(movesQuery, movedSinceReviewQuery);
   const sessionContextValue = useMemo(
     () => (session.data && pr ? { prKey: prKey(pr), session: session.data } : undefined),
     [session.data, pr?.owner, pr?.repo, pr?.number],
@@ -7319,539 +8158,382 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const file = fileInScope(session.data, scope, path);
     prefetchFiles(file ? [file] : []);
   }, [path, scope, hideWhitespace, dir, prefetchFiles, session.data]);
-  const container = useRef<HTMLDivElement>(null);
-  const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
-  /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
-  const restorePending = (): boolean =>
-    useUi.getState().restoreIntent?.panelId === (panelId ?? "main");
+
+  const memoryKey = `${pr ? prTabKey(pr) : "none"}|${pane}`;
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
   // the previous file's payload while a new file loads.
   const file =
     diff.data?.files?.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
-  // What this pane is showing, as far as scroll position cares: the folder
-  // document (section switches within it must NOT reset the scroll) or the
-  // single file.
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
   const findDoc = docIdOf(pr, scope, path, dir);
-  // The rendered rows belong to this document: not the previous scope's or
-  // file's rows kept as placeholder data while the new diff loads.
-  // A folder is ready with its session — and, for a fetched (range/since)
-  // scope, that scope's range view (FolderDiff shows "Loading…" until then).
   const findReady =
     dir !== null
       ? session.data !== undefined &&
         (!isFetchedScope(scope) || rangeViewOf(session.data, scope) !== undefined)
       : (file !== null && !diff.isPlaceholderData) || gate.collapsed;
-  const restoredDocRef = useRef<string | null>(null);
-  const findReadyRef = useRef(findReady);
-  findReadyRef.current = findReady;
-  const findDocRef = useRef(findDoc);
-  findDocRef.current = findDoc;
-  /** A restoration finished for the rendered document: tell find once it is real. */
-  const noteRestored = useCallback((): void => {
-    restoredDocRef.current = findDocRef.current;
-    if (findReadyRef.current && findDocRef.current !== null) {
-      peekFindController(pane)?.placeRestored(findDocRef.current);
-    }
-  }, [pane]);
-  // Readiness that arrives after the restoration (the diff loaded later).
-  useEffect(() => {
-    if (findReady && findDoc !== null && restoredDocRef.current === findDoc) {
-      peekFindController(pane)?.placeRestored(findDoc);
-    }
-  }, [findReady, findDoc, pane]);
 
-  // What this pane is rendering right now — the scroll memory's key within the
-  // panel. `hasContent` is part of it on purpose: the restore below can only
-  // land once the rows exist, and the "n" → "y" flip when the diff arrives is
-  // what re-runs it at that moment.
   const navKey = `${scope} ${viewedKey}`;
-  const contentKey = `${scope} ${viewedKey} ${displayPrefsKey(prefs)} ${hasContent ? "y" : "n"}`;
-  const scrollSlot = `${memoryKey}|${contentKey}`;
-
-  const prevNavKeyRef = useRef(navKey);
-  const prevPrefsRef = useRef(prefs);
-
-  /**
-   * A display preference changed on the same document, as opposed to the
-   * reader navigating somewhere new: what it asks of the reader's place, or
-   * null. Every such change keeps the document on screen while moving its
-   * rows, so each one holds the place (lib/displayPrefs.ts lists them).
-   */
-  const prefsChange = displayPrefsChange(prevPrefsRef.current, prefs);
-
-  /**
-   * The file a focused line belongs to, for scoping anchor lookups.
-   *
-   * In folder view `path` is the active SECTION's file (`activateSection`
-   * writes it), which is exactly the file whose gutter the user clicked — and
-   * `"SIDE:line"` keys repeat across a folder document, so without this the
-   * focus line resolves to whichever mounted section happens to come first.
-   * The single-file pane renders no sections at all, so there the key is
-   * unique and the lookup is not scoped (a scope would match nothing, and the
-   * clicked line would silently lose to the first visible row).
-   */
-  const focusSectionPath = dir === null ? null : path;
-
-  const focusedLine = useUi((state) => (active ? state.focusLine : null));
-  const reader = useReaderPlace({
-    container,
-    active,
-    focusLine: focusedLine,
-    focusSectionPath,
-    memoryKey,
-    scrollSlot,
-    hasContent,
-    documentKey: navKey,
-    onGesture: () => peekFindController(pane)?.gesture(),
-    onRestored: noteRestored,
-  });
-
-  useEffect(
-    () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
-    [pane, reader],
-  );
-
-  useEffect(
-    () =>
-      registerFindPane(pane, () => {
-        const el = container.current;
-        const doc = el?.querySelector<HTMLElement>("[data-diff-document]");
-        return el && doc ? { pane: el, doc } : null;
-      }),
-    [pane],
-  );
-
-  // The divider only needs `hold`, whose identity never changes: a stable
-  // context value, so no section re-renders when this pane does.
-  const readerHold = useMemo(
-    () => ({ hold: reader.hold, extend: reader.extend, rowsChanged: reader.rowsChanged }),
-    [reader.hold, reader.extend, reader.rowsChanged],
-  );
-
-  // One height registry per pane, fed by the place keeper and read by the
-  // recycler (chunk placeholders) and FolderDiff (section placeholders) — see
-  // lib/blockHeights.ts.
-  const blockHeights = useMemo(createBlockHeights, []);
-  const recycler = useMemo(
-    () =>
-      createChunkRecycler({
-        inSession: reader.inSession,
-        place: reader.placeRef,
-        heights: blockHeights,
-      }),
-    [reader.inSession, reader.placeRef, blockHeights],
-  );
-  // One place keeper per pane (lib/placeKeeper.ts): the one owner of height
-  // changes above the reader that no intent asked for. It feeds the registry.
-  const placeKeeper = useMemo(
-    () =>
-      createPlaceKeeper({
-        scroller: () => container.current,
-        inSession: reader.inSession,
-        heights: blockHeights,
-      }),
-    [reader.inSession, blockHeights, container],
-  );
-
-  // A display preference changed on the same document: hold the place, for
-  // the window its change asks for. A layout effect, so the first alignment
-  // lands after the new layout commits and before it paints.
-  useLayoutEffect(() => {
-    if (!prefsChange || prevNavKeyRef.current !== navKey) return;
-    prevPrefsRef.current = prefs;
-    reader.hold(prefsChange.windowMs);
-    // A single file's new rows can arrive after the window (a large file, a
-    // slow server); the place is still held when they do. Folder sections
-    // arrive section by section inside the session instead.
-    if (prefsChange.refetches && dir === null) reader.awaitData();
-  }, [prefs, navKey]);
-
-  // The single-file diff's placeholder (the previous context's rows) has been
-  // replaced by the data a display change asked for.
-  const wasPlaceholderRef = useRef(diff.isPlaceholderData);
-  useLayoutEffect(() => {
-    const was = wasPlaceholderRef.current;
-    wasPlaceholderRef.current = diff.isPlaceholderData;
-    if (was && !diff.isPlaceholderData) reader.dataArrived();
-  }, [diff.isPlaceholderData]);
-
-  // Content the reader has been at before comes back where they left it;
-  // anything new starts at the top.
-  const [scrollKey, setScrollKey] = useState(contentKey);
-  useEffect(() => {
-    if (scrollKey === contentKey) return;
-    const prevNav = prevNavKeyRef.current;
-    const prefsChanged = prefsChange !== null;
-    prevNavKeyRef.current = navKey;
-    setScrollKey(contentKey);
-
-    // A display-pref cycle on the same document must NOT reset the scroll to 0
-    // or restore an old remembered offset — the correction keeps the reader's
-    // current lines in view instead. `wrap` and `hideWhitespace` are part of
-    // `contentKey` now, so without them here this effect would fire on those
-    // toggles and hard-reset the scroll, which is worse than the drift it
-    // replaces.
-    if (prevNav === navKey && prefsChanged) {
-      return;
-    }
-    prevPrefsRef.current = prefs;
-
-    // A Back/Forward restore positions this pane itself (spec 2026-10-05 §3.7).
-    if (restorePending()) return;
-    if (container.current) {
-      // Positioned here, not held: through the keeper, so what this frame
-      // changed is taken as where this puts it.
-      placeKeeper.scrollPaneTo(scrollMemory.get(scrollSlot) ?? 0);
-      const currentFocus = active ? useUi.getState().focusLine : null;
-      if (currentFocus) {
-        const target = queryLineElement(container.current, currentFocus, focusSectionPath);
-        if (target) {
-          placeKeeper.revealInPane(target, { block: "center" });
-        }
-      }
-      // Where the reader now is on this document: its place. Reported here
-      // rather than left to the scroll event, which arrives a frame later, or
-      // not at all when the position did not change.
-      reader.onScroll(container.current.scrollTop);
-      noteRestored();
-    }
-  }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
-
-  // On (re)mount the state above starts equal to `contentKey`, so the effect
-  // never fires — restore this slot once the content is up.
-  const restored = useRef(false);
-
-  // A Back/Forward restore for this pane: handed to the reader place once the
-  // pane shows the saved document (same view, folder, file and revisions).
-  const restoreIntent = useUi((state) => {
-    const intent = state.restoreIntent;
-    return intent !== null && intent.panelId === (panelId ?? "main") ? intent : null;
-  });
-  const consumedRestore = useRef<object | null>(null);
-  useLayoutEffect(() => {
-    if (!restoreIntent || !active || !hasContent) return;
-    if (consumedRestore.current === restoreIntent.id) return;
-    const { place } = restoreIntent;
-    const state = useUi.getState();
-    if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
-    if (dir === null && place.path !== path) return;
-    const shown = queryClient.getQueryData(
-      diffQuery(
-        state.pr,
-        session.data?.snapshotId ?? "unbound",
-        state.scope,
-        place.path,
-        effectiveContext(state),
-        state.hideWhitespace,
-      ).queryKey,
-    );
-    if (!shown || shown.revs.left !== place.revs.left || shown.revs.right !== place.revs.right)
-      return;
-    consumedRestore.current = restoreIntent.id;
-    paneApi(memoryKey)?.restore?.(restoreIntent);
-  });
-
-  useEffect(() => {
-    if (restored.current || !hasContent || !container.current) return;
-    restored.current = true;
-    if (restorePending()) return;
-    const remembered = scrollMemory.get(scrollSlot);
-    if (remembered !== undefined) {
-      placeKeeper.scrollPaneTo(remembered);
-    }
-    const currentFocus = active ? useUi.getState().focusLine : null;
-    if (currentFocus) {
-      const target = queryLineElement(container.current, currentFocus, focusSectionPath);
-      if (target) {
-        placeKeeper.revealInPane(target, { block: "center" });
-      }
-    }
-    reader.onScroll(container.current.scrollTop);
-    noteRestored();
-  }, [hasContent, scrollSlot, active, noteRestored]);
-
-  const panelCount = useUi((state) => state.panels.panels.length);
-  const sidebarOpen = useUi((state) => state.sidebarOpen);
-  const inspectorOpen = useUi((state) => state.inspector.open);
-  const layoutSig = `${panelCount}|${sidebarOpen}|${inspectorOpen}`;
-  const prevLayoutSigRef = useRef(layoutSig);
-
-  /**
-   * Panel count, sidebar, inspector: a discrete layout change that resizes this
-   * pane. Align immediately (the width is already in the DOM by the time a
-   * layout effect runs, so this pass is correct for the frame), THEN arm the
-   * reconciler.
-   *
-   * The arming is the fix for the folder-view case. This effect used to be the
-   * whole story, and it fires before the near-set observer has recomputed for
-   * the new viewport — so milliseconds later the observer swapped sections
-   * above the anchor between placeholders and real bodies, the content above
-   * changed height, and the anchor slid. Nothing corrected it, because the
-   * mutation-chasing loop was armed only for context/view cycles, never for a
-   * pane toggle. That is exactly the reported "positioning doesn't work when
-   * opening/closing panes".
-   */
-  useLayoutEffect(() => {
-    if (prevLayoutSigRef.current === layoutSig) return;
-    prevLayoutSigRef.current = layoutSig;
-    reader.hold(LAYOUT_CORRECTION_MS);
-  }, [layoutSig]);
-
-  // Any "jump to a line" action (`jumpToNote`, `jumpToPendingComment`,
-  // `jumpToSearchResult`) sets `flashLine` after switching to this line's
-  // file/scope; once that line's row has actually rendered, scroll it into
-  // view. Only the active panel reacts — an inactive split showing the same
-  // file must not steal the scroll. A search jump to a `context`/`repo`
-  // result also widens the diff context first (see `jumpToSearchResult`) so
-  // the row exists at all — an add/del row always does, regardless of context.
-
-  const flashLine = useUi((state) => (active ? state.flashLine : null));
-  useEffect(() => {
-    if (!flashLine || !active || !file || !container.current) return undefined;
-    // The gutter cell carries its own key; a unified context row's LEFT side
-    // has no gutter cell of its own (both gutter cells there anchor RIGHT —
-    // GitHub's unified normalization), so its row-level fallback attributes
-    // are checked too.
-    const find = (): Element | null =>
-      container.current ? queryLineElement(container.current, flashLine, focusSectionPath) : null;
-    // A review-navigation landing owns this flash: its row may still be
-    // mounting, so wait for it (to the landing's deadline), then acknowledge
-    // the landing to the command that asked for it.
-    const request = useUi.getState().revealRequest;
-    const owned =
-      request !== null &&
-      request.scroll === "line" &&
-      request.target === flashLine &&
-      request.panelId === pane &&
-      request.path === path;
-    if (!owned) {
-      const target = find();
-      // The jump's rows may have mounted in this very commit: through the
-      // keeper, so it does not also correct for them.
-      if (target) placeKeeper.revealInPane(target, { block: "center" });
-      else toast("Target line not visible");
-      return undefined;
-    }
-    return whenPresent(find, LANDING_DEADLINE_MS, (target) => {
-      if (target) {
-        placeKeeper.revealInPane(target, { block: "center" });
-        ackRequest(request.id, true);
-      } else {
-        toast("Target line not visible");
-        ackRequest(request.id, false);
-      }
-    });
-  }, [flashLine, active, file]);
-
-  const revealFindMarkX = useCallback(
-    (row: Element): void => {
-      const { wrap, view } = useUi.getState();
-      if (wrap) return;
-      const mark = row.querySelector('[data-find="current"]');
-      if (!mark) return;
-      const table = row.closest("table");
-      const isSplit = view === "split" && (table?.classList.contains("split") ?? true);
-      if (isSplit) {
-        const cell = mark.closest("td[data-side]");
-        const side = cell?.getAttribute("data-side");
-        if (!cell || !side) return;
-        const scrollbar = (
-          row.closest("[data-section-path]") ?? container.current
-        )?.querySelector<HTMLElement>(`[data-split-scrollbar="${side.toLowerCase()}"]`);
-        if (!scrollbar) return;
-        const cellRect = cell.getBoundingClientRect();
-        const markRect = mark.getBoundingClientRect();
-        if (markRect.left < cellRect.left) {
-          scrollbar.scrollLeft = Math.max(
-            0,
-            scrollbar.scrollLeft + (markRect.left - cellRect.left) - 40,
-          );
-        } else if (markRect.right > cellRect.right) {
-          scrollbar.scrollLeft = Math.max(
-            0,
-            scrollbar.scrollLeft + (markRect.right - cellRect.right) + 40,
-          );
-        }
-      } else {
-        if (!container.current) return;
-        const diffRect = container.current.getBoundingClientRect();
-        const markRect = mark.getBoundingClientRect();
-        if (markRect.left < diffRect.left) {
-          placeKeeper.scrollPaneLeft(
-            Math.max(0, container.current.scrollLeft + (markRect.left - diffRect.left) - 40),
-          );
-        } else if (markRect.right > diffRect.right) {
-          placeKeeper.scrollPaneLeft(
-            Math.max(0, container.current.scrollLeft + (markRect.right - diffRect.right) + 40),
-          );
-        }
-      }
-    },
-    [placeKeeper],
-  );
-
-  // Find's reveal requests (spec §10.5): run the pending one while this panel
-  // is active, re-check it right before landing, acknowledge it. Cleanup only
-  // detaches the wait, so a Strict Mode re-run or a re-activation resumes it.
-  const findRequest = useFindSelector(pane, (s) => s.reveal);
-  useEffect(() => {
-    if (!findRequest || findRequest.state !== "pending" || !active) return undefined;
-    const { id, docId, target } = findRequest;
-    if (docId !== findDoc) return undefined;
-    const controller = findController(pane);
-    const key = `${target.side}:${target.line}`;
-    const find = (): Element | null =>
-      container.current
-        ? queryLineElement(container.current, key, dir !== null ? target.section : null)
-        : null;
-    return whenPresent(find, LANDING_DEADLINE_MS, (row) => {
-      // Validated against the current sources and document right before landing.
-      if (!controller.isPending(id, docId)) return;
-      if (!row) {
-        controller.revokeReveal(id);
+  const consumedRestoreRef = useRef<object | null>(null);
+  const handleTryRestore = useCallback(
+    (restoreIntent: NonNullable<UiState["restoreIntent"]>, memKey: string): void => {
+      if (consumedRestoreRef.current === restoreIntent.id) return;
+      const { place } = restoreIntent;
+      const state = useUi.getState();
+      if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
+      if (dir === null && place.path !== path) return;
+      const shown = queryClient.getQueryData(
+        diffQuery(
+          state.pr,
+          session.data?.snapshotId ?? "unbound",
+          state.scope,
+          place.path,
+          effectiveContext(state),
+          state.hideWhitespace,
+        ).queryKey,
+      );
+      if (!shown || shown.revs.left !== place.revs.left || shown.revs.right !== place.revs.right)
         return;
-      }
-      // The landing takes the position: a correction still holding the old
-      // place (a view or context change) would pull the reader back to it.
-      reader.release();
-      placeKeeper.revealInPane(row, { block: "center" });
-      revealFindMarkX(row);
-      controller.ackReveal(id);
-    });
-  }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMarkX, reader]);
+      consumedRestoreRef.current = restoreIntent.id;
+      paneApi(memKey)?.restore?.(restoreIntent);
+    },
+    [dir, path, queryClient, session.data?.snapshotId],
+  );
 
-  // A review-navigation landing on a file's start (a file target): the pane
-  // top, once this pane shows that file.
-  const fileStartRequest = useUi((state) => {
-    const request = state.revealRequest;
-    return active &&
-      dir === null &&
-      request !== null &&
-      request.scroll === "file-start" &&
-      request.panelId === (panelId ?? "main") &&
-      request.path === path
-      ? request
-      : null;
-  });
-  useEffect(() => {
-    if (!fileStartRequest) return;
-    placeKeeper.scrollPaneTo(0);
-    ackRequest(fileStartRequest.id, true);
-  }, [fileStartRequest]);
-
-  useEffect(() => {
-    return () => {
-      cleanupGutterDrag();
-    };
-  }, []);
-
-  const targetAnchor =
-    (active ? useUi.getState().focusLine : null) ??
-    reader.placeRef.current?.focusLine ??
-    reader.placeRef.current?.anchors[0]?.key ??
-    null;
-
-  const body = (): ReactNode => {
-    if (session.isError && !(session.error instanceof DiscardedResponseError)) {
-      return (
-        <div className="empty">
-          {session.error instanceof Error ? session.error.message : String(session.error)}
-        </div>
-      );
+  const handleActivate = useCallback(() => {
+    if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
+      setActivePanel(panelId);
     }
-    if (!booted) return null;
-    if (dir !== null) {
-      return (
-        <>
-          <PlaceBlock>
-            <ScopeContextBanner scope={scope} />
-          </PlaceBlock>
-          <FolderDiff dir={dir} active={active} panelId={panelId} />
-        </>
-      );
-    }
-    if (!path) return <div className="empty">Select a file</div>;
-    return (
-      <FileAnnotationsProvider scope={scope}>
-        <FolderMovesContext.Provider value={movesContextValue}>
-          <PlaceBlock>
-            <ScopeContextBanner scope={scope} />
-          </PlaceBlock>
-          <FileDiffBody path={path} targetAnchor={targetAnchor} loading={DEFAULT_DIFF_LOADING} />
-        </FolderMovesContext.Provider>
-      </FileAnnotationsProvider>
-    );
-  };
+  }, [panelId, dir]);
 
-  const findOpen = useUi((s) => !!s.find[pane]?.open);
-  const definitionPeek = useDefinitionPeek(container, active);
+  const handleScrollNote = useCallback(() => {
+    prefetchQueue?.noteScroll();
+  }, [prefetchQueue]);
 
   return (
-    <PanelIdContext.Provider value={panelId}>
-      <div
-        data-diff-root
-        data-panel-id={pane}
-        className={`diff${findOpen ? " find-open" : ""}`}
-        ref={container}
-        /**
-         * A scroll GESTURE always wins over a correction in flight.
-         *
-         * These are the inputs that mean "I am driving the scroll now": the
-         * wheel, a touch drag, a scrollbar/middle-click press. Without this, a
-         * correction session opened by a context switch could still be settling
-         * when the reader starts scrolling, and it would drag them back toward
-         * an anchor they had deliberately left. `onScroll` is deliberately NOT
-         * one of these — a correction writes `scrollTop` and so fires it too,
-         * which would cancel the very session doing the work.
-         */
-        onWheelCapture={reader.gesture}
-        onTouchStartCapture={reader.gesture}
-        onPointerDownCapture={() => {
-          reader.gesture();
-          if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
-            setActivePanel(panelId);
-          }
-        }}
-        onClickCapture={() => {
-          if (panelId && useUi.getState().panels.active !== panelId && dir === null) {
-            setActivePanel(panelId);
-          }
-        }}
-        onScroll={(event) => {
-          reader.onScroll(event.currentTarget.scrollTop);
-          prefetchQueue?.noteScroll();
-        }}
-      >
-        {/* One failing pane shows its error; the app (and every other pane) stays up. */}
-        <PaneErrorBoundary resetKey={navKey}>
-          <PaneLineActions pane={container} active={active} />
-          {definitionPeek}
-          <DiffScrollerContext.Provider value={container}>
-            <ReaderPlaceContext.Provider value={readerHold}>
-              <PaneWidthContext.Provider value={reader.paneWidthRef}>
-                <BlockHeightsContext.Provider value={blockHeights}>
-                  <PlaceKeeperContext.Provider value={placeKeeper}>
-                    <ChunkRecyclerContext.Provider value={recycler}>
-                      <PrefetchContext.Provider value={prefetchFiles}>
-                        <SessionContext.Provider value={sessionContextValue}>
-                          <ReviewContext.Provider value={review.data}>
-                            <DocumentRoot>{body()}</DocumentRoot>
-                          </ReviewContext.Provider>
-                        </SessionContext.Provider>
-                      </PrefetchContext.Provider>
-                    </ChunkRecyclerContext.Provider>
-                  </PlaceKeeperContext.Provider>
-                </BlockHeightsContext.Provider>
-              </PaneWidthContext.Provider>
-            </ReaderPlaceContext.Provider>
-          </DiffScrollerContext.Provider>
-        </PaneErrorBoundary>
-      </div>
-    </PanelIdContext.Provider>
+    <DiffViewport
+      panelId={panelId}
+      pane={pane}
+      active={active}
+      memoryKey={memoryKey}
+      navKey={navKey}
+      path={path}
+      dir={dir}
+      hasContent={hasContent}
+      hasFileRows={Boolean(file)}
+      isPlaceholderData={diff.isPlaceholderData}
+      findDoc={findDoc}
+      findReady={findReady}
+      onActivate={handleActivate}
+      onScrollNote={handleScrollNote}
+      onTryRestore={handleTryRestore}
+      prefetchFiles={prefetchFiles}
+      sessionContextValue={sessionContextValue}
+      reviewData={review.data}
+    >
+      {(targetAnchor) => {
+        if (session.isError && !(session.error instanceof DiscardedResponseError)) {
+          return (
+            <div className="empty">
+              {session.error instanceof Error ? session.error.message : String(session.error)}
+            </div>
+          );
+        }
+        if (!booted) return null;
+        if (dir !== null) {
+          return (
+            <>
+              <PlaceBlock>
+                <ScopeContextBanner scope={scope} />
+              </PlaceBlock>
+              <FolderDiff dir={dir} active={active} panelId={panelId} />
+            </>
+          );
+        }
+        if (!path) return <div className="empty">Select a file</div>;
+        return (
+          <FileAnnotationsProvider scope={scope}>
+            <FolderMovesContext.Provider value={movesContextValue}>
+              <PlaceBlock>
+                <ScopeContextBanner scope={scope} />
+              </PlaceBlock>
+              <FileDiffBody
+                path={path}
+                targetAnchor={targetAnchor}
+                loading={DEFAULT_DIFF_LOADING}
+              />
+            </FolderMovesContext.Provider>
+          </FileAnnotationsProvider>
+        );
+      }}
+    </DiffViewport>
+  );
+};
+
+export interface CommitDiffSource {
+  pane: string;
+  gate: { reason: CollapseReason; collapsed: boolean };
+  commitDiff: ReturnType<typeof useCommitDiff>;
+  currentFilePath: string;
+  currentFile: DiffFile | undefined;
+  findDoc: string;
+  findReady: boolean;
+}
+
+/**
+ * Starts the initial commit file diff in parallel with `useCommitDetail` and
+ * registers the commit tab's find surface immediately on mount (even while the
+ * commit detail header is still loading, so `⌘F` opens Find right away).
+ */
+export const useCommitDiffSource = ({
+  commit,
+  path,
+  detailFiles,
+  fullContext = false,
+  panelId,
+}: {
+  commit: CommitRefPayload;
+  path: string | null;
+  detailFiles?: readonly FileView[];
+  fullContext?: boolean;
+  panelId?: string;
+}): CommitDiffSource => {
+  const pane = panelId ?? COMMIT_MAIN_PANEL_ID;
+  const view = useUi((state) => state.view);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const baseContext = useUi(effectiveContext);
+  const activeContext = fullContext ? FULL_CONTEXT : baseContext;
+
+  // Lift the large-diff gate automatically when opened with an explicit line focus on `path`.
+  useEffect(() => {
+    if (commit.focus && path && commit.focus.path === path) {
+      loadLargeDiff(path);
+    }
+  }, [commit.focus, path]);
+
+  const gate = useLargeDiffGate(path, undefined, detailFiles);
+  const commitDiff = useCommitDiff(commit.owner, commit.repo, commit.oid, {
+    path: !gate.collapsed ? (path ?? undefined) : undefined,
+    context: activeContext === 3 ? undefined : activeContext,
+    ws: hideWhitespace,
+    enabled: Boolean(path && !gate.collapsed),
+    ...(commit.parent ? { parent: commit.parent } : {}),
+  });
+
+  const rawFile =
+    commitDiff.data?.files.find((f: DiffFile) => f.path === path || f.displayPath === path) ??
+    (commitDiff.isPlaceholderData ? undefined : commitDiff.data?.files[0]);
+  const currentFilePath = rawFile
+    ? (rawFile.path ?? rawFile.displayPath ?? rawFile.oldPath ?? "")
+    : (path ?? "");
+  const currentFile = useMemo(
+    (): DiffFile | undefined =>
+      rawFile
+        ? rawFile.displayPath === currentFilePath
+          ? rawFile
+          : { ...rawFile, displayPath: currentFilePath }
+        : undefined,
+    [rawFile, currentFilePath],
+  );
+
+  const fileView = currentFile ? effectiveView(view, currentFile) : view;
+  const findDoc = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}:${path ?? ""}`;
+  const findReady = (currentFile !== undefined && !commitDiff.isPlaceholderData) || gate.collapsed;
+
+  const findSurface = useMemo(
+    () => ({
+      docId: () => findDoc,
+      activePath: () => path,
+      canSearchWholeFile: () => true,
+      readSources: () => {
+        const model = path ? reviewModel(pane, path) : undefined;
+        const modelHunks = model?.hunks ?? null;
+        return {
+          view: fileView,
+          files:
+            !path ||
+            gate.collapsed ||
+            (commitDiff.data !== undefined && (!currentFile || currentFile.binary)) ||
+            (commitDiff.isError && !commitDiff.data)
+              ? []
+              : [
+                  {
+                    path,
+                    eligibility: currentFile ? ("loaded" as const) : ("missing" as const),
+                    response: commitDiff.data ?? null,
+                    file: currentFile ?? null,
+                    hunks: modelHunks ?? currentFile?.hunks ?? null,
+                    whitespace: currentFile?.whitespace,
+                  },
+                ],
+        };
+      },
+    }),
+    [
+      findDoc,
+      pane,
+      path,
+      gate.collapsed,
+      fileView,
+      currentFile,
+      commitDiff.data,
+      commitDiff.isError,
+    ],
+  );
+  useRegisteredFindSurface(pane, findSurface);
+
+  return { pane, gate, commitDiff, currentFilePath, currentFile, findDoc, findReady };
+};
+
+export interface CommitDiffPaneProps {
+  commit: CommitRefPayload;
+  parent: string | null;
+  path: string | null;
+  source: CommitDiffSource;
+  active: boolean;
+}
+
+/**
+ * Commit tab's diff pane (`CommitViewer`), backed by `DiffViewport` +
+ * `CommitFileDiffBody` so standalone historical commits get the exact same
+ * scroll preservation, virtualization, hunk symbol expansion/folding, moved-code
+ * detection & comparison, large-diff gating, line blame, and rendered modes as `DiffPane`.
+ */
+export const CommitDiffPane = ({
+  commit,
+  parent,
+  path,
+  source,
+  active,
+}: CommitDiffPaneProps): ReactNode => {
+  const { pane, gate, commitDiff, currentFilePath, currentFile, findDoc, findReady } = source;
+  const view = useUi((state) => state.view);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+
+  const movesQuery = useMoves({ enabled: Boolean(path && !gate.collapsed) });
+  const disabledSinceReview = useMovedSinceReview(null, { enabled: false });
+  const movesContextValue = useMovesContextProjection(movesQuery, disabledSinceReview);
+
+  const focus =
+    commit.focus &&
+    (commit.focus.path === path ||
+      commit.focus.path === currentFile?.oldPath ||
+      commit.focus.path === currentFile?.path)
+      ? commit.focus
+      : null;
+  const focusSide: Side = focus?.side ?? "RIGHT";
+  const focusShown =
+    focus !== null &&
+    (currentFile?.hunks.some((hunk) =>
+      hunk.lines.some((line) =>
+        focusSide === "LEFT"
+          ? line.type !== "add" && line.oldNumber === focus.line
+          : line.type !== "del" && line.newNumber === focus.line,
+      ),
+    ) ??
+      false);
+
+  useEffect(() => {
+    if (!focus || !focusShown) return undefined;
+    const targetKey = `${focusSide}:${focus.line}`;
+    useUi.setState({
+      commitActiveSurface: "diff",
+      focusLine: targetKey,
+      flashLine: targetKey,
+    });
+    const timer = setTimeout(() => {
+      useUi.setState((s) => (s.flashLine === targetKey ? { flashLine: null } : s));
+    }, 1600);
+    return () => clearTimeout(timer);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line arrival
+  }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view]);
+
+  const memoryKey = `commit:${commit.owner}/${commit.repo}@${commit.oid}^${commit.parent ?? ""}|${pane}`;
+  const navKey = `commit:${commit.oid} ${path ?? ""}`;
+  const hasContent = currentFile !== undefined || gate.collapsed;
+
+  const handleActivate = useCallback(() => {
+    setCommitActiveSurface("diff");
+  }, []);
+
+  return (
+    <DiffViewport
+      panelId={pane}
+      pane={pane}
+      active={active}
+      memoryKey={memoryKey}
+      navKey={navKey}
+      path={path}
+      dir={null}
+      hasContent={hasContent}
+      hasFileRows={Boolean(currentFile)}
+      isPlaceholderData={commitDiff.isPlaceholderData}
+      findDoc={findDoc}
+      findReady={findReady}
+      onActivate={handleActivate}
+    >
+      {(targetAnchor) => (
+        <FolderMovesContext.Provider value={movesContextValue}>
+          {focus &&
+            hideWhitespace &&
+            commitDiff.data !== undefined &&
+            (currentFile !== undefined || commitDiff.data.whitespaceOnly) &&
+            !focusShown && (
+              <PlaceBlock>
+                <Notice>
+                  <span>Hiding whitespace hides this line's change.</span>{" "}
+                  <button
+                    type="button"
+                    className="btn btn-xs btn-ghost"
+                    onClick={() => {
+                      void setHideWhitespace(false);
+                    }}
+                  >
+                    Show whitespace
+                  </button>
+                </Notice>
+              </PlaceBlock>
+            )}
+          {!path ? (
+            <div className="empty">Select a file</div>
+          ) : gate.collapsed && gate.reason ? (
+            <LargeDiffGate path={path} reason={gate.reason} />
+          ) : commitDiff.isPending ? (
+            <KrakenLoadingLine text="Loading file diff…" className="empty" />
+          ) : commitDiff.isError &&
+            (!isSnapshotChangedError(commitDiff.error) || !commitDiff.data) ? (
+            <div className="empty">
+              {isSnapshotChangedError(commitDiff.error)
+                ? SNAPSHOT_CHANGED_NOTICE
+                : `Failed to load diff: ${commitDiff.error.message}`}
+            </div>
+          ) : commitDiff.data ? (
+            currentFile ? (
+              <CommitFileDiffBody
+                owner={commit.owner}
+                repo={commit.repo}
+                oid={commit.oid}
+                parent={parent}
+                path={currentFilePath}
+                file={currentFile}
+                diffData={commitDiff.data}
+                targetAnchor={targetAnchor}
+                isPlaceholderData={commitDiff.isPlaceholderData}
+                panelId={pane}
+              />
+            ) : (
+              <div className="empty">
+                {commitDiff.data.whitespaceOnly
+                  ? "Only whitespace changes (hidden)"
+                  : "No textual diff for this file"}
+              </div>
+            )
+          ) : null}
+        </FolderMovesContext.Provider>
+      )}
+    </DiffViewport>
   );
 };
 
@@ -8103,6 +8785,9 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   annotationPlacements: AnnotationPlacements;
   expansionMount: ReactNode;
 } => {
+  const surface = useContext(DiffSurfaceContext);
+  const isCommit = surface.kind === "commit";
+  const scopeKey = isCommit ? `commit:${surface.oid}` : "";
   const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
   const canExpandSymbols = Boolean(
     hasRenderPropChildren &&
@@ -8115,18 +8800,19 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     !isSvgFilename(path),
   );
   const stateKey = useUi((state) => {
-    if (!canExpandSymbols) return state.scope;
+    const baseScope = isCommit ? scopeKey : state.scope;
+    if (!canExpandSymbols) return baseScope;
     const sv = state.symbolView[path];
     const expLen = sv?.expanded.length ?? 0;
-    const c = state.composer;
+    const c = isCommit ? null : state.composer;
     const hasComposer =
       c !== null && (state.dir === null || c.path === undefined || c.path === path);
-    const nf = state.noteForm;
+    const nf = isCommit ? null : state.noteForm;
     const hasNoteForm = nf !== null && (state.dir === null || state.path === path);
     if (expLen === 0 && !hasComposer && !hasNoteForm) {
-      return state.scope;
+      return baseScope;
     }
-    return `${state.scope}\0${expLen > 0 ? "1" : "0"}\0${
+    return `${baseScope}\0${expLen > 0 ? "1" : "0"}\0${
       hasComposer ? `${c.side}:${c.line}:${c.startSide ?? ""}:${c.startLine ?? ""}` : ""
     }\0${hasNoteForm ? `${nf.side}:${nf.line}` : ""}`;
   });
@@ -8219,6 +8905,7 @@ const useSymbolExpansion = <F extends PlacementFile>(
   symbolMeta: SymbolMetaContextValue;
   annotationPlacements: AnnotationPlacements;
 } => {
+  const isCommit = useContext(DiffSurfaceContext).kind === "commit";
   const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
   const session = useConsumerSession();
   const parentSymbols = useContext(FileSymbolsContext);
@@ -8295,17 +8982,19 @@ const useSymbolExpansion = <F extends PlacementFile>(
 
   const annotationPlacements = useAnnotationPlacements(splicedUnfoldedFile, scope, revs);
   const fallbackNoteGroups = useNoteGroups(
-    noteGroupsProp === undefined ? path : "",
+    isCommit || noteGroupsProp !== undefined ? "" : path,
     session ?? undefined,
   );
   const noteGroups = noteGroupsProp ?? fallbackNoteGroups;
   const composer = useUi((state) => {
+    if (isCommit) return null;
     const c = state.composer;
     if (!c) return null;
     if (state.dir !== null && c.path !== undefined && c.path !== path) return null;
     return c;
   });
   const noteForm = useUi((state) => {
+    if (isCommit) return null;
     if (state.dir !== null && state.path !== path) return null;
     return state.noteForm;
   });

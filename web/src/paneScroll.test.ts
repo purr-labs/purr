@@ -44,10 +44,6 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   "components/ConversationPane.tsx": { writes: 1, scrolls: "the conversation pane" },
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
-  "components/CommitViewer.tsx": {
-    writes: 1,
-    scrolls: "the commit view's diff, to the line it was opened at",
-  },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
   "components/ChangedSymbolsMenu.tsx": {
     writes: 1,

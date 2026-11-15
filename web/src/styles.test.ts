@@ -2116,27 +2116,10 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
       expect(scrollbars).toMatch(/bottom:\s*0/);
     });
 
-    it("CommitViewer matches DiffPane horizontal scroll discipline (never per-line overflow-x on .codeCell)", () => {
+    it("CommitViewer reuses DiffPane's diff-table CSS (no separate .diffTable or .codeCell rules)", () => {
       const commitCss = read("components/CommitViewer.module.css");
-      expect(commitCss).not.toMatch(/\.codeCell[\s\S]*?\{[^}]*overflow-x:\s*(?:auto|scroll)/);
-      expect(ruleBody('.diffTable[data-wrap="false"]:not([data-split="true"])', commitCss)).toMatch(
-        /width:\s*max-content/,
-      );
-      expect(
-        ruleBody('.diffTable[data-wrap="false"][data-split="true"] .codeCell', commitCss),
-      ).toMatch(/overflow:\s*hidden/);
-      expect(
-        ruleBody(
-          '.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="LEFT"] > .codeBody',
-          commitCss,
-        ),
-      ).toMatch(/transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-left,\s*0px\)\)\)/);
-      expect(
-        ruleBody(
-          '.diffTable[data-wrap="false"][data-split="true"] .codeCell[data-side="RIGHT"] > .codeBody',
-          commitCss,
-        ),
-      ).toMatch(/transform:\s*translateX\(calc\(-1 \* var\(--split-scroll-right,\s*0px\)\)\)/);
+      expect(commitCss).not.toMatch(/\.diffTable\b/);
+      expect(commitCss).not.toMatch(/\.codeCell\b/);
     });
 
     it("keeps the hunk head's @@ text selectable, and only purr's note out of the copy", () => {

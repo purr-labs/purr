@@ -1611,10 +1611,14 @@ const SurfaceHarness = ({
       <table data-panel-id={panelId} {...table}>
         <tbody>
           {rows.map((row) => (
-            <tr key={`${row.side ?? ""}${row.line}`}>
+            <tr
+              key={`${row.side ?? ""}${row.line}`}
+              data-left-key={row.side === "LEFT" ? `LEFT:${row.line}` : undefined}
+              data-right-key={row.side === "RIGHT" ? `RIGHT:${row.line}` : undefined}
+            >
               <td
                 data-code-cell
-                data-line={row.line}
+                data-line={row.side ? undefined : row.line}
                 {...(row.side ? { "data-side": row.side } : {})}
                 dangerouslySetInnerHTML={{ __html: row.html }}
               />

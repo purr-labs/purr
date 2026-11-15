@@ -1,7 +1,8 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
-import type { DiffFile } from "@purr/api-types";
+import type { DiffFile, DiffResponse } from "@purr/api-types";
 import { cx } from "../lib/cx.ts";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import {
@@ -49,6 +50,7 @@ export interface ImageDiffViewProps {
   scope: string;
   /** With its loaded range views: a since scope's left side comes from one. */
   session?: SessionWithRanges;
+  revs?: DiffResponse["revs"] | null;
   svgMode?: RenderedDiffViewMode;
   onSvgModeChange?: (mode: RenderedDiffViewMode) => void;
 }
@@ -81,9 +83,11 @@ export const ImageDiffView = ({
   file,
   scope,
   session,
+  revs: revsProp,
   svgMode,
   onSvgModeChange,
 }: ImageDiffViewProps): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
   const pr = useUi((state) => state.pr);
   const mode = useUi((state) => state.imageDiffMode);
   const zoom = useUi((state) => state.imageZoom);
@@ -121,7 +125,14 @@ export const ImageDiffView = ({
   const isSvg = isSvgFilename(file.path ?? file.oldPath ?? file.displayPath);
   const canToggleRaw = isSvg && (!file.binary || file.hunks.length > 0);
 
-  const revs = session ? scopeRevs(session, scope) : null;
+  const revs =
+    surface.kind === "commit"
+      ? revsProp
+        ? { base: revsProp.left, head: revsProp.right }
+        : null
+      : session
+        ? scopeRevs(session, scope)
+        : null;
   // A since scope's left side is its baseline T (design 2026-09-24 §7), which
   // is unknown (null) until the scope's view loads: no before-image request
   // until then — the pane shows its loading state, never another revision.
@@ -139,14 +150,22 @@ export const ImageDiffView = ({
     !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
   const beforeUrl =
-    hasBefore && pr && baseRev !== null
-      ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
-      : null;
+    surface.kind === "commit"
+      ? hasBefore && baseRev !== null && baseRev !== ""
+        ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
+        : null
+      : hasBefore && pr && baseRev !== null
+        ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
+        : null;
 
   const afterUrl =
-    hasAfter && pr
-      ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
-      : null;
+    surface.kind === "commit"
+      ? hasAfter && headRev !== ""
+        ? `/api/repos/${encodeURIComponent(surface.owner)}/${encodeURIComponent(surface.repo)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
+        : null
+      : hasAfter && pr
+        ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
+        : null;
 
   return (
     <div

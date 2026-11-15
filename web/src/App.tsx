@@ -596,7 +596,14 @@ const shortcutGateSnapshot = (
     prReady: ready,
     hasPr: ui.pr !== null,
     inCommitTab: ui.activeCommit !== null,
-    activePanelKind: activePanel ? (activePanel.kind ?? "diff") : undefined,
+    activePanelKind:
+      ui.activeCommit !== null
+        ? ui.commitBlobPanelId !== null && ui.commitActiveSurface === "blob"
+          ? "blob"
+          : "diff"
+        : activePanel
+          ? (activePanel.kind ?? "diff")
+          : undefined,
   };
 };
 
@@ -606,6 +613,8 @@ const PR_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   ["pr.toggleView", toggleView],
   ["pr.search", () => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))],
   ["pr.focusFileFilter", () => document.getElementById("file-filter")?.focus()],
+  ["pr.nextFile", () => moveFile(1)],
+  ["pr.prevFile", () => moveFile(-1)],
 ];
 
 const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
@@ -613,8 +622,6 @@ const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Prom
   ["pr.toggleConversation", toggleConversation],
   ["pr.toggleInbox", toggleInbox],
   ["pr.openReviewBar", () => useUi.setState({ drawerOpen: true })],
-  ["pr.nextFile", () => moveFile(1)],
-  ["pr.prevFile", () => moveFile(-1)],
   ["pr.nextScope", () => moveCommit(1)],
   ["pr.prevScope", () => moveCommit(-1)],
   ["pr.undoReview", () => undoLastReview()],
@@ -622,12 +629,17 @@ const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Prom
   ["pr.toggleCommentsCollapsed", toggleCommentsCollapsed],
 ];
 
-const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
-  ["pr.toggleReviewed", toggleReviewed],
-  ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
+const DIFF_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
+  readonly [ShortcutId, () => void | Promise<void>]
+> = [
   ["pr.toggleBlameGutter", toggleBlameGutter],
   ["pr.cycleContext", cycleContext],
   ["pr.toggleHunkSymbol", toggleFocusedHunkSymbol],
+];
+
+const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+  ["pr.toggleReviewed", toggleReviewed],
+  ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
   [
     "pr.commentLine",
     () => {
@@ -781,9 +793,8 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
 
     if (
       matchesShortcut(event, "pr.changedSymbols") &&
-      ready &&
+      (ready || gate.inCommitTab) &&
       !signedOut &&
-      !gate.inCommitTab &&
       (Boolean(target?.closest("[data-symbols-menu]")) || (!typing && !hasBlockingOverlay(gate)))
     ) {
       if (toggleChangedSymbolsMenu()) {
@@ -810,6 +821,16 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       else if (navCommand === "back") void goBack();
       else void goForward();
       return;
+    }
+
+    if (canRunShortcutScope("diffOrCommit", event, gate)) {
+      for (const [id, action] of DIFF_OR_COMMIT_SHORTCUT_ACTIONS) {
+        if (matchesShortcut(event, id)) {
+          event.preventDefault();
+          void action();
+          return;
+        }
+      }
     }
 
     if (canRunShortcutScope("diff", event, gate)) {

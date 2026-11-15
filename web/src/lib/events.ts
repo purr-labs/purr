@@ -1,4 +1,11 @@
-import { isArea, keyPr, statusKey, symbolsPrefix } from "../queries/keys.ts";
+import {
+  isArea,
+  keyPr,
+  repoMovesPrefix,
+  repoSymbolsPrefix,
+  statusKey,
+  symbolsPrefix,
+} from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
@@ -162,7 +169,36 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
   const payload = parseEvent(moveIndexUpdatedEventSchema, data);
   if (!payload) return false;
 
-  const { pr, scope } = useUi.getState();
+  const { activeCommit, pr, scope } = useUi.getState();
+  if (payload.number === 0 && activeCommit) {
+    const commitMatches =
+      payload.owner === activeCommit.owner &&
+      payload.repo === activeCommit.repo &&
+      (payload.head === activeCommit.oid ||
+        payload.head.startsWith(activeCommit.oid) ||
+        activeCommit.oid.startsWith(payload.head));
+    if (!commitMatches) return false;
+    const { owner, repo, oid } = activeCommit;
+    const s = getCoalescingState();
+    s.pendingInvalidation = () => {
+      void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(owner, repo, oid) });
+      if (
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: repoSymbolsPrefix(owner, repo, oid), exact: false }) !== undefined
+      ) {
+        void queryClient.invalidateQueries({ queryKey: repoSymbolsPrefix(owner, repo, oid) });
+      }
+    };
+    if (s.coalesceTimer !== null) clearTimeout(s.coalesceTimer);
+    s.coalesceTimer = setTimeout(() => {
+      s.coalesceTimer = null;
+      const inv = s.pendingInvalidation;
+      s.pendingInvalidation = null;
+      inv?.();
+    }, COALESCE_WINDOW_MS);
+    return true;
+  }
   if (!pr) return false;
 
   const session = getSessionData(pr);
@@ -229,7 +265,28 @@ export const handleFormattingUpdated = (data: string): boolean => {
   const payload = parseEvent(formattingUpdatedEventSchema, data);
   if (!payload) return false;
 
-  const { pr, scope } = useUi.getState();
+  const { activeCommit, pr, scope } = useUi.getState();
+  if (payload.number === 0 && activeCommit) {
+    if (payload.owner !== activeCommit.owner || payload.repo !== activeCommit.repo) return false;
+    const scopeOid = payload.scope.startsWith("commit:") ? payload.scope.slice(7) : payload.scope;
+    if (
+      scopeOid !== activeCommit.oid &&
+      !scopeOid.startsWith(activeCommit.oid) &&
+      !activeCommit.oid.startsWith(scopeOid)
+    ) {
+      return false;
+    }
+    const queryKey = repoSymbolsPrefix(
+      activeCommit.owner,
+      activeCommit.repo,
+      activeCommit.oid,
+      payload.path,
+    );
+    void queryClient
+      .cancelQueries({ queryKey })
+      .then(() => queryClient.invalidateQueries({ queryKey }));
+    return true;
+  }
   if (!pr) return false;
   if (payload.owner !== pr.owner || payload.repo !== pr.repo || payload.number !== pr.number) {
     return false;
@@ -663,7 +720,12 @@ export const handleEventsOpen = (reconnect = true): void => {
       predicate: (query) => isArea(query.queryKey, "dependency-changes"),
     });
   }
-  const { pr, scope, tabs } = useUi.getState();
+  const { activeCommit, pr, scope, tabs } = useUi.getState();
+  if (activeCommit) {
+    void queryClient.invalidateQueries({
+      queryKey: repoMovesPrefix(activeCommit.owner, activeCommit.repo, activeCommit.oid),
+    });
+  }
   const cachedPrs = cachedSessionPrs();
   const openPrs = pr ? [pr, ...tabs.filter((t) => prTabKey(t) !== prTabKey(pr))] : tabs;
   const applicablePrs = openPrs.filter((tab) => cachedPrs.some((cached) => isSamePr(cached, tab)));

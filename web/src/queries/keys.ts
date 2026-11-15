@@ -729,6 +729,14 @@ export const movesKey = (ref: PrRefPayload | string, snapshotId: string, scope: 
     snapshotId,
     canonicalScope(scope),
   ] as const;
+
+export const repoMovesKey = (owner: string, repo: string, oid: string, parent = "first") =>
+  ["repo", owner, repo, "moves", oid, parent] as const;
+export const repoMovesPrefix = (owner: string, repo: string, oid?: string) =>
+  oid !== undefined
+    ? (["repo", owner, repo, "moves", oid] as const)
+    : (["repo", owner, repo, "moves"] as const);
+
 export const movesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "moves", snapshotId] as const)
@@ -752,6 +760,16 @@ export const moveComparisonKey = (
     base,
     head,
   ] as const;
+
+export const repoMoveComparisonKey = (
+  owner: string,
+  repo: string,
+  oid: string,
+  id: string,
+  base: string,
+  head: string,
+  parent = "first",
+) => ["repo", owner, repo, "move-compare", oid, id, base, head, parent] as const;
 export const moveComparisonPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare", snapshotId] as const)
@@ -935,6 +953,15 @@ export const blobLinesKey = (
     to,
   ] as const;
 
+export const repoBlobLinesKey = (
+  owner: string,
+  repo: string,
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+) => ["repo", owner, repo, "lines", rev, path, from, to] as const;
+
 export const blobLinesPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "lines", snapshotId] as const)
@@ -963,6 +990,15 @@ export const lineHistoryStepKey = (
     oid,
   ] as const;
 
+export const repoLineHistoryStepKey = (
+  owner: string,
+  repo: string,
+  walkId: string,
+  deep: boolean,
+  index: number,
+  oid: string,
+) => ["repo", owner, repo, "lineHistory", "step", walkId, deep, index, oid] as const;
+
 export interface LineHistoryKeyOptions {
   deep: boolean;
   ws: boolean | "hide" | "show";
@@ -989,6 +1025,26 @@ export const lineHistoryBase = (
     options.ignored,
   ] as const;
 
+export const repoLineHistoryBase = (
+  owner: string,
+  repo: string,
+  start: LineHistoryStart,
+  options: LineHistoryKeyOptions,
+) =>
+  [
+    "repo",
+    owner,
+    repo,
+    "lineHistory",
+    start.rev,
+    start.path,
+    start.line,
+    start.side,
+    options.deep,
+    options.ws,
+    options.ignored,
+  ] as const;
+
 export const lineHistoryPageKey = (
   ref: PrRefPayload | string,
   snapshotId: string,
@@ -997,6 +1053,15 @@ export const lineHistoryPageKey = (
   from: number,
   walk: string | null | undefined,
 ) => [...lineHistoryBase(ref, snapshotId, start, options), from, walk ?? "new"] as const;
+
+export const repoLineHistoryPageKey = (
+  owner: string,
+  repo: string,
+  start: LineHistoryStart,
+  options: LineHistoryKeyOptions,
+  from: number,
+  walk: string | null | undefined,
+) => [...repoLineHistoryBase(owner, repo, start, options), from, walk ?? "new"] as const;
 
 export const lineHistoryPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
@@ -1072,6 +1137,21 @@ export const symbolsKey = (
     path,
     ws ?? "shown",
   ] as const;
+
+export const repoSymbolsKey = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path: string,
+  ws: WhitespaceMode = "shown",
+  parent = "first",
+) => ["repo", owner, repo, "symbols", oid, path, ws ?? "shown", parent] as const;
+export const repoSymbolsPrefix = (owner: string, repo: string, oid?: string, path?: string) =>
+  oid !== undefined
+    ? path !== undefined
+      ? (["repo", owner, repo, "symbols", oid, path] as const)
+      : (["repo", owner, repo, "symbols", oid] as const)
+    : (["repo", owner, repo, "symbols"] as const);
 
 export const symbolsPrefix = (
   ref: PrRefPayload | string,
@@ -1194,6 +1274,9 @@ export const historyKey = (
   path: string,
   rev: string,
 ) => ["pr", typeof ref === "string" ? ref : prKey(ref), "history", snapshotId, path, rev] as const;
+
+export const repoHistoryKey = (owner: string, repo: string, path: string, rev: string) =>
+  ["repo", owner, repo, "history", path, rev] as const;
 
 export const historyPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined

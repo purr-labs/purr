@@ -19,6 +19,7 @@ import type {
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
+import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
@@ -511,7 +512,8 @@ export const LineBlame = ({
   if (side === "LEFT" && leftRev === null) {
     // Which commit holds the left side is only known once the view (and
     // with it the baseline) has loaded; until then it is not "no blame".
-    if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;
+    if (rowRevs === null && (revs?.base ?? null) === null)
+      return <LoadingLine text="Loading…" className="empty" />;
     return <div className="blame-line-empty">No commit holds this side, so it has no blame</div>;
   }
   const top = history.pages[0]?.top ?? null;
@@ -652,9 +654,12 @@ export const HistorySection = ({
   repo: string;
   prCommitOids: ReadonlySet<string>;
 }): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
-  const rev = session ? scopeRevs(session, scope).head : null;
+  const rev = commitTarget ? commitTarget.oid : session ? scopeRevs(session, scope).head : null;
   const query = useHistory(path, rev, rev !== null);
   if (query.isPending) return <LoadingLine text="Loading history…" className="empty" />;
   if (query.isError && (!isSnapshotChangedError(query.error) || !query.data)) {
@@ -701,8 +706,11 @@ export const HistoryPopoverContent = ({
   path: string;
   onClose?: () => void;
 }): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const session = useSession().data;
-  const repo = session?.repo ?? "";
+  const repo = commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? "");
   const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
     <div className={cx(styles["blame-panel"], "blame-popover-content")}>
@@ -735,8 +743,11 @@ export const BlamePanelContent = ({
   line: number | null;
   onClose?: () => void;
 }): ReactNode => {
+  const surface = useContext(DiffSurfaceContext);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const commitTarget = surface.kind === "commit" ? surface : activeCommit;
   const session = useSession().data;
-  const repo = session?.repo ?? "";
+  const repo = commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? "");
   return (
     <div className={cx(styles["blame-panel"], "blame-popover-content")}>
       <header className="blame-header">
