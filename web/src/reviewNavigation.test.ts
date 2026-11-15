@@ -6,12 +6,26 @@ import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
 import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
-import { jumpToBlameCommit, jumpToPendingComment } from "./actions.ts";
+import { goBack, goForward, jump, navigateUnreviewed } from "./reviewNavigation.ts";
+import {
+  ensureRangeView,
+  goToFileLine,
+  jumpToBlameCommit,
+  jumpToDefinition,
+  jumpToPendingComment,
+  jumpToSearchResult,
+  openChangedSince,
+  openChangedSinceHead,
+  openFolderView,
+  openSinceSource,
+  resetActionLatches,
+  selectFile,
+  viewFileAtCommit,
+} from "./actions.ts";
 import { activePanelId, paneKey, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
-import { useUi } from "./store.ts";
-import { makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
+import { closePanelById, useUi } from "./store.ts";
+import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
 
 const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 
@@ -469,5 +483,317 @@ describe("Back / Forward", () => {
     seed([fileView("a.ts", 1)], "a.ts");
     jumpToBlameCommit("c1oid");
     expect(useUi.getState().visits.stack).toHaveLength(0);
+  });
+
+  it("records Go-to-Definition, repo search, and file-at-commit jumps into blob panels, and round-trips Back/Forward", async () => {
+    seed([fileView("a.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    setMarks({});
+
+    // 1. Go-to-Definition into an unchanged repo file opens a blob panel and records the visit
+    jumpToDefinition(
+      { path: "src/unchanged.ts", line: 42, kind: "function", name: "helper", prStatus: "none" },
+      { scope: "head", rev: "H", side: "RIGHT" },
+    );
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    const blobPanelId = useUi.getState().panels.active;
+    expect(useUi.getState().panels.panels.find((p) => p.id === blobPanelId)?.kind).toBe("blob");
+    expect(useUi.getState().visits.stack[1]).toEqual({
+      kind: "blob",
+      panelId: blobPanelId,
+      path: "src/unchanged.ts",
+      rev: "H",
+      line: 42,
+    });
+
+    // Back (`g`) returns to the diff caller panel on a.ts
+    await goBack();
+    expect(useUi.getState().visits.at).toBe(0);
+    expect(
+      useUi.getState().panels.panels.find((p) => p.id === useUi.getState().panels.active)?.kind,
+    ).not.toBe("blob");
+    expect(useUi.getState().path).toBe("a.ts");
+
+    // Forward (`G`) returns to the blob panel — even after the user closed it
+    closePanelById(blobPanelId);
+    await goForward();
+    expect(useUi.getState().visits.at).toBe(1);
+    const reopened = useUi
+      .getState()
+      .panels.panels.find((p) => p.id === useUi.getState().panels.active);
+    expect(reopened).toMatchObject({
+      kind: "blob",
+      path: "src/unchanged.ts",
+      rev: "H",
+      line: 42,
+    });
+
+    // 2. Repo search hit outside the diff also records and round-trips
+    await goBack();
+    jumpToSearchResult(
+      { kind: "repo", path: "docs/guide.md", line: 9, text: "match", inDiff: false },
+      { scope: "head", revs: { left: "B", right: "H" } },
+    );
+    await vi.waitFor(() => expect(useUi.getState().visits.at).toBe(1));
+    expect(useUi.getState().visits.stack[1]).toMatchObject({
+      kind: "blob",
+      path: "docs/guide.md",
+      rev: "H",
+      line: 9,
+    });
+
+    // 3. Blame/History viewFileAtCommit in PR review records, while commit-tab inspection does not
+    await goBack();
+    viewFileAtCommit("a.ts", "B", 7);
+    await vi.waitFor(() => expect(useUi.getState().visits.at).toBe(1));
+    expect(useUi.getState().visits.stack[1]).toMatchObject({
+      kind: "blob",
+      path: "a.ts",
+      rev: "B",
+      line: 7,
+    });
+
+    // 4. Jumping via DefinitionPeek from a BlobPane that stepped to an older blame revision
+    // captures that live blame revision as departure and returns there on Back (`g`).
+    const activeBlobId = useUi.getState().panels.active;
+    const unregBlob = registerPane(paneKey(activeBlobId)!, {
+      captureBlob: () => ({ path: "a.ts", rev: "older-blame-rev", line: 3 }),
+    });
+    try {
+      jumpToDefinition(
+        { path: "src/target.ts", line: 15, kind: "function", name: "fn", prStatus: "none" },
+        { scope: "head", rev: "older-blame-rev", surface: "blob" },
+      );
+      await vi.waitFor(() => expect(useUi.getState().visits.at).toBe(3));
+      expect(useUi.getState().visits.stack[2]).toEqual({
+        kind: "blob",
+        panelId: activeBlobId,
+        path: "a.ts",
+        rev: "older-blame-rev",
+        line: 3,
+      });
+      await goBack();
+      expect(useUi.getState().visits.at).toBe(2);
+      expect(
+        useUi.getState().panels.panels.find((p) => p.id === useUi.getState().panels.active),
+      ).toMatchObject({
+        kind: "blob",
+        path: "a.ts",
+        rev: "older-blame-rev",
+        line: 3,
+      });
+    } finally {
+      unregBlob();
+    }
+  });
+
+  it("records comment permalink jumps (goToFileLine), changed-since jumps, and moved-since jumps, restoring contextOverride", async () => {
+    seed([fileView("a.ts", 1), fileView("b.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    queryClient.setQueryData(
+      diffQueryOptions(pr, "unbound", "head", "b.ts", 100000, false).queryKey,
+      diffOf("b.ts", [1, 20]),
+    );
+    setMarks({});
+
+    // Comment link to b.ts#L20 widens contextOverride to full file and records
+    goToFileLine("b.ts", 20);
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    expect(useUi.getState()).toMatchObject({
+      path: "b.ts",
+      focusLine: "RIGHT:20",
+      contextOverride: 100000,
+    });
+
+    // Back (`g`) returns to a.ts AND restores contextOverride: null (3-line pref)
+    await goBack();
+    expect(useUi.getState()).toMatchObject({ path: "a.ts", contextOverride: null });
+
+    // Forward (`G`) restores b.ts AND its transient full-file contextOverride
+    await goForward();
+    expect(useUi.getState()).toMatchObject({ path: "b.ts", contextOverride: 100000 });
+
+    // Changed-since-review and moved-since-review jumps also record
+    const rangePayload = makeRangeView({
+      left: "cafe11",
+      mode: "shown",
+      files: [fileView("a.ts", 1), fileView("b.ts", 1)],
+    });
+    routes.set("/range", () => Promise.resolve(rangePayload));
+    openChangedSince({
+      since: "since:cafe11",
+      path: "a.ts",
+      viewPath: "a.ts",
+      rows: [{ side: "LEFT", start: 1, end: 1 }],
+      viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+    });
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(3));
+    expect(useUi.getState().scope).toBe("since:cafe11");
+
+    openChangedSinceHead("b.ts");
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(4));
+    expect(useUi.getState()).toMatchObject({ scope: "head", path: "b.ts" });
+
+    await openSinceSource({
+      id: "move-1",
+      reviewedAt: "cafe11",
+      comparison: { base: "cafe11", head: "H" },
+      source: { path: "a.ts", startLine: 1, endLine: 1 },
+      reviewed: [[1, 1]],
+      target: { path: "b.ts", startLine: 1, endLine: 1 },
+      changed: [[1, 1]],
+      allChanges: { base: "B", head: "H" },
+      anchorLine: 1,
+    });
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(5));
+    expect(useUi.getState()).toMatchObject({ scope: "since:cafe11", path: "a.ts" });
+  });
+
+  it("captures the scrolled section in Folder View even when state.path still names the initial section", async () => {
+    seed(
+      [fileView("src/first.ts", 1), fileView("src/tenth.ts", 2), fileView("README.md", 1)],
+      "src/first.ts",
+    );
+    // Deliberately do NOT cache src/first.ts's diff — only src/tenth.ts (scrolled into view) is loaded.
+    cacheDiff("src/tenth.ts", [10, 11]);
+    cacheDiff("README.md", [1]);
+    setMarks({});
+    openFolderView("src");
+    expect(useUi.getState()).toMatchObject({ dir: "src", path: "src/first.ts" });
+
+    const unregister = registerPane(paneKey(activePanelId())!, {
+      capture: () => ({
+        focusLine: null,
+        focusedOffsetTop: null,
+        focusedSectionPath: null,
+        focusedInView: false,
+        anchors: [{ key: "RIGHT:10", sectionPath: "src/tenth.ts", offsetTop: 16 }],
+      }),
+    });
+    try {
+      jumpToPendingComment("README.md", "RIGHT", 1);
+      await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+      const departure = useUi.getState().visits.stack[0]!;
+      expect(departure).toMatchObject({
+        kind: "anchored",
+        dir: "src",
+        path: "src/tenth.ts",
+      });
+      await goBack();
+      expect(useUi.getState()).toMatchObject({ dir: "src", path: "src/tenth.ts" });
+    } finally {
+      unregister();
+    }
+  });
+
+  it("returns to the last jump target instead of skipping/overwriting it after an unrecorded sidebar file click", async () => {
+    seed([fileView("a.ts", 1), fileView("b.ts", 1), fileView("c.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [1]);
+    cacheDiff("c.ts", [1]);
+    setMarks({});
+
+    jumpToPendingComment("b.ts", "RIGHT", 1);
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+    // Unrecorded sidebar detour to c.ts
+    selectFile("c.ts");
+    expect(useUi.getState().path).toBe("c.ts");
+
+    // First Back returns from detour c.ts -> b.ts (preserving b.ts!)
+    await goBack();
+    expect(useUi.getState().path).toBe("b.ts");
+    expect(useUi.getState().visits.at).toBe(1);
+    expect(useUi.getState().visits.stack.map((p) => p.path)).toEqual(["a.ts", "b.ts", "c.ts"]);
+
+    // Second Back steps b.ts -> a.ts
+    await goBack();
+    expect(useUi.getState().path).toBe("a.ts");
+    expect(useUi.getState().visits.at).toBe(0);
+
+    // Forward walks a.ts -> b.ts -> c.ts
+    await goForward();
+    expect(useUi.getState().path).toBe("b.ts");
+    await goForward();
+    expect(useUi.getState().path).toBe("c.ts");
+  });
+
+  it("does not cancel an in-flight jump or clobber its target when a deferred range view arrives", async () => {
+    seed([fileView("a.ts", 1), fileView("src/sub/b.ts", 1)], "a.ts");
+    cacheDiff("a.ts", [1]);
+    setMarks({});
+    // Remember Folder View in `since:cafe11`'s scope memory so `applyScopeMemory` would restore dir="src/sub"
+    useUi.setState({
+      locations: {
+        "since:cafe11": {
+          panels: { [activePanelId()]: { path: "src/sub/b.ts", dir: "src/sub" } },
+          active: activePanelId(),
+        },
+      },
+    });
+    let resolveRange!: () => void;
+    routes.set(
+      "/range",
+      () =>
+        new Promise((r) => {
+          resolveRange = () =>
+            r(
+              makeRangeView({
+                left: "cafe11",
+                mode: "shown",
+                files: [fileView("a.ts", 1), fileView("src/sub/b.ts", 1)],
+              }),
+            );
+        }),
+    );
+    autoAck = false;
+    openChangedSince({
+      since: "since:cafe11",
+      path: "src/sub/b.ts",
+      viewPath: "src/sub/b.ts",
+      rows: [{ side: "LEFT", start: 3, end: 3 }],
+      viewRows: [{ side: "LEFT", start: 3, end: 3 }],
+    });
+    ensureRangeView(pr, "since:cafe11");
+    expect(currentNav()).not.toBeNull();
+
+    // Asynchronous range-view arrival must NOT cancel the running jump or overwrite single-file target
+    resolveRange();
+    await vi.waitFor(() => expect(fetched.some((u) => u.includes("/range"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(currentNav()).not.toBeNull();
+    expect(useUi.getState()).toMatchObject({
+      scope: "since:cafe11",
+      path: "src/sub/b.ts",
+      dir: null,
+      focusLine: "LEFT:3",
+    });
+    const req = useUi.getState().revealRequest!;
+    ackRequest(req.id, true);
+    await vi.waitFor(() => expect(useUi.getState().visits.stack).toHaveLength(2));
+  });
+
+  it("cancels an earlier flashLine timer when a second jump flashes the same line key", () => {
+    vi.useFakeTimers();
+    try {
+      seed([fileView("a.ts", 1)], "a.ts");
+      void jump(() => ({
+        kind: "diff",
+        path: "a.ts",
+        target: { kind: "line", side: "RIGHT", line: 5 },
+      }));
+      vi.advanceTimersByTime(1000);
+      void jump(() => ({
+        kind: "diff",
+        path: "a.ts",
+        target: { kind: "line", side: "RIGHT", line: 5 },
+      }));
+      vi.advanceTimersByTime(600); // 1600ms after first flash, 600ms after second
+      expect(useUi.getState().flashLine).toBe("RIGHT:5");
+      vi.advanceTimersByTime(1000);
+      expect(useUi.getState().flashLine).toBeNull();
+    } finally {
+      resetActionLatches();
+      vi.useRealTimers();
+    }
   });
 });

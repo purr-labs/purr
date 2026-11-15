@@ -7,11 +7,26 @@ import { queryClient } from "./queryClient.ts";
 
 import type { DiffHunk, FileView, Side } from "@purr/api-types";
 
-import { flashLine, getSessionNow, navOrderFiles, selectFile, switchScope } from "./actions.ts";
+import {
+  expandAncestors,
+  focusCommitFileLine,
+  getSessionNow,
+  navOrderFiles,
+  selectCommitFile,
+  selectFile,
+  switchScope,
+} from "./actions.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { isFetchedScope, parseScope } from "./lib/scope.ts";
-import { commitStep, dropAt, stepTarget, VISIT_CAP, type Place } from "./lib/visitList.ts";
-import { whitespaceMarks } from "./lib/diff.ts";
+import {
+  commitStep,
+  dropAt,
+  samePlace,
+  stepTarget,
+  VISIT_CAP,
+  type Place,
+} from "./lib/visitList.ts";
+import { FULL_CONTEXT, whitespaceMarks } from "./lib/diff.ts";
 import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
@@ -43,6 +58,10 @@ import { sessionQuery } from "./queries/session.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
 import {
   effectiveContext,
+  focusOn,
+  loadLargeDiff,
+  openBlobPanel,
+  openSplitPanel,
   prTabKey,
   setActivePanel,
   setActivePanelLocation,
@@ -53,6 +72,48 @@ import {
 } from "./store.ts";
 
 const FAILED_TOAST = "Couldn't load the next change — try again";
+
+/** How long a jump's target-line highlight stays visible. */
+const JUMP_FLASH_MS = 1500;
+let flashTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Test-only: clears any pending target-line highlight timer. */
+export const clearFlashTimer = (): void => {
+  if (flashTimer !== null) {
+    clearTimeout(flashTimer);
+    flashTimer = null;
+  }
+};
+
+/** Focuses a gutter line and flashes it; owned exclusively by navigation landings. */
+const flashLine = (side: Side, line: number): void => {
+  focusOn(side, line);
+  const key = `${side}:${line}`;
+  if (flashTimer !== null) clearTimeout(flashTimer);
+  useUi.setState({ flashLine: key });
+  flashTimer = setTimeout(() => {
+    flashTimer = null;
+    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
+  }, JUMP_FLASH_MS);
+};
+
+/**
+ * Focuses and flashes a target line in a standalone commit inspection tab
+ * (`CommitDiffPane`), sharing the single target-flash timer.
+ */
+export const flashCommitFocus = (side: Side, line: number): void => {
+  const key = `${side}:${line}`;
+  if (flashTimer !== null) clearTimeout(flashTimer);
+  useUi.setState({
+    commitActiveSurface: "diff",
+    focusLine: key,
+    flashLine: key,
+  });
+  flashTimer = setTimeout(() => {
+    flashTimer = null;
+    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
+  }, JUMP_FLASH_MS);
+};
 
 /** The view navigation runs in, read from the store now. */
 const inputs = (): NavInputs | null => {
@@ -124,7 +185,7 @@ const startPosition = (captured?: Place | null): Position => {
     captured?.kind === "anchored"
       ? captured.context
       : key
-        ? (paneApi(key)?.capture() ?? null)
+        ? (paneApi(key)?.capture?.() ?? null)
         : null;
   if (context && state.path) {
     if (context.focusLine && context.focusedInView) {
@@ -168,48 +229,61 @@ const targetOf = (result: Extract<NavResult, { kind: "line" | "file" }>): NavTar
  * Lands on `target` in `panelId` for `tx`: activates the panel, selects the
  * file, reveals its section, then focuses the line or scrolls to the file's
  * start, and waits for the pane to acknowledge it.
+ *
+ * All synchronous store updates run immediately inside `navMutate`, so callers
+ * and tests observe the selected file, focus line, and reveal request at once.
  */
-export const landOn = async (
+export const landOn = (
   tx: NavTx,
   target: NavTarget,
   panelId: string,
+  options: {
+    folderMode?: "keep" | "single-file";
+    setCursor?: boolean;
+    loadGated?: boolean;
+    afterSelect?: () => void;
+  } = {},
 ): Promise<AckOutcome> => {
-  const state = useUi.getState();
-  if (!isCurrent(tx) || !state.pr) return "cancelled";
-  const prTab = prTabKey(state.pr);
-  const { id, outcome } = openRequest(tx, target.kind);
-  // The same line flashing already would not re-run the pane's flash: clear
-  // it for a frame so the landing's own flash is seen.
-  const key = target.kind === "line" ? `${target.side}:${String(target.line)}` : null;
-  if (key !== null && useUi.getState().flashLine === key) {
-    navMutate(() => useUi.setState({ flashLine: null }));
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    if (!isCurrent(tx)) return "cancelled";
-  }
+  if (!isCurrent(tx)) return Promise.resolve("cancelled");
+  const { folderMode = "keep", setCursor = true, loadGated = false, afterSelect } = options;
+  const pr = useUi.getState().pr;
+  const opened = pr ? openRequest(tx, target.kind) : null;
   navMutate(() => {
     if (useUi.getState().panels.active !== panelId) setActivePanel(panelId);
-    selectFile(target.path);
-    const cursor: NavCursor = {
-      scope: useUi.getState().scope,
-      panelId,
-      path: target.path,
-      target:
-        target.kind === "line"
-          ? { kind: "line", key: `${target.side}:${String(target.line)}` }
-          : { kind: "file" },
-    };
+    if (folderMode === "single-file") {
+      setActivePanelPath(target.path);
+      expandAncestors(target.path);
+    } else {
+      selectFile(target.path);
+    }
+    if (loadGated) loadLargeDiff(target.path);
+    const cursor: NavCursor | null = setCursor
+      ? {
+          scope: useUi.getState().scope,
+          panelId,
+          path: target.path,
+          target:
+            target.kind === "line"
+              ? { kind: "line", key: `${target.side}:${String(target.line)}` }
+              : { kind: "file" },
+        }
+      : null;
     if (target.kind === "line") {
       useUi.setState({
         navCursor: cursor,
-        revealRequest: {
-          prTab,
-          panelId,
-          path: target.path,
-          scroll: "line",
-          target: `${target.side}:${String(target.line)}`,
-          token: tx.token,
-          id,
-        },
+        ...(pr && opened
+          ? {
+              revealRequest: {
+                prTab: prTabKey(pr),
+                panelId,
+                path: target.path,
+                scroll: "line" as const,
+                target: `${target.side}:${String(target.line)}`,
+                token: tx.token,
+                id: opened.id,
+              },
+            }
+          : {}),
       });
       flashLine(target.side, target.line);
     } else {
@@ -217,18 +291,184 @@ export const landOn = async (
         navCursor: cursor,
         focusLine: null,
         flashLine: null,
-        revealRequest: {
-          prTab,
-          panelId,
-          path: target.path,
-          scroll: "file-start",
-          token: tx.token,
-          id,
-        },
+        ...(pr && opened
+          ? {
+              revealRequest: {
+                prTab: prTabKey(pr),
+                panelId,
+                path: target.path,
+                scroll: "file-start" as const,
+                token: tx.token,
+                id: opened.id,
+              },
+            }
+          : {}),
       });
     }
+    afterSelect?.();
   });
-  return outcome;
+  return opened ? opened.outcome : Promise.resolve("failed");
+};
+
+export type JumpDestination =
+  | {
+      kind: "diff";
+      /** Scope to switch to before landing; defaults to the current scope. */
+      scope?: string;
+      path: string;
+      target: { kind: "line"; side: Side; line: number } | { kind: "file-start" };
+      /** Transiently widen rendered context to FULL_CONTEXT so unchanged lines exist. */
+      widenContext?: boolean;
+      /** `"keep"` (default) keeps Folder View when under `dir`; `"single-file"` exits Folder View. */
+      folderMode?: "keep" | "single-file";
+      /** Open a new split panel beside the active one and land in it. */
+      split?: boolean;
+      /** Explicit panel to land in (e.g. hunk header button in an inactive/specific panel). */
+      panelId?: string;
+      /** Whether to auto-load a gated large/generated diff; defaults to `true` for jumps. */
+      loadGated?: boolean;
+      /** UI state to apply atomically once the target panel/file is active (e.g. composer, replyTo). */
+      afterSelect?: () => void;
+    }
+  | {
+      kind: "blob";
+      scope?: string;
+      path: string;
+      rev: string;
+      line?: number | null;
+    };
+
+/**
+ * The single entry point for every explicit jump in Purr (notes, inbox threads,
+ * search hits, symbol outline, Go-to-Definition, comment links, changed-since,
+ * moved-since, undo locations, failed-comment reveals, hunk "N left", and
+ * file-at-commit snapshots).
+ *
+ * Captures `departure` once at entry (before any sync or async resolution),
+ * validates transaction currency across awaits, executes landing through
+ * `landOn` / `openBlobPanel`, and records `[departure, destination]` in `visits`
+ * once the landing is acknowledged — so jumping and Back/Forward registration
+ * cannot drift apart.
+ */
+export const jump = (
+  resolve: () => JumpDestination | null | Promise<JumpDestination | null>,
+  options: { record?: boolean; waitForAck?: boolean } = {},
+): Promise<void> => {
+  const initState = useUi.getState();
+  const startPr = initState.pr;
+  const startTab = startPr ? prTabKey(startPr) : null;
+  const shouldRecord =
+    (options.record ?? true) && startPr !== null && initState.activeCommit === null;
+  const departure = shouldRecord ? capturePlace() : null;
+  const tx = beginNav("jump", { record: shouldRecord, departure });
+
+  const apply = (dest: JumpDestination | null): void => {
+    if (!isCurrent(tx)) return;
+    if (dest === null) {
+      endNav(tx, "failed");
+      return;
+    }
+    const activeCommit = useUi.getState().activeCommit;
+    if (activeCommit !== null) {
+      navMutate(() => {
+        if (dest.kind === "blob") {
+          openBlobPanel(dest.path, dest.rev, dest.line);
+          return;
+        }
+        if (dest.split && (dest.target.kind !== "line" || dest.target.side !== "LEFT")) {
+          openBlobPanel(
+            dest.path,
+            activeCommit.oid,
+            dest.target.kind === "line" ? dest.target.line : null,
+          );
+          return;
+        }
+        if (dest.loadGated ?? true) loadLargeDiff(dest.path);
+        if (dest.widenContext) useUi.setState({ contextOverride: FULL_CONTEXT });
+        if (dest.target.kind === "line") {
+          focusCommitFileLine(dest.path, dest.target.line, {
+            side: dest.target.side,
+            fullContext: dest.widenContext,
+          });
+        } else {
+          selectCommitFile(dest.path);
+        }
+        dest.afterSelect?.();
+      });
+      endNav(tx, "landed");
+      return;
+    }
+
+    let landing: Promise<AckOutcome>;
+    if (dest.kind === "blob") {
+      let moved = false;
+      navMutate(() => {
+        if (dest.scope !== undefined && useUi.getState().scope !== dest.scope) {
+          switchScope(dest.scope, { claimActivePanel: true });
+        }
+        openBlobPanel(dest.path, dest.rev, dest.line);
+        const currentBlob = capturePlace();
+        moved = currentBlob?.kind === "blob" && (!departure || !samePlace(departure, currentBlob));
+      });
+      if (!moved) {
+        endNav(tx, "failed");
+        return;
+      }
+      landing = Promise.resolve("ok");
+    } else {
+      let targetPanelId = dest.panelId ?? useUi.getState().panels.active;
+      navMutate(() => {
+        if (dest.scope !== undefined && useUi.getState().scope !== dest.scope) {
+          switchScope(dest.scope, { claimActivePanel: true });
+        }
+        if (dest.widenContext) {
+          useUi.setState({ contextOverride: FULL_CONTEXT });
+        }
+        if (dest.split) {
+          targetPanelId = openSplitPanel(dest.path);
+          expandAncestors(dest.path);
+        } else {
+          targetPanelId = dest.panelId ?? useUi.getState().panels.active;
+        }
+      });
+      const navTarget: NavTarget =
+        dest.target.kind === "line"
+          ? { kind: "line", path: dest.path, side: dest.target.side, line: dest.target.line }
+          : { kind: "file", path: dest.path };
+      landing = landOn(tx, navTarget, targetPanelId, {
+        folderMode: dest.split ? "single-file" : (dest.folderMode ?? "keep"),
+        setCursor: false,
+        loadGated: dest.loadGated ?? true,
+        afterSelect: dest.afterSelect,
+      });
+    }
+    void landing.then((outcome) => {
+      const currentPr = useUi.getState().pr;
+      const sameTab = startTab !== null && currentPr !== null && prTabKey(currentPr) === startTab;
+      if (outcome === "ok" && isCurrent(tx) && shouldRecord && sameTab) {
+        recordVisit(tx);
+      }
+      endNav(tx, outcome === "ok" ? "landed" : outcome === "cancelled" ? "cancelled" : "failed");
+    });
+  };
+
+  const resolved = navMutate(() => resolve());
+  if (resolved instanceof Promise) {
+    return resolved.then(
+      (dest) => {
+        apply(dest);
+        if (options.waitForAck) return tx.done.then(() => undefined);
+        return undefined;
+      },
+      (err) => {
+        endNav(tx, "failed");
+        throw err;
+      },
+    );
+  }
+  apply(resolved);
+  if (options.waitForAck) return tx.done.then(() => undefined);
+  return Promise.resolve();
 };
 
 const NONE_TOASTS = {
@@ -344,43 +584,44 @@ export const navigateUnreviewed = async (
 };
 
 /** The hunk's "N left" button: its first unreviewed line, in `panelId` (spec §2.8). */
-export const navigateHunk = async (
-  path: string,
-  hunk: DiffHunk,
-  panelId: string,
-): Promise<void> => {
+export const navigateHunk = (path: string, hunk: DiffHunk, panelId: string): Promise<void> => {
   const i = inputs();
-  if (!i) return;
-  const tx = beginNav("jump", { record: true, departure: capturePlace() });
-  const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
-  const snapshotId = session?.snapshotId ?? "unbound";
-  const diff = queryClient.getQueryData(
-    diffQuery(i.pr, snapshotId, i.scope, path, i.context, i.hideWhitespace).queryKey,
+  if (!i) return Promise.resolve();
+  return jump(
+    () => {
+      const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+      const snapshotId = session?.snapshotId ?? "unbound";
+      const diff = queryClient.getQueryData(
+        diffQuery(i.pr, snapshotId, i.scope, path, i.context, i.hideWhitespace).queryKey,
+      );
+      const marks = composedMarks(i.pr, i.scope);
+      const shown = diff?.files.find((f) => (f.path ?? f.oldPath) === path) ?? diff?.files[0];
+      const viewFile = navOrderFiles().find((f) => f.path === path);
+      const coverage =
+        diff && shown
+          ? effectiveCoverage({
+              revs: diff.revs,
+              marks,
+              fileReviewed: viewFile?.reviewed ?? false,
+              path,
+              hunks: shown.hunks,
+            })
+          : null;
+      const first =
+        coverage?.state === "ready" && shown
+          ? hunkTargets(hunk, coverage.coverage, i.view, whitespaceMarks(shown))[0]
+          : undefined;
+      if (!first) return null;
+      return {
+        kind: "diff",
+        path,
+        panelId,
+        loadGated: false,
+        target: { kind: "line", side: first.side, line: first.line },
+      };
+    },
+    { waitForAck: true },
   );
-  const marks = composedMarks(i.pr, i.scope);
-  const shown = diff?.files.find((f) => (f.path ?? f.oldPath) === path) ?? diff?.files[0];
-  const viewFile = navOrderFiles().find((f) => f.path === path);
-  const coverage =
-    diff && shown
-      ? effectiveCoverage({
-          revs: diff.revs,
-          marks,
-          fileReviewed: viewFile?.reviewed ?? false,
-          path,
-          hunks: shown.hunks,
-        })
-      : null;
-  const first =
-    coverage?.state === "ready" && shown
-      ? hunkTargets(hunk, coverage.coverage, i.view, whitespaceMarks(shown))[0]
-      : undefined;
-  if (!first) {
-    endNav(tx, "failed");
-    return;
-  }
-  const outcome = await landOn(tx, { kind: "line", path, ...first }, panelId);
-  if (outcome === "ok" && isCurrent(tx)) recordVisit(tx);
-  endNav(tx, outcome === "ok" ? "landed" : outcome === "cancelled" ? "cancelled" : "failed");
 };
 
 // ------------------------------------------------------------- Back / Forward
@@ -391,6 +632,7 @@ type Validity = "ok" | "gone-scope" | "gone-file" | "failed";
 const placeValid = async (place: Place): Promise<Validity> => {
   const state = useUi.getState();
   if (!state.pr) return "failed";
+  if (place.kind === "blob") return "ok";
   const parsed = parseScope(place.scope);
   if (!parsed) return "gone-scope";
   const session = queryClient.getQueryData(sessionQuery(state.pr).queryKey);
@@ -418,13 +660,33 @@ const placeValid = async (place: Place): Promise<Validity> => {
 const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
   const state = useUi.getState();
   if (!state.pr || !isCurrent(tx)) return "cancelled";
+  if (place.kind === "blob") {
+    navMutate(() => {
+      openBlobPanel(place.path, place.rev, place.line);
+    });
+    return "ok";
+  }
   const prTab = prTabKey(state.pr);
-  const panelId = state.panels.panels.some((panel) => panel.id === place.panelId)
-    ? place.panelId
-    : state.panels.active;
+  const diffPanel =
+    state.panels.panels.find((panel) => panel.id === place.panelId && panel.kind !== "blob") ??
+    state.panels.panels.find(
+      (panel) => panel.id === state.panels.active && panel.kind !== "blob",
+    ) ??
+    state.panels.panels.find((panel) => panel.kind !== "blob") ??
+    null;
+  let panelId = diffPanel?.id ?? state.panels.active;
   navMutate(() => {
-    if (useUi.getState().panels.active !== panelId) setActivePanel(panelId);
-    if (useUi.getState().scope !== place.scope) switchScope(place.scope);
+    if (!diffPanel) {
+      panelId = openSplitPanel(place.path);
+    } else if (useUi.getState().panels.active !== panelId) {
+      setActivePanel(panelId);
+    }
+    if (useUi.getState().scope !== place.scope) {
+      switchScope(place.scope, { claimActivePanel: true });
+    }
+    if (place.contextOverride !== undefined) {
+      useUi.setState({ contextOverride: place.contextOverride });
+    }
     if (place.dir !== null) setActivePanelLocation(place.path, place.dir);
     else setActivePanelPath(place.path);
   });
@@ -489,9 +751,9 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
 const stepHistory = async (by: -1 | 1): Promise<void> => {
   for (let tries = 0; tries <= VISIT_CAP; tries++) {
     const visits = useUi.getState().visits;
-    const to = stepTarget(visits, by);
-    if (to === null) return;
     const current = capturePlace();
+    const to = stepTarget(visits, by, current);
+    if (to === null) return;
     const tx = beginNav("history", { record: false, departure: current });
     const place = visits.stack[to]!;
     const validity = await placeValid(place);

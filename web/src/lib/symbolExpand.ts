@@ -497,6 +497,7 @@ export const computeContainerFolds = (
   unfoldedIds: ReadonlySet<string>,
   correspondence?: SymbolCorrespondence | null,
   pinnedLineKeys?: ReadonlySet<string>,
+  unfoldLineKeys?: ReadonlySet<string>,
 ): {
   foldsByRightLine: ReadonlyMap<number, SymbolFoldInfo>;
   hiddenRightLines: ReadonlySet<number>;
@@ -518,6 +519,8 @@ export const computeContainerFolds = (
   const removedOldLines = new Set<number>();
   const pinnedRightLines = new Set<number>();
   const pinnedOldLines = new Set<number>();
+  const unfoldRightLines = new Set<number>();
+  const unfoldOldLines = new Set<number>();
   const delRightIntervals: Array<[number, number]> = [];
 
   if (pinnedLineKeys) {
@@ -532,6 +535,18 @@ export const computeContainerFolds = (
     }
   }
 
+  if (unfoldLineKeys) {
+    for (const key of unfoldLineKeys) {
+      const colon = key.indexOf(":");
+      if (colon === -1) continue;
+      const side = key.slice(0, colon);
+      const line = Number(key.slice(colon + 1));
+      if (!Number.isFinite(line)) continue;
+      if (side === "RIGHT") unfoldRightLines.add(line);
+      else if (side === "LEFT") unfoldOldLines.add(line);
+    }
+  }
+
   for (const hunk of hunks) {
     let lastNew: number | null = null;
     for (let i = 0; i < hunk.lines.length; i++) {
@@ -541,6 +556,9 @@ export const computeContainerFolds = (
         lastNew = row.newNumber;
         if (row.oldNumber !== null && pinnedOldLines.has(row.oldNumber)) {
           pinnedRightLines.add(row.newNumber);
+        }
+        if (row.oldNumber !== null && unfoldOldLines.has(row.oldNumber)) {
+          unfoldRightLines.add(row.newNumber);
         }
       } else if (row.type === "add" && row.newNumber !== null) {
         addedRightLines.add(row.newNumber);
@@ -592,13 +610,21 @@ export const computeContainerFolds = (
   const hiddenRightLines = new Set<number>();
   const foldableContainerIds = new Set<string>();
 
+  const hasBodyUnfoldTarget = (member: OutlineSymbol): boolean => {
+    if (unfoldRightLines.size === 0) return false;
+    for (let line = member.headerEndLine + 1; line <= member.endLine; line++) {
+      if (unfoldRightLines.has(line)) return true;
+    }
+    return false;
+  };
+
   const walkMembers = (
     members: readonly OutlineSymbol[],
     ancestorContainerIds: readonly string[],
   ): void => {
     for (const member of members) {
       if (isMemberUnchangedAndPresent(member)) {
-        const isFolded = !unfoldedIds.has(member.id);
+        const isFolded = !unfoldedIds.has(member.id) && !hasBodyUnfoldTarget(member);
         foldsByRightLine.set(member.headerEndLine, {
           symbolId: member.id,
           symbolName: member.name,
@@ -664,6 +690,7 @@ export const applySymbolExpansion = <F extends Pick<DiffFile, "hunks">>(
   unfoldedIds: ReadonlySet<string>,
   correspondence?: SymbolCorrespondence | null,
   pinnedLineKeys?: ReadonlySet<string>,
+  unfoldLineKeys?: ReadonlySet<string>,
 ): {
   file: F;
   foldsByRightLine: ReadonlyMap<number, SymbolFoldInfo>;
@@ -715,6 +742,7 @@ export const applySymbolExpansion = <F extends Pick<DiffFile, "hunks">>(
     unfoldedIds,
     correspondence,
     pinnedLineKeys,
+    unfoldLineKeys,
   );
 
   if (hiddenRightLines.size === 0) {

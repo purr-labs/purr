@@ -300,6 +300,18 @@ describe("shortcut registry & collision infrastructure", () => {
     expect(resolveReviewNavCommand(bare("p"), inboxBtn, openGate)).toBeNull();
     expect(resolveReviewNavCommand(bare("g"), inboxBtn, openGate)).toBe("back");
     expect(resolveReviewNavCommand(bare("G", true), inbox, openGate)).toBe("forward");
+    expect(
+      resolveReviewNavCommand(bare("n"), null, { ...openGate, activePanelKind: "blob" }),
+    ).toBeNull();
+    expect(
+      resolveReviewNavCommand(bare("p"), null, { ...openGate, activePanelKind: "blob" }),
+    ).toBeNull();
+    expect(resolveReviewNavCommand(bare("g"), null, { ...openGate, activePanelKind: "blob" })).toBe(
+      "back",
+    );
+    expect(
+      resolveReviewNavCommand(bare("G", true), null, { ...openGate, activePanelKind: "blob" }),
+    ).toBe("forward");
 
     // `pr` scope stays live inside `[data-inbox-panel]` so `i`, `d`, `s`, `⌘\` work
     expect(canRunShortcutScope("pr", { ...bare("i"), target: inbox }, openGate)).toBe(true);

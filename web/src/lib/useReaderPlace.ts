@@ -76,6 +76,30 @@ export const CONTEXT_CORRECTION_MS = 4000;
  * enough window to cover the re-wrap that follows. */
 export const LAYOUT_CORRECTION_MS = 600;
 
+/**
+ * Computes the desired viewport-relative top offset for an anchor element,
+ * clamping collapsed thread cards (whose negative `offsetTop` would otherwise
+ * place the summary wholly above the viewport) and sticky section/hunk headers
+ * (`stickyTopEdge`). Shared by `alignTargetInView` and `reconcile`'s restore
+ * error check so alignment and convergence never disagree (AGENTS.md §5).
+ */
+const effectiveAnchorOffsetTop = (
+  containerEl: HTMLElement,
+  containerRect: DOMRect,
+  targetEl: Element,
+  targetHeight: number,
+  rawOffsetTop: number,
+  isThread: boolean,
+): { offsetTop: number; visibleTop: number } => {
+  const unclamped = isThread && rawOffsetTop + targetHeight <= 0 ? 0 : rawOffsetTop;
+  const scopeEl = targetEl.closest("[data-section-path]") ?? containerEl;
+  const visibleTop = stickyTopEdge(scopeEl, containerRect, targetEl);
+  const minOffsetTop = visibleTop - containerRect.top;
+  const offsetTop =
+    minOffsetTop > 0 && unclamped >= 0 && unclamped < minOffsetTop ? minOffsetTop : unclamped;
+  return { offsetTop, visibleTop };
+};
+
 export interface ReaderPlaceOptions {
   container: RefObject<HTMLDivElement | null>;
   active: boolean;
@@ -156,6 +180,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       let targetEl: HTMLElement | null = null;
       let targetOffsetTop: number | null = null;
       let preserveExactOffset = false;
+      let isThreadTarget = false;
 
       // 1. Priority: line in focus ONLY IF IT WAS IN VIEW
       const focusTarget = (active ? useUi.getState().focusLine : null) ?? saved.focusLine;
@@ -186,9 +211,9 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         );
         if (card) {
           targetEl = card;
-          const height = card.getBoundingClientRect().height;
-          targetOffsetTop = saved.thread.offsetTop + height > 0 ? saved.thread.offsetTop : 0;
+          targetOffsetTop = saved.thread.offsetTop;
           preserveExactOffset = true;
+          isThreadTarget = true;
         }
       }
 
@@ -230,14 +255,16 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       if (targetEl) {
         const containerRect = container.current.getBoundingClientRect();
         if (preserveExactOffset && targetOffsetTop !== null && containerRect.height > 0) {
-          const scopeEl = targetEl.closest("[data-section-path]") ?? container.current;
-          const visibleTop = stickyTopEdge(scopeEl, containerRect, targetEl);
-          const minOffsetTop = visibleTop - containerRect.top;
-          const effectiveOffsetTop =
-            minOffsetTop > 0 && targetOffsetTop >= 0 && targetOffsetTop < minOffsetTop
-              ? minOffsetTop
-              : targetOffsetTop;
-          const newOffset = targetEl.getBoundingClientRect().top - containerRect.top;
+          const elRect = targetEl.getBoundingClientRect();
+          const { offsetTop: effectiveOffsetTop } = effectiveAnchorOffsetTop(
+            container.current,
+            containerRect,
+            targetEl,
+            elRect.height,
+            targetOffsetTop,
+            isThreadTarget,
+          );
+          const newOffset = elRect.top - containerRect.top;
           const delta = newOffset - effectiveOffsetTop;
           // A zero delta writes nothing: no scroll event, no scroll-anchoring pass.
           if (delta !== 0) container.current.scrollTop += delta;
@@ -245,6 +272,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
           // decide whether the geometry has settled; a residual near zero means
           // the anchor is where it was asked to be and the loop can stop.
           lastAlignDeltaRef.current = delta;
+          const scopeEl = targetEl.closest("[data-section-path]") ?? container.current;
           const afterRect = targetEl.getBoundingClientRect();
           const cRect = container.current.getBoundingClientRect();
           const afterVisibleTop = stickyTopEdge(scopeEl, cRect, targetEl);
@@ -332,12 +360,52 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (restoring) {
       // A restore is done by its anchor's measured error, not by the scroll
       // having stopped moving: one read of the anchor and the pane per frame.
-      const element = anchorElement(node, restoring.intent.place.anchor);
-      const px = element
-        ? element.getBoundingClientRect().top -
-          node.getBoundingClientRect().top -
-          restoring.intent.place.anchor.offsetTop
-        : Number.POSITIVE_INFINITY;
+      const anchor = restoring.intent.place.anchor;
+      const element = anchorElement(node, anchor);
+      let px = Number.POSITIVE_INFINITY;
+      if (element) {
+        const nodeRect = node.getBoundingClientRect();
+        if (nodeRect.height <= 0) {
+          // No usable layout geometry (jsdom, zero-height pane): once the
+          // element has mounted and `scrollIntoView` ran, the restore is done.
+          px = 0;
+        } else {
+          const elRect = element.getBoundingClientRect();
+          const { offsetTop: desiredOffsetTop, visibleTop } = effectiveAnchorOffsetTop(
+            node,
+            nodeRect,
+            element,
+            elRect.height,
+            anchor.offsetTop,
+            anchor.kind === "thread",
+          );
+          const rawPx = elRect.top - nodeRect.top - desiredOffsetTop;
+          if (Math.abs(rawPx) <= 0.5) {
+            px = rawPx;
+          } else {
+            const inView = elRect.bottom > visibleTop && elRect.top < nodeRect.bottom;
+            const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
+            const clampedAtTop = rawPx < 0 && node.scrollTop <= 0.5;
+            const clampedAtBottom = rawPx > 0 && node.scrollTop >= maxScroll - 0.5;
+            if (inView && clampedAtTop) {
+              const firstPh = node.querySelector("[data-place-placeholder]");
+              const phAbove =
+                firstPh !== null &&
+                (firstPh.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+              px = phAbove ? rawPx : 0;
+            } else if (inView && clampedAtBottom) {
+              const allPh = node.querySelectorAll("[data-place-placeholder]");
+              const lastPh = allPh.length > 0 ? allPh[allPh.length - 1]! : null;
+              const phBelow =
+                lastPh !== null &&
+                (lastPh.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
+              px = phBelow ? rawPx : 0;
+            } else {
+              px = rawPx;
+            }
+          }
+        }
+      }
       const result = step(stateRef.current, { kind: "restore-error", px }, now());
       stateRef.current = result.state;
       if (result.command === "restored" || result.command === "restore-failed") {

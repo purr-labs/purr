@@ -8,6 +8,7 @@ import {
   dropAt,
   recordJump,
   restoreAnchor,
+  sameDocument,
   samePlace,
   stepTarget,
   type Place,
@@ -184,6 +185,37 @@ describe("stepping", () => {
     const next = commitStep(list, refreshed, 0);
     expect(next.at).toBe(0);
     expect(focusOf(next.stack[1])).toBe("RIGHT:9");
+  });
+
+  it("compares blob places by panel, path, rev, and line", () => {
+    const b1: Place = { kind: "blob", panelId: "b1", path: "src/lib.ts", rev: "H", line: 12 };
+    expect(samePlace(b1, { ...b1 })).toBe(true);
+    expect(samePlace(b1, { ...b1, line: 15 })).toBe(false);
+    expect(samePlace(b1, { ...b1, rev: "B" })).toBe(false);
+    expect(samePlace(b1, { ...b1, path: "src/other.ts" })).toBe(false);
+    expect(samePlace(b1, { ...b1, panelId: "b2" })).toBe(false);
+    expect(samePlace(b1, fileStart("src/lib.ts"))).toBe(false);
+    expect(sameDocument(b1, { ...b1, line: 99, panelId: "b2" })).toBe(true);
+    expect(sameDocument(b1, fileStart("src/lib.ts"))).toBe(false);
+  });
+
+  it("returns to stack[at] first when Back runs after an unrecorded detour to another file", () => {
+    const detoured = fileStart("c.ts");
+    // Tip of stack: [a.ts, b.ts] at=1, reader wandered to c.ts -> Back targets 1 (b.ts),
+    // keeps b.ts intact, and appends c.ts at index 2 for Forward.
+    expect(stepTarget(list, -1, detoured)).toBe(1);
+    const afterBack = commitStep(list, detoured, 1);
+    expect(afterBack.at).toBe(1);
+    expect(afterBack.stack.map((p) => p.path)).toEqual(["a.ts", "b.ts", "c.ts"]);
+    expect(stepTarget(afterBack, 1, anchored("b.ts", "RIGHT:2"))).toBe(2);
+
+    // Mid-stack: [a.ts, b.ts] at=0, reader wandered to c.ts -> Back targets 0 (a.ts)
+    // instead of returning null, while keeping Forward (b.ts) intact.
+    const atStart: VisitList = { stack: list.stack, at: 0 };
+    expect(stepTarget(atStart, -1, detoured)).toBe(0);
+    const restoredStart = commitStep(atStart, detoured, 0);
+    expect(restoredStart.at).toBe(0);
+    expect(restoredStart.stack.map((p) => p.path)).toEqual(["a.ts", "b.ts"]);
   });
 
   it("drops an entry and keeps the position on the same place", () => {

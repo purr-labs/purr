@@ -14,27 +14,29 @@ let parserImgNonceSeq = 0;
 
 // Hook into DOMPurify to preserve `start` on <ol> elements, which GFM uses for ordered lists starting at numbers > 1,
 // and to record parser-emitted <img> elements carrying the current render's nonce before DOMPurify strips data-* attributes.
-DOMPurify.addHook("beforeSanitizeAttributes", (node) => {
-  if (!(node instanceof Element)) return;
-  const tag = node.tagName.toLowerCase();
-  if (tag === "ol" && node.hasAttribute("start")) {
-    pendingOlStart.set(node, node.getAttribute("start") ?? "");
-  } else if (
-    tag === "img" &&
-    activeParserImgNonce !== null &&
-    node.getAttribute("data-purr-img") === activeParserImgNonce
-  ) {
-    trustedParserImages.add(node);
-  }
-});
+if (typeof DOMPurify.addHook === "function") {
+  DOMPurify.addHook("beforeSanitizeAttributes", (node) => {
+    if (!(node instanceof Element)) return;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "ol" && node.hasAttribute("start")) {
+      pendingOlStart.set(node, node.getAttribute("start") ?? "");
+    } else if (
+      tag === "img" &&
+      activeParserImgNonce !== null &&
+      node.getAttribute("data-purr-img") === activeParserImgNonce
+    ) {
+      trustedParserImages.add(node);
+    }
+  });
 
-DOMPurify.addHook("afterSanitizeAttributes", (node) => {
-  const start = pendingOlStart.get(node);
-  if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
-    node.setAttribute("start", start);
-    pendingOlStart.delete(node);
-  }
-});
+  DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+    const start = pendingOlStart.get(node);
+    if (start !== undefined && node instanceof Element && node.tagName.toLowerCase() === "ol") {
+      node.setAttribute("start", start);
+      pendingOlStart.delete(node);
+    }
+  });
+}
 
 import { escapeHtml, escapeHtmlWithSwatches, languageForFence } from "@purr/highlight";
 import { githubPipeline, isLinkedTextToken } from "./lib/githubPipeline.ts";

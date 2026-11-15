@@ -119,7 +119,19 @@
           }
         ],
         "purr/query-definitions": "error",
+        "purr/jump-discipline": "error",
         "purr/shortcut-discipline": "error"
+      }
+    },
+    {
+      "files": [
+        "web/src/reviewNavigation.ts",
+        "web/src/navTransaction.ts",
+        "web/src/navRegistry.ts",
+        "web/src/store.ts"
+      ],
+      "rules": {
+        "purr/jump-discipline": "off"
       }
     },
     {
@@ -143,6 +155,7 @@
         "no-restricted-imports": "off",
         "no-restricted-properties": "off",
         "purr/query-definitions": "off",
+        "purr/jump-discipline": "off",
         "purr/shortcut-discipline": "off"
       }
     }

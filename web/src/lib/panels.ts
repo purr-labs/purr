@@ -109,7 +109,9 @@ export const openBlobSplit = (
   if (existing) {
     return {
       panels: layout.panels.map((p) =>
-        p.id === existing.id ? { ...p, line: line ?? p.line, jumpSeq: (p.jumpSeq ?? 0) + 1 } : p,
+        p.id === existing.id
+          ? { ...p, line: line === undefined ? p.line : line, jumpSeq: (p.jumpSeq ?? 0) + 1 }
+          : p,
       ),
       active: existing.id,
     };

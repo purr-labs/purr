@@ -475,7 +475,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.goBack": {
-    scope: "diff",
+    scope: "pr",
     chords: [{ key: "g" }],
     help: {
       section: "Review navigation",
@@ -485,7 +485,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.goForward": {
-    scope: "diff",
+    scope: "pr",
     chords: [{ shift: true, key: "G", shiftGlyph: true }],
     help: {
       section: "Review navigation",
@@ -1313,7 +1313,7 @@ export const resolveReviewNavCommand = (
 ): ReviewNavCommand | null => {
   if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return null;
   const htmlTarget = target instanceof HTMLElement ? target : null;
-  if (!canRunShortcutScope("diff", { ...event, target: htmlTarget ?? target }, state)) {
+  if (!canRunShortcutScope("pr", { ...event, target: htmlTarget ?? target }, state)) {
     return null;
   }
   const command: ReviewNavCommand | null = matchesShortcut(event, "pr.nextUnreviewed")
@@ -1326,7 +1326,12 @@ export const resolveReviewNavCommand = (
           ? "forward"
           : null;
   if (!command) return null;
-  if ((command === "next" || command === "prev") && target?.closest("[data-inbox-panel]")) {
+  if (command === "next" || command === "prev") {
+    if (state.activePanelKind !== "diff") return null;
+    if (target?.closest("[data-inbox-panel]")) return null;
+    return command;
+  }
+  if (state.activePanelKind !== "diff" && state.activePanelKind !== "blob") {
     return null;
   }
   return command;

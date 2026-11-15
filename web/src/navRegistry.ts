@@ -11,7 +11,9 @@ import { effectiveContext, prTabKey, useUi, type RestoreIntent } from "./store.t
 
 export interface PaneApi {
   /** Captures the pane's reader context now, from the DOM, and returns it. */
-  capture: () => CapturedContext | null;
+  capture?: () => CapturedContext | null;
+  /** Captures a blob pane's currently displayed snapshot (including blame-before steps). */
+  captureBlob?: () => { path: string; rev: string; line: number | null } | null;
   /** Carries out a Back/Forward restore of a reading position (spec §3.7). */
   restore?: (intent: RestoreIntent) => void;
 }
@@ -45,19 +47,46 @@ export const activePanelId = (): string => useUi.getState().panels.active;
 export const capturePlace = (): Place | null => {
   const state = useUi.getState();
   const { pr, scope, dir, path } = state;
-  if (!pr || !path) return null;
+  if (!pr) return null;
   const panelId = activePanelId();
-  const location = { scope, panelId, dir, path };
   const key = paneKey(panelId);
-  const context = key ? (paneApi(key)?.capture() ?? null) : null;
+  const activePanel = state.panels.panels.find((p) => p.id === panelId);
+  if (activePanel?.kind === "blob") {
+    const liveBlob = key ? (paneApi(key)?.captureBlob?.() ?? null) : null;
+    const blobPath = liveBlob?.path ?? activePanel.path;
+    const blobRev = liveBlob?.rev ?? activePanel.rev;
+    if (!blobPath || !blobRev) return null;
+    return {
+      kind: "blob",
+      panelId,
+      path: blobPath,
+      rev: blobRev,
+      line: liveBlob ? liveBlob.line : (activePanel.line ?? null),
+    };
+  }
+  const context = key ? (paneApi(key)?.capture?.() ?? null) : null;
+  const anchor = context ? restoreAnchor(context) : null;
+  const effectivePath =
+    dir !== null ? (anchor?.sectionPath ?? context?.visibleSectionPath ?? path) : path;
+  if (!effectivePath) return null;
+  const location = { scope, panelId, dir, path: effectivePath };
   const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
   const snapshotId = session?.snapshotId ?? "unbound";
   const diff = queryClient.getQueryData(
-    diffQuery(pr, snapshotId, scope, path, effectiveContext(state), state.hideWhitespace).queryKey,
+    diffQuery(pr, snapshotId, scope, effectivePath, effectiveContext(state), state.hideWhitespace)
+      .queryKey,
   );
-  const anchor = context ? restoreAnchor(context) : null;
-  if (!context || !anchor || !diff) return { ...location, kind: "file-start" };
-  return { ...location, kind: "anchored", revs: diff.revs, context, anchor };
+  if (!context || !anchor || !diff) {
+    return { ...location, kind: "file-start", contextOverride: state.contextOverride };
+  }
+  return {
+    ...location,
+    kind: "anchored",
+    revs: diff.revs,
+    context,
+    anchor,
+    contextOverride: state.contextOverride,
+  };
 };
 
 /** Records a landed jump in the tab's history: where it left from, then where it landed. */

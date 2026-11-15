@@ -28,7 +28,14 @@ import {
 } from "../queries.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { closePanelById, setActivePanel, setCommitActiveSurface, useUi } from "../store.ts";
+import {
+  closePanelById,
+  prTabKey,
+  setActivePanel,
+  setCommitActiveSurface,
+  useUi,
+} from "../store.ts";
+import { registerPane } from "../navRegistry.ts";
 import { openCommitSession } from "../actions.ts";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { LoadingLine } from "./Spinner.tsx";
@@ -200,6 +207,47 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const path = place?.path ?? null;
   const rev = place?.rev ?? null;
   const targetLine = place?.line ?? null;
+  const liveBlobRef = useRef<{
+    key: string;
+    path: string;
+    rev: string;
+    line: number | null;
+  } | null>(null);
+  liveBlobRef.current = path && rev ? { key: originKey, path, rev, line: targetLine } : null;
+  const memoryKey = pr && activeCommit === null ? `${prTabKey(pr)}|${panelId}` : null;
+  useEffect(() => {
+    if (!memoryKey) return undefined;
+    return registerPane(memoryKey, {
+      captureBlob: () => {
+        const current = liveBlobRef.current;
+        if (!current) return null;
+        const p = useUi.getState().panels.panels.find((entry) => entry.id === panelId);
+        const storeKey =
+          p?.path && p.rev
+            ? `${p.path}\u0000${p.rev}\u0000${p.line ?? ""}\u0000${p.jumpSeq ?? 0}`
+            : "";
+        if (current.key !== storeKey) return null;
+        let line = current.line;
+        const scrollEl = scroller.current;
+        if (scrollEl && scrollEl.scrollTop > 0) {
+          const scrollRect = scrollEl.getBoundingClientRect();
+          const targetEl = targetLineRef.current;
+          const targetRect = targetEl?.getBoundingClientRect();
+          const targetVisible =
+            line !== null &&
+            targetRect !== undefined &&
+            (scrollRect.height <= 0 ||
+              (targetRect.bottom > scrollRect.top && targetRect.top < scrollRect.bottom));
+          if (!targetVisible) {
+            const visible = firstVisibleCellKey(scrollEl);
+            const parsed = visible ? Number(visible.key.split(":")[1]) : Number.NaN;
+            if (Number.isFinite(parsed) && parsed > 0) line = parsed;
+          }
+        }
+        return { path: current.path, rev: current.rev, line };
+      },
+    });
+  }, [memoryKey, panelId]);
   const blame = useRepoFileBlame(owner, repo, path, rev, blameOn, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),

@@ -180,4 +180,145 @@ describe("useReaderPlace", () => {
     act(() => finishRestore());
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
+
+  it("converges a restore when scrollTop is clamped at 0 with no placeholders above", () => {
+    const onRestored = vi.fn();
+    const containerEl = document.createElement("div");
+    const rowEl = document.createElement("div");
+    rowEl.setAttribute("data-line-key", "RIGHT:1");
+    containerEl.appendChild(rowEl);
+    // Saved offset was 120px (e.g. a composer was open above), but at scrollTop=0 the row now sits at 20px.
+    vi.spyOn(rowEl, "getBoundingClientRect").mockReturnValue({
+      top: 20,
+      bottom: 40,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 20,
+      x: 0,
+      y: 20,
+      toJSON: () => {},
+    });
+    vi.spyOn(containerEl, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      bottom: 500,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+    Object.defineProperty(containerEl, "scrollTop", { value: 0, writable: true });
+    Object.defineProperty(containerEl, "clientHeight", { value: 500 });
+    Object.defineProperty(containerEl, "scrollHeight", { value: 800 });
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
+    try {
+      const memoryKey = `mem-clamp-${Math.random()}`;
+      renderReaderPlace({ container: { current: containerEl }, memoryKey, onRestored });
+      const intent = sampleIntent();
+      intent.place.anchor.offsetTop = 120;
+      intent.place.context.focusedOffsetTop = 120;
+      act(() => {
+        paneApi(memoryKey)?.restore?.(intent);
+        let frames = 0;
+        while (rafCallbacks.length > 0 && frames < 20) {
+          frames++;
+          const batch = rafCallbacks.slice();
+          rafCallbacks.length = 0;
+          for (const cb of batch) cb(performance.now());
+        }
+      });
+      expect(onRestored).toHaveBeenCalledTimes(1);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+    }
+  });
+
+  it("aligns and converges a collapsed thread anchor below sticky headers without offset disagreement", () => {
+    const onRestored = vi.fn();
+    const containerEl = document.createElement("div");
+    const stickyToolbar = document.createElement("div");
+    stickyToolbar.setAttribute("data-rendered-raw-toolbar", "");
+    containerEl.appendChild(stickyToolbar);
+    const cardEl = document.createElement("div");
+    cardEl.setAttribute("data-thread-id", "thread-1");
+    containerEl.appendChild(cardEl);
+
+    let scrollTop = 0;
+    Object.defineProperty(containerEl, "scrollTop", {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = v;
+      },
+    });
+    Object.defineProperty(containerEl, "clientHeight", { value: 500 });
+    Object.defineProperty(containerEl, "scrollHeight", { value: 2000 });
+
+    vi.spyOn(containerEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 500));
+    vi.spyOn(stickyToolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 36));
+    vi.spyOn(cardEl, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 400 - scrollTop, 600, 28),
+    );
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
+    try {
+      const memoryKey = `mem-sticky-thread-${Math.random()}`;
+      renderReaderPlace({ container: { current: containerEl }, memoryKey, onRestored });
+      const intent: RestoreIntent = {
+        ...sampleIntent(),
+        place: {
+          kind: "anchored",
+          scope: "s",
+          panelId: "p",
+          dir: null,
+          path: "file.ts",
+          revs: { left: "a", right: "b" },
+          context: {
+            focusLine: null,
+            focusedSectionPath: null,
+            focusedOffsetTop: null,
+            focusedInView: false,
+            thread: { sectionPath: null, id: "thread-1", offsetTop: -200 },
+            anchors: [],
+            visibleSectionPath: null,
+            sectionOffsetTop: null,
+          },
+          anchor: {
+            kind: "thread",
+            sectionPath: null,
+            id: "thread-1",
+            offsetTop: -200,
+          },
+        },
+      };
+      act(() => {
+        paneApi(memoryKey)?.restore?.(intent);
+        let frames = 0;
+        while (rafCallbacks.length > 0 && frames < 20) {
+          frames++;
+          const batch = rafCallbacks.slice();
+          rafCallbacks.length = 0;
+          for (const cb of batch) cb(performance.now());
+        }
+      });
+      // Collapsed thread (-200 + 28 <= 0) clamps to sticky toolbar edge (36px -> scrollTop = 364) and converges.
+      expect(scrollTop).toBe(364);
+      expect(onRestored).toHaveBeenCalledTimes(1);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+    }
+  });
 });

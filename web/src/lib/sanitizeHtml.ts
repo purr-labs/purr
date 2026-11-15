@@ -231,67 +231,69 @@ const isCanonicalColorSwatch = (node: Element): boolean =>
   SWATCH_STYLE_RE.test(node.getAttribute("style") ?? "");
 
 // Attribute hook: enforces URL scheme restrictions and class token allowlists.
-purify.addHook(
-  "uponSanitizeAttribute",
-  (_currentNode: Element, hookEvent: UponSanitizeAttributeHookEvent) => {
-    // Enforce URL restrictions on link destinations and media sources.
-    // DOMPurify allows data: URLs on <img> by default; rejecting here closes that bypass.
-    if (hookEvent.attrName === "src" || hookEvent.attrName === "href") {
-      if (!isAllowedUrl(hookEvent.attrValue)) {
-        hookEvent.keepAttr = false;
+if (typeof purify.addHook === "function") {
+  purify.addHook(
+    "uponSanitizeAttribute",
+    (_currentNode: Element, hookEvent: UponSanitizeAttributeHookEvent) => {
+      // Enforce URL restrictions on link destinations and media sources.
+      // DOMPurify allows data: URLs on <img> by default; rejecting here closes that bypass.
+      if (hookEvent.attrName === "src" || hookEvent.attrName === "href") {
+        if (!isAllowedUrl(hookEvent.attrValue)) {
+          hookEvent.keepAttr = false;
+        }
       }
-    }
 
-    if (hookEvent.attrName === "srcset") {
-      const candidates = hookEvent.attrValue.split(",");
-      const valid =
-        candidates.length > 0 &&
-        candidates.every((candidate) => {
-          const url = candidate.trim().split(/\s+/)[0] ?? "";
-          return url.length > 0 && isAllowedUrl(url);
-        });
-      if (!valid) {
-        hookEvent.keepAttr = false;
+      if (hookEvent.attrName === "srcset") {
+        const candidates = hookEvent.attrValue.split(",");
+        const valid =
+          candidates.length > 0 &&
+          candidates.every((candidate) => {
+            const url = candidate.trim().split(/\s+/)[0] ?? "";
+            return url.length > 0 && isAllowedUrl(url);
+          });
+        if (!valid) {
+          hookEvent.keepAttr = false;
+        }
       }
-    }
 
-    if (hookEvent.attrName === "id") {
-      if (!/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue)) {
-        hookEvent.keepAttr = false;
+      if (hookEvent.attrName === "id") {
+        if (!/^user-content-[\p{L}\p{M}\p{N}_-]+$/u.test(hookEvent.attrValue)) {
+          hookEvent.keepAttr = false;
+        }
       }
-    }
 
-    if (hookEvent.attrName === "media") {
-      if (!/^\(\s*prefers-color-scheme:\s*(?:dark|light)\s*\)$/i.test(hookEvent.attrValue)) {
-        hookEvent.keepAttr = false;
+      if (hookEvent.attrName === "media") {
+        if (!/^\(\s*prefers-color-scheme:\s*(?:dark|light)\s*\)$/i.test(hookEvent.attrValue)) {
+          hookEvent.keepAttr = false;
+        }
       }
-    }
 
-    // Filter class tokens individually. Discard unauthorized classes; if no allowed
-    // class remains on the element, drop the class attribute completely.
-    if (hookEvent.attrName === "class") {
-      const classes = hookEvent.attrValue.trim().split(/\s+/).filter(Boolean);
-      const kept = classes.filter(isAllowedClass);
-      if (kept.length === 0) {
-        hookEvent.keepAttr = false;
-      } else {
-        hookEvent.attrValue = kept.join(" ");
+      // Filter class tokens individually. Discard unauthorized classes; if no allowed
+      // class remains on the element, drop the class attribute completely.
+      if (hookEvent.attrName === "class") {
+        const classes = hookEvent.attrValue.trim().split(/\s+/).filter(Boolean);
+        const kept = classes.filter(isAllowedClass);
+        if (kept.length === 0) {
+          hookEvent.keepAttr = false;
+        } else {
+          hookEvent.attrValue = kept.join(" ");
+        }
       }
-    }
-  },
-);
+    },
+  );
 
-// Element hook: restricts <input> elements strictly to task-list checkboxes.
-purify.addHook(
-  "uponSanitizeElement",
-  (currentNode: Node, hookEvent: UponSanitizeElementHookEvent) => {
-    if (hookEvent.tagName === "input" && currentNode instanceof Element) {
-      if (currentNode.getAttribute("type")?.toLowerCase() !== "checkbox") {
-        currentNode.parentNode?.removeChild(currentNode);
+  // Element hook: restricts <input> elements strictly to task-list checkboxes.
+  purify.addHook(
+    "uponSanitizeElement",
+    (currentNode: Node, hookEvent: UponSanitizeElementHookEvent) => {
+      if (hookEvent.tagName === "input" && currentNode instanceof Element) {
+        if (currentNode.getAttribute("type")?.toLowerCase() !== "checkbox") {
+          currentNode.parentNode?.removeChild(currentNode);
+        }
       }
-    }
-  },
-);
+    },
+  );
+}
 
 const SANITIZE_CONFIG: Config = {
   ALLOWED_TAGS,
@@ -352,38 +354,40 @@ export interface SanitizeHtmlOptions {
 let activeDecorator: ElementDecorator | null = null;
 let activeMode: "comment" | "file" = "comment";
 
-purify.addHook("afterSanitizeAttributes", (node: Node) => {
-  if (!(node instanceof Element)) return;
-  // Post-condition on `style` and `.color-swatch`: only an empty `<span class="color-swatch"
-  // style="--swatch-color:#rrggbb[aa]">` with no other attributes may keep either.
-  if (node.hasAttribute("style") || node.classList.contains(SWATCH_CLASS)) {
-    if (!isCanonicalColorSwatch(node)) {
-      node.removeAttribute("style");
-      node.classList.remove(SWATCH_CLASS);
-      if (node.classList.length === 0) {
-        node.removeAttribute("class");
+if (typeof purify.addHook === "function") {
+  purify.addHook("afterSanitizeAttributes", (node: Node) => {
+    if (!(node instanceof Element)) return;
+    // Post-condition on `style` and `.color-swatch`: only an empty `<span class="color-swatch"
+    // style="--swatch-color:#rrggbb[aa]">` with no other attributes may keep either.
+    if (node.hasAttribute("style") || node.classList.contains(SWATCH_CLASS)) {
+      if (!isCanonicalColorSwatch(node)) {
+        node.removeAttribute("style");
+        node.classList.remove(SWATCH_CLASS);
+        if (node.classList.length === 0) {
+          node.removeAttribute("class");
+        }
       }
     }
-  }
-  // The decorator runs first so a class it adds sits before target/rel.
-  activeDecorator?.(node);
-  // The sanitizer is the sole owner of link and image safety attributes.
-  // Purr sets these, never the author: a raw `rel="opener"` or
-  // `target="_self"` would hand the opened page this window, or navigate it.
-  const tag = node.tagName.toLowerCase();
-  if (tag === "a") {
-    const href = node.getAttribute("href");
-    if (activeMode === "file" && (href === null || href.startsWith("#"))) {
-      node.removeAttribute("target");
-      node.removeAttribute("rel");
-    } else {
-      node.setAttribute("target", "_blank");
-      node.setAttribute("rel", "nofollow noreferrer");
+    // The decorator runs first so a class it adds sits before target/rel.
+    activeDecorator?.(node);
+    // The sanitizer is the sole owner of link and image safety attributes.
+    // Purr sets these, never the author: a raw `rel="opener"` or
+    // `target="_self"` would hand the opened page this window, or navigate it.
+    const tag = node.tagName.toLowerCase();
+    if (tag === "a") {
+      const href = node.getAttribute("href");
+      if (activeMode === "file" && (href === null || href.startsWith("#"))) {
+        node.removeAttribute("target");
+        node.removeAttribute("rel");
+      } else {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "nofollow noreferrer");
+      }
+    } else if (tag === "img") {
+      node.setAttribute("referrerpolicy", "no-referrer");
     }
-  } else if (tag === "img") {
-    node.setAttribute("referrerpolicy", "no-referrer");
-  }
-});
+  });
+}
 
 export const sanitizeHtml = (
   html: string,
@@ -391,6 +395,9 @@ export const sanitizeHtml = (
   options?: SanitizeHtmlOptions,
 ): string => {
   if (!html) return "";
+  if (typeof purify.sanitize !== "function") {
+    throw new Error("sanitizeHtml requires a DOM window");
+  }
   activeDecorator = decorate ?? null;
   activeMode = options?.mode ?? "comment";
   try {

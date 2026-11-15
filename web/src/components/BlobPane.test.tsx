@@ -7,6 +7,7 @@ import { queryClient } from "../queryClient.ts";
 import { openBlobPanel, useUi } from "../store.ts";
 import { FindBar } from "./FindBar.tsx";
 import { findController } from "../lib/findController.ts";
+import { capturePlace } from "../navRegistry.ts";
 import { BlobPane } from "./BlobPane.tsx";
 
 // Lookups keep their answers in the shared query cache.
@@ -559,6 +560,55 @@ describe("BlobPane blame", () => {
       ).toBe(true),
     );
     scrolled.mockRestore();
+  });
+
+  it("capturePlace records the scrolled visible line when the reader scrolled away from targetLine", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const panelId = openBlobPanel("src/widget.ts", blobData.rev, 1);
+    const longer: BlobPayload = {
+      ...blobData,
+      lines: ["one", "two", "three", "four", "five"],
+      totalLines: 5,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        status: 200,
+        ok: true,
+        json: async () => longer,
+      }),
+    );
+
+    const { container } = renderWithData(<BlobPane panelId={panelId} />, { session });
+    await waitFor(() => expect(screen.queryByRole("table")).toBeTruthy());
+
+    // Initially at top: preserves targetLine = 1.
+    expect(capturePlace()).toEqual({
+      kind: "blob",
+      panelId,
+      path: "src/widget.ts",
+      rev: blobData.rev,
+      line: 1,
+    });
+
+    // Simulate scrolling down so line 1 is above the viewport and line 4 is the first visible row.
+    const scrollerEl = container.querySelector<HTMLElement>("[data-find-root]")!;
+    Object.defineProperty(scrollerEl, "scrollTop", { value: 60, configurable: true });
+    vi.spyOn(scrollerEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 80));
+    const rows = Array.from(container.querySelectorAll<HTMLTableRowElement>("tbody > tr"));
+    rows.forEach((row, idx) => {
+      // Row heights of 20px scrolled up by 60px: row 0..-60..-40, row 1..-40..-20, row 2..-20..0, row 3 (line 4)..0..20
+      const top = idx * 20 - 60;
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 600, 20));
+    });
+
+    expect(capturePlace()).toEqual({
+      kind: "blob",
+      panelId,
+      path: "src/widget.ts",
+      rev: blobData.rev,
+      line: 4,
+    });
   });
 });
 

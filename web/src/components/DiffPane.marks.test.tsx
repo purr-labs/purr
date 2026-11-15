@@ -1,6 +1,6 @@
 import { configure } from "@testing-library/react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beginNav, openRequest } from "../navTransaction.ts";
+import { beginNav, navMutate, openRequest } from "../navTransaction.ts";
 import { paneApi, paneKey } from "../navRegistry.ts";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -325,6 +325,75 @@ describe("DiffPane marks shading & interactions", () => {
     expect(await start).toBe("ok");
   });
 
+  it("waits for non-placeholder diff on a context-widening jump and acknowledges repeated jumps to the same line key", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    // Full-context fetch in flight (`contextOverride: 100000` unseeded -> placeholder from context=3)
+    const tx1 = beginNav("jump", { record: true, departure: null });
+    const { id: id1, outcome: out1 } = openRequest(tx1, "line");
+    let settled1 = false;
+    void out1.then(() => {
+      settled1 = true;
+    });
+    act(() => {
+      navMutate(() =>
+        useUi.setState({
+          contextOverride: 100000,
+          focusLine: "RIGHT:2",
+          flashLine: "RIGHT:2",
+          revealRequest: {
+            prTab: "t",
+            panelId: "main",
+            path: "src/widget.ts",
+            scroll: "line",
+            target: "RIGHT:2",
+            token: tx1.token,
+            id: id1,
+          },
+        }),
+      );
+    });
+    // Must NOT prematurely ack against the context=3 keepPreviousData placeholder!
+    await Promise.resolve();
+    expect(settled1).toBe(false);
+
+    // Once the full-context diff arrives, the landing acknowledges cleanly.
+    act(() => {
+      lastClient!.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 100000, true),
+        SAMPLE_DIFF,
+      );
+      lastClient!.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 100000, false),
+        SAMPLE_DIFF,
+      );
+    });
+    expect(await out1).toBe("ok");
+
+    // Immediately jumping AGAIN to the exact same `flashLine` ("RIGHT:2") still runs and acks!
+    const tx2 = beginNav("jump", { record: true, departure: null });
+    const { id: id2, outcome: out2 } = openRequest(tx2, "line");
+    act(() => {
+      useUi.setState({
+        focusLine: "RIGHT:2",
+        flashLine: "RIGHT:2",
+        revealRequest: {
+          prTab: "t",
+          panelId: "main",
+          path: "src/widget.ts",
+          scroll: "line",
+          target: "RIGHT:2",
+          token: tx2.token,
+          id: id2,
+        },
+      });
+    });
+    expect(await out2).toBe("ok");
+  });
+
   it("carries out a Back/Forward restore using its provider and acknowledges it once the anchor holds", async () => {
     renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
     // The app singleton has no matching diff: this pane must use its provider.
@@ -405,11 +474,11 @@ describe("DiffPane marks shading & interactions", () => {
       });
     });
     const pane = paneApi(paneKey("main")!)!;
-    await vi.waitFor(() => expect(pane.capture()?.anchors).toContainEqual(saved));
+    await vi.waitFor(() => expect(pane.capture?.()?.anchors).toContainEqual(saved));
     act(() => {
       beginNav("step", { record: true, departure: null });
     });
-    expect(pane.capture()?.anchors ?? []).not.toContainEqual(saved);
+    expect(pane.capture?.()?.anchors ?? []).not.toContainEqual(saved);
   });
 
   it("does not take a restore whose revisions differ from what it shows", async () => {

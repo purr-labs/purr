@@ -782,4 +782,39 @@ describe("symbolExpand pure helpers (§3)", () => {
     expect(index.canExpand(outerClass)).toBe(false);
     expect(index.canExpand(innerClass)).toBe(true);
   });
+
+  it("unfolds an unchanged member when unfoldLineKeys targets a body line, while keeping its header toggle", () => {
+    const unchangedMethod = sym("method", "helper", 12, 18, [], 12);
+    const container = sym("class", "Widget", 1, 20, [unchangedMethod], 1);
+    const hunk: DiffHunk = {
+      header: "export class Widget {",
+      oldStart: 1,
+      newStart: 1,
+      lines: Array.from({ length: 20 }, (_, i) => (i + 1 === 5 ? add(5) : ctx(i + 1, i + 1))),
+    };
+
+    // Focusing the header row itself (line 12) keeps the member folded so fold toggle still works
+    const onHeader = computeContainerFolds(
+      [hunk],
+      [container],
+      new Set(),
+      null,
+      undefined,
+      new Set(["RIGHT:12"]),
+    );
+    expect(onHeader.foldsByRightLine.get(12)?.folded).toBe(true);
+    expect(onHeader.hiddenRightLines.has(15)).toBe(true);
+
+    // Jumping/restoring to a hidden body line (line 15 > headerEndLine 12) unfolds the body
+    const inBody = computeContainerFolds(
+      [hunk],
+      [container],
+      new Set(),
+      null,
+      undefined,
+      new Set(["RIGHT:15"]),
+    );
+    expect(inBody.foldsByRightLine.get(12)?.folded).toBe(false);
+    expect(inBody.hiddenRightLines.size).toBe(0);
+  });
 });

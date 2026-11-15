@@ -151,7 +151,8 @@ import {
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
-import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -305,7 +306,7 @@ import {
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
-import { navigateHunk } from "../reviewNavigation.ts";
+import { flashCommitFocus, navigateHunk } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import {
@@ -2122,10 +2123,10 @@ const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLA
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
 
 /** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
-export const ReaderPlaceContext = createContext<Pick<
-  ReaderPlace,
-  "hold" | "extend" | "rowsChanged"
-> | null>(null);
+export const ReaderPlaceContext = createContext<
+  | (Pick<ReaderPlace, "hold" | "extend" | "rowsChanged"> & Partial<Pick<ReaderPlace, "release">>)
+  | null
+>(null);
 
 /** The pane's chunk recycler (lib/chunkRecycler.ts); outside a pane, nothing recycles. */
 const ChunkRecyclerContext = createContext<ChunkRecycler>(NO_RECYCLING);
@@ -4399,19 +4400,32 @@ export const RowChunk = ({
       keyInRanges(`${f.current.side}:${f.current.line}`, ranges)
     )
       return true;
-    if (!panelActive || !isRowPathMatch(state, chunkPanelId, path, isCommit)) return false;
+    if (!panelActive) return false;
+    if (!isCommit) {
+      // A Back/Forward restore or navigation landing pins its target chunk in any
+      // section of the active panel (spec 2026-10-05 §2.6, §3.7).
+      const pin = state.restorePin;
+      if (
+        pin !== null &&
+        pin.panelId === chunkPanelId &&
+        pin.path === path &&
+        keyInRanges(pin.key, ranges)
+      )
+        return true;
+      const req = state.revealRequest;
+      if (
+        req !== null &&
+        req.panelId === chunkPanelId &&
+        req.path === path &&
+        req.target !== undefined &&
+        keyInRanges(req.target, ranges)
+      )
+        return true;
+    }
+    if (!isRowPathMatch(state, chunkPanelId, path, isCommit)) return false;
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
     if (isCommit) return false;
-    // A Back/Forward restore pins its anchor's chunk (spec 2026-10-05 §3.7).
-    const pin = state.restorePin;
-    if (
-      pin !== null &&
-      pin.panelId === chunkPanelId &&
-      pin.path === path &&
-      keyInRanges(pin.key, ranges)
-    )
-      return true;
     if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
       return true;
     return (
@@ -7785,8 +7799,13 @@ const DiffViewport = ({
   );
 
   const readerHold = useMemo(
-    () => ({ hold: reader.hold, extend: reader.extend, rowsChanged: reader.rowsChanged }),
-    [reader.hold, reader.extend, reader.rowsChanged],
+    () => ({
+      hold: reader.hold,
+      extend: reader.extend,
+      rowsChanged: reader.rowsChanged,
+      release: reader.release,
+    }),
+    [reader.hold, reader.extend, reader.rowsChanged, reader.release],
   );
 
   const blockHeights = useMemo(createBlockHeights, []);
@@ -7898,34 +7917,33 @@ const DiffViewport = ({
     reader.hold(LAYOUT_CORRECTION_MS);
   }, [layoutSig]);
 
+  const diffReady = hasFileRows && !isPlaceholderData;
+  const diffReadyRef = useRef(diffReady);
+  diffReadyRef.current = diffReady;
+
+  usePaneReveal({
+    panelId: pane,
+    active,
+    enabled: dir === null,
+    mode: "single-file",
+    path,
+    snapshotId: sessionContextValue?.session?.snapshotId ?? "unbound",
+    keeper: placeKeeper,
+    readerRelease: reader.release,
+    getTargetRoot: () => (diffReadyRef.current ? container.current : null),
+  });
+
+  // Commit-tab line focus (`CommitDiffPane`) and test-only direct `flashLine`
+  // writes with no active `RevealRequest` scroll/toast synchronously; every PR
+  // review jump goes through `usePaneReveal` above.
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
-    if (!flashLine || !active || !hasFileRows || !container.current) return undefined;
-    const find = (): Element | null =>
-      container.current ? queryLineElement(container.current, flashLine, focusSectionPath) : null;
-    const request = useUi.getState().revealRequest;
-    const owned =
-      request !== null &&
-      request.scroll === "line" &&
-      request.target === flashLine &&
-      request.panelId === pane &&
-      request.path === path;
-    if (!owned) {
-      const target = find();
-      if (target) placeKeeper.revealInPane(target, { block: "center" });
-      else toast("Target line not visible");
-      return undefined;
-    }
-    return whenPresent(find, LANDING_DEADLINE_MS, (target) => {
-      if (target) {
-        placeKeeper.revealInPane(target, { block: "center" });
-        ackRequest(request.id, true);
-      } else {
-        toast("Target line not visible");
-        ackRequest(request.id, false);
-      }
-    });
-  }, [flashLine, active, hasFileRows]);
+    if (!flashLine || !active || !hasFileRows || !container.current) return;
+    if (useUi.getState().revealRequest !== null) return;
+    const target = queryLineElement(container.current, flashLine, focusSectionPath);
+    if (target) placeKeeper.revealInPane(target, { block: "center" });
+    else toast("Target line not visible");
+  }, [flashLine, active, hasFileRows, focusSectionPath, placeKeeper]);
 
   const revealFindMarkX = useCallback(
     (row: Element): void => {
@@ -7997,23 +8015,6 @@ const DiffViewport = ({
       controller.ackReveal(id);
     });
   }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMarkX, reader]);
-
-  const fileStartRequest = useUi((state) => {
-    const request = state.revealRequest;
-    return active &&
-      dir === null &&
-      request !== null &&
-      request.scroll === "file-start" &&
-      request.panelId === pane &&
-      request.path === path
-      ? request
-      : null;
-  });
-  useEffect(() => {
-    if (!fileStartRequest) return;
-    placeKeeper.scrollPaneTo(0);
-    ackRequest(fileStartRequest.id, true);
-  }, [fileStartRequest]);
 
   useEffect(() => {
     return () => {
@@ -8176,6 +8177,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       : (file !== null && !diff.isPlaceholderData) || gate.collapsed;
 
   const navKey = `${scope} ${viewedKey}`;
+
   const consumedRestoreRef = useRef<object | null>(null);
   const handleTryRestore = useCallback(
     (restoreIntent: NonNullable<UiState["restoreIntent"]>, memKey: string): void => {
@@ -8436,17 +8438,8 @@ export const CommitDiffPane = ({
       false);
 
   useEffect(() => {
-    if (!focus || !focusShown) return undefined;
-    const targetKey = `${focusSide}:${focus.line}`;
-    useUi.setState({
-      commitActiveSurface: "diff",
-      focusLine: targetKey,
-      flashLine: targetKey,
-    });
-    const timer = setTimeout(() => {
-      useUi.setState((s) => (s.flashLine === targetKey ? { flashLine: null } : s));
-    }, 1600);
-    return () => clearTimeout(timer);
+    if (!focus || !focusShown) return;
+    flashCommitFocus(focusSide, focus.line);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line arrival
   }, [focus?.line, focus?.path, focus?.seq, focusSide, focusShown, view]);
 
@@ -9005,6 +8998,30 @@ const useSymbolExpansion = <F extends PlacementFile>(
     [placements, annotationPlacements, noteGroups, composer, noteForm],
   );
 
+  const hasExpandedSymbols = effectiveExpandedSymbols.length > 0;
+  const navUnfoldSpec = useUi((state) => {
+    if (!hasExpandedSymbols) return "";
+    const keys: string[] = [];
+    const focusMatchesFile = isCommit
+      ? state.activeCommit?.path === path
+      : state.dir === null || state.path === path;
+    if (state.focusLine && focusMatchesFile) {
+      keys.push(state.focusLine);
+    }
+    if (!isCommit && state.revealRequest?.path === path && state.revealRequest.target) {
+      keys.push(state.revealRequest.target);
+    }
+    if (!isCommit && state.restorePin?.path === path) {
+      keys.push(state.restorePin.key);
+    }
+    return keys.join("\0");
+  });
+  const unfoldLineKeys = useMemo(
+    (): ReadonlySet<string> | undefined =>
+      navUnfoldSpec ? new Set(navUnfoldSpec.split("\0")) : undefined,
+    [navUnfoldSpec],
+  );
+
   const unfoldedSet = useMemo(() => new Set(unfoldedIds), [unfoldedIds]);
 
   const expandedResult = useMemo(() => {
@@ -9022,8 +9039,17 @@ const useSymbolExpansion = <F extends PlacementFile>(
       unfoldedSet,
       correspondence,
       pinnedLineKeys,
+      unfoldLineKeys,
     );
-  }, [file, filled, effectiveExpandedSymbols, unfoldedSet, correspondence, pinnedLineKeys]);
+  }, [
+    file,
+    filled,
+    effectiveExpandedSymbols,
+    unfoldedSet,
+    correspondence,
+    pinnedLineKeys,
+    unfoldLineKeys,
+  ]);
 
   const symbolMeta = useMemo(
     (): SymbolMetaContextValue => ({

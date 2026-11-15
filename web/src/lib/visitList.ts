@@ -22,15 +22,26 @@ export type RestoreAnchor =
   | { kind: "thread"; sectionPath: string | null; id: string; offsetTop: number }
   | { kind: "row"; sectionPath: string | null; key: string; offsetTop: number };
 
-/** A reading position inside a loaded diff, or the start of a file. */
+/** A reading position inside a loaded diff, a file's start, or a pinned blob snapshot. */
 export type Place =
   | (PlaceLocation & {
       kind: "anchored";
       revs: { left: string; right: string };
       context: CapturedContext;
       anchor: RestoreAnchor;
+      contextOverride?: number | null;
     })
-  | (PlaceLocation & { kind: "file-start" });
+  | (PlaceLocation & {
+      kind: "file-start";
+      contextOverride?: number | null;
+    })
+  | {
+      kind: "blob";
+      panelId: string;
+      path: string;
+      rev: string;
+      line: number | null;
+    };
 
 export interface VisitList {
   readonly stack: readonly Place[];
@@ -73,8 +84,26 @@ const sameAnchor = (a: RestoreAnchor, b: RestoreAnchor): boolean => {
   return false;
 };
 
+/** Whether two places show the same document (ignoring scroll offset, line, or panel id). */
+export const sameDocument = (a: Place, b: Place): boolean => {
+  if (a.kind === "blob" || b.kind === "blob") {
+    return a.kind === "blob" && b.kind === "blob" && a.path === b.path && a.rev === b.rev;
+  }
+  return a.scope === b.scope && a.dir === b.dir && (a.dir !== null || a.path === b.path);
+};
+
 /** The same place: location and kind, and for a reading position its revisions and anchor. */
 export const samePlace = (a: Place, b: Place): boolean => {
+  if (a.kind === "blob" || b.kind === "blob") {
+    return (
+      a.kind === "blob" &&
+      b.kind === "blob" &&
+      a.panelId === b.panelId &&
+      a.path === b.path &&
+      a.rev === b.rev &&
+      a.line === b.line
+    );
+  }
   if (
     a.kind !== b.kind ||
     a.scope !== b.scope ||
@@ -113,16 +142,46 @@ export const recordJump = (list: VisitList, departure: Place, destination: Place
   return trim(stack);
 };
 
-/** The index Back (-1) or Forward (+1) would restore, or null at that end. */
-export const stepTarget = (list: VisitList, by: -1 | 1): number | null => {
+/**
+ * The index Back (-1) or Forward (+1) would restore, or null at that end.
+ * When the reader took an unrecorded detour to another document (`current` is
+ * outside `stack[at]`), Back returns to `stack[at]` first instead of skipping it.
+ */
+export const stepTarget = (list: VisitList, by: -1 | 1, current?: Place | null): number | null => {
+  if (
+    by === -1 &&
+    list.at >= 0 &&
+    list.at < list.stack.length &&
+    current &&
+    !sameDocument(current, list.stack[list.at]!)
+  ) {
+    return list.at;
+  }
   const to = list.at + by;
   return list.at >= 0 && to >= 0 && to < list.stack.length ? to : null;
 };
 
 /** A restore succeeded: the entry left holds where the reader really was, and `at` moves. */
 export const commitStep = (list: VisitList, refreshedCurrent: Place, to: number): VisitList => {
+  if (to === list.at) {
+    // Returning from an unrecorded detour onto `stack[at]`: keep `stack[at]`
+    // intact, and if we were at the tip of history, keep the detour ahead for Forward.
+    if (
+      list.at === list.stack.length - 1 &&
+      !sameDocument(refreshedCurrent, list.stack[list.at]!)
+    ) {
+      const next = [...list.stack, refreshedCurrent];
+      if (next.length > VISIT_CAP) {
+        return { stack: next.slice(next.length - VISIT_CAP), at: VISIT_CAP - 2 };
+      }
+      return { stack: next, at: to };
+    }
+    return { stack: list.stack.slice(), at: to };
+  }
   const stack = list.stack.slice();
-  if (list.at >= 0 && list.at < stack.length) stack[list.at] = refreshedCurrent;
+  if (list.at >= 0 && list.at < stack.length && sameDocument(refreshedCurrent, stack[list.at]!)) {
+    stack[list.at] = refreshedCurrent;
+  }
   return { stack, at: to };
 };
 

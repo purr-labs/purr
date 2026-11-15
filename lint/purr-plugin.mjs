@@ -3,6 +3,29 @@ const MESSAGE =
 
 const QUERY_DEFS_MESSAGE = "define queries with defineQuery() in web/src/queries";
 
+const JUMP_CALL_MESSAGE =
+  "Jumps and navigation landings go through jump() in web/src/reviewNavigation.ts so Back/Forward (g/G) records every jump.";
+
+const JUMP_STATE_MESSAGE =
+  "Navigation landing/restore state (revealRequest, restoreIntent, restorePin, flashLine) is owned by web/src/reviewNavigation.ts; use jump() so Back/Forward (g/G) records every jump.";
+
+const RESTRICTED_NAV_CALLS = new Set([
+  "openBlobPanel",
+  "beginNav",
+  "openRequest",
+  "recordVisit",
+  "flashLine",
+  "flashCommitFocus",
+  "focusAndFlash",
+]);
+
+const RESTRICTED_NAV_STATE_KEYS = new Set([
+  "revealRequest",
+  "restoreIntent",
+  "restorePin",
+  "flashLine",
+]);
+
 const RAW_KEYDOWN_MESSAGE =
   "Do not attach raw document/window keydown listeners; register shortcuts in web/src/lib/shortcuts.ts (useDocumentShortcuts) or Escape handlers via pushDismissible (web/src/lib/dismissStack.ts).";
 
@@ -253,6 +276,114 @@ export default {
                   message: QUERY_DEFS_MESSAGE,
                 });
                 return;
+              }
+            }
+          },
+        };
+      },
+    },
+    "jump-discipline": {
+      create(context) {
+        const isDiffPaneFile = (context.filename ?? "")
+          .replaceAll("\\", "/")
+          .endsWith("web/src/components/DiffPane.tsx");
+
+        function checkStateObject(objNode) {
+          const unwrapped = unwrap(objNode);
+          if (!unwrapped || unwrapped.type !== "ObjectExpression") return;
+          for (const prop of unwrapped.properties) {
+            const name = getObjectPropertyName(prop);
+            if (!name || !RESTRICTED_NAV_STATE_KEYS.has(name)) continue;
+            if (name === "flashLine") {
+              const val = unwrap(prop.value);
+              if (val?.type === "Literal" && val.value === null) continue;
+            }
+            context.report({ node: prop, message: JUMP_STATE_MESSAGE });
+            return;
+          }
+        }
+
+        function checkStatePatchExpr(expr) {
+          const node = unwrap(expr);
+          if (!node) return;
+          if (node.type === "ObjectExpression") {
+            checkStateObject(node);
+            return;
+          }
+          if (node.type === "ConditionalExpression") {
+            checkStatePatchExpr(node.consequent);
+            checkStatePatchExpr(node.alternate);
+            return;
+          }
+          if (node.type === "LogicalExpression") {
+            checkStatePatchExpr(node.left);
+            checkStatePatchExpr(node.right);
+            return;
+          }
+          if (node.type === "SequenceExpression" && node.expressions.length > 0) {
+            checkStatePatchExpr(node.expressions[node.expressions.length - 1]);
+          }
+        }
+
+        function checkStatementsForReturnPatch(stmts) {
+          if (!Array.isArray(stmts)) return;
+          for (const stmt of stmts) {
+            if (!stmt) continue;
+            if (stmt.type === "ReturnStatement" && stmt.argument) {
+              checkStatePatchExpr(stmt.argument);
+            } else if (stmt.type === "BlockStatement") {
+              checkStatementsForReturnPatch(stmt.body);
+            } else if (stmt.type === "IfStatement") {
+              checkStatementsForReturnPatch([stmt.consequent, stmt.alternate]);
+            } else if (stmt.type === "SwitchStatement") {
+              for (const c of stmt.cases ?? []) checkStatementsForReturnPatch(c.consequent);
+            } else if (stmt.type === "TryStatement") {
+              checkStatementsForReturnPatch([stmt.block, stmt.handler?.body, stmt.finalizer]);
+            }
+          }
+        }
+
+        function isRestrictedNavCallName(name) {
+          if (!RESTRICTED_NAV_CALLS.has(name)) return false;
+          if (name === "flashCommitFocus" && isDiffPaneFile) return false;
+          return true;
+        }
+
+        return {
+          CallExpression(node) {
+            const callee = node.callee;
+            if (callee?.type === "Identifier" && isRestrictedNavCallName(callee.name)) {
+              context.report({ node, message: JUMP_CALL_MESSAGE });
+              return;
+            }
+            if (
+              callee?.type === "MemberExpression" &&
+              !callee.computed &&
+              callee.property?.type === "Identifier" &&
+              isRestrictedNavCallName(callee.property.name)
+            ) {
+              context.report({ node, message: JUMP_CALL_MESSAGE });
+              return;
+            }
+            const isSetState =
+              (callee?.type === "Identifier" && callee.name === "setState") ||
+              (callee?.type === "MemberExpression" &&
+                !callee.computed &&
+                callee.property?.type === "Identifier" &&
+                callee.property.name === "setState");
+            if (isSetState && node.arguments.length > 0) {
+              const first = unwrap(node.arguments[0]);
+              if (
+                first?.type === "ArrowFunctionExpression" ||
+                first?.type === "FunctionExpression"
+              ) {
+                if (first.body?.type === "BlockStatement") {
+                  checkStatementsForReturnPatch(first.body.body);
+                } else {
+                  checkStatePatchExpr(first.body);
+                }
+              } else {
+                checkStatePatchExpr(first);
               }
             }
           },

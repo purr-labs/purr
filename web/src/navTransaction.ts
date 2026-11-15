@@ -146,10 +146,6 @@ export const openRequest = (
   return { id, outcome };
 };
 
-/** The outcome of `tx`'s open request, if it has one. */
-export const openRequestOf = (tx: NavTx): Promise<AckOutcome> | null =>
-  current?.tx === tx ? (current.request?.outcome ?? null) : null;
-
 /** Answers the request `id`, if it is still the one its command waits on. */
 export const ackRequest = (id: object, ok: boolean): void => {
   const state = current;

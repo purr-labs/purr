@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
-import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { DiffResponse, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
@@ -18,6 +18,7 @@ import {
   marksPrefix,
   movesKey,
   notesKey,
+  prBlobQuery,
   prefetchDiffs,
   reviewKey,
   sessionQuery,
@@ -727,6 +728,88 @@ describe("FolderDiff", () => {
     resetNav();
   });
 
+  it("a review-navigation line reveal finds a line inside a multi-line rendered Markdown block", async () => {
+    const mdLines = ["First line of paragraph", "Second line of paragraph", "Third line"];
+    const mdDiff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [
+        {
+          path: "src/README.md",
+          oldPath: "src/README.md",
+          oldBlob: null,
+          newBlob: "n".repeat(40),
+          status: "added",
+          binary: false,
+          displayPath: "src/README.md",
+          additions: 3,
+          deletions: 0,
+          hunks: [
+            {
+              header: "@@ -0,0 +1,3 @@",
+              oldStart: 0,
+              newStart: 1,
+              lines: mdLines.map((text, idx) => ({
+                type: "add" as const,
+                oldNumber: null,
+                newNumber: idx + 1,
+                text,
+              })),
+            },
+          ],
+        },
+      ],
+    };
+    queryClient.setQueryData(
+      prBlobQuery(fixtureRef, "unbound", "src/README.md", "head-sha").queryKey,
+      {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        path: "src/README.md",
+        rev: "head-sha",
+        oid: "n".repeat(40),
+        content: mdLines.join("\n"),
+        lines: mdLines,
+        totalLines: mdLines.length,
+        binary: false,
+        size: mdLines.join("\n").length,
+      },
+    );
+    renderFolder({ files: ["src/README.md"] });
+    act(() => {
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/README.md", 3, true),
+        mdDiff,
+      );
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/README.md", 3, false),
+        mdDiff,
+      );
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-section-path="src/README.md"] table[data-md-rendered]'),
+      ).toBeTruthy(),
+    );
+    const tx = beginNav("jump", { record: true, departure: null });
+    const { id: lineId, outcome: landed } = openRequest(tx, "line");
+    act(() => {
+      useUi.setState({
+        revealRequest: {
+          prTab: "t",
+          panelId: "main",
+          path: "src/README.md",
+          scroll: "line",
+          target: "RIGHT:2",
+          token: tx.token,
+          id: lineId,
+        },
+      });
+    });
+    expect(await landed).toBe("ok");
+    resetNav();
+  });
+
   it("marking a section reviewed under hide-reviewed removes it and advances", async () => {
     useUi.setState({ hideReviewed: true });
     const fetchSpy = vi.fn((url: string) => {
@@ -979,6 +1062,36 @@ describe("FolderDiff in an inactive panel", () => {
     expect(state.dir).toBeNull();
     // The panel's own section highlight follows its own path.
     expect(sectionFor("src/other.ts").className).toContain("active");
+  });
+
+  it("expands a collapsed section on revealRequest even when global state.dir belongs to a single-file active panel", () => {
+    seedSession(queryClient, fixtureRef, folderSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    seedDiff("src/widget.ts");
+    seedDiff("src/other.ts");
+    seedDiff("src/huge.ts");
+    render(<DiffPane panelId="p1" />, { wrapper });
+
+    const widgetSection = sectionFor("src/widget.ts");
+    fireEvent.click(screen.getByLabelText("Collapse src/widget.ts"));
+    expect(widgetSection.querySelector(".file-section-body")).toBeNull();
+    expect(useUi.getState().dir).toBeNull();
+
+    act(() => {
+      useUi.setState({
+        revealRequest: {
+          prTab: "tab",
+          token: {},
+          id: {},
+          panelId: "p1",
+          path: "src/widget.ts",
+          scroll: "expand",
+        },
+      });
+    });
+
+    expect(widgetSection.querySelector(".file-section-body")).not.toBeNull();
   });
 });
 

@@ -46,9 +46,9 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { isOneSided } from "../lib/diff.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
+import { queryLineElement } from "../lib/panels.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
-import { whenPresent } from "../lib/whenPresent.ts";
-import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { usePaneReveal } from "../lib/usePaneReveal.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
@@ -73,6 +73,7 @@ import {
   FolderMovesContext,
   PaneWidthContext,
   PlaceBlock,
+  ReaderPlaceContext,
   useBlockScope,
   wrapCharsFor,
 } from "./DiffPane.tsx";
@@ -557,9 +558,15 @@ const FolderDiffInner = ({
   // component-local as the composer's, and the editor's section keeps no
   // active pin once a click moves the active file elsewhere).
   const editingPaths = useUi((state) => state.editingPaths);
+  const paneId = panelId ?? "main";
   const findSection = useUi((s) => {
-    const f = s.find[panelId ?? "main"];
+    const f = s.find[paneId];
     return f?.open && f.current ? f.current.section : null;
+  });
+  const navSection = useUi((s) => {
+    if (s.restorePin?.panelId === paneId) return s.restorePin.path;
+    if (s.revealRequest?.panelId === paneId) return s.revealRequest.path;
+    return null;
   });
   const pinned = useMemo(() => {
     const set = new Set<string>(editingPaths.keys());
@@ -569,8 +576,9 @@ const FolderDiffInner = ({
       if (threadPath !== undefined) set.add(threadPath);
     }
     if (findSection !== null) set.add(findSection);
+    if (navSection !== null) set.add(navSection);
     return set;
-  }, [activePath, replyTo, review, editingPaths, findSection]);
+  }, [activePath, replyTo, review, editingPaths, findSection, navSection]);
 
   const contextValue = useContext(SessionContext);
   const sessionContextValue = useMemo(() => {
@@ -758,6 +766,10 @@ const FolderDiffSections = memo(function FolderDiffSections({
   // there — `suppressScroll` keeps their place. Only a real PATH change
   // scrolls: a mere `active` flip (a Dockview panel-tab switch) must keep the
   // document's scroll position, matching single-file panels' scroll memory.
+  const readerPlace = useContext(ReaderPlaceContext);
+  const session = useConsumerSession();
+  const snapshotId = session?.snapshotId ?? "unbound";
+
   const suppressScroll = useRef(false);
   // Starts undefined (a value `activePath` can never hold) so a fresh mount
   // still positions a deep link's section; afterwards only path CHANGES scroll.
@@ -770,14 +782,18 @@ const FolderDiffSections = memo(function FolderDiffSections({
       suppressScroll.current = false;
       return;
     }
-    const section = sections.current.get(activePath);
-    const currentFocus = useUi.getState().focusLine;
-    let target: HTMLElement | null = null;
-    if (currentFocus && section) {
-      target = section.querySelector<HTMLElement>(
-        `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
-      );
+    const pane = panelId ?? "main";
+    const ui = useUi.getState();
+    // A Back/Forward restore or navigation reveal positions this panel itself.
+    if (
+      ui.restoreIntent?.panelId === pane ||
+      (ui.revealRequest?.panelId === pane && ui.revealRequest.scroll !== "expand")
+    ) {
+      return;
     }
+    const section = sections.current.get(activePath);
+    const currentFocus = ui.focusLine;
+    const target = currentFocus && section ? queryLineElement(section, currentFocus) : null;
     // The jump positions the reader itself, through the keeper: the section
     // it lands in may have turned from placeholder into rows in this very
     // commit, and the keeper must not correct for that too.
@@ -786,47 +802,28 @@ const FolderDiffSections = memo(function FolderDiffSections({
     } else if (section) {
       keeper.revealInPane(section, { block: "start" });
     }
-  }, [active, activePath]);
+  }, [active, activePath, keeper, panelId]);
 
-  // A review-navigation landing in this panel (spec §2.6): expand the target's
-  // section if the reader collapsed it, then bring the line (or, for a file
-  // target, the section's start) into view and acknowledge the landing.
-  const revealRequest = useUi((state) => {
-    const request = state.revealRequest;
-    return request !== null && request.panelId === (panelId ?? "main") ? request : null;
-  });
-  useEffect(() => {
-    if (!revealRequest) return;
+  const expandSection = useCallback((targetPath: string): void => {
     setCollapsed((current) => {
-      if (!current.has(revealRequest.path)) return current;
+      if (!current.has(targetPath)) return current;
       const next = new Set(current);
-      next.delete(revealRequest.path);
+      next.delete(targetPath);
       return next;
     });
-  }, [revealRequest]);
-  useEffect(() => {
-    if (!revealRequest || !active || revealRequest.scroll === "expand") return undefined;
-    const { path, id, scroll } = revealRequest;
-    const key = scroll === "line" ? (revealRequest.target ?? null) : null;
-    const find = (): Element | null => {
-      const section = sections.current.get(path);
-      if (!section) return null;
-      if (scroll === "file-start") return section;
-      return key
-        ? section.querySelector(
-            `[data-line-key="${key}"], [data-left-key="${key}"], [data-right-key="${key}"]`,
-          )
-        : null;
-    };
-    return whenPresent(find, LANDING_DEADLINE_MS, (element) => {
-      if (element) {
-        keeper.revealInPane(element, { block: scroll === "file-start" ? "start" : "center" });
-        ackRequest(id, true);
-      } else {
-        ackRequest(id, false);
-      }
-    });
-  }, [revealRequest, active, keeper]);
+  }, []);
+
+  usePaneReveal({
+    panelId: panelId ?? "main",
+    active,
+    mode: "folder",
+    path: activePath,
+    snapshotId,
+    keeper,
+    readerRelease: readerPlace?.release,
+    getTargetRoot: (targetPath) => sections.current.get(targetPath) ?? null,
+    onExpandSection: expandSection,
+  });
 
   // Stable, path-taking handlers: the section component is memoized, so a
   // fresh closure per file per render would defeat it entirely.

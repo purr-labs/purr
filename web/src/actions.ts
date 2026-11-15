@@ -86,7 +86,7 @@ import {
   withdrawClientUndo,
   withdrawOfferedUndo,
 } from "./lib/undoStack.ts";
-import { FULL_CONTEXT, nextContext } from "./lib/diff.ts";
+import { nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
   directoryOf,
@@ -229,20 +229,9 @@ import {
   type Coverage,
   type WriteBounds,
 } from "./lib/reviewProgress.ts";
-import type { Place } from "./lib/visitList.ts";
-import { capturePlace, recordVisit } from "./navRegistry.ts";
-import {
-  beginNav,
-  currentNav,
-  endNav,
-  isCurrent,
-  navMutate,
-  openRequest,
-  openRequestOf,
-  type AckOutcome,
-  type NavTx,
-} from "./navTransaction.ts";
-import { activePanelPath, panelAnchors } from "./lib/panels.ts";
+import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
+import { currentNav, navMutate } from "./navTransaction.ts";
+import { activePanelPath, panelAnchors, type PanelLayout } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
   beginLineSelection,
@@ -257,10 +246,8 @@ import {
   focusConversationReply,
   focusOn,
   lineDraftKey,
-  loadLargeDiff,
   markSeen,
   onTabClose,
-  openBlobPanel,
   openFileComposer,
   openSinceNotice,
   openSplitPanel,
@@ -493,6 +480,7 @@ export const resetActionLatches = (): void => {
   staleToastedEpoch.clear();
   pendingResolve = null;
   blameClosedAt = 0;
+  clearFlashTimer();
 };
 
 const getReviewFor = (ref: PrRefPayload): ReviewPayload | undefined => {
@@ -700,7 +688,10 @@ export const openInSplit = (path: string): void => {
 
 /** Opens a historical file snapshot at an exact revision in a pinned split panel. */
 export const viewFileAtCommit = (path: string, rev: string, line?: number | null): void => {
-  openBlobPanel(path, rev, line);
+  const { pr, activeCommit } = useUi.getState();
+  void jump(() => ({ kind: "blob", path, rev, line }), {
+    record: pr !== null && activeCommit === null,
+  });
 };
 
 /** The same view: one commit compared with one parent. */
@@ -898,20 +889,39 @@ export const returnToPrReview = (): void => {
 export const scopeViewMoved = (prKeyString: string, scope: string): void => {
   const { pr, scope: current, booted } = useUi.getState();
   if (pr && prQueryKey(pr) === prKeyString && current === scope && booted) {
-    applyScopeMemory("current");
+    applyScopeMemory("current", { keepActivePanel: currentNav() !== null });
   }
 };
 
-const applyScopeMemory = (prefer: ScopePreference): void => {
+const applyScopeMemory = (
+  prefer: ScopePreference,
+  { keepActivePanel = false }: { keepActivePanel?: boolean } = {},
+): void => {
   const state = useUi.getState();
-  const panels = resolvePanels(
+  const resolved = resolvePanels(
     state.locations[state.scope],
     state.panels,
     currentVisible(),
     prefer,
   );
-  adoptPanelLayout(panels);
-  const path = activePanelPath(panels);
+  if (keepActivePanel) {
+    // An explicit jump or restore already claimed the active panel: resolve
+    // only inactive split panels from scope memory, inside `navMutate` so the
+    // running navigation transaction is never cancelled.
+    const activePanel = state.panels.panels.find((p) => p.id === state.panels.active);
+    const merged: PanelLayout = activePanel
+      ? {
+          active: state.panels.active,
+          panels: resolved.panels.map((p) => (p.id === activePanel.id ? activePanel : p)),
+        }
+      : resolved;
+    navMutate(() => {
+      adoptPanelLayout(merged);
+    });
+    return;
+  }
+  adoptPanelLayout(resolved);
+  const path = activePanelPath(resolved);
   if (path) expandAncestors(path);
 };
 
@@ -975,18 +985,26 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
  * fails, so a later refetch of the same scope is never mistaken for a switch
  * into it.
  */
-let pendingResolve: { prKey: string; scope: string; prefer: ScopePreference } | null = null;
+let pendingResolve: {
+  prKey: string;
+  scope: string;
+  prefer: ScopePreference;
+  keepActivePanel: boolean;
+} | null = null;
 
 /** True while `scope`'s deferred resolve is still waiting for its view. */
 const resolvePending = (prKey: string, scope: string): boolean =>
   pendingResolve !== null && pendingResolve.prKey === prKey && pendingResolve.scope === scope;
 
 /** Takes the pending preference for `scope`, clearing the slot. */
-const takePendingResolve = (prKey: string, scope: string): ScopePreference | null => {
+const takePendingResolve = (
+  prKey: string,
+  scope: string,
+): { prefer: ScopePreference; keepActivePanel: boolean } | null => {
   const waiting = pendingResolve;
   if (waiting === null || waiting.prKey !== prKey || waiting.scope !== scope) return null;
   pendingResolve = null;
-  return waiting.prefer;
+  return { prefer: waiting.prefer, keepActivePanel: waiting.keepActivePanel };
 };
 
 /**
@@ -1009,7 +1027,10 @@ const takePendingResolve = (prKey: string, scope: string): ScopePreference | nul
  */
 export const switchScope = (
   scope: string,
-  { prefer = "current" }: { prefer?: ScopePreference } = {},
+  {
+    prefer = "current",
+    claimActivePanel = false,
+  }: { prefer?: ScopePreference; claimActivePanel?: boolean } = {},
 ): void => {
   const state = useUi.getState();
   // Selecting the scope you are already in is a no-op, not a re-pick: it must
@@ -1036,11 +1057,13 @@ export const switchScope = (
       : state.locations;
   useUi.setState({ scope, locations, ...clearedByScopeSwitch(state) });
   if (isFetchedScope(scope) && !rangeViewOf(getSession(), scope)) {
-    if (prKey !== null) pendingResolve = { prKey, scope, prefer };
+    if (prKey !== null) {
+      pendingResolve = { prKey, scope, prefer, keepActivePanel: claimActivePanel };
+    }
     return;
   }
   pendingResolve = null;
-  applyScopeMemory(prefer);
+  applyScopeMemory(prefer, { keepActivePanel: claimActivePanel });
 };
 
 /**
@@ -1110,7 +1133,9 @@ export const supersedeRangeFetches = (
 const viewLanded = (ref: PrRefPayload, scope: string, _payload: RangeViewPayload): void => {
   const pending = takePendingResolve(prTabKey(ref), scope);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
-    applyScopeMemory(pending ?? "current");
+    applyScopeMemory(pending?.prefer ?? "current", {
+      keepActivePanel: pending?.keepActivePanel === true || currentNav() !== null,
+    });
   }
 };
 
@@ -1247,8 +1272,12 @@ export const moveCommit = (delta: number): void => {
  * pointing it at LEFT would land on the pre-change text the link never cited.
  */
 export const goToFileLine = (path: string, line: number | null): void => {
-  selectFile(path);
-  useUi.setState({ focusLine: line === null ? null : `RIGHT:${String(line)}` });
+  void jump(() => ({
+    kind: "diff",
+    path,
+    target: line !== null ? { kind: "line", side: "RIGHT", line } : { kind: "file-start" },
+    widenContext: line !== null,
+  }));
 };
 
 /**
@@ -4141,126 +4170,24 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   }
 };
 
-/** How long a jump's target-line highlight stays visible. */
-const JUMP_FLASH_MS = 1500;
-
-let jumpDepth = 0;
-
-/**
- * Makes a jump a recorded navigation command (spec 2026-10-05 §2.7): it
- * captures where the reader leaves from, runs the jump (which resolves its own
- * destination), and once the pane acknowledges the landing records the visit
- * for Back/Forward. A jump nested in another's body is part of that one.
- */
-const recordedJump =
-  <A extends unknown[]>(impl: (...args: A) => void) =>
-  (...args: A): void => {
-    if (jumpDepth > 0) {
-      impl(...args);
-      return;
-    }
-    const departure = capturePlace();
-    const tx = beginNav("jump", { record: true, departure });
-    jumpDepth++;
-    try {
-      navMutate(() => impl(...args));
-    } finally {
-      jumpDepth--;
-    }
-    // A jump that landed on a line opened its request in `focusAndFlash`.
-    const landing = openRequestOf(tx) ?? fileLandingAck(tx, departure);
-    if (!landing) {
-      endNav(tx, "failed");
-      return;
-    }
-    void landing.then((outcome) => {
-      if (outcome === "ok" && isCurrent(tx)) recordVisit(tx);
-      endNav(tx, outcome === "ok" ? "landed" : "failed");
-    });
-  };
-
-/**
- * A jump that landed on a file without a line: a real file-start reveal, acknowledged by
- * the pane or section that shows it. Null when the jump changed nothing (it did not land).
- */
-const fileLandingAck = (tx: NavTx, departure: Place | null): Promise<AckOutcome> | null => {
-  const { pr, scope, path, panels } = useUi.getState();
-  if (!pr || !path) return null;
-  const moved =
-    !departure ||
-    departure.scope !== scope ||
-    departure.path !== path ||
-    departure.panelId !== panels.active;
-  if (!moved) return null;
-  const { id, outcome } = openRequest(tx, "file");
-  useUi.setState({
-    revealRequest: {
-      prTab: prTabKey(pr),
-      panelId: panels.active,
-      path,
-      scroll: "file-start",
-      token: tx.token,
-      id,
-    },
-  });
-  return outcome;
-};
-
-/**
- * Focuses a gutter line and briefly flashes it — the shared tail of every
- * "jump to a line" action (notes, pending comments, search results). Callers
- * are responsible for getting the right file/scope open FIRST; this only
- * handles the focus+flash, which `DiffPane`'s scroll-into-view effect reacts to.
- * Inside a recorded jump it also opens the jump's landing request, from the
- * state the jump has just set (spec 2026-10-05 §2.7).
- */
-export const focusAndFlash = (side: Side, line: number): void => {
-  const tx = currentNav();
-  const { pr, path, panels } = useUi.getState();
-  if (tx?.kind === "jump" && pr && path) {
-    const { id } = openRequest(tx, "line");
-    useUi.setState({
-      revealRequest: {
-        prTab: prTabKey(pr),
-        panelId: panels.active,
-        path,
-        scroll: "line",
-        target: `${side}:${String(line)}`,
-        token: tx.token,
-        id,
-      },
-    });
-  }
-  flashLine(side, line);
-};
-
-/** Focuses a gutter line and flashes it; the command that asked owns any landing request. */
-export const flashLine = (side: Side, line: number): void => {
-  focusOn(side, line);
-  const key = `${side}:${line}`;
-  useUi.setState({ flashLine: key });
-  setTimeout(() => {
-    if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
-  }, JUMP_FLASH_MS);
-};
-
 /**
  * Takes the reviewer back to where an undone action happened (spec §7.2).
  * The server already resolved the place as the PR stands now — All changes
  * once the action's own scope no longer holds the file, the line re-mapped
- * and left out once it is gone — so this only goes there, through the same
- * helpers as every other jump. Only for the PR on screen.
+ * and left out once it is gone — so this only goes there, through `jump()`.
  */
-const jumpToUndoLocation = recordedJump((pr: PrRefPayload, location: UndoLocation): void => {
+const jumpToUndoLocation = (pr: PrRefPayload, location: UndoLocation): void => {
   if (!isActive(pr)) return;
-  switchScope(location.scope);
-  selectFile(location.path);
-  // Same as every jump: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(location.path);
-  if (location.side !== undefined && location.line !== undefined) {
-    focusAndFlash(location.side, location.line);
-  }
-});
+  void jump(() => ({
+    kind: "diff",
+    scope: location.scope,
+    path: location.path,
+    target:
+      location.side !== undefined && location.line !== undefined
+        ? { kind: "line", side: location.side, line: location.line }
+        : { kind: "file-start" },
+  }));
+};
 
 type SinceGroup = ChangedSinceReviewEntry["groups"][number];
 
@@ -4270,97 +4197,96 @@ type SinceGroup = ChangedSinceReviewEntry["groups"][number];
  * lists it (a rename's new path), when the snippet's diff has loaded.
  */
 export const openChangedSince = (group: SinceGroup, path: string = group.path): void => {
-  closeSinceNotice();
-  switchScope(group.since);
-  selectFile(path);
-  // Same as every jump: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(path);
-  const first = group.rows[0];
-  if (first) focusAndFlash(first.side, first.start);
+  void jump(() => {
+    closeSinceNotice();
+    const first = group.rows[0];
+    return {
+      kind: "diff",
+      scope: group.since,
+      path,
+      target: first
+        ? { kind: "line", side: first.side, line: first.start }
+        : { kind: "file-start" },
+    };
+  });
 };
 
 /**
  * Opens a file in All changes from the changed-since-review notice.
  */
 export const openChangedSinceHead = (path: string): void => {
-  closeSinceNotice();
-  if (useUi.getState().scope !== "head") switchScope("head");
-  selectFile(path);
-  loadLargeDiff(path);
+  void jump(() => {
+    closeSinceNotice();
+    return {
+      kind: "diff",
+      scope: "head",
+      path,
+      target: { kind: "file-start" },
+    };
+  });
 };
 
 /**
  * Opens a moved-since-review witness's source at its since:R view.
  * Scrolls to the mapped line only when the client can map it — otherwise opens at the file.
  */
-export const openSinceSource = async (witness: MovedSinceReview): Promise<void> => {
-  const pr = useUi.getState().pr;
-  const session = getSession();
-  const scope = `since:${witness.reviewedAt}`;
-  switchScope(scope);
-  selectFile(witness.source.path);
-  loadLargeDiff(witness.source.path);
-
-  let mappedLine: number | null = null;
-  const view =
-    session?.ranges?.[scope] ??
-    (pr
-      ? queryClient.getQueryData(
-          rangeViewQuery(
-            pr,
-            session?.snapshotId ?? "unbound",
-            scope,
-            session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
-          ).queryKey,
-        )
-      : undefined);
-  if (view) {
-    if (view.left === witness.reviewedAt) {
-      mappedLine = witness.source.startLine;
-    } else if (view.left && pr) {
-      try {
-        const lineMap = await fetchLineMap(
-          pr,
-          session?.snapshotId ?? "unbound",
-          { rev: witness.reviewedAt, path: witness.source.path },
-          { rev: view.left, path: witness.source.path },
-        );
-        if (lineMap.status === "same") {
-          mappedLine = witness.source.startLine;
-        } else if (lineMap.status !== "absent") {
-          mappedLine = mapLine(lineMap.hunks, witness.source.startLine);
+export const openSinceSource = (witness: MovedSinceReview): Promise<void> =>
+  jump(() => {
+    const pr = useUi.getState().pr;
+    const session = getSession();
+    const scope = `since:${witness.reviewedAt}`;
+    const finish = (mappedLine: number | null): JumpDestination => ({
+      kind: "diff",
+      scope,
+      path: witness.source.path,
+      target:
+        mappedLine !== null
+          ? { kind: "line", side: "LEFT", line: mappedLine }
+          : { kind: "file-start" },
+    });
+    const view =
+      session?.ranges?.[scope] ??
+      (pr
+        ? queryClient.getQueryData(
+            rangeViewQuery(
+              pr,
+              session?.snapshotId ?? "unbound",
+              scope,
+              session?.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
+            ).queryKey,
+          )
+        : undefined);
+    if (!view) return finish(null);
+    if (view.left === witness.reviewedAt) return finish(witness.source.startLine);
+    if (!view.left || !pr) return finish(null);
+    const leftRev = view.left;
+    return fetchLineMap(
+      pr,
+      session?.snapshotId ?? "unbound",
+      { rev: witness.reviewedAt, path: witness.source.path },
+      { rev: leftRev, path: witness.source.path },
+    ).then(
+      (lineMap) => {
+        if (lineMap.status === "same") return finish(witness.source.startLine);
+        if (lineMap.status !== "absent") {
+          return finish(mapLine(lineMap.hunks, witness.source.startLine));
         }
-      } catch {
-        // Line map unavailable
-      }
-    }
-  }
-
-  if (mappedLine !== null) {
-    focusAndFlash("LEFT", mappedLine);
-  }
-};
+        return finish(null);
+      },
+      () => finish(null),
+    );
+  });
 
 /**
  * Jumps to a note from anywhere: prefers staying in the CURRENTLY open
- * scope when that scope already shows the note's blob (no pointless scope
- * switch — and this is what keeps a jump consistent with which scope the
- * chip itself rendered in, per `useNoteGroups`' blob matching), falling
- * back to `resolved`'s scope only when the current one doesn't have it.
- * Opens (and tree-expands) the file, focuses the line, and briefly flashes
- * it. A stale note (no known blob match anywhere) toasts instead of
- * jumping — there is nowhere to go.
- *
- * `split` (ctrl/⌘-click or middle-click on the jump button, via
- * `isSplitClick`) opens the target in a NEW split panel — which
- * `openSplitPanel` also activates, so the flash/focus/scroll below land on
- * it — instead of repointing the active one.
+ * scope when that scope already shows the note's blob, falling back to
+ * `resolved`'s scope only when the current one doesn't have it.
  */
-export const jumpToNote = recordedJump(
-  (note: NotePayload, options: { split?: boolean } = {}): void => {
+export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {}): void => {
+  void jump(() => {
     if (!note.resolved) {
       toast("This note's line no longer exists in any known commit — it may still be stale");
-      return;
+      return null;
     }
     const session = getSession();
     const currentScope = useUi.getState().scope;
@@ -4371,31 +4297,33 @@ export const jumpToNote = recordedJump(
       ? { scope: currentScope, path: inCurrentScope.path }
       : note.resolved;
     useUi.setState({ notesPanelOpen: false });
-    // Through `switchScope`, so the scope being left remembers where it was —
-    // the note's own file is then the explicit target below, which overrides
-    // whatever the scope being entered remembered.
-    switchScope(scope);
-    if (options.split) openSplitPanel(path);
-    else setActivePanelPath(path);
-    expandAncestors(path);
-    // The flash target must actually render: a collapsed-by-default
-    // large/generated diff is auto-loaded by the jump (no-op otherwise).
-    loadLargeDiff(path);
-    focusAndFlash(note.side, note.line);
-  },
-);
+    return {
+      kind: "diff",
+      scope,
+      path,
+      target: { kind: "line", side: note.side, line: note.line },
+      folderMode: "single-file",
+      split: options.split,
+    };
+  });
+};
 
 /**
- * Jumps to a moved code location (source or target) in the current review scope:
- * selects the file, expands ancestors, loads large diff if gated,
- * and focuses+flashes the line. Preserves current review scope.
+ * Jumps to a moved code location (source or target) in the current review scope.
  */
-export const jumpToMoveLocation = recordedJump(
-  (location: MoveLocation, side: Side, options: { split?: boolean } = {}): void => {
-    if (useUi.getState().activeCommit) {
-      loadLargeDiff(location.path);
-      focusCommitFileLine(location.path, location.startLine, { side });
-      return;
+export const jumpToMoveLocation = (
+  location: MoveLocation,
+  side: Side,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() => {
+    if (useUi.getState().activeCommit !== null) {
+      return {
+        kind: "diff",
+        path: location.path,
+        target: { kind: "line", side, line: location.startLine },
+        split: options.split,
+      };
     }
     const session = getSession();
     const currentScope = useUi.getState().scope;
@@ -4419,57 +4347,58 @@ export const jumpToMoveLocation = recordedJump(
         })()
       : undefined;
     const targetPath = inScope?.path ?? location.path;
-    if (options.split) openSplitPanel(targetPath);
-    else selectFile(targetPath);
-    expandAncestors(targetPath);
-    loadLargeDiff(targetPath);
-    focusAndFlash(side, location.startLine);
-  },
-);
+    return {
+      kind: "diff",
+      path: targetPath,
+      target: { kind: "line", side, line: location.startLine },
+      split: options.split,
+    };
+  });
+};
 
 /**
- * Jumps to a CI check annotation: selects the file, expands ancestors,
- * loads large diff if gated, and focuses+flashes the line (on the RIGHT side).
+ * Jumps to a CI check annotation: only a view whose right side IS the head can
+ * flash the head line directly; any other scope opens the file's start.
  */
-export const jumpToAnnotation = recordedJump(
-  (annotation: CheckAnnotationPayload, options: { split?: boolean } = {}): void => {
+export const jumpToAnnotation = (
+  annotation: CheckAnnotationPayload,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() => {
     const session = getSession();
     const currentScope = useUi.getState().scope;
     const targetPath = session
       ? pathAtScope(session, currentScope, annotation.path)
       : annotation.path;
-    if (options.split) openSplitPanel(targetPath);
-    else selectFile(targetPath);
-    expandAncestors(targetPath);
-    loadLargeDiff(targetPath);
-    // The annotation's lines are the PR head's. Only a view whose right side IS
-    // the head can flash that row directly; any other scope numbers the file
-    // differently (the line map decides where, if anywhere, it lands), so there
-    // the file opens and its band/card — or its not-in-view entry — says where.
-    // Whether this view's right side is the head is the server's answer (the
-    // scope's payload names both), not something to re-resolve here.
     const { pr } = useUi.getState();
-    if (!pr || !session) return;
-    const snapshotId = session.snapshotId ?? "unbound";
-    const view = queryClient.getQueryData(
-      checkAnnotationsQuery(pr, snapshotId, currentScope).queryKey,
-    );
-    if (view && view.view === view.head) {
-      focusAndFlash("RIGHT", annotation.endLine);
-    }
-  },
-);
+    const view =
+      pr && session
+        ? queryClient.getQueryData(
+            checkAnnotationsQuery(pr, session.snapshotId ?? "unbound", currentScope).queryKey,
+          )
+        : undefined;
+    const canFlash = Boolean(view && view.view === view.head);
+    return {
+      kind: "diff",
+      path: targetPath,
+      target: canFlash
+        ? { kind: "line", side: "RIGHT", line: annotation.endLine }
+        : { kind: "file-start" },
+      split: options.split,
+    };
+  });
+};
 
 /**
- * Jumps to a dependency change item: selects the file, expands ancestors,
- * loads large diff if gated, and focuses+flashes the line (on the RIGHT side).
+ * Jumps to a dependency change item on the RIGHT side.
  */
-export const jumpToDependencyItem = recordedJump((item: DependencyChangeItem): void => {
-  selectFile(item.path);
-  expandAncestors(item.path);
-  loadLargeDiff(item.path);
-  focusAndFlash("RIGHT", item.line);
-});
+export const jumpToDependencyItem = (item: DependencyChangeItem): void => {
+  void jump(() => ({
+    kind: "diff",
+    path: item.path,
+    target: { kind: "line", side: "RIGHT", line: item.line },
+  }));
+};
 
 /* ---------------------------------------------------------------- blame */
 
@@ -4540,66 +4469,24 @@ export const jumpToBlameCommit = (oid: string): void => {
   switchScope(oid);
 };
 
-/**
- * Jumps to a pending comment from the ReviewBar drawer: opens the file in
- * single-file view and focuses+flashes its line. GH-like: the drawer sits over
- * the diff, so jumping out of it closes it.
- *
- * Pending comments anchor to the head diff (they are lines of the review being
- * written), so this lands in the head scope like the inbox and search jumps do
- * — from a single-commit scope the same line number regularly isn't in view at
- * all, which used to dead-end in "Target line not visible". The scope being
- * left remembers its place on the way out.
- *
- * Uses `setActivePanelPath` rather than `selectFile`, exiting folder view
- * unconditionally (same as `jumpToNote` above): the single-file view is
- * the predictable flash/scroll target — a folder-view jump would depend on
- * the target section being mounted (virtualization) and on the flash row
- * being unique across sections.
- */
-export const jumpToPendingComment = recordedJump((path: string, side: Side, line: number): void => {
-  useUi.setState({ drawerOpen: false });
-  switchScope("head");
-  setActivePanelPath(path);
-  expandAncestors(path);
-  // Same as jumpToNote: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(path);
-  focusAndFlash(side, line);
+const pendingCommentDestination = (path: string, side: Side, line: number): JumpDestination => ({
+  kind: "diff",
+  scope: "head",
+  path,
+  target: { kind: "line", side, line },
+  folderMode: "single-file",
 });
 
-const revealFailedLineComment = recordedJump(
-  (
-    path: string,
-    side: Side,
-    line: number,
-    startLine?: number,
-    startSide?: Side,
-    rightStartLine?: number,
-  ): void => {
-    if (path) {
-      setActivePanelPath(path);
-      expandAncestors(path);
-      loadLargeDiff(path);
-    }
-    focusAndFlash(side, line);
-    useUi.setState({
-      composer: {
-        path,
-        side,
-        line,
-        ...(startLine !== undefined ? { startLine } : {}),
-        ...(startSide !== undefined ? { startSide } : {}),
-        ...(rightStartLine !== undefined ? { rightStartLine } : {}),
-      },
-      focusLine: `${side}:${line}`,
-      lineSelection:
-        startLine !== undefined && (startSide === undefined || startSide === side)
-          ? { path, side, anchor: startLine, head: line }
-          : null,
-      noteForm: null,
-    });
-  },
-);
+/**
+ * Jumps to a pending comment from the ReviewBar drawer: opens the file in
+ * single-file view at head scope and focuses+flashes its line.
+ */
+export const jumpToPendingComment = (path: string, side: Side, line: number): void => {
+  void jump(() => {
+    useUi.setState({ drawerOpen: false });
+    return pendingCommentDestination(path, side, line);
+  });
+};
 
 /**
  * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
@@ -4614,138 +4501,152 @@ export const jumpToFailedLineComment = async (
   startSide?: Side,
   rightStartLine?: number,
 ): Promise<void> => {
-  if (!isActive(pr)) openTab(pr);
-  useUi.setState({ drawerOpen: false });
-  let targetScope = scope || "head";
-  const session = getSessionFor(pr);
-  if (session && !isFetchedScope(targetScope) && !knownScopes(session).has(targetScope)) {
-    toast(`Commit ${targetScope.slice(0, 7)} is no longer in this PR — showing All changes`);
-    targetScope = "head";
-  }
-  switchScope(targetScope);
-  if (isFetchedScope(targetScope) && session && !rangeViewOf(session, targetScope)) {
-    try {
-      const snapshotId = session.snapshotId ?? "unbound";
-      const ws = session.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
-      const payload = await queryClient.fetchQuery({
-        ...rangeViewQuery(pr, snapshotId, targetScope, ws),
-        staleTime: 0,
-      });
-      viewLanded(pr, targetScope, payload);
-    } catch {
-      // A fetch failure is reported by ensureRangeView's own query path.
-    }
-  }
-  revealFailedLineComment(path, side, line, startLine, startSide, rightStartLine);
+  const wasActive = isActive(pr);
+  if (!wasActive) openTab(pr);
+  await jump(
+    () => {
+      useUi.setState({ drawerOpen: false });
+      let targetScope = scope || "head";
+      const session = getSessionFor(pr);
+      if (session && !isFetchedScope(targetScope) && !knownScopes(session).has(targetScope)) {
+        toast(`Commit ${targetScope.slice(0, 7)} is no longer in this PR — showing All changes`);
+        targetScope = "head";
+      }
+      const finish = (): JumpDestination | null => {
+        const openComposerAtTarget = (): void => {
+          useUi.setState({
+            composer: {
+              path,
+              side,
+              line,
+              ...(startLine !== undefined ? { startLine } : {}),
+              ...(startSide !== undefined ? { startSide } : {}),
+              ...(rightStartLine !== undefined ? { rightStartLine } : {}),
+            },
+            focusLine: `${side}:${line}`,
+            lineSelection:
+              startLine !== undefined && (startSide === undefined || startSide === side)
+                ? { path, side, anchor: startLine, head: line }
+                : null,
+            noteForm: null,
+          });
+        };
+        if (!path) {
+          navMutate(() => {
+            switchScope(targetScope);
+            openComposerAtTarget();
+          });
+          return null;
+        }
+        return {
+          kind: "diff",
+          scope: targetScope,
+          path,
+          folderMode: "single-file",
+          target: { kind: "line", side, line },
+          afterSelect: openComposerAtTarget,
+        };
+      };
+      if (isFetchedScope(targetScope) && session && !rangeViewOf(session, targetScope)) {
+        switchScope(targetScope, { claimActivePanel: true });
+        const snapshotId = session.snapshotId ?? "unbound";
+        const ws = session.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+        return queryClient
+          .fetchQuery({
+            ...rangeViewQuery(pr, snapshotId, targetScope, ws),
+            staleTime: 0,
+          })
+          .then(
+            (payload) => {
+              viewLanded(pr, targetScope, payload);
+              return finish();
+            },
+            () => finish(),
+          );
+      }
+      return finish();
+    },
+    { record: wasActive },
+  );
 };
 
 /**
  * Jumps to the file of a failed file comment and reopens its file composer with the kept draft.
  */
-export const jumpToFailedFileComment = recordedJump((pr: PrRefPayload, path: string): void => {
-  if (!isActive(pr)) openTab(pr);
-  useUi.setState({ drawerOpen: false });
-  switchScope("head");
-  if (path) {
-    setActivePanelPath(path);
-    expandAncestors(path);
-    loadLargeDiff(path);
-  }
-  openFileComposer(path);
-});
-
-/** The widest step `x` (cycleContext) cycles to — guarantees every line in a file is rendered. */
-const FULL_FILE_CONTEXT = FULL_CONTEXT;
+export const jumpToFailedFileComment = (pr: PrRefPayload, path: string): void => {
+  const wasActive = isActive(pr);
+  if (!wasActive) openTab(pr);
+  void jump(
+    () => {
+      useUi.setState({ drawerOpen: false });
+      if (!path) {
+        switchScope("head");
+        openFileComposer(path);
+        return null;
+      }
+      return {
+        kind: "diff",
+        scope: "head",
+        path,
+        folderMode: "single-file",
+        target: { kind: "file-start" },
+        afterSelect: () => openFileComposer(path),
+      };
+    },
+    { record: wasActive },
+  );
+};
 
 /**
- * Jumps to a search result. The search searched `scope`; when that isn't the
- * view's scope the reader chose it, so the view switches to it, keeping the
- * hit's file over what the scope remembers, also when its range view lands
- * later. Routing is by result kind and the server's
- * answers only: add/del/context rows are rows of the scope's diff; a `repo`
- * hit opens in the diff when the server says its file is in it, and
- * otherwise as the file at the revision searched (`revs.right`), where git
- * grep found it. `context` and `repo` lines can sit outside the rendered
- * hunks, so they widen to the full file first. A blob jump returns before
- * `focusAndFlash` on purpose: `openBlobPanel` sets the panel's line and
- * `focusLine` itself.
+ * Jumps to a search result: `repo` hits outside the diff open as a blob
+ * snapshot at `revs.right`; diff hits open in `scope`, widening context
+ * transiently for `context` and `repo` rows.
  */
-export const jumpToSearchResult = recordedJump(
-  (
-    result: SearchResult,
-    {
-      scope,
-      revs,
-      split = false,
-    }: { scope: string; revs: { left: string; right: string }; split?: boolean },
-  ): void => {
+export const jumpToSearchResult = (
+  result: SearchResult,
+  {
+    scope,
+    revs,
+    split = false,
+  }: { scope: string; revs: { left: string; right: string }; split?: boolean },
+): void => {
+  void jump(() => {
     useUi.setState({ searchPanelOpen: false });
-    const side: Side = result.side ?? "RIGHT";
-    if (useUi.getState().activeCommit !== null) {
-      // A commit tab's search searched that commit: a hit in a file it
-      // changes lands in its diff, any other in the file at the commit.
-      const unchanged = result.kind === "repo" && result.inDiff !== true;
-      if (unchanged || (split && side !== "LEFT")) {
-        openBlobPanel(result.path, revs.right, result.line);
-        return;
-      }
-      focusCommitFileLine(result.path, result.line, {
-        side,
-        fullContext: result.kind === "context" || result.kind === "repo",
-      });
-      return;
-    }
-    if (useUi.getState().scope !== scope) switchScope(scope);
     if (result.kind === "repo" && result.inDiff !== true) {
-      openBlobPanel(result.path, revs.right, result.line);
-      return;
+      return { kind: "blob", scope, path: result.path, rev: revs.right, line: result.line };
     }
-    if (result.kind === "context" || result.kind === "repo") {
-      // An OVERRIDE, not the pref: the jump needs the target line rendered; the
-      // user did not ask to read every file at full context from now on.
-      useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-    }
-    if (split) openInSplit(result.path);
-    else selectFile(result.path);
-    // Same as jumpToNote: a collapsed large/generated diff must load to flash.
-    loadLargeDiff(result.path);
-    focusAndFlash(side, result.line);
-  },
-);
+    return {
+      kind: "diff",
+      scope,
+      path: result.path,
+      target: { kind: "line", side: result.side ?? "RIGHT", line: result.line },
+      widenContext: result.kind === "context" || result.kind === "repo",
+      split,
+    };
+  });
+};
 
 /**
- * Jumps to a symbol's line in the current scope (§2): selects the file (or opens
- * a split panel), expands ancestors, loads a large diff if gated, optionally
- * widens context (for an unchanged symbol), and focuses+flashes the line.
+ * Jumps to a symbol's line in the current scope (§2).
  */
-export const jumpToSymbolLine = recordedJump(
-  (
-    path: string,
-    side: Side,
-    line: number,
-    options: { split?: boolean; widenContext?: boolean } = {},
-  ): void => {
-    const { activeCommit } = useUi.getState();
-    if (activeCommit) {
-      if (options.widenContext) {
-        useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-      }
-      focusCommitFileLine(path, line, { side, fullContext: options.widenContext });
-      return;
-    }
-    if (options.split) openInSplit(path);
-    else selectFile(path);
-    loadLargeDiff(path);
-    if (options.widenContext) {
-      useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-    }
-    focusAndFlash(side, line);
-  },
-);
+export const jumpToSymbolLine = (
+  path: string,
+  side: Side,
+  line: number,
+  options: { split?: boolean; widenContext?: boolean } = {},
+): void => {
+  void jump(() => ({
+    kind: "diff",
+    path,
+    target: { kind: "line", side, line },
+    widenContext: options.widenContext,
+    split: options.split,
+  }));
+};
 
 /**
- * Jumps to a definition candidate (`GET definition`, spec §4) through the
- * visit history (`recordedJump` -> `recordJump`) so Back (`g`) returns to the caller.
+ * Jumps to a definition candidate (`GET definition`, spec §4) through `jump()`
+ * so Back (`g`) returns to the caller whether it lands in the diff or a blob snapshot.
  *
  * `rev` is the revision the candidate was found at, and its `line` a line
  * of that revision. `surface` says where the lookup started:
@@ -4756,40 +4657,41 @@ export const jumpToSymbolLine = recordedJump(
  *   another revision of it, whose lines can differ.
  * - `diff`: lands in the scope's diff, or at `rev` when outside it.
  */
-export const jumpToDefinition = recordedJump(
-  (
-    candidate: DefinitionCandidate,
-    {
-      scope = useUi.getState().scope,
-      rev,
-      side = "RIGHT",
-      split = false,
-      surface = "diff",
-    }: {
-      scope?: string;
-      rev?: string;
-      side?: Side;
-      split?: boolean;
-      surface?: "diff" | "blob" | "commit";
-    } = {},
-  ): void => {
+export const jumpToDefinition = (
+  candidate: DefinitionCandidate,
+  {
+    scope = useUi.getState().scope,
+    rev,
+    side = "RIGHT",
+    split = false,
+    surface = "diff",
+  }: {
+    scope?: string;
+    rev?: string;
+    side?: Side;
+    split?: boolean;
+    surface?: "diff" | "blob" | "commit";
+  } = {},
+): void => {
+  void jump(() => {
     const activeCommit = useUi.getState().activeCommit;
     if (activeCommit !== null) {
       const at = rev ?? activeCommit.oid;
       if (candidate.prStatus === "none" || split) {
-        openBlobPanel(candidate.path, at, candidate.line);
-        return;
+        return { kind: "blob", path: candidate.path, rev: at, line: candidate.line };
       }
-      focusCommitFileLine(candidate.path, candidate.line, { side, fullContext: true });
-      return;
+      return {
+        kind: "diff",
+        path: candidate.path,
+        target: { kind: "line", side, line: candidate.line },
+        widenContext: true,
+      };
     }
-    if (useUi.getState().scope !== scope) switchScope(scope);
     const session = getSession();
     if (surface === "blob" && rev && session) {
       const shown = scopeRevs(session, scope).head;
       if (rev !== shown && !(rev === "head" && shown === session.head)) {
-        openBlobPanel(candidate.path, rev, candidate.line);
-        return;
+        return { kind: "blob", scope, path: candidate.path, rev, line: candidate.line };
       }
     }
     const inScope = session
@@ -4801,110 +4703,118 @@ export const jumpToDefinition = recordedJump(
       : undefined;
     const inDiff = candidate.prStatus !== "none" || inScope !== undefined;
     if (!inDiff && rev) {
-      openBlobPanel(candidate.path, rev, candidate.line);
-      return;
+      return { kind: "blob", scope, path: candidate.path, rev, line: candidate.line };
     }
     const targetPath = inScope?.path ?? candidate.path;
-    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-    if (split) openInSplit(targetPath);
-    else selectFile(targetPath);
-    expandAncestors(targetPath);
-    loadLargeDiff(targetPath);
-    focusAndFlash(side, candidate.line);
-  },
-);
+    return {
+      kind: "diff",
+      scope,
+      path: targetPath,
+      target: { kind: "line", side, line: candidate.line },
+      widenContext: true,
+      split,
+    };
+  });
+};
 
 /* ----------------------------------------------------------- review inbox */
 
-/**
- * Jumps from the review inbox to a thread's anchor in the diff. Threads are
- * PR-level, anchored at head — so this switches to the head scope when
- * needed (like pending-comment and search jumps) and widens the context to
- * full-file: an anchor regularly sits on a context line beyond the tab's
- * context setting, and its row type isn't known here (see
- * `jumpToSearchResult`, which widens for the same reason). Lands in
- * single-file view like `jumpToPendingComment` — the predictable
- * flash/scroll target. `split` (⌘/ctrl-click) opens a new split panel. The
- * inbox itself stays open: stepping through the queue is the point.
- */
-export const jumpToThread = recordedJump(
-  (thread: ReviewThreadPayload, options: { split?: boolean; scope?: string } = {}): void => {
-    const session = getSession();
-    const isEarlierCommit =
-      thread.originalCommit !== null &&
-      thread.originalCommit !== session?.head &&
-      session?.commits.some((c) => c.oid === thread.originalCommit);
-    const isOutdatedWithSince = canCompareSinceOriginalCommit(thread, session);
+const resolveThreadJump = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean; scope?: string } = {},
+): JumpDestination | null => {
+  const session = getSession();
+  const isEarlierCommit =
+    thread.originalCommit !== null &&
+    thread.originalCommit !== session?.head &&
+    session?.commits.some((c) => c.oid === thread.originalCommit);
+  const isOutdatedWithSince = canCompareSinceOriginalCommit(thread, session);
 
-    const defaultScope = isOutdatedWithSince
-      ? formatScope({ kind: "since", oid: thread.originalCommit })
-      : isEarlierCommit
-        ? thread.originalCommit!
-        : "head";
+  const defaultScope = isOutdatedWithSince
+    ? formatScope({ kind: "since", oid: thread.originalCommit })
+    : isEarlierCommit
+      ? thread.originalCommit!
+      : "head";
 
-    const targetScope = options.scope ?? defaultScope;
-    // The jump is to read this thread: it must not land on a collapsed summary.
-    expandThread(thread.id);
+  const targetScope = options.scope ?? defaultScope;
+  // The jump is to read this thread: it must not land on a collapsed summary.
+  expandThread(thread.id);
 
-    const targetPath =
-      session && targetScope !== "head"
-        ? pathAtScope(session, targetScope, thread.path)
-        : thread.path;
+  const targetPath =
+    session && targetScope !== "head"
+      ? pathAtScope(session, targetScope, thread.path)
+      : thread.path;
 
-    const targetLine =
-      targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
+  const targetLine =
+    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
 
-    // A file-level thread has no line to flash, but the file itself is still a
-    // valid jump target — GitHub opens the file header, not nothing. An
-    // OUTDATED thread with no resolvable anchor goes nowhere.
-    if (targetLine === null && thread.subjectType !== "FILE") {
-      if (!thread.isOutdated) {
-        toast("This thread has no line anchor — nothing to jump to");
-        return;
-      }
-      toast(
-        "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
-      );
+  if (targetLine === null && thread.subjectType !== "FILE") {
+    if (!thread.isOutdated) {
+      toast("This thread has no line anchor — nothing to jump to");
+      return null;
     }
-    switchScope(targetScope);
-    // As in `jumpToSearchResult`: a transient widening, never the durable pref.
-    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-    if (options.split) openSplitPanel(targetPath);
-    else setActivePanelPath(targetPath);
-    expandAncestors(targetPath);
-    // Same as every jump: a collapsed large/generated diff must load to flash.
-    loadLargeDiff(targetPath);
-    const parsedScope = parseScope(targetScope);
-    const isSince =
-      thread.originalCommit !== null &&
-      (targetScope === `since:${thread.originalCommit}` ||
-        (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
-    const targetSide = isSince ? "LEFT" : thread.side;
-    if (targetLine !== null) focusAndFlash(targetSide, targetLine);
-  },
-);
+    toast(
+      "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
+    );
+  }
+  const parsedScope = parseScope(targetScope);
+  const isSince =
+    thread.originalCommit !== null &&
+    (targetScope === `since:${thread.originalCommit}` ||
+      (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
+  const targetSide = isSince ? "LEFT" : thread.side;
+  return {
+    kind: "diff",
+    scope: targetScope,
+    path: targetPath,
+    target:
+      targetLine !== null
+        ? { kind: "line", side: targetSide, line: targetLine }
+        : { kind: "file-start" },
+    widenContext: true,
+    folderMode: "single-file",
+    split: options.split,
+  };
+};
+
+/**
+ * Jumps from the review inbox or conversation to a thread's anchor in the diff.
+ */
+export const jumpToThread = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean; scope?: string } = {},
+): void => {
+  void jump(() => resolveThreadJump(thread, options));
+};
 
 /** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */
-export const jumpToChangesSince = recordedJump(
-  (thread: ReviewThreadPayload, options: { split?: boolean } = {}): void => {
-    if (!thread.originalCommit) return jumpToThread(thread, options);
-    jumpToThread(thread, {
-      ...options,
-      scope: formatScope({ kind: "since", oid: thread.originalCommit }),
-    });
-  },
-);
+export const jumpToChangesSince = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() =>
+    resolveThreadJump(
+      thread,
+      thread.originalCommit
+        ? { ...options, scope: formatScope({ kind: "since", oid: thread.originalCommit }) }
+        : options,
+    ),
+  );
+};
 
 /** Jumps directly to the historical commit the comment was drafted against. */
-export const jumpToOriginalCommit = recordedJump(
-  (thread: ReviewThreadPayload, options: { split?: boolean } = {}): void => {
-    if (!thread.originalCommit) return jumpToThread(thread, options);
+export const jumpToOriginalCommit = (
+  thread: ReviewThreadPayload,
+  options: { split?: boolean } = {},
+): void => {
+  void jump(() => {
+    if (!thread.originalCommit) return resolveThreadJump(thread, options);
     const session = getSession();
     const commit = lastTouchingCommit(session, thread.originalCommit, thread.path);
     const targetScope = commit ? commit.oid : thread.originalCommit;
-    jumpToThread(thread, { ...options, scope: targetScope });
-  },
-);
+    return resolveThreadJump(thread, { ...options, scope: targetScope });
+  });
+};
 
 /**
  * Jumps to the thread of a failed reply and reopens the reply box with the kept draft.
@@ -4914,28 +4824,39 @@ export const jumpToFailedReply = async (
   threadId: string,
   fallback?: { path: string; side?: Side; line?: number },
 ): Promise<void> => {
-  if (!isActive(pr)) openTab(pr);
-  useUi.setState({ drawerOpen: false });
-  let review = getReviewFor(pr);
-  if (!review) {
-    try {
-      review = await queryClient.fetchQuery({ ...reviewQuery(pr), staleTime: 0 });
-    } catch {
-      // Review fetch failure is swallowed here; caller handles missing thread.
-    }
-  }
-  const thread = review?.threads.find((t) => t.id === threadId);
-  if (thread) {
-    jumpToThread(thread);
-    useUi.setState({ replyTo: threadId });
-    return;
-  }
-  if (fallback?.path && fallback?.line !== undefined) {
-    toast("That thread is no longer on this pull request — showing its line");
-    jumpToPendingComment(fallback.path, fallback.side ?? "RIGHT", fallback.line);
-  } else {
-    toast("That thread is no longer on this pull request");
-  }
+  const wasActive = isActive(pr);
+  if (!wasActive) openTab(pr);
+  await jump(
+    () => {
+      useUi.setState({ drawerOpen: false });
+      const finish = (review: ReviewPayload | undefined): JumpDestination | null => {
+        const thread = review?.threads.find((t) => t.id === threadId);
+        if (thread) {
+          const dest = resolveThreadJump(thread);
+          if (!dest) {
+            useUi.setState({ replyTo: threadId });
+            return null;
+          }
+          return dest.kind === "diff"
+            ? { ...dest, afterSelect: () => useUi.setState({ replyTo: threadId }) }
+            : dest;
+        }
+        if (fallback?.path && fallback?.line !== undefined) {
+          toast("That thread is no longer on this pull request — showing its line");
+          return pendingCommentDestination(fallback.path, fallback.side ?? "RIGHT", fallback.line);
+        }
+        toast("That thread is no longer on this pull request");
+        return null;
+      };
+      const cached = getReviewFor(pr);
+      if (cached) return finish(cached);
+      return queryClient.fetchQuery({ ...reviewQuery(pr), staleTime: 0 }).then(
+        () => finish(getReviewFor(pr)),
+        () => finish(undefined),
+      );
+    },
+    { record: wasActive },
+  );
 };
 
 /**
