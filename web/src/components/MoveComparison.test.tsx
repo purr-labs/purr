@@ -2915,5 +2915,59 @@ describe("MoveComparison", () => {
           (rightSuffix.textContent ?? ""),
       ).toBe(tgtLine);
     });
+
+    it("uses whole-block diffBlock alignment and honors hideWhitespace on re-indented moves", () => {
+      const move: CodeMove = {
+        id: "move-blobs-at-right",
+        kind: "edited",
+        source: { path: "src/diffSearch.ts", startLine: 291, endLine: 295 },
+        target: { path: "src/diffSearch.ts", startLine: 266, endLine: 270 },
+      };
+      const comparison: MoveComparisonResponse = {
+        base: "base1",
+        head: "head1",
+        move,
+        sourceLines: [
+          "      if (paths.length === 0) return {};",
+          '      const shown = await load("shown").catch(() => []);',
+          "      const known: Record<string, string> = {};",
+          "      for (const file of shown) {",
+          "        if (file.path && file.newBlob) known[file.path] = file.newBlob;",
+        ],
+        targetLines: [
+          "    if (paths.length === 0) return {};",
+          "    const files = await shown().catch((): DiffFile[] => []);",
+          "    const known: Record<string, string> = {};",
+          "    for (const file of files) {",
+          "      if (file.path && file.newBlob) known[file.path] = file.newBlob;",
+        ],
+      };
+
+      resetUi({ scope: "head", path: "src/diffSearch.ts", hideWhitespace: true, booted: true });
+      renderComparison(move, comparison);
+
+      // Purely dedented lines (291/266, 293/268, 295/270) render neutral (unchanged) with no intraline marks when hideWhitespace is true
+      const row291 = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:291"][data-right-key="RIGHT:266"]',
+      )!;
+      expect(row291).toBeTruthy();
+      expect(row291.classList.contains("unchanged")).toBe(true);
+      expect(row291.querySelectorAll("mark.intraline")).toHaveLength(0);
+
+      // Parameterized line (294/269: shown -> files) stays edited and marks only the changed identifier
+      const row294 = document.querySelector<HTMLElement>(
+        'tr[data-left-key="LEFT:294"][data-right-key="RIGHT:269"]',
+      )!;
+      expect(row294).toBeTruthy();
+      expect(row294.classList.contains("edited")).toBe(true);
+      const leftMarks294 = [...row294.querySelectorAll('td[data-side="LEFT"] mark.intraline')].map(
+        (el) => el.textContent,
+      );
+      const rightMarks294 = [
+        ...row294.querySelectorAll('td[data-side="RIGHT"] mark.intraline'),
+      ].map((el) => el.textContent);
+      expect(leftMarks294).toEqual(["shown"]);
+      expect(rightMarks294).toEqual(["files"]);
+    });
   });
 });

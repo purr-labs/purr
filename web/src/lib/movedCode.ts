@@ -1,4 +1,6 @@
-import type { CodeMove, DiffHunk, FileStatus } from "@purr/api-types";
+import type { CodeMove, DiffHunk, FileStatus, MoveLocation } from "@purr/api-types";
+import { diffBlock, type Segment, type WhitespaceMarks } from "./blockDiff.ts";
+import { splitLineForMove } from "./movePartial.ts";
 
 declare module "@purr/api-types" {
   interface CodeMove {
@@ -208,77 +210,30 @@ export const getMovesForFile = (
   };
 };
 
-/**
- * Computes the longest common subsequence of exact or trimmed lines to form anchors.
- */
-const computeAnchors = (
-  sourceLines: readonly string[],
-  targetLines: readonly string[],
-): { srcIdx: number; tgtIdx: number }[] => {
-  const m = sourceLines.length;
-  const n = targetLines.length;
-  if (m === 0 || n === 0) return [];
+export interface MoveRowLayout extends AlignedLinePair {
+  sourceMarks?: readonly Segment[];
+  targetMarks?: readonly Segment[];
+}
 
-  // Bounded safety cap
-  const maxCells = 2_000_000;
-  if (m * n > maxCells) {
-    // Fallback: simple diagonal anchors
-    const len = Math.min(m, n);
-    const result: { srcIdx: number; tgtIdx: number }[] = [];
-    for (let k = 0; k < len; k++) {
-      if (sourceLines[k] === targetLines[k]) {
-        result.push({ srcIdx: k, tgtIdx: k });
-      }
-    }
-    return result;
-  }
-
-  // 1. Dynamic programming table for exact line LCS
-  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-  for (let i = 0; i < m; i++) {
-    const sLine = sourceLines[i]!;
-    const prevRow = dp[i]!;
-    const currRow = dp[i + 1]!;
-    for (let j = 0; j < n; j++) {
-      if (sLine === targetLines[j]!) {
-        currRow[j + 1] = prevRow[j]! + 1;
-      } else {
-        const up = prevRow[j + 1]!;
-        const left = currRow[j]!;
-        currRow[j + 1] = up >= left ? up : left;
-      }
-    }
-  }
-
-  // Backtrack exact anchors
-  const anchors: { srcIdx: number; tgtIdx: number }[] = [];
-  let i = m;
-  let j = n;
-  while (i > 0 && j > 0) {
-    if (sourceLines[i - 1] === targetLines[j - 1]) {
-      anchors.push({ srcIdx: i - 1, tgtIdx: j - 1 });
-      i--;
-      j--;
-    } else if (dp[i - 1]![j]! >= dp[i]![j - 1]!) {
-      i--;
-    } else {
-      j--;
-    }
-  }
-
-  return anchors.toReversed();
-};
+export interface LayoutMoveOptions {
+  whitespace?: WhitespaceMarks;
+  sourceLocation?: MoveLocation;
+  targetLocation?: MoveLocation;
+}
 
 /**
- * Aligns source and target lines for side-by-side move comparison with real line numbers,
- * insertion-aware spacing, and status distinction (unchanged, edited, added, deleted).
+ * Lays out source and target lines for side-by-side move comparison using `diffBlock`
+ * (the same token-stream block differ `hunkLayout` uses in `DiffPane`), so indentation
+ * shifts, internal insertions/deletions, and expressions rewrapped across line breaks
+ * align cleanly and share one set of intraline marks.
  */
-export const alignMoveLines = (
+export const layoutMoveLines = (
   sourceLines: readonly string[],
   targetLines: readonly string[],
   sourceStartLine: number,
   targetStartLine: number,
-): AlignedLinePair[] => {
+  options?: LayoutMoveOptions,
+): MoveRowLayout[] => {
   const m = sourceLines.length;
   const n = targetLines.length;
 
@@ -304,74 +259,90 @@ export const alignMoveLines = (
     }));
   }
 
-  const anchors = computeAnchors(sourceLines, targetLines);
-  const result: AlignedLinePair[] = [];
+  const whitespace: WhitespaceMarks = options?.whitespace ?? "all";
+  const srcLoc = options?.sourceLocation;
+  const tgtLoc = options?.targetLocation;
 
-  let lastSrc = -1;
-  let lastTgt = -1;
+  const movedSrcLines =
+    srcLoc && (srcLoc.startColumn !== undefined || srcLoc.endColumn !== undefined)
+      ? sourceLines.map((line, i) => splitLineForMove(line, sourceStartLine + i, srcLoc).moved)
+      : sourceLines;
+  const movedTgtLines =
+    tgtLoc && (tgtLoc.startColumn !== undefined || tgtLoc.endColumn !== undefined)
+      ? targetLines.map((line, j) => splitLineForMove(line, targetStartLine + j, tgtLoc).moved)
+      : targetLines;
 
-  const processGap = (srcFrom: number, srcTo: number, tgtFrom: number, tgtTo: number): void => {
-    const srcGapLen = srcTo - srcFrom;
-    const tgtGapLen = tgtTo - tgtFrom;
-    const commonCount = Math.min(srcGapLen, tgtGapLen);
+  const block = diffBlock(movedSrcLines, movedTgtLines, { whitespace });
+  const rows: MoveRowLayout[] = [];
 
-    // First pair up corresponding lines as edited
-    for (let k = 0; k < commonCount; k++) {
-      const sIdx = srcFrom + k;
-      const tIdx = tgtFrom + k;
-      const sText = sourceLines[sIdx]!;
-      const tText = targetLines[tIdx]!;
-      result.push({
-        sourceLineNumber: sourceStartLine + sIdx,
-        sourceText: sText,
-        targetLineNumber: targetStartLine + tIdx,
-        targetText: tText,
-        status: sText === tText ? "unchanged" : "edited",
+  for (const [o, k] of block.rows) {
+    if (o === null && k !== null) {
+      const tMarks = block.newMarks[k] ?? [];
+      rows.push({
+        sourceLineNumber: null,
+        sourceText: null,
+        targetLineNumber: targetStartLine + k,
+        targetText: targetLines[k]!,
+        status: "added",
+        ...(tMarks.length > 0 ? { targetMarks: tMarks } : {}),
       });
-    }
-
-    // Any remaining source lines are deleted
-    for (let k = commonCount; k < srcGapLen; k++) {
-      const sIdx = srcFrom + k;
-      result.push({
-        sourceLineNumber: sourceStartLine + sIdx,
-        sourceText: sourceLines[sIdx]!,
+    } else if (o !== null && k === null) {
+      const sMarks = block.oldMarks[o] ?? [];
+      rows.push({
+        sourceLineNumber: sourceStartLine + o,
+        sourceText: sourceLines[o]!,
         targetLineNumber: null,
         targetText: null,
         status: "deleted",
+        ...(sMarks.length > 0 ? { sourceMarks: sMarks } : {}),
+      });
+    } else if (o !== null && k !== null) {
+      const sText = sourceLines[o]!;
+      const tText = targetLines[k]!;
+      const sMoved = movedSrcLines[o]!;
+      const tMoved = movedTgtLines[k]!;
+      const sMarks = block.oldMarks[o] ?? [];
+      const tMarks = block.newMarks[k] ?? [];
+
+      const isUnchanged =
+        sMoved === tMoved ||
+        (whitespace === "none" &&
+          sMarks.length === 0 &&
+          tMarks.length === 0 &&
+          sMoved.trim().replace(/\s+/g, " ") === tMoved.trim().replace(/\s+/g, " "));
+
+      rows.push({
+        sourceLineNumber: sourceStartLine + o,
+        sourceText: sText,
+        targetLineNumber: targetStartLine + k,
+        targetText: tText,
+        status: isUnchanged ? "unchanged" : "edited",
+        ...(!isUnchanged && sMarks.length > 0 ? { sourceMarks: sMarks } : {}),
+        ...(!isUnchanged && tMarks.length > 0 ? { targetMarks: tMarks } : {}),
       });
     }
-
-    // Any remaining target lines are added
-    for (let k = commonCount; k < tgtGapLen; k++) {
-      const tIdx = tgtFrom + k;
-      result.push({
-        sourceLineNumber: null,
-        sourceText: null,
-        targetLineNumber: targetStartLine + tIdx,
-        targetText: targetLines[tIdx]!,
-        status: "added",
-      });
-    }
-  };
-
-  for (const anchor of anchors) {
-    processGap(lastSrc + 1, anchor.srcIdx, lastTgt + 1, anchor.tgtIdx);
-    const sText = sourceLines[anchor.srcIdx]!;
-    const tText = targetLines[anchor.tgtIdx]!;
-    result.push({
-      sourceLineNumber: sourceStartLine + anchor.srcIdx,
-      sourceText: sText,
-      targetLineNumber: targetStartLine + anchor.tgtIdx,
-      targetText: tText,
-      status: sText === tText ? "unchanged" : "edited",
-    });
-    lastSrc = anchor.srcIdx;
-    lastTgt = anchor.tgtIdx;
   }
 
-  // Trailing gap after last anchor
-  processGap(lastSrc + 1, m, lastTgt + 1, n);
-
-  return result;
+  return rows;
 };
+
+/**
+ * Aligns source and target lines for side-by-side move comparison with real line numbers,
+ * insertion-aware spacing, and status distinction (unchanged, edited, added, deleted).
+ */
+export const alignMoveLines = (
+  sourceLines: readonly string[],
+  targetLines: readonly string[],
+  sourceStartLine: number,
+  targetStartLine: number,
+  options?: LayoutMoveOptions,
+): AlignedLinePair[] =>
+  layoutMoveLines(sourceLines, targetLines, sourceStartLine, targetStartLine, options).map(
+    ({ sourceLineNumber, sourceText, targetLineNumber, targetText, status }) => ({
+      sourceLineNumber,
+      sourceText,
+      targetLineNumber,
+      targetText,
+      status,
+    }),
+  );

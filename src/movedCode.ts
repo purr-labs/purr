@@ -41,7 +41,7 @@ declare module "@purr/api-types" {
  *
  * If the change is cosmetic, update DETECTOR_SOURCE_HASH alone.
  */
-export const DETECTOR_VERSION = "v14";
+export const DETECTOR_VERSION = "v18";
 
 /**
  * Expected cryptographic SHA-256 hash of detector source files (`src/movedCode.ts`, `src/moveWorker.ts`, `src/symbolMoves.ts`, and `src/outlinesForMoves.ts`).
@@ -54,7 +54,7 @@ export const DETECTOR_VERSION = "v14";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "070ece38f74daaca2b1d4c67405faeba3a0e5d26d9988155488ae31f41927caf";
+  "a721c5354bf476feb41f29ff4f54bc317c3da931d9ff46bb072eeb02fb00c124";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -214,11 +214,27 @@ interface IndexedLine {
   trimStarted: string;
 }
 
+interface SegmentAlignment {
+  dToA: Int32Array;
+  aToD: Int32Array;
+  pairedCount: number;
+}
+
+interface HunkSegment {
+  segmentId: number;
+  fileId: number;
+  dels: IndexedLine[];
+  adds: IndexedLine[];
+  alignment?: SegmentAlignment;
+}
+
 interface LineRun {
   runId: number;
   fileId: number;
   path: string;
   hunkId: number;
+  segment: HunkSegment;
+  segmentOffset: number;
   hunkOldStart: number;
   hunkNewStart: number;
   lines: IndexedLine[];
@@ -659,43 +675,6 @@ function claimCandidateWithBoundaries(
   };
 }
 
-function isSameHunkReplacement(
-  delRun: LineRun,
-  delStart: number,
-  delEnd: number,
-  addRun: LineRun,
-  addStart: number,
-  addEnd: number,
-  kind: "exact" | "edited",
-  minLines: number,
-): boolean {
-  // Check same file identity across rename
-  const sameFile = delRun.fileId === addRun.fileId || delRun.path === addRun.path;
-  if (!sameFile) return false;
-  if (delRun.hunkId !== addRun.hunkId) return false;
-
-  const delLineStart = delRun.lines[delStart]?.lineNumber ?? 0;
-  const addLineStart = addRun.lines[addStart]?.lineNumber ?? 0;
-  const delOffset = delLineStart - delRun.hunkOldStart;
-  const addOffset = addLineStart - addRun.hunkNewStart;
-  const displacement = Math.abs(delOffset - addOffset);
-
-  const delLen = delEnd - delStart + 1;
-  const addLen = addEnd - addStart + 1;
-  const maxBlockLen = Math.max(delLen, addLen);
-
-  // In-place replacement within same hunk
-  if (displacement <= 1) return true;
-
-  if (kind === "edited") {
-    // For edited changes in the same hunk, require a clear non-overlapping displacement
-    return displacement < maxBlockLen + minLines;
-  }
-
-  // Exact reordering in the same hunk (e.g. function swap)
-  return displacement < Math.min(delLen, addLen);
-}
-
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (a.length === 0) return b.length;
@@ -734,33 +713,503 @@ function isLineSimilar(s1: string, s2: string): boolean {
   return (maxLen - dist) / maxLen >= 0.6;
 }
 
-function computeLcs(a: IndexedLine[], b: IndexedLine[]): number {
-  const m = a.length;
-  const n = b.length;
-  if (m * n > MAX_LCS_CELLS) return 0;
+function linesMatchForAlignment(d: IndexedLine, a: IndexedLine, allowSimilar: boolean): boolean {
+  if (!allowSimilar) {
+    return d.trimStarted === a.trimStarted;
+  }
+  return (
+    d.trimStarted === a.trimStarted ||
+    d.trimmed === a.trimmed ||
+    (d.trimmed.length > 0 && a.trimmed.length > 0 && isLineSimilar(d.trimmed, a.trimmed))
+  );
+}
 
-  let prev = Array.from({ length: n + 1 }, () => 0);
-  let curr = Array.from({ length: n + 1 }, () => 0);
+/**
+ * Single monotonic line-alignment primitive shared by hunk in-place alignment,
+ * internal-gap / fragment-bridge similarity gating (`computeLcs`), and retained-source
+ * fidelity checks (`countExactTrimStartOverlap`).
+ *
+ * Uses prefix/suffix trimming first (so matching outer bodies cost O(N)), Patience LIS
+ * on unique substantive `trimStarted` anchors when the interior exceeds `MAX_LCS_CELLS`,
+ * and bounded DP within each sub-interval.
+ */
+function alignLineSlices(
+  dLines: IndexedLine[],
+  aLines: IndexedLine[],
+  allowSimilar: boolean,
+  recordPairs: boolean,
+): SegmentAlignment {
+  const m = dLines.length;
+  const n = aLines.length;
+  const dToA = recordPairs ? new Int32Array(m).fill(-1) : new Int32Array(0);
+  const aToD = recordPairs ? new Int32Array(n).fill(-1) : new Int32Array(0);
+  let pairedCount = 0;
 
-  for (let i = 1; i <= m; i++) {
-    const aLine = a[i - 1]?.trimmed ?? "";
-    for (let j = 1; j <= n; j++) {
-      const bLine = b[j - 1]?.trimmed ?? "";
-      if (
-        aLine === bLine ||
-        (aLine.length > 0 && bLine.length > 0 && isLineSimilar(aLine, bLine))
-      ) {
-        curr[j] = (prev[j - 1] ?? 0) + 1;
-      } else {
-        curr[j] = Math.max(prev[j] ?? 0, curr[j - 1] ?? 0);
-      }
-    }
-    const temp = prev;
-    prev = curr;
-    curr = temp;
+  if (m === 0 || n === 0) {
+    return { dToA, aToD, pairedCount: 0 };
   }
 
-  return prev[n] ?? 0;
+  const pair = (di: number, ai: number): void => {
+    if (recordPairs) {
+      dToA[di] = ai;
+      aToD[ai] = di;
+    }
+    pairedCount++;
+  };
+
+  // Partition by Patience LIS on unique substantive `trimStarted` lines when recording
+  // pairs (so unique lines disambiguate swapped/sibling blocks before non-unique `}`
+  // suffix lines can tie-break the wrong way) or when `m * n` exceeds `MAX_LCS_CELLS`.
+  const anchors: Array<readonly [number, number]> = [];
+  if (recordPairs || m * n > MAX_LCS_CELLS) {
+    const dUnique = new Map<string, number>();
+    for (let i = 0; i < m; i++) {
+      const line = dLines[i]!;
+      if (!isSubstantive(line.trimmed)) continue;
+      dUnique.set(line.trimStarted, dUnique.has(line.trimStarted) ? -1 : i);
+    }
+    const aUnique = new Map<string, number>();
+    for (let j = 0; j < n; j++) {
+      const line = aLines[j]!;
+      if (!isSubstantive(line.trimmed)) continue;
+      aUnique.set(line.trimStarted, aUnique.has(line.trimStarted) ? -1 : j);
+    }
+
+    const uniquePairs: Array<readonly [number, number]> = [];
+    for (let i = 0; i < m; i++) {
+      const line = dLines[i]!;
+      if (dUnique.get(line.trimStarted) !== i) continue;
+      const j = aUnique.get(line.trimStarted);
+      if (j !== undefined && j >= 0) {
+        uniquePairs.push([i, j]);
+      }
+    }
+
+    if (uniquePairs.length > 0) {
+      const tails: number[] = [];
+      const tailIdx: number[] = [];
+      const prev = new Int32Array(uniquePairs.length).fill(-1);
+
+      for (let k = 0; k < uniquePairs.length; k++) {
+        const target = uniquePairs[k]![1];
+        let lo = 0;
+        let hi = tails.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (tails[mid]! < target) lo = mid + 1;
+          else hi = mid;
+        }
+        tails[lo] = target;
+        tailIdx[lo] = k;
+        if (lo > 0) prev[k] = tailIdx[lo - 1]!;
+      }
+
+      let cur = tailIdx[tails.length - 1]!;
+      while (cur >= 0) {
+        anchors.push(uniquePairs[cur]!);
+        cur = prev[cur]!;
+      }
+      anchors.reverse();
+    }
+  }
+
+  let prevD = 0;
+  let prevA = 0;
+  for (let idx = 0; idx <= anchors.length; idx++) {
+    const endD = idx < anchors.length ? anchors[idx]![0] : m;
+    const endA = idx < anchors.length ? anchors[idx]![1] : n;
+
+    let dFrom = prevD;
+    let dTo = endD;
+    let aFrom = prevA;
+    let aTo = endA;
+
+    while (
+      dFrom < dTo &&
+      aFrom < aTo &&
+      dLines[dFrom]!.trimStarted === aLines[aFrom]!.trimStarted
+    ) {
+      pair(dFrom++, aFrom++);
+    }
+    while (
+      dFrom < dTo &&
+      aFrom < aTo &&
+      dLines[dTo - 1]!.trimStarted === aLines[aTo - 1]!.trimStarted
+    ) {
+      pair(--dTo, --aTo);
+    }
+
+    const dm = dTo - dFrom;
+    const am = aTo - aFrom;
+    if (dm > 0 && am > 0) {
+      if (dm * am <= MAX_LCS_CELLS) {
+        if (recordPairs) {
+          const dp: Uint16Array[] = Array.from({ length: dm + 1 }, () => new Uint16Array(am + 1));
+          for (let i = 0; i < dm; i++) {
+            const dLine = dLines[dFrom + i]!;
+            const prevRow = dp[i]!;
+            const currRow = dp[i + 1]!;
+            for (let j = 0; j < am; j++) {
+              if (linesMatchForAlignment(dLine, aLines[aFrom + j]!, allowSimilar)) {
+                currRow[j + 1] = prevRow[j]! + 1;
+              } else {
+                const up = prevRow[j + 1]!;
+                const left = currRow[j]!;
+                currRow[j + 1] = up >= left ? up : left;
+              }
+            }
+          }
+          let bi = dm;
+          let bj = am;
+          while (bi > 0 && bj > 0) {
+            const dLine = dLines[dFrom + bi - 1]!;
+            const aLine = aLines[aFrom + bj - 1]!;
+            const currScore = dp[bi]![bj]!;
+            const diagScore = dp[bi - 1]![bj - 1]!;
+            if (currScore === diagScore + 1 && linesMatchForAlignment(dLine, aLine, allowSimilar)) {
+              pair(dFrom + bi - 1, aFrom + bj - 1);
+              bi--;
+              bj--;
+            } else if (dp[bi - 1]![bj]! >= dp[bi]![bj - 1]!) {
+              bi--;
+            } else {
+              bj--;
+            }
+          }
+        } else {
+          let prevRow = new Uint16Array(am + 1);
+          let currRow = new Uint16Array(am + 1);
+          for (let i = 0; i < dm; i++) {
+            const dLine = dLines[dFrom + i]!;
+            currRow.fill(0);
+            for (let j = 0; j < am; j++) {
+              if (linesMatchForAlignment(dLine, aLines[aFrom + j]!, allowSimilar)) {
+                currRow[j + 1] = prevRow[j]! + 1;
+              } else {
+                const up = prevRow[j + 1]!;
+                const left = currRow[j]!;
+                currRow[j + 1] = up >= left ? up : left;
+              }
+            }
+            const tmp = prevRow;
+            prevRow = currRow;
+            currRow = tmp;
+          }
+          pairedCount += prevRow[am]!;
+        }
+      } else {
+        // Linear greedy fallback for massive unanchored interiors
+        const buckets = new Map<string, number[]>();
+        for (let j = aFrom; j < aTo; j++) {
+          const key = aLines[j]!.trimStarted;
+          let list = buckets.get(key);
+          if (!list) {
+            list = [];
+            buckets.set(key, list);
+          }
+          list.push(j);
+        }
+        const cursors = new Map<string, number>();
+        let minA = aFrom;
+        for (let i = dFrom; i < dTo; i++) {
+          const key = dLines[i]!.trimStarted;
+          const list = buckets.get(key);
+          if (!list) continue;
+          let c = cursors.get(key) ?? 0;
+          while (c < list.length && list[c]! < minA) c++;
+          if (c < list.length) {
+            const chosen = list[c]!;
+            pair(i, chosen);
+            minA = chosen + 1;
+            cursors.set(key, c + 1);
+          } else {
+            cursors.set(key, c);
+          }
+        }
+      }
+    }
+
+    if (idx < anchors.length) {
+      pair(endD, endA);
+      prevD = endD + 1;
+      prevA = endA + 1;
+    }
+  }
+
+  return { dToA, aToD, pairedCount };
+}
+
+function getSegmentAlignment(segment: HunkSegment): SegmentAlignment {
+  if (segment.alignment) return segment.alignment;
+  const alignment = alignLineSlices(segment.dels, segment.adds, true, true);
+  segment.alignment = alignment;
+  return alignment;
+}
+
+function computeLcs(a: IndexedLine[], b: IndexedLine[]): number {
+  return alignLineSlices(a, b, true, false).pairedCount;
+}
+
+function countExactTrimStartOverlap(dSlice: IndexedLine[], aSlice: IndexedLine[]): number {
+  return alignLineSlices(dSlice, aSlice, false, false).pairedCount;
+}
+
+function longestContiguousUnpairedMatch(dSlice: IndexedLine[], aSlice: IndexedLine[]): number {
+  const m = dSlice.length;
+  const n = aSlice.length;
+  if (m === 0 || n === 0) return 0;
+
+  if (m * n <= MAX_LCS_CELLS) {
+    let prev = new Uint16Array(n + 1);
+    let curr = new Uint16Array(n + 1);
+    let best = 0;
+    for (let i = 0; i < m; i++) {
+      const d = dSlice[i]!;
+      curr.fill(0);
+      for (let j = 0; j < n; j++) {
+        if (linesMatchForAlignment(d, aSlice[j]!, true)) {
+          const run = prev[j]! + 1;
+          curr[j + 1] = run;
+          if (run > best) best = run;
+        }
+      }
+      const tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+    return best;
+  }
+
+  const index = new Map<string, number[]>();
+  for (let j = 0; j < n; j++) {
+    const key = aSlice[j]!.trimStarted;
+    let list = index.get(key);
+    if (!list) {
+      list = [];
+      index.set(key, list);
+    }
+    list.push(j);
+  }
+  let best = 0;
+  for (let i = 0; i < m; i++) {
+    const hits = index.get(dSlice[i]!.trimStarted);
+    if (!hits) continue;
+    for (const j of hits) {
+      if (i > 0 && j > 0 && dSlice[i - 1]!.trimStarted === aSlice[j - 1]!.trimStarted) {
+        continue;
+      }
+      let len = 1;
+      while (
+        i + len < m &&
+        j + len < n &&
+        dSlice[i + len]!.trimStarted === aSlice[j + len]!.trimStarted
+      ) {
+        len++;
+      }
+      if (len > best) best = len;
+    }
+  }
+  return best;
+}
+
+function hasSymmetricSwapPartner(
+  segment: HunkSegment,
+  align: SegmentAlignment,
+  segDelStart: number,
+  segDelEnd: number,
+  segAddStart: number,
+  segAddEnd: number,
+  requiredLen: number,
+): boolean {
+  const unpairedDelAfter: IndexedLine[] = [];
+  for (let i = segDelEnd + 1; i < segment.dels.length; i++) {
+    if (align.dToA[i] === -1) unpairedDelAfter.push(segment.dels[i]!);
+  }
+  const unpairedAddBefore: IndexedLine[] = [];
+  for (let j = 0; j < segAddStart; j++) {
+    if (align.aToD[j] === -1) unpairedAddBefore.push(segment.adds[j]!);
+  }
+  if (longestContiguousUnpairedMatch(unpairedDelAfter, unpairedAddBefore) >= requiredLen) {
+    return true;
+  }
+
+  const unpairedDelBefore: IndexedLine[] = [];
+  for (let i = 0; i < segDelStart; i++) {
+    if (align.dToA[i] === -1) unpairedDelBefore.push(segment.dels[i]!);
+  }
+  const unpairedAddAfter: IndexedLine[] = [];
+  for (let j = segAddEnd + 1; j < segment.adds.length; j++) {
+    if (align.aToD[j] === -1) unpairedAddAfter.push(segment.adds[j]!);
+  }
+  return longestContiguousUnpairedMatch(unpairedDelBefore, unpairedAddAfter) >= requiredLen;
+}
+
+function isSliceRetainedInPlace(
+  seg: HunkSegment,
+  ownLines: IndexedLine[],
+  otherLines: IndexedLine[],
+  ownToOther: Int32Array,
+  segStart: number,
+  segEnd: number,
+  isDelSide: boolean,
+  candidateExact: number,
+  minLines: number,
+  minSimilarity: number,
+): boolean {
+  if (otherLines.length === 0) return false;
+  const align = getSegmentAlignment(seg);
+  const len = segEnd - segStart + 1;
+  let minOther = otherLines.length;
+  let maxOther = -1;
+  let inPlaceExact = 0;
+
+  for (let i = segStart; i <= segEnd; i++) {
+    const mapped = ownToOther[i]!;
+    if (mapped === -1) return false;
+    if (ownLines[i]!.trimStarted === otherLines[mapped]!.trimStarted) {
+      inPlaceExact++;
+    }
+    if (mapped < minOther) minOther = mapped;
+    if (mapped > maxOther) maxOther = mapped;
+  }
+
+  // Scale-invariant retention bounds: the mapped span and verbatim trimStarted share
+  // must both satisfy `minSimilarity`, and in-place verbatim matches must be at least
+  // as strong as the remote candidate's verbatim matches.
+  const span = maxOther - minOther + 1;
+  if ((2 * len) / (len + span) < minSimilarity) return false;
+  if (inPlaceExact / len < minSimilarity || inPlaceExact < candidateExact) return false;
+
+  return !hasSymmetricSwapPartner(
+    seg,
+    align,
+    isDelSide ? segStart : minOther,
+    isDelSide ? segEnd : maxOther,
+    isDelSide ? minOther : segStart,
+    isDelSide ? maxOther : segEnd,
+    Math.max(minLines, len),
+  );
+}
+
+function isSameHunkReplacement(
+  delRun: LineRun,
+  delStart: number,
+  delEnd: number,
+  addRun: LineRun,
+  addStart: number,
+  addEnd: number,
+  minLines: number,
+  minSimilarity: number,
+): boolean {
+  const delLen = delEnd - delStart + 1;
+  const addLen = addEnd - addStart + 1;
+
+  // Across different files or different hunk segments: suppress when either endpoint
+  // stayed contiguously in place in its own hunk at least as faithfully as it matches
+  // the remote candidate ("copies whose source is retained are not moves").
+  const sameFile = delRun.fileId === addRun.fileId || delRun.path === addRun.path;
+  if (!sameFile || delRun.segment.segmentId !== addRun.segment.segmentId) {
+    if (delRun.segment.adds.length === 0 && addRun.segment.dels.length === 0) {
+      return false;
+    }
+    const candidateExact = countExactTrimStartOverlap(
+      delRun.lines.slice(delStart, delEnd + 1),
+      addRun.lines.slice(addStart, addEnd + 1),
+    );
+    const delSeg = delRun.segment;
+    const delAlign = delSeg.adds.length > 0 ? getSegmentAlignment(delSeg) : null;
+    if (
+      delAlign &&
+      isSliceRetainedInPlace(
+        delSeg,
+        delSeg.dels,
+        delSeg.adds,
+        delAlign.dToA,
+        delRun.segmentOffset + delStart,
+        delRun.segmentOffset + delEnd,
+        true,
+        candidateExact,
+        minLines,
+        minSimilarity,
+      )
+    ) {
+      return true;
+    }
+
+    const addSeg = addRun.segment;
+    const addAlign = addSeg.dels.length > 0 ? getSegmentAlignment(addSeg) : null;
+    if (
+      addAlign &&
+      isSliceRetainedInPlace(
+        addSeg,
+        addSeg.adds,
+        addSeg.dels,
+        addAlign.aToD,
+        addRun.segmentOffset + addStart,
+        addRun.segmentOffset + addEnd,
+        false,
+        candidateExact,
+        minLines,
+        minSimilarity,
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  const seg = delRun.segment;
+  const align = getSegmentAlignment(seg);
+  const segDelStart = delRun.segmentOffset + delStart;
+  const segDelEnd = delRun.segmentOffset + delEnd;
+  const segAddStart = addRun.segmentOffset + addStart;
+  const segAddEnd = addRun.segmentOffset + addEnd;
+
+  let selfPaired = 0;
+  let otherPairedDel = 0;
+  for (let i = segDelStart; i <= segDelEnd; i++) {
+    const mapped = align.dToA[i]!;
+    if (mapped >= segAddStart && mapped <= segAddEnd) selfPaired++;
+    else if (mapped !== -1) otherPairedDel++;
+  }
+
+  let otherPairedAdd = 0;
+  for (let j = segAddStart; j <= segAddEnd; j++) {
+    const mapped = align.aToD[j]!;
+    if (mapped !== -1 && (mapped < segDelStart || mapped > segDelEnd)) otherPairedAdd++;
+  }
+
+  // 1. Suppress cross-matches where either side already survived in place elsewhere
+  // in the same hunk segment (e.g. duplicate sibling JSX tables or ternary branches).
+  if (otherPairedDel * 2 >= delLen || otherPairedAdd * 2 >= addLen) {
+    return true;
+  }
+
+  // 2. Monotonic in-place backbone: suppress unless crossed by a contiguous unpaired
+  // swap partner of comparable size (e.g. symmetric function swap in the same block).
+  if (selfPaired * 2 >= Math.min(delLen, addLen)) {
+    return !hasSymmetricSwapPartner(
+      seg,
+      align,
+      segDelStart,
+      segDelEnd,
+      segAddStart,
+      segAddEnd,
+      Math.max(minLines, Math.min(delLen, addLen)),
+    );
+  }
+
+  // 3. Unpaired block inside the segment: genuine move iff it crossed at least
+  // `minLines` of surviving in-place code.
+  let crossedInPlace = 0;
+  for (let i = 0; i < seg.dels.length; i++) {
+    const mapped = align.dToA[i]!;
+    if (mapped === -1) continue;
+    if ((i < segDelStart && mapped > segAddEnd) || (i > segDelEnd && mapped < segAddStart)) {
+      crossedInPlace++;
+    }
+  }
+  return crossedInPlace < minLines;
 }
 
 function filterAmbiguousCandidates(candidates: MatchCandidate[]): MatchCandidate[] {
@@ -1215,6 +1664,28 @@ function processCandidateGroups(
   return curtailed;
 }
 
+function hasSubstantiveLine(lines: IndexedLine[], start: number, end: number): boolean {
+  for (let i = start; i <= end; i++) {
+    if (isSubstantive(lines[i]!.trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isRangeUnclaimed(claimed: boolean[], start: number, end: number): boolean {
+  for (let i = start; i <= end; i++) {
+    if (claimed[i]) return false;
+  }
+  return true;
+}
+
+const INTERNAL_GAP_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [1, 2], // 1-line insertion in target
+  [2, 1], // 1-line deletion in target
+  [2, 2], // 1-line replacement
+];
+
 function extendInternalGaps(
   dRun: LineRun,
   dStart: number,
@@ -1222,6 +1693,7 @@ function extendInternalGaps(
   aRun: LineRun,
   aStart: number,
   aEnd: number,
+  getKey: (line: IndexedLine) => string,
 ): { dStart: number; dEnd: number; aStart: number; aEnd: number; hasInternalGap: boolean } {
   let ds = dStart;
   let de = dEnd;
@@ -1229,93 +1701,421 @@ function extendInternalGaps(
   let ae = aEnd;
   let hasGap = false;
 
-  // Backward: check 1-line insertion in target: d[ds - 1] === a[as - 2]
-  if (ds > 0 && as > 1 && !dRun.claimed[ds - 1] && !aRun.claimed[as - 2]) {
-    if (dRun.lines[ds - 1]?.text === aRun.lines[as - 2]?.text) {
-      ds--;
-      as -= 2;
-      hasGap = true;
-      while (
-        ds > 0 &&
-        as > 0 &&
-        !dRun.claimed[ds - 1] &&
-        !aRun.claimed[as - 1] &&
-        dRun.lines[ds - 1]?.text === aRun.lines[as - 1]?.text
+  // Walk backward across 1-line insertions, deletions, or replacements when
+  // the outer island beyond the gap contains at least one substantive match.
+  while (true) {
+    let nextDs = -1;
+    let nextAs = -1;
+
+    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+      if (ds < dStep || as < aStep) continue;
+      if (
+        !isRangeUnclaimed(dRun.claimed, ds - dStep, ds - 1) ||
+        !isRangeUnclaimed(aRun.claimed, as - aStep, as - 1)
       ) {
-        ds--;
-        as--;
+        continue;
+      }
+      if (getKey(dRun.lines[ds - dStep]!) !== getKey(aRun.lines[as - aStep]!)) continue;
+
+      let cd = ds - dStep;
+      let ca = as - aStep;
+      while (
+        cd > 0 &&
+        ca > 0 &&
+        !dRun.claimed[cd - 1] &&
+        !aRun.claimed[ca - 1] &&
+        getKey(dRun.lines[cd - 1]!) === getKey(aRun.lines[ca - 1]!)
+      ) {
+        cd--;
+        ca--;
+      }
+      if (hasSubstantiveLine(dRun.lines, cd, ds - dStep)) {
+        nextDs = cd;
+        nextAs = ca;
+        break;
       }
     }
+
+    if (nextDs === -1) break;
+    ds = nextDs;
+    as = nextAs;
+    hasGap = true;
   }
 
-  // Backward: check 1-line deletion in target: d[ds - 2] === a[as - 1]
-  if (ds > 1 && as > 0 && !dRun.claimed[ds - 2] && !aRun.claimed[as - 1]) {
-    if (dRun.lines[ds - 2]?.text === aRun.lines[as - 1]?.text) {
-      ds -= 2;
-      as--;
-      hasGap = true;
-      while (
-        ds > 0 &&
-        as > 0 &&
-        !dRun.claimed[ds - 1] &&
-        !aRun.claimed[as - 1] &&
-        dRun.lines[ds - 1]?.text === aRun.lines[as - 1]?.text
-      ) {
-        ds--;
-        as--;
-      }
-    }
-  }
+  // Walk forward across 1-line insertions, deletions, or replacements when
+  // the outer island beyond the gap contains at least one substantive match.
+  while (true) {
+    let nextDe = -1;
+    let nextAe = -1;
 
-  // Forward: check 1-line insertion in target: d[de + 1] === a[ae + 2]
-  if (
-    de + 1 < dRun.lines.length &&
-    ae + 2 < aRun.lines.length &&
-    !dRun.claimed[de + 1] &&
-    !aRun.claimed[ae + 2]
-  ) {
-    if (dRun.lines[de + 1]?.text === aRun.lines[ae + 2]?.text) {
-      de++;
-      ae += 2;
-      hasGap = true;
-      while (
-        de + 1 < dRun.lines.length &&
-        ae + 1 < aRun.lines.length &&
-        !dRun.claimed[de + 1] &&
-        !aRun.claimed[ae + 1] &&
-        dRun.lines[de + 1]?.text === aRun.lines[ae + 1]?.text
+    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+      if (de + dStep >= dRun.lines.length || ae + aStep >= aRun.lines.length) continue;
+      if (
+        !isRangeUnclaimed(dRun.claimed, de + 1, de + dStep) ||
+        !isRangeUnclaimed(aRun.claimed, ae + 1, ae + aStep)
       ) {
-        de++;
-        ae++;
+        continue;
       }
-    }
-  }
+      if (getKey(dRun.lines[de + dStep]!) !== getKey(aRun.lines[ae + aStep]!)) continue;
 
-  // Forward: check 1-line deletion in target: d[de + 2] === a[ae + 1]
-  if (
-    de + 2 < dRun.lines.length &&
-    ae + 1 < aRun.lines.length &&
-    !dRun.claimed[de + 2] &&
-    !aRun.claimed[ae + 1]
-  ) {
-    if (dRun.lines[de + 2]?.text === aRun.lines[ae + 1]?.text) {
-      de += 2;
-      ae++;
-      hasGap = true;
+      let cd = de + dStep;
+      let ca = ae + aStep;
       while (
-        de + 1 < dRun.lines.length &&
-        ae + 1 < aRun.lines.length &&
-        !dRun.claimed[de + 1] &&
-        !aRun.claimed[ae + 1] &&
-        dRun.lines[de + 1]?.text === aRun.lines[ae + 1]?.text
+        cd + 1 < dRun.lines.length &&
+        ca + 1 < aRun.lines.length &&
+        !dRun.claimed[cd + 1] &&
+        !aRun.claimed[ca + 1] &&
+        getKey(dRun.lines[cd + 1]!) === getKey(aRun.lines[ca + 1]!)
       ) {
-        de++;
-        ae++;
+        cd++;
+        ca++;
+      }
+      if (hasSubstantiveLine(dRun.lines, de + dStep, cd)) {
+        nextDe = cd;
+        nextAe = ca;
+        break;
       }
     }
+
+    if (nextDe === -1) break;
+    de = nextDe;
+    ae = nextAe;
+    hasGap = true;
   }
 
   return { dStart: ds, dEnd: de, aStart: as, aEnd: ae, hasInternalGap: hasGap };
+}
+
+function expandOutwardSimilar(
+  dRun: LineRun,
+  aRun: LineRun,
+  seedD: number,
+  seedA: number,
+): { dStart: number; dEnd: number; aStart: number; aEnd: number } {
+  let dStart = seedD;
+  let aStart = seedA;
+
+  while (dStart > 0 && aStart > 0) {
+    if (dRun.claimed[dStart - 1] || aRun.claimed[aStart - 1]) break;
+    const prevD1 = dRun.lines[dStart - 1]!.trimmed;
+    const prevA1 = aRun.lines[aStart - 1]!.trimmed;
+    if (prevD1 === prevA1 || isLineSimilar(prevD1, prevA1)) {
+      dStart--;
+      aStart--;
+      continue;
+    }
+
+    let stepped = false;
+    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+      if (dStart < dStep || aStart < aStep) continue;
+      if (
+        !isRangeUnclaimed(dRun.claimed, dStart - dStep, dStart - 1) ||
+        !isRangeUnclaimed(aRun.claimed, aStart - aStep, aStart - 1)
+      ) {
+        continue;
+      }
+      const candD = dRun.lines[dStart - dStep]!.trimmed;
+      const candA = aRun.lines[aStart - aStep]!.trimmed;
+      if (dStep === 2 && aStep === 2 && (!isSubstantive(candD) || !isSubstantive(candA))) {
+        continue;
+      }
+      if (candD === candA || isLineSimilar(candD, candA)) {
+        dStart -= dStep;
+        aStart -= aStep;
+        stepped = true;
+        break;
+      }
+    }
+    if (!stepped) break;
+  }
+
+  let dEnd = seedD;
+  let aEnd = seedA;
+
+  while (dEnd + 1 < dRun.lines.length && aEnd + 1 < aRun.lines.length) {
+    if (dRun.claimed[dEnd + 1] || aRun.claimed[aEnd + 1]) break;
+    const nextD1 = dRun.lines[dEnd + 1]!.trimmed;
+    const nextA1 = aRun.lines[aEnd + 1]!.trimmed;
+    if (nextD1 === nextA1 || isLineSimilar(nextD1, nextA1)) {
+      dEnd++;
+      aEnd++;
+      continue;
+    }
+
+    let stepped = false;
+    for (const [dStep, aStep] of INTERNAL_GAP_STEPS) {
+      if (dEnd + dStep >= dRun.lines.length || aEnd + aStep >= aRun.lines.length) continue;
+      if (
+        !isRangeUnclaimed(dRun.claimed, dEnd + 1, dEnd + dStep) ||
+        !isRangeUnclaimed(aRun.claimed, aEnd + 1, aEnd + aStep)
+      ) {
+        continue;
+      }
+      const candD = dRun.lines[dEnd + dStep]!.trimmed;
+      const candA = aRun.lines[aEnd + aStep]!.trimmed;
+      if (dStep === 2 && aStep === 2 && (!isSubstantive(candD) || !isSubstantive(candA))) {
+        continue;
+      }
+      if (candD === candA || isLineSimilar(candD, candA)) {
+        dEnd += dStep;
+        aEnd += aStep;
+        stepped = true;
+        break;
+      }
+    }
+    if (!stepped) break;
+  }
+
+  return { dStart, dEnd, aStart, aEnd };
+}
+
+function expandSingleGroupsWithInternalEdits(
+  baseCandidates: MatchCandidate[],
+  baseGroups: CandidateGroup[],
+  delRuns: LineRun[],
+  addRuns: LineRun[],
+  getKey: (line: IndexedLine) => string,
+  baseWeight: number,
+  minLines: number,
+  minSimilarity: number,
+): CandidateGroup[] {
+  const singleSeeds: MatchCandidate[] = [];
+  for (const group of baseGroups) {
+    if (group.type === "single" && group.candidates.length === 1) {
+      singleSeeds.push(group.candidates[0]!);
+    }
+  }
+  if (singleSeeds.length === 0) {
+    return baseGroups;
+  }
+
+  const expandedCandidates: MatchCandidate[] = [];
+  const seenExpanded = new Set<string>();
+
+  for (const seed of singleSeeds) {
+    const dRun = delRuns[seed.delRunIdx]!;
+    const aRun = addRuns[seed.addRunIdx]!;
+    const withGaps = extendInternalGaps(
+      dRun,
+      seed.delStart,
+      seed.delEnd,
+      aRun,
+      seed.addStart,
+      seed.addEnd,
+      getKey,
+    );
+    if (!withGaps.hasInternalGap) continue;
+
+    const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
+    const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
+    if (!hasMeaningfulContent(subD) || !hasMeaningfulContent(subA)) continue;
+
+    if (
+      isSameHunkReplacement(
+        dRun,
+        withGaps.dStart,
+        withGaps.dEnd,
+        aRun,
+        withGaps.aStart,
+        withGaps.aEnd,
+        minLines,
+        minSimilarity,
+      )
+    ) {
+      continue;
+    }
+
+    const dLen = subD.length;
+    const aLen = subA.length;
+    const lcs = computeLcs(subD, subA);
+    const sim = (2 * lcs) / (dLen + aLen);
+    if (sim < minSimilarity) continue;
+
+    const gapKey = `${seed.delRunIdx}:${withGaps.dStart}-${withGaps.dEnd}->${seed.addRunIdx}:${withGaps.aStart}-${withGaps.aEnd}`;
+    if (seenExpanded.has(gapKey)) continue;
+    seenExpanded.add(gapKey);
+
+    const gLen = Math.max(dLen, aLen);
+    expandedCandidates.push({
+      delRunIdx: seed.delRunIdx,
+      delStart: withGaps.dStart,
+      delEnd: withGaps.dEnd,
+      addRunIdx: seed.addRunIdx,
+      addStart: withGaps.aStart,
+      addEnd: withGaps.aEnd,
+      length: gLen,
+      kind: "edited",
+      text: subD.map(getKey).join("\n"),
+      score: Math.max(seed.score + 1, lcs * baseWeight - 1),
+    });
+  }
+
+  // Bridge adjacent 1->1 fragments in the same (delRun, addRun) separated by <= 2 edited/inserted/deleted lines.
+  const pairBuckets = new Map<string, MatchCandidate[]>();
+  for (const cand of singleSeeds) {
+    const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
+    let list = pairBuckets.get(pairKey);
+    if (!list) {
+      list = [];
+      pairBuckets.set(pairKey, list);
+    }
+    list.push(cand);
+  }
+  for (const cand of expandedCandidates) {
+    const pairKey = `${cand.delRunIdx}:${cand.addRunIdx}`;
+    pairBuckets.get(pairKey)?.push(cand);
+  }
+
+  for (const bucket of pairBuckets.values()) {
+    if (bucket.length < 2) continue;
+    bucket.sort((a, b) => a.delStart - b.delStart || a.addStart - b.addStart);
+    const count = bucket.length;
+
+    for (let i = 0; i < count; i++) {
+      const start = bucket[i]!;
+      const dRun = delRuns[start.delRunIdx]!;
+      const aRun = addRuns[start.addRunIdx]!;
+      const dStart = start.delStart;
+      const aStart = start.addStart;
+      let curEndD = start.delEnd;
+      let curEndA = start.addEnd;
+      let maxSeedScore = start.score;
+
+      for (let k = i + 1; k < count; k++) {
+        const next = bucket[k]!;
+        if (curEndD >= next.delStart || curEndA >= next.addStart) continue;
+
+        const delGap = next.delStart - curEndD - 1;
+        if (delGap > 2) break;
+        const addGap = next.addStart - curEndA - 1;
+        if (addGap > 2) continue;
+
+        if (
+          !isRangeUnclaimed(dRun.claimed, curEndD + 1, next.delStart - 1) ||
+          !isRangeUnclaimed(aRun.claimed, curEndA + 1, next.addStart - 1)
+        ) {
+          continue;
+        }
+
+        const dEnd = next.delEnd;
+        const aEnd = next.addEnd;
+
+        if (
+          isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, minLines, minSimilarity)
+        ) {
+          continue;
+        }
+
+        const dSlice = dRun.lines.slice(dStart, dEnd + 1);
+        const aSlice = aRun.lines.slice(aStart, aEnd + 1);
+        const dLen = dSlice.length;
+        const aLen = aSlice.length;
+        const lcs = computeLcs(dSlice, aSlice);
+        const sim = (2 * lcs) / (dLen + aLen);
+        if (sim < minSimilarity) continue;
+
+        curEndD = dEnd;
+        curEndA = aEnd;
+        if (next.score > maxSeedScore) maxSeedScore = next.score;
+
+        const bridgeKey = `${start.delRunIdx}:${dStart}-${dEnd}->${start.addRunIdx}:${aStart}-${aEnd}`;
+        if (seenExpanded.has(bridgeKey)) continue;
+        seenExpanded.add(bridgeKey);
+
+        expandedCandidates.push({
+          delRunIdx: start.delRunIdx,
+          delStart: dStart,
+          delEnd: dEnd,
+          addRunIdx: start.addRunIdx,
+          addStart: aStart,
+          addEnd: aEnd,
+          length: Math.max(dLen, aLen),
+          kind: "edited",
+          text: dSlice.map(getKey).join("\n"),
+          score: Math.max(maxSeedScore + 1, lcs * baseWeight - 1),
+        });
+      }
+    }
+  }
+
+  if (expandedCandidates.length === 0) {
+    return baseGroups;
+  }
+
+  // Edited expansions stay strictly 1 -> 1: reject any expansion whose source or target
+  // overlaps a candidate from a competing run (or a disjoint competing region in the same run).
+  const byAddRun = new Map<number, MatchCandidate[]>();
+  const byDelRun = new Map<number, MatchCandidate[]>();
+  const indexCandidate = (cand: MatchCandidate): void => {
+    let aList = byAddRun.get(cand.addRunIdx);
+    if (!aList) {
+      aList = [];
+      byAddRun.set(cand.addRunIdx, aList);
+    }
+    aList.push(cand);
+
+    let dList = byDelRun.get(cand.delRunIdx);
+    if (!dList) {
+      dList = [];
+      byDelRun.set(cand.delRunIdx, dList);
+    }
+    dList.push(cand);
+  };
+
+  for (const cand of baseCandidates) indexCandidate(cand);
+  for (const cand of expandedCandidates) indexCandidate(cand);
+
+  const combinedGroups = baseGroups.slice();
+  for (const exp of expandedCandidates) {
+    let ambiguous = false;
+
+    const sameAdd = byAddRun.get(exp.addRunIdx) ?? [];
+    for (const other of sameAdd) {
+      if (other === exp) continue;
+      if (exp.addStart <= other.addEnd && other.addStart <= exp.addEnd) {
+        if (other.delRunIdx !== exp.delRunIdx) {
+          ambiguous = true;
+          break;
+        }
+        if (other.delEnd < exp.delStart || exp.delEnd < other.delStart) {
+          ambiguous = true;
+          break;
+        }
+      }
+    }
+    if (ambiguous) continue;
+
+    const sameDel = byDelRun.get(exp.delRunIdx) ?? [];
+    for (const other of sameDel) {
+      if (other === exp) continue;
+      if (exp.delStart <= other.delEnd && other.delStart <= exp.delEnd) {
+        if (other.addRunIdx !== exp.addRunIdx) {
+          ambiguous = true;
+          break;
+        }
+        if (other.addEnd < exp.addStart || exp.addEnd < other.addStart) {
+          ambiguous = true;
+          break;
+        }
+      }
+    }
+    if (ambiguous) continue;
+
+    combinedGroups.push({
+      type: "single",
+      delRunIdx: exp.delRunIdx,
+      delStart: exp.delStart,
+      delEnd: exp.delEnd,
+      addRunIdx: exp.addRunIdx,
+      addStart: exp.addStart,
+      addEnd: exp.addEnd,
+      score: exp.score,
+      candidates: [exp],
+    });
+  }
+
+  combinedGroups.sort((a, b) => b.score - a.score);
+  return combinedGroups;
 }
 
 export function detectMoves(
@@ -1360,6 +2160,7 @@ export function detectMoves(
 
   let fileCounter = 0;
   let hunkCounter = 0;
+  let segmentCounter = 0;
   let runCounter = 0;
 
   let activeFiles = files;
@@ -1408,6 +2209,12 @@ export function detectMoves(
 
     for (const hunk of file.hunks) {
       const hunkId = ++hunkCounter;
+      const hunkSegment: HunkSegment = {
+        segmentId: ++segmentCounter,
+        fileId,
+        dels: [],
+        adds: [],
+      };
       let currentDel: IndexedLine[] = [];
       let currentAdd: IndexedLine[] = [];
       let currentContext: string[] = [];
@@ -1420,12 +2227,16 @@ export function detectMoves(
       };
 
       const flushDel = () => {
+        const segmentOffset = hunkSegment.dels.length;
+        for (const l of currentDel) hunkSegment.dels.push(l);
         if (currentDel.length >= minLines) {
           delRuns.push({
             runId: ++runCounter,
             fileId,
             path: sourcePath,
             hunkId,
+            segment: hunkSegment,
+            segmentOffset,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentDel,
@@ -1436,12 +2247,16 @@ export function detectMoves(
       };
 
       const flushAdd = () => {
+        const segmentOffset = hunkSegment.adds.length;
+        for (const l of currentAdd) hunkSegment.adds.push(l);
         if (currentAdd.length >= minLines) {
           addRuns.push({
             runId: ++runCounter,
             fileId,
             path: targetPath,
             hunkId,
+            segment: hunkSegment,
+            segmentOffset,
             hunkOldStart: hunk.oldStart,
             hunkNewStart: hunk.newStart,
             lines: currentAdd,
@@ -1489,15 +2304,29 @@ export function detectMoves(
           flushDel();
           flushAdd();
           if (line.type === "context") {
-            currentContext.push(line.text.trim());
+            const trimmed = line.text.trim();
+            const trimStarted = line.text.trimStart();
+            currentContext.push(trimmed);
             const bothNull = line.oldNumber == null && line.newNumber == null;
             if (line.oldNumber != null || bothNull) {
               const oldNum = line.oldNumber ?? oldLine;
+              hunkSegment.dels.push({
+                lineNumber: oldNum,
+                text: line.text,
+                trimmed,
+                trimStarted,
+              });
               oldDiffLines?.set(oldNum, line.text);
               oldLine = oldNum + 1;
             }
             if (line.newNumber != null || bothNull) {
               const newNum = line.newNumber ?? newLine;
+              hunkSegment.adds.push({
+                lineNumber: newNum,
+                text: line.text,
+                trimmed,
+                trimStarted,
+              });
               newDiffLines?.set(newNum, line.text);
               newLine = newNum + 1;
             }
@@ -1605,249 +2434,150 @@ export function detectMoves(
     }
   }
 
-  const substantiveLineIndex = new Map<string, Array<{ runIdx: number; lineIdx: number }>>();
-  for (let r = 0; r < delRuns.length; r++) {
-    const run = delRuns[r]!;
-    for (let i = 0; i < run.lines.length; i++) {
-      if (run.claimed[i]) continue;
-      const trimmed = run.lines[i]!.trimmed;
-      if (isSubstantive(trimmed)) {
-        let list = substantiveLineIndex.get(trimmed);
-        if (!list) {
-          list = [];
-          substantiveLineIndex.set(trimmed, list);
-        }
-        list.push({ runIdx: r, lineIdx: i });
-      }
-    }
-  }
+  const collectKgramPassGroups = (
+    getKey: (line: IndexedLine) => string,
+    baseKind: "exact" | "edited",
+    baseWeight: number,
+  ): CandidateGroup[] => {
+    const kgramIndex = new Map<string, Array<{ runIdx: number; lineIdx: number }>>();
 
-  // -------------------------------------------------------------
-  // Pass 1: Strict exact byte-equivalent line matches
-  // -------------------------------------------------------------
-  const exactIndex = new Map<string, Array<{ runIdx: number; lineIdx: number }>>();
-
-  for (let r = 0; r < delRuns.length; r++) {
-    const run = delRuns[r]!;
-    for (let i = 0; i <= run.lines.length - minLines; i++) {
-      let anyClaimed = false;
-      for (let k = 0; k < minLines; k++) {
-        if (run.claimed[i + k]) {
-          anyClaimed = true;
-          break;
-        }
-      }
-      if (anyClaimed) continue;
-
-      const kgram = run.lines
-        .slice(i, i + minLines)
-        .map((l) => l.text)
-        .join("\n");
-      let entries = exactIndex.get(kgram);
-      if (!entries) {
-        entries = [];
-        exactIndex.set(kgram, entries);
-      }
-      entries.push({ runIdx: r, lineIdx: i });
-    }
-  }
-
-  const exactCandidates: MatchCandidate[] = [];
-  const seenExact = new Set<string>();
-
-  pass1: for (let ar = 0; ar < addRuns.length; ar++) {
-    if (!checkBudget()) break pass1;
-    const aRun = addRuns[ar]!;
-
-    for (let j = 0; j <= aRun.lines.length - minLines; j++) {
-      if ((j & 127) === 0 && !checkBudget()) break pass1;
-      let anyClaimed = false;
-      for (let k = 0; k < minLines; k++) {
-        if (aRun.claimed[j + k]) {
-          anyClaimed = true;
-          break;
-        }
-      }
-      if (anyClaimed) continue;
-
-      const kgram = aRun.lines
-        .slice(j, j + minLines)
-        .map((l) => l.text)
-        .join("\n");
-      const matches = exactIndex.get(kgram);
-      if (!matches) continue;
-
-      for (const match of matches) {
-        candidateEvaluations++;
-        if (!checkBudget()) break pass1;
-
-        const dRun = delRuns[match.runIdx]!;
-        let dStart = match.lineIdx;
-        let aStart = j;
-
-        while (
-          dStart > 0 &&
-          aStart > 0 &&
-          !dRun.claimed[dStart - 1] &&
-          !aRun.claimed[aStart - 1] &&
-          dRun.lines[dStart - 1]?.text === aRun.lines[aStart - 1]?.text
-        ) {
-          dStart--;
-          aStart--;
-        }
-
-        let dEnd = match.lineIdx + minLines - 1;
-        let aEnd = j + minLines - 1;
-
-        while (
-          dEnd + 1 < dRun.lines.length &&
-          aEnd + 1 < aRun.lines.length &&
-          !dRun.claimed[dEnd + 1] &&
-          !aRun.claimed[aEnd + 1] &&
-          dRun.lines[dEnd + 1]?.text === aRun.lines[aEnd + 1]?.text
-        ) {
-          dEnd++;
-          aEnd++;
-        }
-
-        const matchLen = dEnd - dStart + 1;
-        if (matchLen < minLines) continue;
-
-        const key = `${match.runIdx}:${dStart}-${dEnd}->${ar}:${aStart}-${aEnd}`;
-        if (seenExact.has(key)) continue;
-        seenExact.add(key);
-
-        const subLines = dRun.lines.slice(dStart, dEnd + 1);
-        if (!hasMeaningfulContent(subLines)) continue;
-
-        if (isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, "exact", minLines)) {
-          continue;
-        }
-
-        exactCandidates.push({
-          delRunIdx: match.runIdx,
-          delStart: dStart,
-          delEnd: dEnd,
-          addRunIdx: ar,
-          addStart: aStart,
-          addEnd: aEnd,
-          length: matchLen,
-          kind: "exact",
-          text: subLines.map((l) => l.text).join("\n"),
-          score: matchLen * 10,
-        });
-
-        // If internal 1-line insertions/deletions connect this to adjacent matching lines in the same block,
-        // add a candidate covering the combined edited range
-        const withGaps = extendInternalGaps(dRun, dStart, dEnd, aRun, aStart, aEnd);
-        if (withGaps.hasInternalGap) {
-          const gLen = Math.max(
-            withGaps.dEnd - withGaps.dStart + 1,
-            withGaps.aEnd - withGaps.aStart + 1,
-          );
-          const subD = dRun.lines.slice(withGaps.dStart, withGaps.dEnd + 1);
-          const subA = aRun.lines.slice(withGaps.aStart, withGaps.aEnd + 1);
-          if (hasMeaningfulContent(subD) && hasMeaningfulContent(subA)) {
-            if (
-              !isSameHunkReplacement(
-                dRun,
-                withGaps.dStart,
-                withGaps.dEnd,
-                aRun,
-                withGaps.aStart,
-                withGaps.aEnd,
-                "edited",
-                minLines,
-              )
-            ) {
-              const gapKey = `${match.runIdx}:${withGaps.dStart}-${withGaps.dEnd}->${ar}:${withGaps.aStart}-${withGaps.aEnd}`;
-              if (!seenExact.has(gapKey)) {
-                seenExact.add(gapKey);
-                exactCandidates.push({
-                  delRunIdx: match.runIdx,
-                  delStart: withGaps.dStart,
-                  delEnd: withGaps.dEnd,
-                  addRunIdx: ar,
-                  addStart: withGaps.aStart,
-                  addEnd: withGaps.aEnd,
-                  length: gLen,
-                  kind: "edited",
-                  text: subD.map((l) => l.text).join("\n"),
-                  score: gLen * 9,
-                });
-              }
-            }
+    for (let r = 0; r < delRuns.length; r++) {
+      const run = delRuns[r]!;
+      for (let i = 0; i <= run.lines.length - minLines; i++) {
+        let anyClaimed = false;
+        for (let k = 0; k < minLines; k++) {
+          if (run.claimed[i + k]) {
+            anyClaimed = true;
+            break;
           }
         }
+        if (anyClaimed) continue;
+
+        const kgram = run.lines
+          .slice(i, i + minLines)
+          .map(getKey)
+          .join("\n");
+        let entries = kgramIndex.get(kgram);
+        if (!entries) {
+          entries = [];
+          kgramIndex.set(kgram, entries);
+        }
+        entries.push({ runIdx: r, lineIdx: i });
       }
     }
-  }
 
-  // Bridge adjacent matching fragments in the same run separated by small internal edits/inserts/deletes
-  const bridgedCandidates: MatchCandidate[] = [];
-  for (let i = 0; i < exactCandidates.length; i++) {
-    const c1 = exactCandidates[i]!;
-    for (let k = i + 1; k < exactCandidates.length; k++) {
-      const c2 = exactCandidates[k]!;
-      if (c1.delRunIdx !== c2.delRunIdx || c1.addRunIdx !== c2.addRunIdx) continue;
+    const baseCandidates: MatchCandidate[] = [];
+    const seenBase = new Set<string>();
 
-      let first = c1;
-      let second = c2;
-      if (first.delStart > second.delStart) {
-        first = c2;
-        second = c1;
-      }
+    scan: for (let ar = 0; ar < addRuns.length; ar++) {
+      if (!checkBudget()) break scan;
+      const aRun = addRuns[ar]!;
 
-      if (first.delEnd >= second.delStart || first.addEnd >= second.addStart) continue;
-
-      const delGap = second.delStart - first.delEnd - 1;
-      const addGap = second.addStart - first.addEnd - 1;
-
-      if (delGap <= 2 && addGap <= 2) {
-        const dRun = delRuns[first.delRunIdx]!;
-        const aRun = addRuns[first.addRunIdx]!;
-        const dStart = first.delStart;
-        const dEnd = second.delEnd;
-        const aStart = first.addStart;
-        const aEnd = second.addEnd;
-
-        const dSlice = dRun.lines.slice(dStart, dEnd + 1);
-        const aSlice = aRun.lines.slice(aStart, aEnd + 1);
-        const dLen = dSlice.length;
-        const aLen = aSlice.length;
-
-        if (isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, "edited", minLines)) {
-          continue;
+      for (let j = 0; j <= aRun.lines.length - minLines; j++) {
+        if ((j & 127) === 0 && !checkBudget()) break scan;
+        let anyClaimed = false;
+        for (let k = 0; k < minLines; k++) {
+          if (aRun.claimed[j + k]) {
+            anyClaimed = true;
+            break;
+          }
         }
+        if (anyClaimed) continue;
 
-        const lcs = computeLcs(dSlice, aSlice);
-        const sim = (2 * lcs) / (dLen + aLen);
+        const kgram = aRun.lines
+          .slice(j, j + minLines)
+          .map(getKey)
+          .join("\n");
+        const matches = kgramIndex.get(kgram);
+        if (!matches) continue;
 
-        if (sim >= minSimilarity) {
-          bridgedCandidates.push({
-            delRunIdx: first.delRunIdx,
+        for (const match of matches) {
+          candidateEvaluations++;
+          if (!checkBudget()) break scan;
+
+          const dRun = delRuns[match.runIdx]!;
+          let dStart = match.lineIdx;
+          let aStart = j;
+
+          while (
+            dStart > 0 &&
+            aStart > 0 &&
+            !dRun.claimed[dStart - 1] &&
+            !aRun.claimed[aStart - 1] &&
+            getKey(dRun.lines[dStart - 1]!) === getKey(aRun.lines[aStart - 1]!)
+          ) {
+            dStart--;
+            aStart--;
+          }
+
+          let dEnd = match.lineIdx + minLines - 1;
+          let aEnd = j + minLines - 1;
+
+          while (
+            dEnd + 1 < dRun.lines.length &&
+            aEnd + 1 < aRun.lines.length &&
+            !dRun.claimed[dEnd + 1] &&
+            !aRun.claimed[aEnd + 1] &&
+            getKey(dRun.lines[dEnd + 1]!) === getKey(aRun.lines[aEnd + 1]!)
+          ) {
+            dEnd++;
+            aEnd++;
+          }
+
+          const matchLen = dEnd - dStart + 1;
+          if (matchLen < minLines) continue;
+
+          const key = `${match.runIdx}:${dStart}-${dEnd}->${ar}:${aStart}-${aEnd}`;
+          if (seenBase.has(key)) continue;
+          seenBase.add(key);
+
+          const subLines = dRun.lines.slice(dStart, dEnd + 1);
+          if (!hasMeaningfulContent(subLines)) continue;
+
+          if (
+            isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, minLines, minSimilarity)
+          ) {
+            continue;
+          }
+
+          baseCandidates.push({
+            delRunIdx: match.runIdx,
             delStart: dStart,
             delEnd: dEnd,
-            addRunIdx: first.addRunIdx,
+            addRunIdx: ar,
             addStart: aStart,
             addEnd: aEnd,
-            length: Math.max(dLen, aLen),
-            kind: "edited",
-            text: dSlice.map((l) => l.text).join("\n"),
-            score: Math.round(sim * Math.max(dLen, aLen) * 9),
+            length: matchLen,
+            kind: baseKind,
+            text: subLines.map(getKey).join("\n"),
+            score: matchLen * baseWeight,
           });
         }
       }
     }
-  }
-  exactCandidates.push(...bridgedCandidates);
 
-  const exactGroups = filterCandidatesWithFanOut(
-    exactCandidates,
-    delRuns,
-    addRuns,
-    contextHaystack,
-  );
+    const baseGroups = filterCandidatesWithFanOut(
+      baseCandidates,
+      delRuns,
+      addRuns,
+      contextHaystack,
+    );
+    return expandSingleGroupsWithInternalEdits(
+      baseCandidates,
+      baseGroups,
+      delRuns,
+      addRuns,
+      getKey,
+      baseWeight,
+      minLines,
+      minSimilarity,
+    );
+  };
+
+  // -------------------------------------------------------------
+  // Pass 1: Strict exact byte-equivalent line matches
+  // -------------------------------------------------------------
+  const exactGroups = collectKgramPassGroups((l) => l.text, "exact", 10);
   if (processCandidateGroups(exactGroups, delRuns, addRuns, moves, maxMoves)) {
     curtailed = true;
   }
@@ -1870,127 +2600,7 @@ export function detectMoves(
   // Pass 2: Indentation-adjusted moves (kind: "edited")
   // -------------------------------------------------------------
   if (checkBudget() && moves.length < maxMoves) {
-    const indentIndex = new Map<string, Array<{ runIdx: number; lineIdx: number }>>();
-
-    for (let r = 0; r < delRuns.length; r++) {
-      const run = delRuns[r]!;
-      for (let i = 0; i <= run.lines.length - minLines; i++) {
-        let anyClaimed = false;
-        for (let k = 0; k < minLines; k++) {
-          if (run.claimed[i + k]) {
-            anyClaimed = true;
-            break;
-          }
-        }
-        if (anyClaimed) continue;
-
-        const kgram = run.lines
-          .slice(i, i + minLines)
-          .map((l) => l.trimStarted)
-          .join("\n");
-        let entries = indentIndex.get(kgram);
-        if (!entries) {
-          entries = [];
-          indentIndex.set(kgram, entries);
-        }
-        entries.push({ runIdx: r, lineIdx: i });
-      }
-    }
-
-    const indentCandidates: MatchCandidate[] = [];
-    const seenIndent = new Set<string>();
-
-    pass2: for (let ar = 0; ar < addRuns.length; ar++) {
-      if (!checkBudget()) break pass2;
-      const aRun = addRuns[ar]!;
-
-      for (let j = 0; j <= aRun.lines.length - minLines; j++) {
-        if ((j & 127) === 0 && !checkBudget()) break pass2;
-        let anyClaimed = false;
-        for (let k = 0; k < minLines; k++) {
-          if (aRun.claimed[j + k]) {
-            anyClaimed = true;
-            break;
-          }
-        }
-        if (anyClaimed) continue;
-
-        const kgram = aRun.lines
-          .slice(j, j + minLines)
-          .map((l) => l.trimStarted)
-          .join("\n");
-        const matches = indentIndex.get(kgram);
-        if (!matches) continue;
-
-        for (const match of matches) {
-          candidateEvaluations++;
-          if (!checkBudget()) break pass2;
-
-          const dRun = delRuns[match.runIdx]!;
-          let dStart = match.lineIdx;
-          let aStart = j;
-
-          while (
-            dStart > 0 &&
-            aStart > 0 &&
-            !dRun.claimed[dStart - 1] &&
-            !aRun.claimed[aStart - 1] &&
-            dRun.lines[dStart - 1]?.trimStarted === aRun.lines[aStart - 1]?.trimStarted
-          ) {
-            dStart--;
-            aStart--;
-          }
-
-          let dEnd = match.lineIdx + minLines - 1;
-          let aEnd = j + minLines - 1;
-
-          while (
-            dEnd + 1 < dRun.lines.length &&
-            aEnd + 1 < aRun.lines.length &&
-            !dRun.claimed[dEnd + 1] &&
-            !aRun.claimed[aEnd + 1] &&
-            dRun.lines[dEnd + 1]?.trimStarted === aRun.lines[aEnd + 1]?.trimStarted
-          ) {
-            dEnd++;
-            aEnd++;
-          }
-
-          const matchLen = dEnd - dStart + 1;
-          if (matchLen < minLines) continue;
-
-          const key = `${match.runIdx}:${dStart}-${dEnd}->${ar}:${aStart}-${aEnd}`;
-          if (seenIndent.has(key)) continue;
-          seenIndent.add(key);
-
-          const subLines = dRun.lines.slice(dStart, dEnd + 1);
-          if (!hasMeaningfulContent(subLines)) continue;
-
-          if (isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, "edited", minLines)) {
-            continue;
-          }
-
-          indentCandidates.push({
-            delRunIdx: match.runIdx,
-            delStart: dStart,
-            delEnd: dEnd,
-            addRunIdx: ar,
-            addStart: aStart,
-            addEnd: aEnd,
-            length: matchLen,
-            kind: "edited",
-            text: subLines.map((l) => l.trimStarted).join("\n"),
-            score: matchLen * 8,
-          });
-        }
-      }
-    }
-
-    const indentGroups = filterCandidatesWithFanOut(
-      indentCandidates,
-      delRuns,
-      addRuns,
-      contextHaystack,
-    );
+    const indentGroups = collectKgramPassGroups((l) => l.trimStarted, "edited", 8);
     if (processCandidateGroups(indentGroups, delRuns, addRuns, moves, maxMoves)) {
       curtailed = true;
     }
@@ -2015,10 +2625,20 @@ export function detectMoves(
         if (!checkBudget()) break pass3;
         const aRun = addRuns[ar]!;
 
-        // Fast rejection for same hunk if both runs are in the exact same hunk
-        if (dRun.fileId === aRun.fileId && dRun.hunkId === aRun.hunkId) {
-          const hunkDisp = Math.abs(dRun.hunkOldStart - aRun.hunkNewStart);
-          if (hunkDisp <= 1) continue;
+        // Fast skip for same hunk segment when fewer than `minLines` lines on either
+        // side remain unpaired in the monotonic in-place alignment.
+        if (
+          (dRun.fileId === aRun.fileId || dRun.path === aRun.path) &&
+          dRun.segment.segmentId === aRun.segment.segmentId
+        ) {
+          const seg = dRun.segment;
+          const align = getSegmentAlignment(seg);
+          if (
+            seg.dels.length - align.pairedCount < minLines ||
+            seg.adds.length - align.pairedCount < minLines
+          ) {
+            continue;
+          }
         }
 
         // Anchor lines to seed lightly edited regions
@@ -2036,74 +2656,7 @@ export function detectMoves(
             candidateEvaluations++;
             if (!checkBudget()) break pass3;
 
-            // Expand outward with lookahead to handle internal insertions/deletions
-            let dStart = di;
-            let aStart = ai;
-
-            while (dStart > 0 && aStart > 0) {
-              if (dRun.claimed[dStart - 1] || aRun.claimed[aStart - 1]) break;
-              const prevD1 = dRun.lines[dStart - 1]?.trimmed ?? "";
-              const prevA1 = aRun.lines[aStart - 1]?.trimmed ?? "";
-
-              if (prevD1 === prevA1 || isLineSimilar(prevD1, prevA1)) {
-                dStart--;
-                aStart--;
-              } else if (
-                dStart > 1 &&
-                !dRun.claimed[dStart - 2] &&
-                (dRun.lines[dStart - 2]?.trimmed === prevA1 ||
-                  isLineSimilar(dRun.lines[dStart - 2]?.trimmed ?? "", prevA1))
-              ) {
-                // Deletion in target
-                dStart -= 2;
-                aStart--;
-              } else if (
-                aStart > 1 &&
-                !aRun.claimed[aStart - 2] &&
-                (prevD1 === aRun.lines[aStart - 2]?.trimmed ||
-                  isLineSimilar(prevD1, aRun.lines[aStart - 2]?.trimmed ?? ""))
-              ) {
-                // Insertion in target
-                dStart--;
-                aStart -= 2;
-              } else {
-                break;
-              }
-            }
-
-            let dEnd = di;
-            let aEnd = ai;
-
-            while (dEnd + 1 < dRun.lines.length && aEnd + 1 < aRun.lines.length) {
-              if (dRun.claimed[dEnd + 1] || aRun.claimed[aEnd + 1]) break;
-              const nextD1 = dRun.lines[dEnd + 1]?.trimmed ?? "";
-              const nextA1 = aRun.lines[aEnd + 1]?.trimmed ?? "";
-
-              if (nextD1 === nextA1 || isLineSimilar(nextD1, nextA1)) {
-                dEnd++;
-                aEnd++;
-              } else if (
-                dEnd + 2 < dRun.lines.length &&
-                !dRun.claimed[dEnd + 2] &&
-                (dRun.lines[dEnd + 2]?.trimmed === nextA1 ||
-                  isLineSimilar(dRun.lines[dEnd + 2]?.trimmed ?? "", nextA1))
-              ) {
-                // Deletion in target
-                dEnd += 2;
-                aEnd++;
-              } else if (
-                aEnd + 2 < aRun.lines.length &&
-                !aRun.claimed[aEnd + 2] &&
-                (nextD1 === aRun.lines[aEnd + 2]?.trimmed ||
-                  isLineSimilar(nextD1, aRun.lines[aEnd + 2]?.trimmed ?? ""))
-              ) {
-                // Insertion in target
-                dEnd++;
-                aEnd += 2;
-              } else {
-                break;
-              }
-            }
+            const { dStart, dEnd, aStart, aEnd } = expandOutwardSimilar(dRun, aRun, di, ai);
 
             const dLen = dEnd - dStart + 1;
             const aLen = aEnd - aStart + 1;
@@ -2118,7 +2671,9 @@ export function detectMoves(
 
             if (!hasMeaningfulContent(dSlice) || !hasMeaningfulContent(aSlice)) continue;
 
-            if (isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, "edited", minLines)) {
+            if (
+              isSameHunkReplacement(dRun, dStart, dEnd, aRun, aStart, aEnd, minLines, minSimilarity)
+            ) {
               continue;
             }
 

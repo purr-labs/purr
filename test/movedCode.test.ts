@@ -3032,3 +3032,549 @@ diff --git a/dest2.ts b/dest2.ts
     assert.equal(m.groupSize, 2);
   }
 });
+
+/* ------------------------------------------------------------- re-indented internal-gap & replacement bridging */
+
+void test("detectMoves expands re-indented extracted method body across parameterized 1-line edits as a single whole-line move", () => {
+  // Regression for PR #419 src/diffSearch.ts (`blobsAtRight` lifted out of `searchSourcesFor`
+  // into curried `blobsAtRightOf`, dedented by 2 spaces with 3 parameterized internal lines).
+  const diff = `diff --git a/src/diffSearch.ts b/src/diffSearch.ts
+index 6be37efa..f22fd427 100644
+--- a/src/diffSearch.ts
++++ b/src/diffSearch.ts
+@@ -255,4 +255,26 @@ export interface SearchSources {
+   blobsAtRight?: (paths: readonly string[]) => Promise<Record<string, string>>;
+ }
+ 
++/**
++ * Right-side blob oids for \`paths\`: the shown diff's new blobs first (no git
++ * call for a changed file), then \`git.blobsAt\` for the rest. A failed lookup
++ * leaves its paths out rather than failing the search.
++ */
++const blobsAtRightOf =
++  (shown: () => Promise<DiffFile[]>, right: string, dir: string) =>
++  async (paths: readonly string[]): Promise<Record<string, string>> => {
++    if (paths.length === 0) return {};
++    const files = await shown().catch((): DiffFile[] => []);
++    const known: Record<string, string> = {};
++    for (const file of files) {
++      if (file.path && file.newBlob) known[file.path] = file.newBlob;
++    }
++    const missing = paths.filter((p) => !known[p]);
++    if (missing.length === 0) return known;
++    const fromGit = await git
++      .blobsAt(right, missing, dir)
++      .catch((): Record<string, string> => ({}));
++    return { ...known, ...fromGit };
++  };
++
+ export const searchSourcesFor = (
+@@ -289,17 +311,4 @@ export const searchSourcesFor = (
+     scopePaths: async () => scopePathsOf(await load("shown")),
+-    blobsAtRight: async (paths) => {
+-      if (paths.length === 0) return {};
+-      const shown = await load("shown").catch(() => []);
+-      const known: Record<string, string> = {};
+-      for (const file of shown) {
+-        if (file.path && file.newBlob) known[file.path] = file.newBlob;
+-      }
+-      const missing = paths.filter((p) => !known[p]);
+-      if (missing.length === 0) return known;
+-      const fromGit = await git
+-        .blobsAt(resolved.right, missing, session.dir)
+-        .catch((): Record<string, string> => ({}));
+-      return { ...known, ...fromGit };
+-    },
++    blobsAtRight: blobsAtRightOf(() => load("shown"), resolved.right, session.dir),
+   };
+ };
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/diffSearch.ts",
+    startLine: 291,
+    endLine: 302,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/diffSearch.ts",
+    startLine: 266,
+    endLine: 277,
+  });
+});
+
+void test("detectMoves handles re-indented moved functions with an internal line insertion as a single edited range", () => {
+  const diff = `diff --git a/src/oldService.ts b/src/oldService.ts
+--- a/src/oldService.ts
++++ b/src/oldService.ts
+@@ -1,7 +1,1 @@
+-function processOrder(orderId: string, amount: number) {
+-  validateOrder(orderId);
+-  chargeCard(amount);
+-  sendReceipt(orderId);
+-  return { status: "completed" };
+-}
+ context
+diff --git a/src/newService.ts b/src/newService.ts
+new file mode 100644
+--- /dev/null
++++ b/src/newService.ts
+@@ -0,0 +1,9 @@
++export function createOrderProcessor() {
++  function processOrder(orderId: string, amount: number) {
++    validateOrder(orderId);
++    auditLog("process_order", orderId);
++    chargeCard(amount);
++    sendReceipt(orderId);
++    return { status: "completed" };
++  }
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/oldService.ts",
+    startLine: 1,
+    endLine: 6,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/newService.ts",
+    startLine: 2,
+    endLine: 8,
+  });
+});
+
+void test("detectMoves Pass 3 lookahead steps across a 1-line replacement onto a substantive matching outer line", () => {
+  const diff = `diff --git a/src/old_loader.ts b/src/old_loader.ts
+--- a/src/old_loader.ts
++++ b/src/old_loader.ts
+@@ -10,8 +10,1 @@
+-  if (paths.length === 0) return {};
+-  const shown = await load("shown").catch(() => []);
+-  const known: Record<string, string> = {};
+-  for (const file of shown) {
+-    if (file.path && file.oldBlob) known[file.path] = file.oldBlob;
+-  }
+-  return known;
+ context
+diff --git a/src/new_loader.ts b/src/new_loader.ts
+new file mode 100644
+--- /dev/null
++++ b/src/new_loader.ts
+@@ -0,0 +1,7 @@
++if (targetPaths.length === 0) return {};
++const files = await fetchEntries().catch((): Entry[] => []);
++const known: Record<string, string> = {};
++for (const file of files) {
++  if (file.path && file.newBlob) known[file.path] = file.newBlob;
++}
++return known;
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  assert.equal(move.kind, "edited");
+  assert.deepEqual(move.source, {
+    path: "src/old_loader.ts",
+    startLine: 10,
+    endLine: 16,
+  });
+  assert.deepEqual(move.target, {
+    path: "src/new_loader.ts",
+    startLine: 1,
+    endLine: 7,
+  });
+});
+
+void test("detectMoves does not bridge across a rewritten function header onto an adjacent function's lone closing brace", () => {
+  const diff = `diff --git a/src/a.ts b/src/a.ts
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -1,8 +1,1 @@
+-  finishUnrelatedOldWork();
+-}
+-function oldHelperName(raw: string) {
+-  const normalized = raw.trim();
+-  validateInput(normalized);
+-  return formatOutput(normalized);
+-}
+ context
+diff --git a/src/b.ts b/src/b.ts
+new file mode 100644
+--- /dev/null
++++ b/src/b.ts
+@@ -0,0 +1,7 @@
++  completeDifferentTask();
++}
++function renamedHelperFn(raw: string, strict: boolean) {
++  const normalized = raw.trim();
++  validateInput(normalized);
++  return formatOutput(normalized);
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  const move = result.moves[0]!;
+  // Must NOT jump over line 3 (`function ...`) onto line 2 (`}` of the preceding unrelated function)
+  assert.equal(move.source.startLine, 4);
+  assert.equal(move.target.startLine, 4);
+});
+
+void test("detectMoves suppresses in-place JSX wrapper re-indentation and duplicate sibling cross-matches while preserving cross-file extractions", () => {
+  // Regression for PR #419 CommitViewer.tsx: wrapping a large JSX subtree containing two
+  // repeated <colgroup> blocks in <div data-find-document> (+2 spaces indent) with extra
+  // attributes inserted at the top of the hunk must NOT emit bogus same-hunk moves, while
+  // still detecting a block genuinely extracted from that hunk into another file.
+  const diff = `diff --git a/web/src/CommitViewer.tsx b/web/src/CommitViewer.tsx
+--- a/web/src/CommitViewer.tsx
++++ b/web/src/CommitViewer.tsx
+@@ -100,28 +100,32 @@ export function CommitViewer() {
+   return (
+-    <div className={styles.diffScroll} ref={scrollRef}>
+-      {isPending && (
+-        <div className={styles.emptyState}>
+-          <LoadingLine text="Loading diff" />
+-        </div>
+-      )}
+-      <div className={styles.extractedBanner}>
+-        <span>Shared status notice</span>
+-        <button onClick={onReset}>Reset view</button>
+-      </div>
+-      {view === "split" && (
+-        <table className={styles.diffTable}>
+-          <colgroup>
+-            <col className={styles.linenoCol} />
+-            <col />
+-          </colgroup>
+-        </table>
+-      )}
+-      {view === "unified" && (
+-        <table className={styles.diffTable}>
+-          <colgroup>
+-            <col className={styles.linenoCol} />
+-            <col />
+-          </colgroup>
+-        </table>
+-      )}
+-    </div>
++    <div
++      className={styles.diffScroll}
++      ref={scrollRef}
++      data-find-root
++      data-panel-id={pane}
++      data-find-open={findOpen || undefined}
++    >
++      <div data-find-document>
++        {isPending && (
++          <div className={styles.emptyState}>
++            <LoadingLine text="Loading diff" />
++          </div>
++        )}
++        {view === "split" && (
++          <table className={styles.diffTable} data-owner={owner} data-repo={repo}>
++            <colgroup>
++              <col className={styles.linenoCol} />
++              <col />
++            </colgroup>
++          </table>
++        )}
++        {view === "unified" && (
++          <table className={styles.diffTable} data-owner={owner} data-repo={repo}>
++            <colgroup>
++              <col className={styles.linenoCol} />
++              <col />
++            </colgroup>
++          </table>
++        )}
++      </div>
++    </div>
+   );
+diff --git a/web/src/BlobPane.tsx b/web/src/BlobPane.tsx
+--- /dev/null
++++ b/web/src/BlobPane.tsx
+@@ -0,0 +1,6 @@
++export function ExtractedBanner({ onReset }: { onReset: () => void }) {
++  return (
++    <div className={styles.extractedBanner}>
++      <span>Shared status notice</span>
++      <button onClick={onReset}>Reset view</button>
++    </div>
++  );
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  // Only the genuine cross-file extraction to BlobPane.tsx may be emitted;
+  // zero bogus same-hunk moves inside CommitViewer.tsx.
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.source.path, "web/src/CommitViewer.tsx");
+  assert.equal(result.moves[0]!.target.path, "web/src/BlobPane.tsx");
+});
+
+void test("detectMoves suppresses in-place ternary wrapping of an existing expression", () => {
+  // Regression for PR #419 web/src/queries/keys.ts (`commitDiffKey`).
+  const diff = `diff --git a/web/src/queries/keys.ts b/web/src/queries/keys.ts
+--- a/web/src/queries/keys.ts
++++ b/web/src/queries/keys.ts
+@@ -1124,12 +1124,25 @@ export const commitDiffKey = (
+ ) =>
+-  [
+-    "pr",
+-    typeof pr === "string" ? pr : prKey(pr),
+-    "commitDiff",
+-    snapshotId,
+-    oid,
+-    path ?? "",
+-    hideWhitespace ?? false,
+-    parent,
+-  ] as const;
++  context !== undefined && context !== 3
++    ? ([
++        "pr",
++        typeof pr === "string" ? pr : prKey(pr),
++        "commitDiff",
++        snapshotId,
++        oid,
++        path ?? "",
++        hideWhitespace ?? false,
++        parent,
++        context,
++      ] as const)
++    : ([
++        "pr",
++        typeof pr === "string" ? pr : prKey(pr),
++        "commitDiff",
++        snapshotId,
++        oid,
++        path ?? "",
++        hideWhitespace ?? false,
++        parent,
++      ] as const);
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 0);
+});
+
+void test("detectMoves detects a sub-block genuinely reordered across an in-place re-indented body without marking the stationary body moved", () => {
+  const diff = `diff --git a/src/panel.ts b/src/panel.ts
+--- a/src/panel.ts
++++ b/src/panel.ts
+@@ -1,15 +1,17 @@
+-function movedHelper(x: number): number {
+-  const scaled = x * 100;
+-  recordHelperCall(scaled);
+-  return scaled;
+-}
+-const stepOne = initializePanelState();
+-const stepTwo = computeLayoutBounds(stepOne);
+-const stepThree = attachResizeListener(stepTwo);
+-const stepFour = hydrateInitialSelection(stepThree);
+-const stepFive = scheduleFirstPaint(stepFour);
+-const stepSix = finalizePanelMount(stepFive);
++export function setupPanelScope() {
++  const stepOne = initializePanelState();
++  const stepTwo = computeLayoutBounds(stepOne);
++  const stepThree = attachResizeListener(stepTwo);
++  const stepFour = hydrateInitialSelection(stepThree);
++  const stepFive = scheduleFirstPaint(stepFour);
++  const stepSix = finalizePanelMount(stepFive);
++  function movedHelper(x: number): number {
++    const scaled = x * 100;
++    recordHelperCall(scaled);
++    return scaled;
++  }
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.deepEqual(result.moves[0]!.source, {
+    path: "src/panel.ts",
+    startLine: 1,
+    endLine: 5,
+  });
+  assert.deepEqual(result.moves[0]!.target, {
+    path: "src/panel.ts",
+    startLine: 8,
+    endLine: 12,
+  });
+});
+
+void test("detectMoves does not suppress a cross-file move when a similar-shaped sibling function replaces it in-place", () => {
+  // Adversarial regression: `computeShipping` moves verbatim to `src/shipping.ts` while
+  // a sibling function `computeDiscount` (sharing identical control-flow lines and >=0.60
+  // line similarity on edited lines) is added in `src/cart.ts` in the same hunk.
+  const diff = `diff --git a/src/cart.ts b/src/cart.ts
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -1,7 +1,7 @@
+-function computeShipping(items: CartItem[]) {
+-  let total = 0;
+-  for (const x of items) {
+-    total += x.shippingCost;
+-  }
+-  return total;
+-}
++function computeHandling(items: CartItem[]) {
++  let total = 0;
++  for (const x of items) {
++    total += x.handlingCost;
++  }
++  return total;
++}
+diff --git a/src/shipping.ts b/src/shipping.ts
+new file mode 100644
+--- /dev/null
++++ b/src/shipping.ts
+@@ -0,0 +1,7 @@
++function computeShipping(items: CartItem[]) {
++  let total = 0;
++  for (const x of items) {
++    total += x.shippingCost;
++  }
++  return total;
++}
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.equal(result.moves[0]!.kind, "exact");
+  assert.deepEqual(result.moves[0]!.source, {
+    path: "src/cart.ts",
+    startLine: 1,
+    endLine: 7,
+  });
+  assert.deepEqual(result.moves[0]!.target, {
+    path: "src/shipping.ts",
+    startLine: 1,
+    endLine: 7,
+  });
+});
+
+void test("detectMoves chains 3 consecutive fragments separated by 2-line edits into one move", () => {
+  const diff = `diff --git a/src/old_pipeline.ts b/src/old_pipeline.ts
+--- a/src/old_pipeline.ts
++++ b/src/old_pipeline.ts
+@@ -1,20 +1,1 @@
+-  const stage1A = normalizeRecords(rawRecords);
+-  const stage1B = filterInvalidRecords(stage1A);
+-  const stage1C = indexRecordsByKey(stage1B);
+-  const stage1D = freezeIndexSnapshot(stage1C);
+-  const stage1E = verifySnapshotIntegrity(stage1D);
+-  const oldMetricOne = reportLegacyCounter("s1", stage1E.size);
+-  const oldMetricTwo = flushLegacyCounter(oldMetricOne);
+-  const stage2A = resolveDependencies(stage1E);
+-  const stage2B = topologicallySortGraph(stage2A);
+-  const stage2C = detectCycleViolations(stage2B);
+-  const stage2D = partitionExecutionBatches(stage2C);
+-  const stage2E = validateBatchQuotas(stage2D);
+-  const oldTraceOne = beginLegacySpan("s2");
+-  const oldTraceTwo = closeLegacySpan(oldTraceOne);
+-  const stage3A = executeBatchPlan(stage2E);
+-  const stage3B = collectBatchOutcomes(stage3A);
+-  const stage3C = summarizePipelineRun(stage3B);
+-  const stage3D = persistPipelineSummary(stage3C);
+-  return stage3D;
+ context
+diff --git a/src/new_pipeline.ts b/src/new_pipeline.ts
+new file mode 100644
+--- /dev/null
++++ b/src/new_pipeline.ts
+@@ -0,0 +1,19 @@
++    const stage1A = normalizeRecords(rawRecords);
++    const stage1B = filterInvalidRecords(stage1A);
++    const stage1C = indexRecordsByKey(stage1B);
++    const stage1D = freezeIndexSnapshot(stage1C);
++    const stage1E = verifySnapshotIntegrity(stage1D);
++    const telemetryA = emitPipelineGauge("stage_one", stage1E.size);
++    const telemetryB = recordStageCheckpoint(telemetryA);
++    const stage2A = resolveDependencies(stage1E);
++    const stage2B = topologicallySortGraph(stage2A);
++    const stage2C = detectCycleViolations(stage2B);
++    const stage2D = partitionExecutionBatches(stage2C);
++    const stage2E = validateBatchQuotas(stage2D);
++    const spanHandle = startStructuredTrace("stage_two");
++    const spanClosed = finishStructuredTrace(spanHandle);
++    const stage3A = executeBatchPlan(stage2E);
++    const stage3B = collectBatchOutcomes(stage3A);
++    const stage3C = summarizePipelineRun(stage3B);
++    const stage3D = persistPipelineSummary(stage3C);
++    return stage3D;
+`;
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.deepEqual(result.moves[0]!.source, {
+    path: "src/old_pipeline.ts",
+    startLine: 1,
+    endLine: 19,
+  });
+  assert.deepEqual(result.moves[0]!.target, {
+    path: "src/new_pipeline.ts",
+    startLine: 1,
+    endLine: 19,
+  });
+});
+
+void test("detectMoves expands >50-line re-indented functions across an internal edit without hitting MAX_LCS_CELLS cliff", () => {
+  const beforeLines: string[] = [];
+  const afterLines: string[] = [];
+  for (let i = 1; i <= 60; i++) {
+    if (i === 30) {
+      beforeLines.push(`  const computed30 = legacyTransform(step29, session.config);`);
+      afterLines.push(`    const computed30 = modernTransform(step29, activeOptions);`);
+    } else {
+      beforeLines.push(`  const step${i} = advanceComputation(${i}, inputPayload);`);
+      afterLines.push(`    const step${i} = advanceComputation(${i}, inputPayload);`);
+    }
+  }
+
+  const diff = [
+    "diff --git a/src/large_old.ts b/src/large_old.ts",
+    "--- a/src/large_old.ts",
+    "+++ b/src/large_old.ts",
+    "@@ -1,61 +1,1 @@",
+    ...beforeLines.map((l) => `-${l}`),
+    " context",
+    "diff --git a/src/large_new.ts b/src/large_new.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/src/large_new.ts",
+    "@@ -0,0 +1,60 @@",
+    ...afterLines.map((l) => `+${l}`),
+    "",
+  ].join("\n");
+
+  const files = parseDiff(diff);
+  const result = detectMoves(files);
+
+  assert.equal(result.moves.length, 1);
+  assert.deepEqual(result.moves[0]!.source, {
+    path: "src/large_old.ts",
+    startLine: 1,
+    endLine: 60,
+  });
+  assert.deepEqual(result.moves[0]!.target, {
+    path: "src/large_new.ts",
+    startLine: 1,
+    endLine: 60,
+  });
+});

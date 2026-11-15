@@ -47,12 +47,12 @@ import {
   gutterGestureProps,
 } from "../lib/gutterDrag.ts";
 import { inSelection } from "../lib/lineSelection.ts";
-import { alignMoveLines, getMoveGroup, isGroupMove } from "../lib/movedCode.ts";
+import { getMoveGroup, isGroupMove, layoutMoveLines } from "../lib/movedCode.ts";
 import { splitLineForMove } from "../lib/movePartial.ts";
 import { deriveMoveCoverage, markBothSidesReviewed } from "../lib/moveReview.ts";
 import { toggleOn } from "../lib/reviewProgress.ts";
 import { parseScope } from "../lib/scope.ts";
-import { renderPairHtml } from "../lib/pairHighlight.ts";
+import { markedLineHtml } from "../lib/pairHighlight.ts";
 import {
   cachedDiff,
   diffQuery,
@@ -439,19 +439,26 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     return buildTrailingContextRows(srcLines, tgtLines);
   }, [contextLines, endpoints.sourceTrailing, endpoints.targetTrailing, linesFor]);
 
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+
   const movedRows = useMemo(() => {
     if (!query.data) return [];
-    const pairs = alignMoveLines(
+    const pairs = layoutMoveLines(
       query.data.sourceLines,
       query.data.targetLines,
       effectiveMove.source.startLine,
       effectiveMove.target.startLine,
+      {
+        whitespace: hideWhitespace ? "none" : "all",
+        sourceLocation: effectiveMove.source,
+        targetLocation: effectiveMove.target,
+      },
     );
     return pairs.map((pair) => ({
       ...pair,
       isContext: false as const,
     }));
-  }, [query.data, effectiveMove.source.startLine, effectiveMove.target.startLine]);
+  }, [query.data, effectiveMove.source, effectiveMove.target, hideWhitespace]);
 
   const allRows = useMemo(() => {
     return [...leadingRows, ...movedRows, ...trailingRows];
@@ -1214,9 +1221,6 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           ? lineHtml(targetHighlight, pair.targetLineNumber, pair.targetText)
                           : null;
 
-                      const movedSrc = srcSplit ? srcSplit.moved : pair.sourceText;
-                      const movedTgt = tgtSplit ? tgtSplit.moved : pair.targetText;
-
                       const movedSrcHtml =
                         srcFullHtml !== null
                           ? srcSplit?.isPartial
@@ -1245,29 +1249,25 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                         movedLeftHtml = movedSrcHtml;
                         movedRightHtml = movedTgtHtml;
                       } else if (pair.status === "edited") {
-                        if (
-                          movedSrc !== null &&
-                          movedTgt !== null &&
-                          movedSrcHtml !== null &&
+                        movedLeftHtml =
+                          movedSrcHtml !== null
+                            ? markedLineHtml(movedSrcHtml, pair.sourceMarks)
+                            : null;
+                        movedRightHtml =
                           movedTgtHtml !== null
-                        ) {
-                          const rendered = renderPairHtml(
-                            movedSrc,
-                            movedTgt,
-                            movedSrcHtml,
-                            movedTgtHtml,
-                          );
-                          movedLeftHtml = rendered.oldHtml;
-                          movedRightHtml = rendered.newHtml;
-                        } else {
-                          movedLeftHtml = movedSrcHtml;
-                          movedRightHtml = movedTgtHtml;
-                        }
+                            ? markedLineHtml(movedTgtHtml, pair.targetMarks)
+                            : null;
                       } else if (pair.status === "added") {
                         movedLeftHtml = null;
-                        movedRightHtml = movedTgtHtml;
+                        movedRightHtml =
+                          movedTgtHtml !== null
+                            ? markedLineHtml(movedTgtHtml, pair.targetMarks)
+                            : null;
                       } else if (pair.status === "deleted") {
-                        movedLeftHtml = movedSrcHtml;
+                        movedLeftHtml =
+                          movedSrcHtml !== null
+                            ? markedLineHtml(movedSrcHtml, pair.sourceMarks)
+                            : null;
                         movedRightHtml = null;
                       }
 

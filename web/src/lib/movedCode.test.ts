@@ -164,6 +164,51 @@ describe("alignMoveLines", () => {
       },
     ]);
   });
+
+  it("aligns re-indented moves containing an inserted line without off-by-one drift", () => {
+    const sourceLines = [
+      "function processOrder(orderId: string, amount: number) {",
+      "  validateOrder(orderId);",
+      "  chargeCard(amount);",
+      "  sendReceipt(orderId);",
+      '  return { status: "completed" };',
+      "}",
+    ];
+    const targetLines = [
+      "  function processOrder(orderId: string, amount: number) {",
+      "    validateOrder(orderId);",
+      '    auditLog("process_order", orderId);',
+      "    chargeCard(amount);",
+      "    sendReceipt(orderId);",
+      '    return { status: "completed" };',
+      "  }",
+    ];
+
+    const aligned = alignMoveLines(sourceLines, targetLines, 1, 2);
+
+    expect(aligned).toHaveLength(7);
+    expect(aligned[0]!.sourceLineNumber).toBe(1);
+    expect(aligned[0]!.targetLineNumber).toBe(2);
+    expect(aligned[1]!.sourceLineNumber).toBe(2);
+    expect(aligned[1]!.targetLineNumber).toBe(3);
+    // Inserted auditLog line gets a spacer on source rather than misaligning chargeCard
+    expect(aligned[2]).toEqual({
+      sourceLineNumber: null,
+      sourceText: null,
+      targetLineNumber: 4,
+      targetText: '    auditLog("process_order", orderId);',
+      status: "added",
+    });
+    expect(aligned[3]!.sourceLineNumber).toBe(3);
+    expect(aligned[3]!.targetLineNumber).toBe(5);
+    expect(aligned[6]!.sourceLineNumber).toBe(6);
+    expect(aligned[6]!.targetLineNumber).toBe(8);
+  });
+
+  it("does not treat splitting an identifier with whitespace ('ab' -> 'a b') as unchanged when whitespace is 'none'", () => {
+    const aligned = alignMoveLines(["ab"], ["a b"], 1, 1, { whitespace: "none" });
+    expect(aligned[0]!.status).toBe("edited");
+  });
 });
 
 describe("getMovesForFile", () => {
