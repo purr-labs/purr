@@ -425,11 +425,12 @@ export const visibleFiles = (
   hideReviewed: boolean,
   sortMode: FileSortMode = "path",
   direction: SortDirection = defaultSortDirection(sortMode),
+  pinnedPaths?: ReadonlySet<string>,
 ): FileView[] => {
   const compiled = compilePathFilter(filter);
   return sortFiles(
     files.filter((file) => {
-      if (hideReviewed && file.reviewed) return false;
+      if (hideReviewed && file.reviewed && !pinnedPaths?.has(file.path)) return false;
       return compiled.test(file.path);
     }),
     sortMode,

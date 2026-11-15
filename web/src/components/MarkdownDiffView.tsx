@@ -58,8 +58,9 @@ import {
   type CachedHighlightSnippet,
 } from "../queries/highlightSnippets.ts";
 import { useBoot, useCommentLinkContext, useConsumerSession } from "../queries.ts";
+import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
 import { inSelection } from "../lib/lineSelection.ts";
-import { focusOn, useUi, type RenderedDiffViewMode } from "../store.ts";
+import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
 import { Notice } from "../styles/notice.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
@@ -75,6 +76,8 @@ import {
   diffCellMarksKey,
   DiffFileContext,
   DiffTableWithMarks,
+  DraftPlacementsContext,
+  EMPTY_PLACED_DRAFTS,
   GUTTER_WIDTH,
   GutterCell,
   handleCommentLinkClick,
@@ -82,6 +85,7 @@ import {
   hasFindCurrent,
   hasOccurrenceMark,
   HunkHead,
+  LineDraftRows,
   MarksCoverageContext,
   NO_SPLIT_RATIO,
   NoteChips,
@@ -512,6 +516,8 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   hunkId,
   fenceHighlights,
   placements,
+  rowDrafts,
+  inDraftRange,
   annotationPlacements,
   noteGroups,
   ownerBySourceKey,
@@ -522,6 +528,8 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   hunkId?: string;
   fenceHighlights: ReadonlyMap<string, readonly string[]>;
   placements: ThreadPlacements;
+  rowDrafts: readonly PlacedLineDraft[];
+  inDraftRange: boolean;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   ownerBySourceKey: ReadonlyMap<string, string>;
@@ -582,9 +590,20 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
       return null;
     }
     const target = state.composer;
-    if (state.dir !== null && target.path !== undefined && target.path !== path) return null;
+    if (target.path !== null && target.path !== undefined && target.path !== path) return null;
     return ownerBySourceKey.get(`${target.side}:${target.line}`) === line.id ? target : null;
   });
+
+  const openComposerKey = composer
+    ? (composer.draftKey ??
+      lineDraftKey(
+        composer.path,
+        composer.side,
+        composer.line,
+        composer.startLine,
+        composer.startSide,
+      ))
+    : null;
 
   const noteFormTarget = useUi((state) => {
     if (
@@ -782,7 +801,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
   return (
     <>
       <tr
-        className={`md-row ${kindClasses} ${rowTone} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""}`}
+        className={`md-row ${kindClasses} ${rowTone} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={
           (line.leftOwnRange?.[0] ?? leftStart) !== null
             ? `LEFT:${line.leftOwnRange?.[0] ?? leftStart}`
@@ -918,6 +937,14 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
         </td>
       </tr>
       {composer && <ComposerRow target={composer} columns={totalCols} />}
+      {rowDrafts.length > 0 && (
+        <LineDraftRows
+          drafts={rowDrafts}
+          filePath={path}
+          openKey={openComposerKey}
+          columns={totalCols}
+        />
+      )}
       {noteFormTarget && <NoteFormRow target={noteFormTarget} columns={totalCols} />}
       <ThreadsRow threads={threads} columns={totalCols} />
       <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
@@ -949,11 +976,21 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
   ownerBySourceKey: ReadonlyMap<string, string>;
 }): ReactNode {
   const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const seedPx = chunkSeedPx();
-  const blockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+  const baseBlockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+  const blockLayout =
+    draftPlacements.groups.size > 0
+      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
+      : baseBlockLayout;
   const heightScope = useBlockScope();
   const totalCols = 2;
+
+  const { draftsByLineId, rangeLineIds } = useMemo(
+    () => indexMarkdownDraftPlacements(draftPlacements, ownerBySourceKey),
+    [draftPlacements, ownerBySourceKey],
+  );
 
   const chunks = useMemo((): MarkdownChunkSlice<ChunkedMarkdownItem>[] => {
     const hunkByStartLine = new Map<number, DiffFile["hunks"][number]>();
@@ -1009,6 +1046,8 @@ const RenderedUnifiedRows = memo(function RenderedUnifiedRows({
                     hunkId={item.hunkId}
                     fenceHighlights={fenceHighlights}
                     placements={placements}
+                    rowDrafts={draftsByLineId.get(item.line.id) ?? EMPTY_PLACED_DRAFTS}
+                    inDraftRange={rangeLineIds.has(item.line.id)}
                     annotationPlacements={annotationPlacements}
                     noteGroups={noteGroups}
                     ownerBySourceKey={ownerBySourceKey}
@@ -1033,6 +1072,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
   lineNotes,
   dependencyItems,
   annotationLevel,
+  inDraftRange,
 }: {
   path: string;
   side: Side;
@@ -1043,6 +1083,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
   lineNotes: NotePayload[];
   dependencyItems: ComponentProps<typeof NoteChips>["dependencyItems"];
   annotationLevel: "FAILURE" | "WARNING" | "NOTICE" | null;
+  inDraftRange?: boolean;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
   const pane = panelId ?? "main";
@@ -1169,7 +1210,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
         data-fence-last={line.fenceMeta?.isLastLine ? "true" : undefined}
         className={`code md-prose-cell ${cellTone} ${side === "LEFT" ? "left" : "right"}${
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
-        }`}
+        }${inDraftRange ? " draft-range" : ""}`}
         title={provenance}
       >
         <div
@@ -1251,12 +1292,45 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
   );
 });
 
+const EMPTY_MD_DRAFT_MAP: ReadonlyMap<string, readonly PlacedLineDraft[]> = new Map();
+const EMPTY_MD_DRAFT_SET: ReadonlySet<string> = new Set();
+
+const indexMarkdownDraftPlacements = (
+  draftPlacements: DraftPlacements,
+  ownerBySourceKey: ReadonlyMap<string, string>,
+): {
+  draftsByLineId: ReadonlyMap<string, readonly PlacedLineDraft[]>;
+  rangeLineIds: ReadonlySet<string>;
+} => {
+  if (draftPlacements.groups.size === 0 && draftPlacements.ranges.size === 0) {
+    return { draftsByLineId: EMPTY_MD_DRAFT_MAP, rangeLineIds: EMPTY_MD_DRAFT_SET };
+  }
+  const draftsByLineId = new Map<string, PlacedLineDraft[]>();
+  for (const [sourceKey, items] of draftPlacements.groups) {
+    const lineId = ownerBySourceKey.get(sourceKey);
+    if (!lineId) continue;
+    const bucket = draftsByLineId.get(lineId);
+    if (bucket) bucket.push(...items);
+    else draftsByLineId.set(lineId, [...items]);
+  }
+  const rangeLineIds = new Set<string>();
+  for (const sourceKey of draftPlacements.ranges) {
+    const lineId = ownerBySourceKey.get(sourceKey);
+    if (lineId) rangeLineIds.add(lineId);
+  }
+  return { draftsByLineId, rangeLineIds };
+};
+
 const RenderedSplitRow = memo(function RenderedSplitRow({
   path,
   row,
   hunkId,
   fenceHighlights,
   placements,
+  leftDrafts,
+  rightDrafts,
+  leftInDraftRange,
+  rightInDraftRange,
   annotationPlacements,
   noteGroups,
   ownerBySourceKey,
@@ -1266,6 +1340,10 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
   hunkId?: string;
   fenceHighlights: ReadonlyMap<string, readonly string[]>;
   placements: ThreadPlacements;
+  leftDrafts: readonly PlacedLineDraft[];
+  rightDrafts: readonly PlacedLineDraft[];
+  leftInDraftRange: boolean;
+  rightInDraftRange: boolean;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   ownerBySourceKey: ReadonlyMap<string, string>;
@@ -1343,7 +1421,7 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
       return null;
     }
     const target = state.composer;
-    if (state.dir !== null && target.path !== undefined && target.path !== path) return null;
+    if (target.path !== null && target.path !== undefined && target.path !== path) return null;
     if (
       target.side === "LEFT" &&
       left !== null &&
@@ -1584,6 +1662,7 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
           lineNotes={leftNotes}
           dependencyItems={[]}
           annotationLevel={rowAnnotations.left}
+          inDraftRange={leftInDraftRange}
         />
         <RenderedSplitSideCells
           path={path}
@@ -1595,13 +1674,17 @@ const RenderedSplitRow = memo(function RenderedSplitRow({
           lineNotes={rightNotes}
           dependencyItems={rightDependencyItems}
           annotationLevel={rowAnnotations.right}
+          inDraftRange={rightInDraftRange}
         />
       </tr>
       <SplitCommentRow
         left={left}
         right={right}
+        path={path}
         composer={composer}
         noteForm={noteFormTarget}
+        leftDrafts={leftDrafts}
+        rightDrafts={rightDrafts}
         leftThreads={leftThreads}
         rightThreads={rightThreads}
         leftColumns={2}
@@ -1638,11 +1721,21 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
   ownerBySourceKey: ReadonlyMap<string, string>;
 }): ReactNode {
   const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const seedPx = chunkSeedPx();
-  const blockLayout = useRowPrefsKey("split", splitRatio);
+  const baseBlockLayout = useRowPrefsKey("split", splitRatio);
+  const blockLayout =
+    draftPlacements.groups.size > 0
+      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
+      : baseBlockLayout;
   const heightScope = useBlockScope();
   const totalCols = 4;
+
+  const { draftsByLineId, rangeLineIds } = useMemo(
+    () => indexMarkdownDraftPlacements(draftPlacements, ownerBySourceKey),
+    [draftPlacements, ownerBySourceKey],
+  );
 
   const chunks = useMemo((): MarkdownChunkSlice<ChunkedSplitMarkdownItem>[] => {
     const hunkByStartRow = new Map<number, DiffFile["hunks"][number]>();
@@ -1698,6 +1791,20 @@ const RenderedSplitRows = memo(function RenderedSplitRows({
                     hunkId={item.hunkId}
                     fenceHighlights={fenceHighlights}
                     placements={placements}
+                    leftDrafts={
+                      item.row.left
+                        ? (draftsByLineId.get(item.row.left.id) ?? EMPTY_PLACED_DRAFTS)
+                        : EMPTY_PLACED_DRAFTS
+                    }
+                    rightDrafts={
+                      item.row.right
+                        ? (draftsByLineId.get(item.row.right.id) ?? EMPTY_PLACED_DRAFTS)
+                        : EMPTY_PLACED_DRAFTS
+                    }
+                    leftInDraftRange={Boolean(item.row.left && rangeLineIds.has(item.row.left.id))}
+                    rightInDraftRange={Boolean(
+                      item.row.right && rangeLineIds.has(item.row.right.id),
+                    )}
                     annotationPlacements={annotationPlacements}
                     noteGroups={noteGroups}
                     ownerBySourceKey={ownerBySourceKey}

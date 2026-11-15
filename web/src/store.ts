@@ -44,6 +44,16 @@ import {
   type FileSortMode,
   type SortDirection,
 } from "./lib/files.ts";
+import {
+  conversationDraftKey,
+  editDraftKey,
+  EMPTY_DRAFT_META,
+  fileDraftKey,
+  flushActiveDrafts,
+  lineDraftKey,
+  replyDraftKey,
+  type DraftMeta,
+} from "./lib/drafts.ts";
 import { isViewMode, parseHash, type ViewMode } from "./lib/hash.ts";
 import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
@@ -126,6 +136,11 @@ export interface ComposerTarget {
    * renumber it. The comment's anchor is resolved from these.
    */
   revs?: { left: string; right: string; leftCommit: string | null };
+  /**
+   * Optional canonical draft key when resuming a blob-mapped draft in a scope
+   * whose mapped coordinates differ from the original authoring anchor.
+   */
+  draftKey?: string;
 }
 
 /** The line an inline "new note" form is open on — single-line, unlike comments. */
@@ -215,11 +230,14 @@ export interface PrSnapshot {
    * `defaultValue`, so "type, jump somewhere, come back" keeps the prose. Only
    * an explicit dismissal — Escape, Cancel — or a successful post drops a draft.
    *
-   * Session state, per PR: `lib/uiState.ts` deliberately persists no
-   * in-progress composer (a draft against a diff that moved under it is worse
-   * than no draft), and there is no size cap to worry about here.
+   * Persisted per PR alongside `draftMeta` (`lib/uiState.ts` `PrUiState`):
+   * `draftMeta` carries the authoring scope and git blob revisions so line
+   * drafts map across commits, renames, and pushes via `placeAnchor` instead of
+   * guessing raw line numbers.
    */
   drafts: Readonly<Record<string, string>>;
+  /** Companion blob/scope metadata keyed identically to `drafts`. */
+  draftMeta: Readonly<Record<string, DraftMeta>>;
   /** An in-progress gutter line-range selection (multi-line comments). */
   lineSelection: LineSelection | null;
   /** The line an open "new note" inline form belongs to, if any. */
@@ -379,6 +397,7 @@ export const freshSnapshot = (): PrSnapshot => {
     fileComposerPath: null,
     replyTo: null,
     drafts: {},
+    draftMeta: EMPTY_DRAFT_META,
     lineSelection: null,
     noteForm: null,
     flashLine: null,
@@ -419,6 +438,7 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   fileComposerPath: state.fileComposerPath,
   replyTo: state.replyTo,
   drafts: state.drafts,
+  draftMeta: state.draftMeta,
   lineSelection: state.lineSelection,
   noteForm: state.noteForm,
   // Deliberately NOT `state.flashLine`: it's a one-shot animation cue, not
@@ -837,6 +857,8 @@ const snapshotForNewTab = (key: string): PrSnapshot => {
     ...(state.inboxFilter !== undefined ? { inboxFilter: state.inboxFilter } : {}),
     ...(state.commentsMode !== undefined ? { commentsMode: state.commentsMode } : {}),
     ...(state.collapsedThreads !== undefined ? { collapsedThreads: state.collapsedThreads } : {}),
+    ...(state.drafts !== undefined ? { drafts: state.drafts } : {}),
+    ...(state.draftMeta !== undefined ? { draftMeta: state.draftMeta } : {}),
     ...(state.context !== undefined ? { context: state.context } : {}),
     ...(state.inspector !== undefined
       ? {
@@ -1124,6 +1146,7 @@ export const onTabOpen = (listener: TabOpenListener): (() => void) => {
 };
 
 export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  flushActiveDrafts();
   for (const listener of tabOpenListeners) {
     listener(ref);
   }
@@ -1923,6 +1946,7 @@ export const nextInGroup = (): void => {
 
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
+  flushActiveDrafts();
   useUi.setState((state) =>
     state.pr === null
       ? state
@@ -2163,44 +2187,28 @@ export const adoptPanelLayout = (panels: PanelLayout): void => {
 };
 
 /** Opens the whole-file comment composer for `path` (closing the line composer, if any). */
-/**
- * The draft key for a line (or range) composer: its file plus its anchor, so two
- * composers on different lines — or on the same line of different files — keep
- * their own text, and reopening the same anchor finds it again.
- */
-export const lineDraftKey = (
-  path: string | null,
-  side: Side,
-  line: number,
-  startLine?: number,
-  startSide?: Side,
-): string => {
-  const crossSide =
-    startLine !== undefined && startSide !== undefined && startSide !== side ? `:${startSide}` : "";
-  return `line|${path ?? ""}|${side}:${startLine === undefined ? "" : `${startLine}-`}${line}${crossSide}`;
-};
+export { conversationDraftKey, editDraftKey, fileDraftKey, lineDraftKey, replyDraftKey };
 
-/** The draft key for a whole-file comment composer. */
-export const fileDraftKey = (path: string): string => `file|${path}`;
-
-/** The draft key of a reply being written to one thread, from any surface. */
-export const replyDraftKey = (threadId: string): string => `reply|${threadId}`;
-
-/** The draft key of an edit to one comment (review or conversation), from any surface. */
-export const editDraftKey = (commentId: string): string => `edit|${commentId}`;
-
-/** The draft key of a conversation comment. */
-export const conversationDraftKey = (): string => "conversation";
-
-/** Records unsent composer text (blur, unmount); empty text clears the entry. */
-export const saveDraft = (key: string, text: string): void => {
+/** Records unsent composer text (blur, unmount) with exact whitespace; blank text clears the entry. */
+export const saveDraft = (key: string, text: string, meta?: DraftMeta): void => {
   useUi.setState((state) => {
-    const trimmed = text.trim();
-    if ((state.drafts[key] ?? "") === trimmed) return state;
-    const drafts = { ...state.drafts };
-    if (trimmed === "") delete drafts[key];
-    else drafts[key] = trimmed;
-    return { drafts };
+    const isEmpty = text.trim().length === 0;
+    const prevText = state.drafts[key];
+    const prevMeta = state.draftMeta[key];
+    if (isEmpty) {
+      if (prevText === undefined && prevMeta === undefined) return state;
+      const drafts = { ...state.drafts };
+      delete drafts[key];
+      if (prevMeta === undefined) return { drafts };
+      const draftMeta = { ...state.draftMeta };
+      delete draftMeta[key];
+      return { drafts, draftMeta };
+    }
+    const metaUnchanged = meta === undefined || JSON.stringify(prevMeta) === JSON.stringify(meta);
+    if (prevText === text && metaUnchanged) return state;
+    const drafts = prevText === text ? state.drafts : { ...state.drafts, [key]: text };
+    const draftMeta = metaUnchanged ? state.draftMeta : { ...state.draftMeta, [key]: meta };
+    return { drafts, draftMeta };
   });
 };
 
@@ -2210,31 +2218,86 @@ export const saveDraft = (key: string, text: string): void => {
  * user switched PRs restores into. A PR with no tab any more has nowhere to
  * keep it.
  */
-export const saveDraftFor = (pr: PrRefPayload, key: string, text: string): void => {
+export const saveDraftFor = (
+  pr: PrRefPayload,
+  key: string,
+  text: string,
+  meta?: DraftMeta,
+): void => {
   const state = useUi.getState();
   if (state.pr && sameKey(state.pr, pr)) {
-    saveDraft(key, text);
+    saveDraft(key, text, meta);
     return;
   }
+  let persistedPatch: Partial<PrUiState> | null = null;
   useUi.setState((current) => {
     const tab = prTabKey(pr);
     const snapshot = current.stash[tab];
     if (!snapshot) return current;
-    const trimmed = text.trim();
-    const drafts = { ...snapshot.drafts };
-    if (trimmed === "") delete drafts[key];
-    else drafts[key] = trimmed;
-    return { stash: { ...current.stash, [tab]: { ...snapshot, drafts } } };
+    const isEmpty = text.trim().length === 0;
+    const prevText = snapshot.drafts[key];
+    const prevMeta = snapshot.draftMeta[key];
+    if (isEmpty) {
+      if (prevText === undefined && prevMeta === undefined) return current;
+      const drafts = { ...snapshot.drafts };
+      delete drafts[key];
+      const draftMeta =
+        prevMeta === undefined
+          ? snapshot.draftMeta
+          : (() => {
+              const next = { ...snapshot.draftMeta };
+              delete next[key];
+              return next;
+            })();
+      persistedPatch = { drafts, draftMeta };
+      return { stash: { ...current.stash, [tab]: { ...snapshot, drafts, draftMeta } } };
+    }
+    const metaUnchanged = meta === undefined || JSON.stringify(prevMeta) === JSON.stringify(meta);
+    if (prevText === text && metaUnchanged) return current;
+    const drafts = prevText === text ? snapshot.drafts : { ...snapshot.drafts, [key]: text };
+    const draftMeta = metaUnchanged ? snapshot.draftMeta : { ...snapshot.draftMeta, [key]: meta };
+    persistedPatch = { drafts, draftMeta };
+    return { stash: { ...current.stash, [tab]: { ...snapshot, drafts, draftMeta } } };
+  });
+  if (persistedPatch !== null) persistPr(pr, persistedPatch);
+};
+
+/** Drops a draft (and its companion metadata) — an explicit dismissal, or a body that has been posted. */
+export const clearDraft = (key: string): void => {
+  useUi.setState((state) => {
+    if (state.drafts[key] === undefined && state.draftMeta[key] === undefined) return state;
+    const drafts = { ...state.drafts };
+    delete drafts[key];
+    if (state.draftMeta[key] === undefined) return { drafts };
+    const draftMeta = { ...state.draftMeta };
+    delete draftMeta[key];
+    return { drafts, draftMeta };
   });
 };
 
-/** Drops a draft — an explicit dismissal, or a body that has been posted. */
-export const clearDraft = (key: string): void => {
+/** Drops multiple draft keys in one batch (e.g. orphan pruning after a comment/review delete). */
+export const clearDrafts = (keys: readonly string[]): void => {
+  if (keys.length === 0) return;
   useUi.setState((state) => {
-    if (state.drafts[key] === undefined) return state;
+    let changedDrafts = false;
+    let changedMeta = false;
     const drafts = { ...state.drafts };
-    delete drafts[key];
-    return { drafts };
+    const draftMeta = { ...state.draftMeta };
+    for (const key of keys) {
+      if (key in drafts) {
+        delete drafts[key];
+        changedDrafts = true;
+      }
+      if (key in draftMeta) {
+        delete draftMeta[key];
+        changedMeta = true;
+      }
+    }
+    if (!changedDrafts && !changedMeta) return state;
+    return {
+      ...(changedDrafts ? { drafts } : {}),
+      ...(changedMeta ? { draftMeta } : {}),
+    };
   });
 };
 
@@ -3167,5 +3230,7 @@ useUi.subscribe((state, previous) => {
     patch.conversationOpen = state.conversationOpen;
   }
   if (state.locations !== previous.locations) patch.locations = state.locations;
+  if (state.drafts !== previous.drafts) patch.drafts = state.drafts;
+  if (state.draftMeta !== previous.draftMeta) patch.draftMeta = state.draftMeta;
   if (Object.keys(patch).length > 0) persistPr(pr, patch);
 });

@@ -13,7 +13,7 @@ import { threadLocationLine, threadLocationStart } from "./threads.ts";
  * least one comment in the viewer's unsubmitted review (`comment.pending`) —
  * pending comments are by definition the viewer's own.
  */
-export type InboxFilter = "unresolved" | "all" | "resolved" | "pending" | "outdated";
+export type InboxFilter = "unresolved" | "all" | "resolved" | "pending" | "outdated" | "drafts";
 
 export const INBOX_FILTERS: readonly InboxFilter[] = [
   "unresolved",
@@ -21,6 +21,7 @@ export const INBOX_FILTERS: readonly InboxFilter[] = [
   "resolved",
   "pending",
   "outdated",
+  "drafts",
 ];
 
 const FILTER_PREDICATES: Record<InboxFilter, (thread: ReviewThreadPayload) => boolean> = {
@@ -29,7 +30,11 @@ const FILTER_PREDICATES: Record<InboxFilter, (thread: ReviewThreadPayload) => bo
   resolved: (thread) => thread.isResolved,
   pending: (thread) => thread.comments.some((comment) => comment.pending),
   outdated: (thread) => thread.isOutdated,
+  drafts: () => false,
 };
+
+export const inboxShowsDrafts = (filter: InboxFilter): boolean =>
+  filter === "unresolved" || filter === "all" || filter === "pending" || filter === "drafts";
 
 export const matchesFilter = (thread: ReviewThreadPayload, filter: InboxFilter): boolean =>
   FILTER_PREDICATES[filter](thread);
@@ -86,16 +91,27 @@ export const inboxProgress = (
  * thread vanished from the payload) restarts at the top for `n` and at the
  * bottom for `p`. Empty queue: no cursor.
  */
+export const stepCursorIds = (
+  ids: readonly string[],
+  cursorId: string | null,
+  delta: 1 | -1,
+): string | null => {
+  if (ids.length === 0) return null;
+  const index = cursorId === null ? -1 : ids.indexOf(cursorId);
+  if (index === -1) return (delta === 1 ? ids[0] : ids.at(-1))!;
+  return ids[(index + delta + ids.length) % ids.length]!;
+};
+
 export const stepCursor = (
   items: ReviewThreadPayload[],
   cursorId: string | null,
   delta: 1 | -1,
-): string | null => {
-  if (items.length === 0) return null;
-  const index = cursorId === null ? -1 : items.findIndex((thread) => thread.id === cursorId);
-  if (index === -1) return (delta === 1 ? items[0] : items.at(-1))!.id;
-  return items[(index + delta + items.length) % items.length]!.id;
-};
+): string | null =>
+  stepCursorIds(
+    items.map((thread) => thread.id),
+    cursorId,
+    delta,
+  );
 
 /**
  * Where the cursor lands after resolving `resolved`: the next UNRESOLVED

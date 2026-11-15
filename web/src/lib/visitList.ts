@@ -89,7 +89,7 @@ export const sameDocument = (a: Place, b: Place): boolean => {
   if (a.kind === "blob" || b.kind === "blob") {
     return a.kind === "blob" && b.kind === "blob" && a.path === b.path && a.rev === b.rev;
   }
-  return a.scope === b.scope && a.dir === b.dir && (a.dir !== null || a.path === b.path);
+  return a.scope === b.scope && a.dir === b.dir && a.path === b.path;
 };
 
 /** The same place: location and kind, and for a reading position its revisions and anchor. */
@@ -139,6 +139,23 @@ export const recordJump = (list: VisitList, departure: Place, destination: Place
   const top = stack.at(-1)!;
   if (samePlace(top, destination)) stack[stack.length - 1] = destination;
   else stack.push(destination);
+  return trim(stack);
+};
+
+/**
+ * Pins `place` as the current landmark at the tip of `list` (for example when
+ * saving or reopening a draft comment before navigating elsewhere via the file
+ * tree, `j`/`k`, Folder View, or scope rail), so pressing `g` (`goBack`) from
+ * another file or scope returns directly to `place`.
+ */
+export const pinPlace = (list: VisitList, place: Place): VisitList => {
+  const stack = list.stack.slice(0, list.at + 1);
+  const last = stack.at(-1);
+  if (last && sameDocument(last, place)) {
+    stack[stack.length - 1] = place;
+    return { stack, at: stack.length - 1 };
+  }
+  stack.push(place);
   return trim(stack);
 };
 

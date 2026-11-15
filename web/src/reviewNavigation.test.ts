@@ -16,13 +16,14 @@ import {
   jumpToSearchResult,
   openChangedSince,
   openChangedSinceHead,
+  openCommitSession,
   openFolderView,
   openSinceSource,
   resetActionLatches,
   selectFile,
   viewFileAtCommit,
 } from "./actions.ts";
-import { activePanelId, paneKey, registerPane } from "./navRegistry.ts";
+import { activePanelId, paneKey, pinCurrentPlace, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
 import { closePanelById, useUi } from "./store.ts";
 import { makeFile, makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
@@ -795,5 +796,46 @@ describe("Back / Forward", () => {
       resetActionLatches();
       vi.useRealTimers();
     }
+  });
+
+  it("returns via goBack from Folder View file detours and standalone Commit Viewer after pinning a draft place", async () => {
+    seed([fileView("src/a.ts", 1), fileView("src/b.ts", 1)], "src/a.ts");
+    cacheDiff("src/a.ts", [1, 8]);
+    cacheDiff("src/b.ts", [1]);
+    setMarks({});
+    openFolderView("src");
+    useUi.setState({ path: "src/a.ts", focusLine: "RIGHT:8" });
+    pinCurrentPlace("line|src/a.ts|RIGHT:8");
+
+    // 1. Detour to src/b.ts inside Folder View -> goBack returns to src/a.ts!
+    selectFile("src/b.ts");
+    expect(useUi.getState()).toMatchObject({ dir: "src", path: "src/b.ts" });
+    const unregB = registerPane(paneKey(activePanelId())!, {
+      capture: () => ({
+        focusLine: null,
+        focusedOffsetTop: null,
+        focusedSectionPath: null,
+        focusedInView: false,
+        anchors: [{ key: "RIGHT:1", sectionPath: "src/b.ts", offsetTop: 0 }],
+      }),
+      restore: (intent) => ackRequest(intent.id, true),
+    });
+    try {
+      await goBack();
+      expect(useUi.getState()).toMatchObject({
+        dir: "src",
+        path: "src/a.ts",
+        focusLine: "RIGHT:8",
+      });
+    } finally {
+      unregB();
+    }
+
+    // 2. Open standalone Commit Viewer -> goBack returns to the PR review!
+    openCommitSession(pr.owner, pr.repo, "c1oid", "src/a.ts");
+    expect(useUi.getState().activeCommit?.oid).toBe("c1oid");
+    await goBack();
+    expect(useUi.getState().activeCommit).toBeNull();
+    expect(useUi.getState().pr).toEqual(pr);
   });
 });

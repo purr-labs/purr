@@ -825,3 +825,9 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+
+.sidebar:focus-within .sb-row.sb-sel .sb-draft-marker,
+.sidebar:focus-within .sb-row.active .sb-draft-marker,
+.sidebar:focus-within .srclist .row.sel .sb-draft-marker {
+  color: color-mix(in srgb, var(--accent-fg) 92%, transparent);
+}

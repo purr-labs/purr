@@ -741,6 +741,7 @@ const initialUi = (): Partial<UiState> => ({
   fileComposerPath: null,
   replyTo: null,
   drafts: {},
+  draftMeta: {},
   lineSelection: null,
   noteForm: null,
   flashLine: null,

@@ -1047,7 +1047,7 @@ export interface ContextRegion {
  */
 export const contextRegions = (
   hunks: readonly DiffHunk[],
-  hidden: readonly Placement[],
+  hidden: ReadonlyArray<Pick<Placement<unknown>, "side" | "line" | "rangeLines">>,
   radius = CONTEXT_RADIUS,
   maxSpan = MAX_CONTEXT_LINES,
 ): ContextRegion[] => {

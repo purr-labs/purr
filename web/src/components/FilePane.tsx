@@ -17,6 +17,7 @@ import {
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
+import { groupResolvedDraftsByPath, resolveDrafts, type ResolvedDraft } from "../lib/drafts.ts";
 import { underDir } from "../lib/folderView.ts";
 import {
   compilePathFilter,
@@ -50,6 +51,7 @@ import { Menu } from "../ui/Menu/Menu.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
+import { DraftMarker } from "./DraftMarker.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -429,10 +431,23 @@ export const FileList = (): ReactNode => {
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
   const [rowMenu, setRowMenu] = useState<RowMenuTarget | null>(null);
 
   const compiledFilter = useMemo(() => compilePathFilter(filter), [filter]);
   const filterError = compiledFilter.error;
+
+  const resolvedDrafts = useMemo(
+    () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta),
+    [drafts, draftMeta, review, session, scope],
+  );
+  const draftsByPath = useMemo(() => groupResolvedDraftsByPath(resolvedDrafts), [resolvedDrafts]);
+  const pinnedDraftPaths = useMemo(
+    (): ReadonlySet<string> | undefined =>
+      draftsByPath.size > 0 ? new Set(draftsByPath.keys()) : undefined,
+    [draftsByPath],
+  );
 
   const allFilesInScope = useMemo(
     () => (session ? filesInScope(session, scope) : []),
@@ -449,9 +464,24 @@ export const FileList = (): ReactNode => {
   const files = useMemo(
     () =>
       session
-        ? visibleFiles(allFilesInScope, compiledFilter, hideReviewed, fileSort, fileSortDirection)
+        ? visibleFiles(
+            allFilesInScope,
+            compiledFilter,
+            hideReviewed,
+            fileSort,
+            fileSortDirection,
+            pinnedDraftPaths,
+          )
         : [],
-    [session, allFilesInScope, compiledFilter, hideReviewed, fileSort, fileSortDirection],
+    [
+      session,
+      allFilesInScope,
+      compiledFilter,
+      hideReviewed,
+      fileSort,
+      fileSortDirection,
+      pinnedDraftPaths,
+    ],
   );
   const rootSummary = useMemo(() => summarizeFiles(files), [files]);
   const highlights = useMemo(
@@ -579,6 +609,7 @@ export const FileList = (): ReactNode => {
               )}
             </span>
             <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
+            <DraftMarker drafts={draftsByPath.get(file.path)} />
             {commentCount(file.path) > 0 && (
               <Tooltip content={`${commentCount(file.path)} comment(s)`}>
                 <span className="cc churn">
@@ -605,6 +636,16 @@ export const FileList = (): ReactNode => {
     }
     const dir = row.node;
     const collapsed = collapsedDirs.has(dir.key) && !compiledFilter.active;
+    let collapsedDirDrafts: ResolvedDraft[] | undefined;
+    if (collapsed && draftsByPath.size > 0) {
+      const prefix = `${dir.key}/`;
+      for (const [draftPath, items] of draftsByPath) {
+        if (draftPath.startsWith(prefix)) {
+          collapsedDirDrafts ??= [];
+          collapsedDirDrafts.push(...items);
+        }
+      }
+    }
     return (
       <li
         key={`dir:${dir.key}`}
@@ -659,6 +700,7 @@ export const FileList = (): ReactNode => {
             </span>
           </button>
         </Tooltip>
+        {collapsedDirDrafts && <DraftMarker drafts={collapsedDirDrafts} dirLabel={dir.key} />}
         <ChurnWidget
           additions={dir.churn.handwritten.additions + dir.churn.generated.additions}
           deletions={dir.churn.handwritten.deletions + dir.churn.generated.deletions}

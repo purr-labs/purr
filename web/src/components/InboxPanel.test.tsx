@@ -179,13 +179,18 @@ describe("InboxPanel cursor and keyboard", () => {
     expect(useUi.getState().inboxCursor).toBe("T_a");
   });
 
-  it("a reply started elsewhere (the diff) opens here with its text: one draft per thread", () => {
+  it("a reply started elsewhere (the diff) opens here with its text: Cancel keeps the saved draft, Delete draft removes it", () => {
     openInbox({ inboxCursor: "T_a", drafts: { [replyDraftKey("T_a")]: "started in the diff" } });
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-    expect(screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…").value).toBe(
-      "started in the diff",
-    );
+    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>("Reply…");
+    expect(textarea.value).toBe("started in the diff");
+    textarea.value = "started in the diff + scratch edit";
+    fireEvent.blur(textarea);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(useUi.getState().drafts[replyDraftKey("T_a")]).toBe("started in the diff");
+
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete draft" }));
     expect(useUi.getState().drafts[replyDraftKey("T_a")]).toBeUndefined();
   });
 

@@ -18,6 +18,7 @@ export interface SectionOrderOptions {
   fileSortDirection: SortDirection;
   groupByDirectory: boolean;
   dir: string;
+  pinnedPaths?: ReadonlySet<string>;
 }
 
 // `flatFileOrder` groups by directory the same way the sidebar's flat view and j/k
@@ -34,6 +35,7 @@ export const sectionOrder = (session: SessionWithRanges, opts: SectionOrderOptio
         opts.hideReviewed,
         opts.fileSort,
         opts.fileSortDirection,
+        opts.pinnedPaths,
       ),
       opts.groupByDirectory,
     ),

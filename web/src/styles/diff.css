@@ -2420,3 +2420,103 @@ td.code .marker {
   text-underline-offset: 2px;
   cursor: pointer;
 }
+
+/* ----------------------------------------------------- unsent draft banners */
+
+tr.draft-range td.code,
+td.code.draft-range {
+  background-image: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--yellow) 10%, transparent),
+    color-mix(in srgb, var(--yellow) 10%, transparent)
+  );
+  box-shadow: inset 1px 0 0 var(--yellow);
+}
+
+.comment-card.draft-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border: 1px dashed color-mix(in srgb, var(--yellow) 70%, var(--border));
+  border-radius: var(--r-card);
+  background: color-mix(in srgb, var(--yellow) 5%, var(--bg-raised));
+  box-shadow: none;
+}
+
+.draft-banner-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  padding: var(--space-2) var(--space-2);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.draft-banner-main:hover {
+  background: var(--control-bg);
+}
+
+.draft-banner-icon {
+  flex: none;
+  color: var(--yellow);
+}
+
+.chip.draft-chip {
+  flex: none;
+  margin-left: 0;
+}
+
+.draft-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.draft-banner-discard {
+  flex: none;
+  padding: var(--space-2);
+  color: var(--text-muted);
+}
+
+.draft-banner-discard:hover {
+  color: var(--red);
+  background: var(--control-bg);
+}
+
+.unplaced-drafts-block {
+  padding: var(--space-2) var(--space-5);
+}
+
+.reply-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  margin-bottom: var(--space-1);
+}
+
+.draft-banner-action {
+  flex: none;
+  padding: var(--space-2);
+  color: var(--text-muted);
+}
+
+.draft-banner-action:hover {
+  color: var(--text);
+  background: var(--control-bg);
+}

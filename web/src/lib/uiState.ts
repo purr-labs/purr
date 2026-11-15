@@ -36,8 +36,10 @@
  * WHAT DELIBERATELY DOES NOT PERSIST: transient, one-shot or cheaply-recomputed
  * state — the file-pane filter text, collapsed directories, expanded
  * large-diff paths, open overlays (help, drawer, inbox, blame, notes, search
- * panels), the inbox cursor, in-progress composers/selections, toasts. See the
- * per-field notes below and `store.ts`'s own header.
+ * panels), the inbox cursor, open composer focus/selections, toasts. Unsent
+ * comment draft prose and its companion blob anchor metadata (`drafts`,
+ * `draftMeta`) DO persist per PR so half-written comments map cleanly across
+ * reloads and pushes. See the per-field notes below and `store.ts`'s own header.
  */
 
 import type {
@@ -50,6 +52,7 @@ import type {
 } from "@purr/api-types";
 
 import type { LastSeenMark } from "./activity.ts";
+import { asDraftMetaMap, asDrafts, flushActiveDrafts, type DraftMeta } from "./drafts.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
 import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
@@ -286,6 +289,10 @@ export interface PrUiState {
   commentsMode: CommentsMode;
   /** Per-thread collapse choices by thread id, pruned to the review's threads. */
   collapsedThreads: CollapseOverrides;
+  /** Unsent composer text keyed by `lineDraftKey` / `fileDraftKey` / `replyDraftKey` / `editDraftKey` / `conversationDraftKey`. */
+  drafts?: Readonly<Record<string, string>>;
+  /** Companion blob/scope anchor metadata for entries in `drafts`. */
+  draftMeta?: Readonly<Record<string, DraftMeta>>;
 }
 
 /** Sanity bound on the restored tab strip — a relaunch shouldn't open 500 PRs. */
@@ -639,6 +646,9 @@ export const readPr = (key: string): Partial<PrUiState> => {
   set(out, "lastSeen", asLastSeenMark(raw.lastSeen));
   set(out, "commentsMode", isCommentsMode(raw.commentsMode) ? raw.commentsMode : undefined);
   set(out, "collapsedThreads", asCollapseOverrides(raw.collapsedThreads));
+  const drafts = asDrafts(raw.drafts);
+  set(out, "drafts", drafts);
+  set(out, "draftMeta", asDraftMetaMap(raw.draftMeta, drafts));
   return out;
 };
 
@@ -867,6 +877,7 @@ const drainPending = (): QueuedPut[] => {
  * more than their mutual order.
  */
 export const flushUiState = async (keepalive = false): Promise<void> => {
+  flushActiveDrafts();
   clearTimeout(timer);
   timer = undefined;
   oldestPendingAt = null;

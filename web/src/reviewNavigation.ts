@@ -12,6 +12,7 @@ import {
   focusCommitFileLine,
   getSessionNow,
   navOrderFiles,
+  returnToPrReview,
   selectCommitFile,
   selectFile,
   switchScope,
@@ -786,5 +787,14 @@ const stepHistory = async (by: -1 | 1): Promise<void> => {
   }
 };
 
-export const goBack = (): Promise<void> => stepHistory(-1);
+export const goBack = (): Promise<void> => {
+  const state = useUi.getState();
+  if (state.activeCommit !== null) {
+    if (state.tabs.length > 0 || state.lastReviewRef !== null) {
+      returnToPrReview();
+    }
+    return Promise.resolve();
+  }
+  return stepHistory(-1);
+};
 export const goForward = (): Promise<void> => stepHistory(1);

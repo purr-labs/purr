@@ -231,21 +231,48 @@ import {
 } from "./lib/reviewProgress.ts";
 import { clearFlashTimer, jump, type JumpDestination } from "./reviewNavigation.ts";
 import { currentNav, navMutate } from "./navTransaction.ts";
-import { activePanelPath, panelAnchors, type PanelLayout } from "./lib/panels.ts";
+import { pinCurrentPlace } from "./navRegistry.ts";
+import {
+  activatePanel,
+  activePanelPath,
+  panelAnchors,
+  setActiveLocation,
+  setLocation,
+  type PanelLayout,
+} from "./lib/panels.ts";
+import {
+  clearMountedDraftDom,
+  fileDraftForScopePath,
+  flushActiveDrafts,
+  orphanedDraftKeys,
+  parseDraftKey,
+  pinnedDraftPathsInScope,
+  resolveDraftScopePath,
+  restoreMountedDraftDom,
+  type DraftEntry,
+  type DraftMeta,
+  type LineDraftEntry,
+  type PlacedLineDraft,
+  type ResolvedDraft,
+} from "./lib/drafts.ts";
 import {
   adoptPanelLayout,
   beginLineSelection,
+  clearDraft,
+  clearDrafts,
   clearLineSelection,
   closeNoteForm,
   closeSinceNotice,
   conversationDraftKey,
   dismissToastFor,
+  editDraftKey,
   effectiveContext,
   expandThread,
   fileDraftKey,
   focusConversationReply,
   focusOn,
   lineDraftKey,
+  loadLargeDiff,
   markSeen,
   onTabClose,
   openFileComposer,
@@ -255,6 +282,7 @@ import {
   openTabBackground,
   prTabKey,
   replyDraftKey,
+  saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
   setPanelLocation,
@@ -545,20 +573,25 @@ const scopeFiles = (): FileView[] => {
   return session ? filesInScope(session, useUi.getState().scope) : [];
 };
 
-const currentVisible = (): FileView[] => {
-  const { filter, hideReviewed, fileSort, fileSortDirection } = useUi.getState();
-  return visibleFiles(scopeFiles(), filter, hideReviewed, fileSort, fileSortDirection);
+const currentPinnedDraftPaths = (): ReadonlySet<string> | undefined => {
+  const state = useUi.getState();
+  const session = getSession();
+  const review = state.pr ? getReviewFor(state.pr) : undefined;
+  return pinnedDraftPathsInScope(state.drafts, state.draftMeta, review, session, state.scope);
 };
 
-/**
- * The order j/k should traverse: tree mode skips files inside a collapsed directory (they
- * aren't visible); flat mode groups by directory the same way the file pane renders it
- * (see `flatFileOrder`), so navigation always matches what's on screen even when the sort
- * scatters a directory's files into more than one run. Filtering ignores collapse state in
- * both. `fileSort`/`fileSortDirection` are applied inside `currentVisible`, then carried
- * into `buildTree` so tree mode's directory ordering and per-directory file order agree
- * with it too.
- */
+const currentVisible = (): FileView[] => {
+  const { filter, hideReviewed, fileSort, fileSortDirection } = useUi.getState();
+  return visibleFiles(
+    scopeFiles(),
+    filter,
+    hideReviewed,
+    fileSort,
+    fileSortDirection,
+    currentPinnedDraftPaths(),
+  );
+};
+
 const orderedVisible = (): FileView[] => {
   const state = useUi.getState();
   const { treeView, collapsedDirs, fileSort, fileSortDirection, groupByDirectory } = state;
@@ -569,6 +602,7 @@ const orderedVisible = (): FileView[] => {
     state.hideReviewed,
     fileSort,
     fileSortDirection,
+    currentPinnedDraftPaths(),
   );
   if (!treeView) return flatFileOrder(files, groupByDirectory);
   return visibleFilesInTree(
@@ -673,7 +707,15 @@ export const openPrFromText = (text: string): Promise<void> =>
  * the active SECTION (the document stays); a file outside it drops back to the
  * single-file view — the document has no section to land on.
  */
+const flushOpenDiffDrafts = (): void => {
+  const { composer, fileComposerPath, replyTo } = useUi.getState();
+  if (composer !== null || fileComposerPath !== null || replyTo !== null) {
+    flushActiveDrafts();
+  }
+};
+
 export const selectFile = (path: string | null): void => {
+  flushOpenDiffDrafts();
   const { dir } = useUi.getState();
   if (path !== null && dir !== null && underDir(path, dir)) setActivePanelLocation(path, dir);
   else setActivePanelPath(path);
@@ -712,6 +754,7 @@ export const openCommitSession = (
   path?: string,
   extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
 ): void => {
+  flushActiveDrafts();
   const currentPr = useUi.getState().pr;
   const targetPath = extra.focus?.path ?? path ?? useUi.getState().path ?? undefined;
   const currentCommits = useUi.getState().commitTabs ?? [];
@@ -867,13 +910,21 @@ export const closeCommitSession = (tab: CommitTab): void => {
 
 /** Returns from commit inspection to the active PR review. */
 export const returnToPrReview = (): void => {
-  const lastPr = useUi.getState().lastReviewRef;
+  const state = useUi.getState();
+  const target =
+    state.lastReviewRef &&
+    state.tabs.some((tab) => prTabKey(tab) === prTabKey(state.lastReviewRef!))
+      ? state.lastReviewRef
+      : (state.tabs[0] ?? null);
   useUi.setState({
     activeCommit: null,
     commitBlobPanelId: null,
     commitActiveSurface: "diff",
-    pr: lastPr ?? useUi.getState().tabs[0] ?? null,
+    ...(target ? {} : { pr: null }),
   });
+  if (target) {
+    openTab(target, state.identities[prTabKey(target)]);
+  }
 };
 
 /**
@@ -948,17 +999,26 @@ const clearedByScopeSwitch = (state: UiState): Partial<UiState> => {
   const keepLine =
     composer !== null &&
     state.drafts[
-      lineDraftKey(
-        composer.path,
-        composer.side,
-        composer.line,
-        composer.startLine,
-        composer.startSide,
-      )
+      composer.draftKey ??
+        lineDraftKey(
+          composer.path,
+          composer.side,
+          composer.line,
+          composer.startLine,
+          composer.startSide,
+        )
     ] !== undefined;
+  const session = getSession();
   const keepFile =
     state.fileComposerPath !== null &&
-    state.drafts[fileDraftKey(state.fileComposerPath)] !== undefined;
+    (state.drafts[fileDraftKey(state.fileComposerPath)] !== undefined ||
+      fileDraftForScopePath(
+        state.drafts,
+        state.draftMeta,
+        session,
+        state.scope,
+        state.fileComposerPath,
+      ) !== null);
   return {
     composer: keepLine ? composer : null,
     fileComposerPath: keepFile ? state.fileComposerPath : null,
@@ -1032,6 +1092,7 @@ export const switchScope = (
     claimActivePanel = false,
   }: { prefer?: ScopePreference; claimActivePanel?: boolean } = {},
 ): void => {
+  flushActiveDrafts();
   const state = useUi.getState();
   // Selecting the scope you are already in is a no-op, not a re-pick: it must
   // not shuffle inactive panels (or the active file) under the user.
@@ -1286,6 +1347,7 @@ export const goToFileLine = (path: string, line: number | null): void => {
  * under the folder; otherwise the first unreviewed file under it is picked.
  */
 export const openFolderView = (dir: string): void => {
+  flushOpenDiffDrafts();
   const { path: current, focusLine, pr, panels } = useUi.getState();
   const prKey = pr ? prTabKey(pr) : "none";
   const currentPanelId = panels.active;
@@ -1313,6 +1375,7 @@ export const openFolderView = (dir: string): void => {
 
 /** Leaves folder view, keeping the active section's file as the single file. */
 export const closeFolderView = (): void => {
+  flushOpenDiffDrafts();
   const { path, dir, focusLine, pr, panels } = useUi.getState();
   const prKey = pr ? prTabKey(pr) : "none";
   const currentPanelId = panels.active;
@@ -2146,7 +2209,10 @@ export const setReviewed = (
   path: string,
   reviewed: boolean,
   { advance = false }: { advance?: boolean } = {},
-): Promise<void> => setReviewedFor(activePr(), path, reviewed, advance);
+): Promise<void> => {
+  flushActiveDrafts();
+  return setReviewedFor(activePr(), path, reviewed, advance);
+};
 
 /**
  * The file row menu's Reset review here: one write that unmarks every changed
@@ -2293,16 +2359,19 @@ const addCommentTo = async (
       startLine?: number;
       startSide?: Side;
       rightStartLine?: number;
+      draftKey?: string;
     };
   },
 ): Promise<CommentOutcome> => {
-  const targetKey = lineDraftKey(
-    target ? (target.path ?? null) : path,
-    target ? target.side : side,
-    target ? target.line : line,
-    target ? target.startLine : startLine,
-    target ? target.startSide : startSide,
-  );
+  const targetKey =
+    target?.draftKey ??
+    lineDraftKey(
+      target ? (target.path ?? null) : path,
+      target ? target.side : side,
+      target ? target.line : line,
+      target ? target.startLine : startLine,
+      target ? target.startSide : startSide,
+    );
   try {
     const review = await mutateReview(
       pr,
@@ -2328,12 +2397,20 @@ const addCommentTo = async (
         pending: mode !== "single",
       }),
     );
+    // Clear any mounted or saved draft for this anchor across all surfaces
+    // (e.g. when posted from ReviewBar or InboxPanel while DiffPane is mounted).
+    clearMountedDraftDom(targetKey, prTabKey(pr));
+    saveDraftFor(pr, targetKey, "");
     // Only success closes the composer — a failure keeps the text in place.
     // Closes only the composer that posted, leaving another composer open if the user opened one meanwhile.
     if (isActive(pr)) {
       useUi.setState((state) => {
         const c = state.composer;
-        if (c && lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide) === targetKey) {
+        if (
+          c &&
+          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
+            targetKey
+        ) {
           return { composer: null, lineSelection: null };
         }
         return {};
@@ -2502,12 +2579,16 @@ export const addCommentAt = (
     rightStartLine?: number;
     path?: string | null;
     revs?: { left: string; right: string; leftCommit: string | null };
+    draftKey?: string;
   },
   body: string,
   mode: CommentMode = "review",
+  scopeOverride?: string,
 ): Promise<CommentOutcome> => {
   const pr = activePr();
-  const { path, scope } = useUi.getState();
+  const state = useUi.getState();
+  const path = state.path;
+  const scope = scopeOverride ?? state.scope;
   const targetPath = target.path ?? file?.displayPath ?? file?.path ?? path ?? "";
   const anchorFile = file ?? { path: targetPath, oldPath: targetPath, displayPath: targetPath };
   return runExclusive(commentKey(pr, targetPath, target.side, target.line), () => {
@@ -2530,6 +2611,7 @@ export const addCommentAt = (
           startLine: target.startLine,
           startSide: target.startSide,
           ...(target.rightStartLine === undefined ? {} : { rightStartLine: target.rightStartLine }),
+          ...(target.draftKey === undefined ? {} : { draftKey: target.draftKey }),
         },
       });
     };
@@ -2605,8 +2687,9 @@ const addFileCommentTo = async (
   path: string,
   body: string,
   mode: CommentMode,
+  draftKeyOverride?: string,
 ): Promise<CommentOutcome> => {
-  const targetKey = fileDraftKey(path);
+  const targetKey = draftKeyOverride ?? fileDraftKey(path);
   try {
     const review = await mutateReview(
       pr,
@@ -2629,6 +2712,13 @@ const addFileCommentTo = async (
         pending: mode !== "single",
       }),
     );
+    clearMountedDraftDom(targetKey, prTabKey(pr));
+    saveDraftFor(pr, targetKey, "");
+    if (isActive(pr)) {
+      useUi.setState((state) =>
+        state.fileComposerPath !== null ? { fileComposerPath: null } : {},
+      );
+    }
     dismissToastFor(targetKey);
     if (review.outboxWrite) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
@@ -2662,10 +2752,12 @@ export const addFileComment = (
   path: string,
   body: string,
   mode: CommentMode = "review",
+  draftKeyOverride?: string,
+  scopeOverride?: string,
 ): Promise<CommentOutcome> => {
   const pr = activePr();
   return runExclusive(fileCommentKey(pr, path), () => {
-    const headPath = fileHeadPath(pr, path);
+    const headPath = fileHeadPath(pr, path, scopeOverride);
     if (headPath === null) return refuse(NOT_AT_HEAD_FILE_TOAST);
     const refusal = commentModes({
       atCommit: false,
@@ -2673,7 +2765,7 @@ export const addFileComment = (
       pendingReview: hasPendingReview(pr),
     })[mode];
     if (refusal !== null) return refuse(refusal);
-    return addFileCommentTo(pr, headPath, body, mode);
+    return addFileCommentTo(pr, headPath, body, mode, draftKeyOverride);
   });
 };
 
@@ -2690,8 +2782,12 @@ export const NOT_AT_HEAD_FILE_TOAST =
  * would fail, so the composer refuses instead of posting into "Comment
  * failed". Same session-missing rule as `resolveCommentAnchor`.
  */
-const fileHeadPath = (pr: PrRefPayload, scopePath: string): string | null => {
-  const { scope } = useUi.getState();
+const fileHeadPath = (
+  pr: PrRefPayload,
+  scopePath: string,
+  scopeOverride?: string,
+): string | null => {
+  const scope = scopeOverride ?? useUi.getState().scope;
   if (scope === "head") return scopePath;
   const session = getSessionFor(pr);
   if (!session) return null;
@@ -2738,6 +2834,8 @@ export const deleteComment = (id: string): Promise<void> => {
         `comment:${id}`,
         { kind: "comment-change", id },
       );
+      clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
+      saveDraftFor(pr, editDraftKey(id), "");
     } catch (error) {
       failureToast("Delete failed", error);
     }
@@ -2803,6 +2901,11 @@ const replyToThreadOn = async (
         pending: Boolean(getReviewFor(pr)?.pending),
       }),
     );
+    // Clear any mounted or saved reply draft for this thread across all surfaces
+    // (including when canned "Done" or an Inbox reply succeeded while DiffPane's
+    // ReplyBox was open) BEFORE closing `replyTo`, so unmount never resurrects it.
+    clearMountedDraftDom(targetKey, prTabKey(pr));
+    saveDraftFor(pr, targetKey, "");
     // Only success closes the reply box — a failure keeps the text in place.
     // Closes only the reply box that posted, leaving another reply open if the user opened one meanwhile.
     if (isActive(pr)) {
@@ -3710,6 +3813,8 @@ export const deleteConversationComment = (id: string): Promise<void> => {
         `comment:${id}`,
         { kind: "comment-change", id },
       );
+      clearMountedDraftDom(editDraftKey(id), prTabKey(pr));
+      saveDraftFor(pr, editDraftKey(id), "");
     } catch (error) {
       failureToast("Delete failed", error);
     }
@@ -4008,6 +4113,7 @@ export const toggleLineMark = async (
   shiftKey = false,
   panelId?: string,
 ): Promise<void> => {
+  flushActiveDrafts();
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
 
@@ -4077,6 +4183,7 @@ export const toggleHunkMark = async (
   hunk: DiffHunk,
   panelId?: string,
 ): Promise<void> => {
+  flushActiveDrafts();
   if (!useUi.getState().pr) return;
   const model = displayedModel(panelId, path);
   if (!model) return;
@@ -4485,6 +4592,375 @@ export const jumpToPendingComment = (path: string, side: Side, line: number): vo
   void jump(() => {
     useUi.setState({ drawerOpen: false });
     return pendingCommentDestination(path, side, line);
+  });
+};
+
+/**
+ * Discards an unsent draft by key, closing any open composer targeting it and
+ * offering a one-click Undo toast so accidental discards are recoverable.
+ */
+export const discardDraft = (key: string, options?: { silent?: boolean }): void => {
+  const state = useUi.getState();
+  const previousText = state.drafts[key];
+  const previousMeta = state.draftMeta[key];
+  const pr = state.pr;
+  const prTab = pr ? prTabKey(pr) : null;
+  const parsed = parseDraftKey(key);
+  const closedComposer =
+    parsed?.kind === "line" &&
+    state.composer &&
+    (state.composer.draftKey ??
+      lineDraftKey(
+        state.composer.path,
+        state.composer.side,
+        state.composer.line,
+        state.composer.startLine,
+        state.composer.startSide,
+      )) === parsed.key
+      ? state.composer
+      : null;
+  const closedFileComposer =
+    parsed?.kind === "file" && state.fileComposerPath !== null ? state.fileComposerPath : null;
+  const closedReplyTo =
+    parsed?.kind === "reply" && state.replyTo === parsed.threadId ? state.replyTo : null;
+  const closedInboxReplyTo =
+    parsed?.kind === "reply" && state.inboxReplyTo === parsed.threadId ? state.inboxReplyTo : null;
+
+  clearMountedDraftDom(key, prTab);
+  clearDraft(key);
+  if (parsed) {
+    useUi.setState((current) => {
+      if (parsed.kind === "line") {
+        const c = current.composer;
+        if (
+          c &&
+          (c.draftKey ?? lineDraftKey(c.path, c.side, c.line, c.startLine, c.startSide)) ===
+            parsed.key
+        ) {
+          return { composer: null, lineSelection: null };
+        }
+      } else if (parsed.kind === "file") {
+        if (current.fileComposerPath !== null) return { fileComposerPath: null };
+      } else if (parsed.kind === "reply") {
+        const patch: Partial<UiState> = {};
+        if (current.replyTo === parsed.threadId) patch.replyTo = null;
+        if (current.inboxReplyTo === parsed.threadId) patch.inboxReplyTo = null;
+        if (Object.keys(patch).length > 0) return patch;
+      }
+      return {};
+    });
+  }
+  if (previousText && !options?.silent) {
+    if (pr) {
+      offerClientUndoToast({
+        prKey: prTabKey(pr),
+        text: "Draft discarded",
+        token: bumpUndoIntentToken(),
+        targetKey: `draft:${key}`,
+        run: () => {
+          saveDraftFor(pr, key, previousText, previousMeta);
+          restoreMountedDraftDom(key, previousText, prTab);
+          if (isActive(pr)) {
+            useUi.setState((current) => ({
+              ...(closedComposer && current.composer === null ? { composer: closedComposer } : {}),
+              ...(closedFileComposer && current.fileComposerPath === null
+                ? { fileComposerPath: closedFileComposer }
+                : {}),
+              ...(closedReplyTo && current.replyTo === null ? { replyTo: closedReplyTo } : {}),
+              ...(closedInboxReplyTo && current.inboxReplyTo === null
+                ? { inboxReplyTo: closedInboxReplyTo }
+                : {}),
+            }));
+          }
+          toast("Draft restored");
+          return Promise.resolve();
+        },
+      });
+    } else {
+      toast("Draft discarded");
+    }
+  }
+};
+
+/**
+ * Reopens a saved line/range draft inline in the current diff view (single-file
+ * or folder view), using its blob-mapped coordinates when placed in another scope
+ * or jumping back to its authoring scope when unplaceable in the current view.
+ */
+export const resumeLineDraft = (
+  placedOrDraft: PlacedLineDraft | LineDraftEntry,
+  currentFilePath?: string,
+  panelId?: string,
+): void => {
+  if (!("draft" in placedOrDraft)) {
+    const draft = placedOrDraft;
+    const session = getSession();
+    const { scope } = useUi.getState();
+    if (
+      draft.meta?.scope &&
+      draft.meta.scope !== scope &&
+      session &&
+      (draft.meta.scope === "head" ||
+        knownScopes(session).has(draft.meta.scope) ||
+        Boolean(rangeViewOf(session, draft.meta.scope)))
+    ) {
+      jumpToDraft(draft);
+      return;
+    }
+    const effectivePath = currentFilePath || draft.path;
+    if (effectivePath) loadLargeDiff(effectivePath);
+    useUi.setState((state) => {
+      let panels = state.panels;
+      let path = effectivePath || state.path;
+      let dir = state.dir;
+
+      if (panelId && state.panels.active !== panelId) {
+        panels = activatePanel(panels, panelId);
+        const panel = panels.panels.find((p) => p.id === panelId);
+        if (panel) {
+          if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
+            panels = setLocation(panels, panelId, effectivePath, panel.dir);
+          }
+          path = effectivePath || panel.path;
+          dir = panel.dir;
+        }
+      } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
+        panels = setActiveLocation(panels, effectivePath, state.dir);
+        path = effectivePath;
+      }
+
+      return {
+        panels,
+        path,
+        dir,
+        focusLine: `${draft.side}:${draft.line}`,
+        composer: {
+          path: effectivePath,
+          side: draft.side,
+          line: draft.line,
+          ...(draft.startLine !== undefined ? { startLine: draft.startLine } : {}),
+          ...(draft.startSide !== undefined ? { startSide: draft.startSide } : {}),
+          ...(draft.meta?.rightStartLine !== undefined
+            ? { rightStartLine: draft.meta.rightStartLine }
+            : {}),
+          ...(draft.meta?.revs !== undefined ? { revs: draft.meta.revs } : {}),
+          draftKey: draft.key,
+        },
+        lineSelection:
+          draft.startLine !== undefined &&
+          (draft.startSide === undefined || draft.startSide === draft.side)
+            ? { path: effectivePath, side: draft.side, anchor: draft.startLine, head: draft.line }
+            : null,
+        noteForm: null,
+      };
+    });
+    pinCurrentPlace(draft.key);
+    return;
+  }
+
+  const placed = placedOrDraft;
+  const draft = placed.draft;
+  const effectivePath = currentFilePath || draft.path;
+  if (effectivePath) loadLargeDiff(effectivePath);
+  useUi.setState((state) => {
+    let panels = state.panels;
+    let path = effectivePath || state.path;
+    let dir = state.dir;
+
+    if (panelId && state.panels.active !== panelId) {
+      panels = activatePanel(panels, panelId);
+      const panel = panels.panels.find((p) => p.id === panelId);
+      if (panel) {
+        if (effectivePath && panel.dir !== null && panel.path !== effectivePath) {
+          panels = setLocation(panels, panelId, effectivePath, panel.dir);
+        }
+        path = effectivePath || panel.path;
+        dir = panel.dir;
+      }
+    } else if (effectivePath && state.path !== effectivePath && state.dir !== null) {
+      panels = setActiveLocation(panels, effectivePath, state.dir);
+      path = effectivePath;
+    }
+
+    const startLine = placed.startLine ?? undefined;
+    return {
+      panels,
+      path,
+      dir,
+      focusLine: `${placed.side}:${placed.line}`,
+      composer: {
+        path: effectivePath,
+        side: placed.side,
+        line: placed.line,
+        ...(startLine !== undefined ? { startLine } : {}),
+        ...(placed.startSide !== undefined ? { startSide: placed.startSide } : {}),
+        ...(placed.rightStartLine !== undefined ? { rightStartLine: placed.rightStartLine } : {}),
+        draftKey: draft.key,
+      },
+      lineSelection:
+        startLine !== undefined &&
+        (placed.startSide === undefined || placed.startSide === placed.side)
+          ? { path: effectivePath, side: placed.side, anchor: startLine, head: placed.line }
+          : null,
+      noteForm: null,
+    };
+  });
+  pinCurrentPlace(draft.key);
+};
+
+/**
+ * Resolves a `(scope, path)` pair where `rawPath` exists, honoring `meta.scope`
+ * when the draft records its authoring scope so lines match their original blobs.
+ */
+const resolveDraftDestinationScope = (
+  rawPath: string,
+  meta?: DraftMeta,
+): { scope: string; path: string } => {
+  const session = getSession();
+  const { scope } = useUi.getState();
+  if (!session || !rawPath) return { scope, path: rawPath };
+  if (
+    meta?.scope &&
+    (meta.scope === "head" ||
+      knownScopes(session).has(meta.scope) ||
+      Boolean(rangeViewOf(session, meta.scope)))
+  ) {
+    const inAuthorScope = filesInScope(session, meta.scope);
+    if (inAuthorScope.length === 0 || inAuthorScope.some((file) => file.path === rawPath)) {
+      return { scope: meta.scope, path: rawPath };
+    }
+    const mappedInAuthorScope = resolveDraftScopePath(rawPath, session, meta.scope, meta);
+    if (inAuthorScope.some((file) => file.path === mappedInAuthorScope)) {
+      return { scope: meta.scope, path: mappedInAuthorScope };
+    }
+  }
+  if (filesInScope(session, scope).some((file) => file.path === rawPath)) {
+    return { scope, path: rawPath };
+  }
+  if (session.headFiles.some((file) => file.path === rawPath)) {
+    return { scope: "head", path: rawPath };
+  }
+  const commitWithExactPath = session.commits.find((commit) =>
+    commit.files?.some((file) => file.path === rawPath),
+  );
+  if (commitWithExactPath) {
+    return { scope: commitWithExactPath.oid, path: rawPath };
+  }
+  const mappedInCurrent = resolveDraftScopePath(rawPath, session, scope, meta);
+  if (filesInScope(session, scope).some((file) => file.path === mappedInCurrent)) {
+    return { scope, path: mappedInCurrent };
+  }
+  const mappedInHead = resolveDraftScopePath(rawPath, session, "head", meta);
+  if (session.headFiles.some((file) => file.path === mappedInHead)) {
+    return { scope: "head", path: mappedInHead };
+  }
+  return { scope, path: rawPath };
+};
+
+/**
+ * Navigates from any surface (FilePane draft badge, ReviewBar unsent-draft row)
+ * straight to an unsent draft via the unified `jump()` executor and opens its composer.
+ */
+export const jumpToDraft = (target: ResolvedDraft | DraftEntry): void => {
+  const entry = "entry" in target ? target.entry : target;
+  void jump(() => {
+    const wasDrawerOpen = useUi.getState().drawerOpen;
+    useUi.setState({ drawerOpen: false });
+    switch (entry.kind) {
+      case "line": {
+        const { scope: targetScope, path: targetPath } = resolveDraftDestinationScope(
+          entry.path,
+          entry.meta,
+        );
+        const openComposerAtTarget = (): void => {
+          useUi.setState({
+            composer: {
+              path: targetPath || entry.path,
+              side: entry.side,
+              line: entry.line,
+              ...(entry.startLine !== undefined ? { startLine: entry.startLine } : {}),
+              ...(entry.startSide !== undefined ? { startSide: entry.startSide } : {}),
+              ...(entry.meta?.rightStartLine !== undefined
+                ? { rightStartLine: entry.meta.rightStartLine }
+                : {}),
+              ...(entry.meta?.revs !== undefined ? { revs: entry.meta.revs } : {}),
+              draftKey: entry.key,
+            },
+            focusLine: `${entry.side}:${entry.line}`,
+            lineSelection:
+              entry.startLine !== undefined &&
+              (entry.startSide === undefined || entry.startSide === entry.side)
+                ? { path: targetPath, side: entry.side, anchor: entry.startLine, head: entry.line }
+                : null,
+            noteForm: null,
+          });
+        };
+        if (!targetPath) {
+          navMutate(() => {
+            switchScope(targetScope);
+            openComposerAtTarget();
+          });
+          return null;
+        }
+        return {
+          kind: "diff",
+          scope: targetScope,
+          path: targetPath,
+          folderMode: wasDrawerOpen ? "single-file" : "keep",
+          widenContext: true,
+          target: { kind: "line", side: entry.side, line: entry.line },
+          afterSelect: openComposerAtTarget,
+        };
+      }
+      case "file": {
+        const { scope: targetScope, path: targetPath } = resolveDraftDestinationScope(
+          entry.path,
+          entry.meta,
+        );
+        if (!targetPath) {
+          openFileComposer(entry.path);
+          return null;
+        }
+        return {
+          kind: "diff",
+          scope: targetScope,
+          path: targetPath,
+          folderMode: wasDrawerOpen ? "single-file" : "keep",
+          target: { kind: "file-start" },
+          afterSelect: () => openFileComposer(targetPath),
+        };
+      }
+      case "reply": {
+        const pr = useUi.getState().pr;
+        const thread = pr
+          ? getReviewFor(pr)?.threads.find((candidate) => candidate.id === entry.threadId)
+          : undefined;
+        if (!thread) return null;
+        const dest = resolveThreadJump(thread);
+        if (!dest) {
+          useUi.setState({ replyTo: thread.id });
+          return null;
+        }
+        return dest.kind === "diff"
+          ? { ...dest, afterSelect: () => useUi.setState({ replyTo: thread.id }) }
+          : dest;
+      }
+      case "edit": {
+        const pr = useUi.getState().pr;
+        const review = pr ? getReviewFor(pr) : undefined;
+        const thread = review?.threads.find((candidate) =>
+          candidate.comments.some((comment) => comment.id === entry.commentId),
+        );
+        if (thread) return resolveThreadJump(thread);
+        setInspectorTab("convo");
+        return null;
+      }
+      case "conversation": {
+        break;
+      }
+    }
+    focusConversationReply();
+    return null;
   });
 };
 
@@ -5229,13 +5705,18 @@ export const submitReview = (event: SubmitEvent, body: string): Promise<void> =>
 export const discardReview = (): Promise<void> => {
   const pr = activePr();
   return runExclusive(discardKey(pr), async () => {
-    await mutateReview(
+    const review = await mutateReview(
       pr,
       () => send<ReviewPayload>("DELETE", prUrl(pr, "/review")),
       undefined,
       undefined,
       { kind: "finish-review", discard: true },
     );
+    if (isActive(pr)) {
+      const orphans = orphanedDraftKeys(useUi.getState().drafts, review);
+      for (const key of orphans) clearMountedDraftDom(key, prTabKey(pr));
+      if (orphans.length > 0) clearDrafts(orphans);
+    }
     toast("Pending review discarded");
   });
 };

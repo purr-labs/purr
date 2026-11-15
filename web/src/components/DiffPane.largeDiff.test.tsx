@@ -324,7 +324,7 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
-    act(() => useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 230 } }));
+    act(() => useUi.setState({ composer: { path: "big.ts", side: "RIGHT", line: 230 } }));
     expect(document.querySelector('[data-right-key="RIGHT:230"]')).toBeTruthy();
     expect(document.querySelector(".comment-row.composer textarea")).toBeTruthy();
   }, 20000);

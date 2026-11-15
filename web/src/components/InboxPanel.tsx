@@ -8,27 +8,38 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { Check, X } from "lucide-react";
+import { Check, Copy, CornerUpRight, PenLine, Trash2, X } from "lucide-react";
 import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
 import {
+  discardDraft,
+  jumpToDraft,
   jumpToThread,
   replyToThreadFromInbox,
   resolveThreadFromInbox,
   setThreadResolved,
 } from "../actions.ts";
 import {
+  draftHeadPath,
+  flushActiveDrafts,
+  resolveDrafts,
+  type LineDraftEntry,
+  type ResolvedDraft,
+} from "../lib/drafts.ts";
+import {
   excerptAround,
   inboxItems,
   inboxProgress,
+  inboxShowsDrafts,
   originalExcerpt,
-  stepCursor,
+  stepCursorIds,
   INBOX_FILTERS,
   type InboxFilter,
 } from "../lib/inbox.ts";
@@ -39,14 +50,29 @@ import { commentSnippet, isLocalThread, threadLocationLabel } from "../lib/threa
 import { type Placement } from "../lib/threadPlacement.ts";
 import { useExcerptDiff, useReview, useSession } from "../queries.ts";
 import {
+  editDraftKey,
   replyDraftKey,
   setInboxCursor,
   setInboxFilter,
   setInboxReplyOpen,
   useUi,
 } from "../store.ts";
-import { ThreadActions, copyCommentLink, insertMarkdownQuote } from "./CommentControls.tsx";
-import { ThreadComment, threadAnchor, useComposerDraft, useThreadPlacements } from "./DiffPane.tsx";
+import {
+  ThreadActions,
+  copyCommentLink,
+  copyCommentMarkdown,
+  insertMarkdownQuote,
+} from "./CommentControls.tsx";
+import {
+  DiffFileContext,
+  DraftCard,
+  RowRevsContext,
+  ThreadComment,
+  threadAnchor,
+  useComposerDraft,
+  useThreadPlacements,
+} from "./DiffPane.tsx";
+import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -62,7 +88,10 @@ const FILTER_LABELS: Record<InboxFilter, string> = {
   resolved: "Resolved",
   pending: "Pending",
   outdated: "Outdated",
+  drafts: "Drafts",
 };
+
+const draftCursorId = (draftKey: string): string => `draft:${draftKey}`;
 
 const close = (): void => useUi.setState({ inboxOpen: false });
 
@@ -158,9 +187,10 @@ const InboxReplyBox = ({
   textareaOutRef?: { current: HTMLTextAreaElement | null };
 }): ReactNode => {
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
-  const busy = useInflight(replyKey(thread.id)) || attach.uploading;
   const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
+  const busy = useInflight(replyKey(thread.id)) || attach.uploading;
   const mentionRef = mention.ref;
   const setTextareaNode = useCallback(
     (node: HTMLTextAreaElement | null): void => {
@@ -170,13 +200,14 @@ const InboxReplyBox = ({
     [mentionRef, textareaOutRef],
   );
   const cancel = (): void => {
-    draft.discard();
+    draft.cancel();
     onClose();
   };
   const send = async (resolve: boolean): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
-      cancel();
+      draft.discard();
+      onClose();
       return;
     }
     draft.submitting(body);
@@ -185,11 +216,48 @@ const InboxReplyBox = ({
       onClose();
     }
   };
+  const hasSavedDraft = draft.initial !== "";
+  const copyLiveDraft = (): void => {
+    const raw = mention.textareaRef.current?.value ?? draft.initial;
+    if (raw.trim()) copyCommentMarkdown(raw);
+  };
   return (
     <div className="reply-box">
+      {hasSavedDraft && (
+        <header className="reply-box-header">
+          <span>Draft reply</span>
+          <span className="btn-row btn-row-tight">
+            <Tooltip content="Copy markdown">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label="Copy draft"
+                onClick={copyLiveDraft}
+              >
+                <Copy size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+            <Tooltip content="Delete draft">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                aria-label="Delete draft"
+                disabled={busy}
+                onClick={() => {
+                  discardDraft(replyDraftKey(thread.id));
+                  onClose();
+                }}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </span>
+        </header>
+      )}
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
+        readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
         mentionRef={setTextareaNode}
@@ -199,10 +267,12 @@ const InboxReplyBox = ({
         onSubmit={() => {
           if (!busy) void send(false);
         }}
-        onCancel={cancel}
+        onCancel={() => {
+          if (!busy) cancel();
+        }}
       />
       <div className="btn-row">
-        <button className="btn" onClick={cancel}>
+        <button className="btn" onClick={cancel} disabled={busy}>
           Cancel
         </button>
         <button
@@ -231,6 +301,7 @@ const InboxReplyBox = ({
 /** The expanded cursor thread: excerpt, comment chain, and the action row. */
 const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const replying = useUi((state) => state.inboxReplyTo === thread.id);
+  const replyDraft = useUi((state) => state.drafts[replyDraftKey(thread.id)]);
   const setReplying = (open: boolean): void => setInboxReplyOpen(thread.id, open);
   const local = isLocalThread(thread);
   const [root, ...replies] = thread.comments;
@@ -317,23 +388,43 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             textareaOutRef={replyTextareaRef}
           />
         ) : (
-          <ThreadActions
-            thread={thread}
-            session={session}
-            onOpenReply={() => setReplying(true)}
-            onDone={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
-            onResolve={() => void resolveThreadFromInbox(thread)}
-            onUnresolve={() => void setThreadResolved(thread.id, false)}
-            resolveTooltip={withShortcut(
-              "Resolve and go to the next unresolved thread",
-              "inbox.resolve",
+          <>
+            {replyDraft && (
+              <DraftCard
+                draftKey={replyDraftKey(thread.id)}
+                label="reply draft"
+                badge="Draft reply"
+                text={replyDraft}
+                onResume={() => setReplying(true)}
+                onDiscard={() => discardDraft(replyDraftKey(thread.id))}
+              />
             )}
-            showJumpToDiff
-          />
+            <ThreadActions
+              thread={thread}
+              session={session}
+              onOpenReply={() => setReplying(true)}
+              onDone={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
+              onResolve={() => void resolveThreadFromInbox(thread)}
+              onUnresolve={() => void setThreadResolved(thread.id, false)}
+              resolveTooltip={withShortcut(
+                "Resolve and go to the next unresolved thread",
+                "inbox.resolve",
+              )}
+              showJumpToDiff
+            />
+          </>
         )}
       </div>
     </SuggestionAnchorProvider>
   );
+};
+
+const useInboxActiveScroll = (active: boolean) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (active) cardRef.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  return cardRef;
 };
 
 /** One queue entry: a click-to-expand summary row, plus the detail when it's the cursor. */
@@ -344,11 +435,14 @@ const InboxItem = ({
   thread: ReviewThreadPayload;
   active: boolean;
 }): ReactNode => {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (active) cardRef.current?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+  const cardRef = useInboxActiveScroll(active);
   const root = thread.comments[0];
+  const hasThreadDraft = useUi((state) =>
+    Boolean(
+      state.drafts[replyDraftKey(thread.id)] ||
+      thread.comments.some((c) => c.viewerCanUpdate && state.drafts[editDraftKey(c.id)]),
+    ),
+  );
   return (
     <div ref={cardRef} className={`inbox-item${active ? " active" : ""}`}>
       <button
@@ -373,6 +467,7 @@ const InboxItem = ({
           {!isLocalThread(thread) && root?.pending && (
             <span className="chip pending-chip">pending</span>
           )}
+          {hasThreadDraft && <span className="chip pending-chip">draft</span>}
         </span>
         <span className="inbox-item-snippet">
           {root?.author ? `${root.author}: ` : ""}
@@ -380,6 +475,158 @@ const InboxItem = ({
         </span>
       </button>
       {active && <ThreadDetail thread={thread} />}
+    </div>
+  );
+};
+
+const LineDraftDetail = ({
+  resolved,
+  entry,
+  onClose,
+}: {
+  resolved: ResolvedDraft;
+  entry: LineDraftEntry;
+  onClose: () => void;
+}): ReactNode => {
+  const session = useSession().data;
+  const headPath = useMemo(
+    () => draftHeadPath(entry.path, entry.meta, session ?? undefined),
+    [entry.path, entry.meta, session],
+  );
+  const excerpt = useExcerptDiff(headPath, Boolean(headPath));
+  const file =
+    excerpt.data?.files.find(
+      (candidate) => candidate.displayPath === headPath || candidate.path === headPath,
+    ) ?? null;
+  const bareFile = useMemo(
+    () => ({ path: headPath, oldPath: headPath, displayPath: headPath }),
+    [headPath],
+  );
+  const { draftPlacements } = useThreadPlacements(
+    file ?? bareFile,
+    "head",
+    excerpt.data?.revs ?? null,
+    false,
+    session ?? undefined,
+    [entry],
+  );
+  let excerptNode: ReactNode = null;
+  if (!excerpt.isError && headPath) {
+    if (!excerpt.data || draftPlacements.pending.includes(entry.key)) {
+      excerptNode = (
+        <LoadingLine
+          text="Loading excerpt…"
+          size="sm"
+          className="inbox-excerpt-missing loading-line-inline"
+        />
+      );
+    } else {
+      let placed = null;
+      for (const list of draftPlacements.groups.values()) {
+        const found = list.find((item) => item.draft.key === entry.key);
+        if (found) {
+          placed = found;
+          break;
+        }
+      }
+      const slice =
+        placed && file ? excerptAround(file, placed.side, placed.line, placed.startLine) : null;
+      if (slice) excerptNode = <ExcerptTable excerpt={slice} />;
+    }
+  }
+  const canProvideHeadFile = !entry.meta?.scope || entry.meta.scope === "head";
+  const headRowRevs = useMemo(
+    () =>
+      canProvideHeadFile && excerpt.data?.revs ? { ...excerpt.data.revs, leftCommit: null } : null,
+    [canProvideHeadFile, excerpt.data?.revs],
+  );
+  return (
+    <DiffFileContext.Provider value={canProvideHeadFile ? file : null}>
+      <RowRevsContext.Provider value={headRowRevs}>
+        {excerptNode}
+        <DraftSurfaceEditor resolved={resolved} fromInbox onClose={onClose} />
+      </RowRevsContext.Provider>
+    </DiffFileContext.Provider>
+  );
+};
+
+const InboxDraftItem = ({
+  draft,
+  active,
+}: {
+  draft: ResolvedDraft;
+  active: boolean;
+}): ReactNode => {
+  const cardRef = useInboxActiveScroll(active);
+  const cursorId = draftCursorId(draft.key);
+  const jumpLabel =
+    draft.entry.kind === "conversation" || (draft.entry.kind === "edit" && draft.scopePath === null)
+      ? "Open in conversation"
+      : "Open in diff";
+  return (
+    <div ref={cardRef} className={`inbox-item inbox-draft-item${active ? " active" : ""}`}>
+      <div className="inbox-draft-row">
+        <button
+          type="button"
+          className="inbox-item-head"
+          aria-expanded={active}
+          onClick={() => setInboxCursor(active ? null : cursorId)}
+        >
+          <span className="inbox-item-loc">
+            <PenLine size={11} className="inline-icon inbox-draft-icon" aria-hidden="true" />
+            {draft.locationLabel}
+            <span className="chip pending-chip">draft</span>
+          </span>
+          <span className="inbox-item-snippet">{draft.snippet}</span>
+        </button>
+        {!active && (
+          <span className="btn-row btn-row-tight inbox-draft-actions">
+            <Tooltip content={jumpLabel}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label={`${jumpLabel} (${draft.locationLabel})`}
+                onClick={() => jumpToDraft(draft)}
+              >
+                <CornerUpRight size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+            <Tooltip content="Copy markdown">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label={`Copy draft on ${draft.locationLabel}`}
+                onClick={() => copyCommentMarkdown(draft.entry.text)}
+              >
+                <Copy size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+            <Tooltip content="Discard draft">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                aria-label={`Discard draft on ${draft.locationLabel}`}
+                onClick={() => discardDraft(draft.key)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </span>
+        )}
+      </div>
+      {active && (
+        <div className="inbox-detail">
+          {draft.entry.kind === "line" ? (
+            <LineDraftDetail
+              resolved={draft}
+              entry={draft.entry}
+              onClose={() => setInboxCursor(null)}
+            />
+          ) : (
+            <DraftSurfaceEditor resolved={draft} fromInbox onClose={() => setInboxCursor(null)} />
+          )}
+        </div>
+      )}
     </div>
   );
 };
@@ -397,9 +644,30 @@ export const InboxPanel = ({
   const open = openProp ?? storeOpen;
   const filter = useUi((state) => state.inboxFilter);
   const cursor = useUi((state) => state.inboxCursor);
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const scope = useUi((state) => state.scope);
   const query = useReview();
+  const session = useSession().data;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const handleClose = onClose ?? close;
+
+  useLayoutEffect(() => {
+    if (open) flushActiveDrafts();
+  }, [open]);
+
+  const resolvedDrafts = useMemo(
+    () => resolveDrafts(drafts, query.data ?? undefined, session ?? undefined, scope, draftMeta),
+    [drafts, draftMeta, query.data, session, scope],
+  );
+
+  // Never leave the panel stranded on a vanished `Drafts` filter after the last draft is posted/discarded.
+  useEffect(() => {
+    if (filter === "drafts" && query.data && resolvedDrafts.length === 0) {
+      setInboxFilter("unresolved");
+    }
+  }, [filter, query.data, resolvedDrafts.length]);
+
   // The panel takes focus on open so its scoped keys (n/p/o/e) work at once.
   useEffect(() => {
     if (open) rootRef.current?.focus();
@@ -440,8 +708,23 @@ export const InboxPanel = ({
 
   const threads = query.data.threads;
   const items = inboxItems(threads, filter);
+  const shownThreadIds = new Set(items.map((t) => t.id));
+  const shownCommentIds = new Set(items.flatMap((t) => t.comments.map((c) => c.id)));
+  const visibleDrafts = inboxShowsDrafts(filter)
+    ? resolvedDrafts.filter((d) => {
+        if (filter === "drafts") return true;
+        if (d.entry.kind === "reply" && shownThreadIds.has(d.entry.threadId)) return false;
+        if (d.entry.kind === "edit" && shownCommentIds.has(d.entry.commentId)) return false;
+        return true;
+      })
+    : [];
+  const allCursorIds = [
+    ...visibleDrafts.map((d) => draftCursorId(d.key)),
+    ...items.map((t) => t.id),
+  ];
   const progress = inboxProgress(threads);
   const cursorThread = items.find((thread) => thread.id === cursor) ?? null;
+  const cursorDraft = visibleDrafts.find((d) => draftCursorId(d.key) === cursor) ?? null;
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     // Typing in the reply box (or any text field) never triggers queue keys;
@@ -463,19 +746,27 @@ export const InboxPanel = ({
     }
     const handled = ((): boolean => {
       if (matchesShortcut(event, "inbox.next")) {
-        setInboxCursor(stepCursor(items, cursor, 1));
+        setInboxCursor(stepCursorIds(allCursorIds, cursor, 1));
         return true;
       }
       if (matchesShortcut(event, "inbox.prev")) {
-        setInboxCursor(stepCursor(items, cursor, -1));
+        setInboxCursor(stepCursorIds(allCursorIds, cursor, -1));
         return true;
       }
       if (matchesShortcut(event, "inbox.openSplit")) {
+        if (cursorDraft) {
+          jumpToDraft(cursorDraft);
+          return true;
+        }
         if (!cursorThread) return false;
         jumpToThread(cursorThread, { split: true });
         return true;
       }
       if (matchesShortcut(event, "inbox.open")) {
+        if (cursorDraft) {
+          jumpToDraft(cursorDraft);
+          return true;
+        }
         if (!cursorThread) return false;
         jumpToThread(cursorThread, { split: false });
         return true;
@@ -490,6 +781,10 @@ export const InboxPanel = ({
         return true;
       }
       if (matchesShortcut(event, "inbox.copyLink")) {
+        if (cursorDraft) {
+          copyCommentMarkdown(cursorDraft.entry.text);
+          return true;
+        }
         if (!cursorThread || isLocalThread(cursorThread)) return false;
         const root = cursorThread.comments[0];
         if (!root?.url) return false;
@@ -522,6 +817,13 @@ export const InboxPanel = ({
               <span className="pill">{progress.unresolved}</span>
             </Tooltip>
           )}
+          {resolvedDrafts.length > 0 && (
+            <Tooltip content="Unsent drafts">
+              <span className="chip pending-chip">
+                {resolvedDrafts.length} draft{resolvedDrafts.length === 1 ? "" : "s"}
+              </span>
+            </Tooltip>
+          )}
         </h3>
         <button className="btn btn-ghost" aria-label="Close review inbox" onClick={handleClose}>
           <X size={16} aria-hidden="true" />
@@ -535,19 +837,33 @@ export const InboxPanel = ({
             : `${progress.resolved} of ${progress.total} resolved · ${progress.unresolved} to go`}
       </div>
       <div className="inbox-filters" role="radiogroup" aria-label="Thread filter">
-        {INBOX_FILTERS.map((value) => (
-          <button
-            key={value}
-            className="btn btn-toggle"
-            aria-pressed={filter === value}
-            onClick={() => setInboxFilter(value)}
-          >
-            {FILTER_LABELS[value]}
-          </button>
-        ))}
+        {INBOX_FILTERS.filter((value) => value !== "drafts" || resolvedDrafts.length > 0).map(
+          (value) => (
+            <button
+              key={value}
+              className="btn btn-toggle"
+              aria-pressed={filter === value}
+              onClick={() => setInboxFilter(value)}
+            >
+              {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
+            </button>
+          ),
+        )}
       </div>
       <div className="inbox-list">
-        {items.length === 0 && (
+        {visibleDrafts.length > 0 && (
+          <div className="inbox-drafts-group" role="region" aria-label="Unsent drafts">
+            <div className="inbox-drafts-heading">Unsent drafts ({visibleDrafts.length})</div>
+            {visibleDrafts.map((draft) => (
+              <InboxDraftItem
+                key={draft.key}
+                draft={draft}
+                active={cursor === draftCursorId(draft.key)}
+              />
+            ))}
+          </div>
+        )}
+        {items.length === 0 && visibleDrafts.length === 0 && (
           <div className="empty">
             {filter === "unresolved" && progress.total > 0
               ? "Nothing unresolved — switch the filter to see the rest."

@@ -1313,6 +1313,15 @@ export const resolveReviewNavCommand = (
 ): ReviewNavCommand | null => {
   if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing) return null;
   const htmlTarget = target instanceof HTMLElement ? target : null;
+  if (state.inCommitTab) {
+    if (
+      canRunShortcutScope("prOrCommit", { ...event, target: htmlTarget ?? target }, state) &&
+      matchesShortcut(event, "pr.goBack")
+    ) {
+      return "back";
+    }
+    return null;
+  }
   if (!canRunShortcutScope("pr", { ...event, target: htmlTarget ?? target }, state)) {
     return null;
   }

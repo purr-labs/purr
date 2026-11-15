@@ -31,6 +31,7 @@ import type { DiffResponse, FileView } from "@purr/api-types";
 
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
+import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
 import { statusLetter } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { sectionOrder } from "../lib/sectionOrder.ts";
@@ -304,6 +305,14 @@ const FolderDiffInner = ({
     ],
   );
 
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const pinnedDraftPaths = useMemo(
+    () =>
+      pinnedDraftPathsInScope(drafts, draftMeta, review ?? undefined, session ?? undefined, scope),
+    [drafts, draftMeta, review, session, scope],
+  );
+
   // Section order is owned by `sectionOrder` (lib/sectionOrder.ts) so folder view and find agree.
   const files = useMemo(
     () =>
@@ -316,9 +325,20 @@ const FolderDiffInner = ({
             fileSortDirection,
             groupByDirectory,
             dir,
+            pinnedPaths: pinnedDraftPaths,
           })
         : [],
-    [session, scope, filter, hideReviewed, fileSort, fileSortDirection, groupByDirectory, dir],
+    [
+      session,
+      scope,
+      filter,
+      hideReviewed,
+      fileSort,
+      fileSortDirection,
+      groupByDirectory,
+      dir,
+      pinnedDraftPaths,
+    ],
   );
 
   // For the cached-row-count lookup that widens placeholder estimates.

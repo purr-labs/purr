@@ -3,8 +3,10 @@ import { queryClient } from "./queryClient.ts";
 // registers its own synchronous capture (and, for Back/Forward, its restore)
 // under its reader-place memory key, `${prTabKey}|${panelId}`.
 
+import type { PrRefPayload } from "@purr/api-types";
+import { parseDraftKey } from "./lib/drafts.ts";
 import type { CapturedContext } from "./lib/panels.ts";
-import { recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
+import { pinPlace, recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
 import type { NavTx } from "./navTransaction.ts";
 import { diffQuery, sessionQuery } from "./queries.ts";
 import { effectiveContext, prTabKey, useUi, type RestoreIntent } from "./store.ts";
@@ -96,4 +98,84 @@ export const recordVisit = (tx: NavTx): void => {
   useUi.setState((s) => ({
     visits: recordJump(s.visits, tx.departure ?? destination, destination),
   }));
+};
+
+/**
+ * Captures the reading `Place` for an in-progress or reopened draft composer.
+ * When DOM layout geometry is not yet measured (yielding `file-start`) while the
+ * diff is in cache and the focused/anchored line is known, upgrades to an
+ * `anchored` focus place so `g` (`goBack`) restores exact line focus.
+ */
+export const captureDraftPlace = (draftKey?: string): Place | null => {
+  const captured = capturePlace();
+  if (!captured || captured.kind !== "file-start") return captured;
+  const state = useUi.getState();
+  if (!state.pr) return captured;
+  const parsed = draftKey ? parseDraftKey(draftKey) : null;
+  const focusKey =
+    state.focusLine ??
+    (parsed?.kind === "line" && (!parsed.path || parsed.path === captured.path)
+      ? `${parsed.side}:${parsed.line}`
+      : null);
+  if (!focusKey) return captured;
+  const session = queryClient.getQueryData(sessionQuery(state.pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const diff = queryClient.getQueryData(
+    diffQuery(
+      state.pr,
+      snapshotId,
+      captured.scope,
+      captured.path,
+      effectiveContext(state),
+      state.hideWhitespace,
+    ).queryKey,
+  );
+  if (!diff) return captured;
+  const sectionPath = captured.dir !== null ? captured.path : null;
+  return {
+    ...captured,
+    kind: "anchored",
+    revs: diff.revs,
+    context: {
+      focusLine: focusKey,
+      focusedOffsetTop: 0,
+      focusedInView: true,
+      focusedSectionPath: sectionPath,
+      anchors: [],
+    },
+    anchor: {
+      kind: "focus",
+      sectionPath,
+      key: focusKey,
+      offsetTop: 0,
+    },
+  };
+};
+
+/**
+ * Pins `place` into `pr`'s visit history (the active tab's `visits`, or its
+ * stashed snapshot when `pr` has already been stashed by a tab/landing switch).
+ */
+export const pinVisitedPlace = (pr: PrRefPayload | null, place: Place | null): void => {
+  if (!place) return;
+  useUi.setState((state) => {
+    if (!pr || (state.pr && prTabKey(state.pr) === prTabKey(pr))) {
+      const next = pinPlace(state.visits, place);
+      return next === state.visits ? state : { visits: next };
+    }
+    const tab = prTabKey(pr);
+    const snapshot = state.stash[tab];
+    if (!snapshot) return state;
+    const next = pinPlace(snapshot.visits, place);
+    return next === snapshot.visits
+      ? state
+      : { stash: { ...state.stash, [tab]: { ...snapshot, visits: next } } };
+  });
+};
+
+/** Captures and pins the active panel's current reading position into `visits`. */
+export const pinCurrentPlace = (draftKey?: string): void => {
+  const { pr } = useUi.getState();
+  if (!pr) return;
+  pinVisitedPlace(pr, captureDraftPlace(draftKey));
 };

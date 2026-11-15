@@ -25,6 +25,7 @@
 // comment renderer) is the right place for that; a draft preview isn't.
 
 import {
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -223,8 +224,21 @@ export const MarkdownEditor = ({
   // second source of truth to drift from.
   const [, bumpRevision] = useState(0);
   const nodeRef = useRef<HTMLTextAreaElement | null>(null);
+  const didPlaceInitialCaretRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    if (didPlaceInitialCaretRef.current) return;
+    didPlaceInitialCaretRef.current = true;
+    const node = nodeRef.current;
+    if (!node || !autoFocus) return;
+    node.focus();
+    const end = node.value.length;
+    if (end > 0) {
+      node.setSelectionRange(end, end);
+    }
+  }, [autoFocus]);
   const toolbarActions = getToolbarActions();
   const actions =
     anchor && anchor.lines.length > 0

@@ -341,6 +341,18 @@
   border-radius: 999px;
 }
 
+.tb-btn.tb-btn-primary .tb-draft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  line-height: 1;
+  margin-left: var(--space-1);
+  padding: 0 6px;
+  border: 1px dashed color-mix(in srgb, var(--primary-fg) 65%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
 .tb-seg {
   display: inline-flex;
   align-items: center;

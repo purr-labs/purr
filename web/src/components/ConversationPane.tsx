@@ -40,6 +40,7 @@ import type {
 import {
   addConversationComment,
   deleteConversationComment,
+  discardDraft,
   getPrDescription,
   selectCommit,
   updateConversationComment,
@@ -83,6 +84,7 @@ const ConversationComment = ({
   onQuoteReply: (body: string) => void;
 }): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
+  const showEditor = editing && comment.viewerCanUpdate;
   const saving = useInflight(editCommentKey(comment.id));
   const prAuthor = useSession().data?.pr.author;
   const save = async (body: string): Promise<boolean> => {
@@ -122,7 +124,7 @@ const ConversationComment = ({
           id={comment.id}
           body={comment.body}
           url={comment.url}
-          editing={editing}
+          editing={showEditor}
           viewerCanUpdate={comment.viewerCanUpdate}
           onEdit={() => setEditing(true)}
           viewerCanDelete={comment.viewerCanDelete}
@@ -130,7 +132,7 @@ const ConversationComment = ({
           onQuoteReply={() => onQuoteReply(comment.body)}
         />
       </header>
-      {editing ? (
+      {showEditor ? (
         <CommentEditor
           commentId={comment.id}
           initial={comment.body}
@@ -277,6 +279,7 @@ const TimelineReview = ({
   const saving = useInflight(editCommentKey(event.id));
   const prAuthor = useSession().data?.pr.author;
   const canEdit = Boolean(event.body) && event.viewerCanUpdate === true;
+  const showEditor = editing && canEdit;
   const save = async (body: string): Promise<boolean> => {
     if (!body || body === event.body) {
       setEditing(false);
@@ -315,7 +318,7 @@ const TimelineReview = ({
             id={event.id}
             body={event.body}
             url={event.url}
-            editing={editing}
+            editing={showEditor}
             viewerCanUpdate={canEdit}
             onEdit={() => setEditing(true)}
             onQuoteReply={event.body ? () => onQuoteReply(event.body) : undefined}
@@ -323,7 +326,7 @@ const TimelineReview = ({
         </>
       }
     >
-      {editing ? (
+      {showEditor ? (
         <CommentEditor
           commentId={event.id}
           initial={event.body}
@@ -732,10 +735,11 @@ const ConversationReply = ({
   textareaOutRef: { current: HTMLTextAreaElement | null };
 }): ReactNode => {
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
   const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
   const draft = useComposerDraft(conversationDraftKey(), mention.textareaRef);
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
+  const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
   const focusRequested = useUi((state) => state.conversationReplyFocusRequest);
   const textareaNode = mention.textareaRef.current;
   const mentionRef = mention.ref;
@@ -751,6 +755,8 @@ const ConversationReply = ({
     if (focusRequested && textareaNode) {
       useUi.setState({ conversationReplyFocusRequest: false });
       textareaNode.focus();
+      const end = textareaNode.value.length;
+      if (end > 0) textareaNode.setSelectionRange(end, end);
     }
   }, [focusRequested, textareaNode]);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -792,6 +798,18 @@ const ConversationReply = ({
         }}
       />
       <div className="btn-row">
+        <button
+          type="button"
+          className="btn btn-ghost conversation-reply-discard"
+          disabled={busy}
+          onClick={() => {
+            draft.onBlur();
+            discardDraft(conversationDraftKey());
+            if (containerRef.current) containerRef.current.dataset.empty = "true";
+          }}
+        >
+          Discard
+        </button>
         <button
           className="btn btn-primary"
           disabled={busy}

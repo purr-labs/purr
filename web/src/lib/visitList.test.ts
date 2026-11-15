@@ -6,6 +6,7 @@ import {
   VISIT_CAP,
   commitStep,
   dropAt,
+  pinPlace,
   recordJump,
   restoreAnchor,
   sameDocument,
@@ -227,5 +228,31 @@ describe("stepping", () => {
       stack: [three.stack[1]],
       at: 0,
     });
+  });
+
+  it("pins a single landmark into EMPTY_VISITS and distinguishes different files inside Folder View", () => {
+    const draftPlace = anchored("src/a.ts", "RIGHT:10", { dir: "src", focusLine: "RIGHT:10" });
+    let pinned = pinPlace(EMPTY_VISITS, draftPlace);
+    expect(pinned.stack).toHaveLength(1);
+    expect(pinned.at).toBe(0);
+
+    // Editing again in the same file refreshes in place rather than pushing duplicates
+    const updatedDraftPlace = anchored("src/a.ts", "RIGHT:12", {
+      dir: "src",
+      focusLine: "RIGHT:12",
+    });
+    pinned = pinPlace(pinned, updatedDraftPlace);
+    expect(pinned.stack).toHaveLength(1);
+    expect(focusOf(pinned.stack[0])).toBe("RIGHT:12");
+
+    // Moving to another file inside Folder View (same dir="src", different path="src/b.ts")
+    const otherSection = anchored("src/b.ts", "RIGHT:1", { dir: "src" });
+    expect(sameDocument(updatedDraftPlace, otherSection)).toBe(false);
+    expect(stepTarget(pinned, -1, otherSection)).toBe(0);
+
+    const afterBack = commitStep(pinned, otherSection, 0);
+    expect(afterBack.at).toBe(0);
+    expect(afterBack.stack.map((p) => p.path)).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(stepTarget(afterBack, 1, updatedDraftPlace)).toBe(1);
   });
 });

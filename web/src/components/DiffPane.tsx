@@ -41,8 +41,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  CornerUpRight,
   FileText,
+  PenLine,
   SmilePlus,
+  Trash2,
   TriangleAlert,
   X,
 } from "lucide-react";
@@ -98,6 +102,7 @@ import {
   createNote,
   deleteComment,
   deleteNote,
+  discardDraft,
   jumpToChangesSince,
   jumpToOriginalCommit,
   jumpToAnnotation,
@@ -109,6 +114,7 @@ import {
   renameNote,
   replyAndResolveThread,
   replyToThread,
+  resumeLineDraft,
   retryThreadPlacement,
   setThreadResolved,
   toggleReaction,
@@ -382,6 +388,28 @@ import {
 export { CommentControls, ThreadActions, copyCommentLink, copyCommentMarkdown };
 export { PrefetchContext } from "../lib/prefetchContext.ts";
 import {
+  clearMountedDraftDom,
+  draftLineMapRequests,
+  EMPTY_LINE_DRAFTS,
+  fileDraftForScopePath,
+  lineDraftShortAnchor,
+  lineDraftsForScopePath,
+  NO_DRAFT_PLACEMENTS,
+  placeLineDrafts,
+  registerDraftInstance,
+  restoreMountedDraftDom,
+  settleHiddenDrafts,
+  syncSiblingDraftDom,
+  type DraftInstanceHandlers,
+  type DraftMeta,
+  type DraftPlacements,
+  type LineDraftEntry,
+  type PlacedLineDraft,
+  type UnplacedLineDraft,
+} from "../lib/drafts.ts";
+import { captureDraftPlace, pinVisitedPlace } from "../navRegistry.ts";
+import { sameDocument, type Place } from "../lib/visitList.ts";
+import {
   beginLineSelection,
   closeFileComposer,
   setCommitActiveSurface,
@@ -394,6 +422,7 @@ import {
   focusOn,
   lineDraftKey,
   loadLargeDiff,
+  openFileComposer,
   openNoteForm,
   openLightbox,
   prTabKey,
@@ -947,8 +976,11 @@ export const CommentEditor = ({
   busy?: boolean;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
-  const draft = useComposerDraft(editDraftKey(commentId), mention.textareaRef);
+  const draft = useComposerDraft(editDraftKey(commentId), mention.textareaRef, {
+    baseline: initial,
+  });
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
   const save = (): void => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     draft.submitting(body);
@@ -1058,6 +1090,7 @@ export const ThreadComment = ({
   copyLinkShortcut?: string;
 }): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
+  const showEditor = editing && comment.viewerCanUpdate;
   // The SAME pending comment can be mid-edit from this row's own editor AND
   // from the review bar drawer's `PendingCommentRow` at once (they share
   // `editCommentKey`) — reading the registry rather than a local ref/state is
@@ -1081,7 +1114,7 @@ export const ThreadComment = ({
   return (
     <div
       className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}
-      data-pin={editing || undefined}
+      data-pin={showEditor || undefined}
     >
       <header>
         <span>
@@ -1109,7 +1142,7 @@ export const ThreadComment = ({
           id={comment.id}
           body={comment.body}
           url={comment.url}
-          editing={editing}
+          editing={showEditor}
           viewerCanUpdate={comment.viewerCanUpdate}
           onEdit={() => setEditing(true)}
           viewerCanDelete={comment.viewerCanDelete}
@@ -1118,7 +1151,7 @@ export const ThreadComment = ({
           copyLinkShortcut={copyLinkShortcut}
         />
       </header>
-      {editing ? (
+      {showEditor ? (
         <CommentEditor
           commentId={comment.id}
           initial={comment.body}
@@ -1152,13 +1185,16 @@ const ReplyBox = ({
   textareaOutRef?: { current: HTMLTextAreaElement | null };
 }): ReactNode => {
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
+  const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef, {
+    pinVisit: true,
+  });
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
   // The box stays open until the reply succeeds (a failure keeps the text), so
   // it is on screen for the whole request — the button carries the pending
   // state. An in-flight image upload blocks it too: the body still holds the
   // `![Uploading …]()` placeholder until the upload settles.
   const busy = useInflight(replyKey(threadId)) || attach.uploading;
-  const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef);
   const mentionRef = mention.ref;
   const setTextareaNode = useCallback(
     (node: HTMLTextAreaElement | null): void => {
@@ -1168,20 +1204,54 @@ const ReplyBox = ({
     [mentionRef, textareaOutRef],
   );
   const cancel = (): void => {
-    draft.discard();
+    draft.cancel();
     closeReply();
   };
   const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
-      cancel();
+      draft.discard();
+      closeReply();
       return;
     }
     draft.submitting(body);
     if (await replyToThread(threadId, body)) draft.sent();
   };
+  const hasSavedDraft = draft.initial !== "";
+  const copyLiveDraft = (): void => {
+    const raw = mention.textareaRef.current?.value ?? draft.initial;
+    if (raw.trim()) copyCommentMarkdown(raw);
+  };
   return (
     <div className="reply-box" data-pin="">
+      {hasSavedDraft && (
+        <header className="reply-box-header">
+          <span>Draft reply</span>
+          <span className="btn-row btn-row-tight">
+            <Tooltip content="Copy markdown">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label="Copy draft"
+                onClick={copyLiveDraft}
+              >
+                <Copy size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+            <Tooltip content="Delete draft">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                aria-label="Delete draft"
+                disabled={busy}
+                onClick={() => discardDraft(replyDraftKey(threadId))}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </span>
+        </header>
+      )}
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
@@ -1250,6 +1320,12 @@ const ThreadCard = ({
     isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
   );
   const replyTo = useUi((state) => state.replyTo);
+  const replyDraft = useUi((state) => state.drafts[replyDraftKey(thread.id)]);
+  const hasEditDraft = useUi((state) =>
+    thread.comments.some(
+      (comment) => comment.viewerCanUpdate && state.drafts[editDraftKey(comment.id)] !== undefined,
+    ),
+  );
   const session = useSession().data;
   const [root, ...replies] = thread.comments;
   // Every comment, editor, and reply box below renders suggestion blocks
@@ -1285,15 +1361,27 @@ const ThreadCard = ({
       {replyTo === thread.id ? (
         <ReplyBox threadId={thread.id} textareaOutRef={replyTextareaRef} />
       ) : (
-        <ThreadActions
-          thread={thread}
-          session={session}
-          onOpenReply={openReply}
-          onDone={() => void replyAndResolveThread(thread, "Done")}
-          onResolve={() => void setThreadResolved(thread.id, true)}
-          onUnresolve={() => void setThreadResolved(thread.id, false)}
-          showOutdatedNavigation={!inUnplacedBlock}
-        />
+        <>
+          {replyDraft && (
+            <DraftCard
+              draftKey={replyDraftKey(thread.id)}
+              label="reply draft"
+              badge="Draft reply"
+              text={replyDraft}
+              onResume={openReply}
+              onDiscard={() => discardDraft(replyDraftKey(thread.id))}
+            />
+          )}
+          <ThreadActions
+            thread={thread}
+            session={session}
+            onOpenReply={openReply}
+            onDone={() => void replyAndResolveThread(thread, "Done")}
+            onResolve={() => void setThreadResolved(thread.id, true)}
+            onUnresolve={() => void setThreadResolved(thread.id, false)}
+            showOutdatedNavigation={!inUnplacedBlock}
+          />
+        </>
       )}
     </SuggestionAnchorProvider>
   );
@@ -1326,6 +1414,11 @@ const ThreadCard = ({
           {replyCount > 0 && (
             <span className="thread-summary-replies">
               · {replyCount} {replyCount === 1 ? "reply" : "replies"}
+            </span>
+          )}
+          {(replyDraft || hasEditDraft) && (
+            <span className="chip pending-chip draft-chip">
+              {replyDraft ? "Draft reply" : "Draft edit"}
             </span>
           )}
           {thread.isOutdated && <span className="chip outdated-chip">Outdated</span>}
@@ -1407,11 +1500,16 @@ const ThreadsRow = ({
  * line, as split move markers do. Every card is a direct child of its cell,
  * which the resize-handle elevation in diff.css depends on.
  */
+const EMPTY_PLACED_DRAFTS: readonly PlacedLineDraft[] = Object.freeze([]);
+
 export const SplitCommentRow = ({
   left,
   right,
+  path = "",
   composer,
   noteForm,
+  leftDrafts = EMPTY_PLACED_DRAFTS,
+  rightDrafts = EMPTY_PLACED_DRAFTS,
   leftThreads,
   rightThreads,
   leftColumns,
@@ -1419,23 +1517,51 @@ export const SplitCommentRow = ({
 }: {
   left: unknown;
   right: unknown;
+  path?: string;
   composer: ComposerTarget | null;
   noteForm: NoteFormTarget | null;
+  leftDrafts?: readonly PlacedLineDraft[];
+  rightDrafts?: readonly PlacedLineDraft[];
   leftThreads: ReviewThreadPayload[];
   rightThreads: ReviewThreadPayload[];
   leftColumns: number;
   rightColumns: number;
 }): ReactNode => {
-  if (!composer && !noteForm && leftThreads.length === 0 && rightThreads.length === 0) return null;
+  const openKey = composer
+    ? (composer.draftKey ??
+      lineDraftKey(
+        composer.path,
+        composer.side,
+        composer.line,
+        composer.startLine,
+        composer.startSide,
+      ))
+    : null;
+  const visibleLeftDrafts = openKey
+    ? leftDrafts.filter((d) => d.draft.key !== openKey)
+    : leftDrafts;
+  const visibleRightDrafts = openKey
+    ? rightDrafts.filter((d) => d.draft.key !== openKey)
+    : rightDrafts;
+  if (
+    !composer &&
+    !noteForm &&
+    visibleLeftDrafts.length === 0 &&
+    visibleRightDrafts.length === 0 &&
+    leftThreads.length === 0 &&
+    rightThreads.length === 0
+  )
+    return null;
   const half = (
     side: Side,
     line: unknown,
+    drafts: readonly PlacedLineDraft[],
     threads: ReviewThreadPayload[],
     columns: number,
   ): ReactNode => {
     const composerHere = composer?.side === side ? composer : null;
     const noteFormHere = noteForm?.side === side ? noteForm : null;
-    if (!composerHere && !noteFormHere && threads.length === 0) {
+    if (!composerHere && !noteFormHere && drafts.length === 0 && threads.length === 0) {
       return (
         <td
           colSpan={columns}
@@ -1447,6 +1573,9 @@ export const SplitCommentRow = ({
     return (
       <td colSpan={columns} data-comment-side={side}>
         {composerHere && <Composer target={composerHere} />}
+        {drafts.map((placed) => (
+          <LineDraftBanner key={placed.draft.key} placed={placed} filePath={path} />
+        ))}
         {noteFormHere && <NoteForm target={noteFormHere} />}
         {threads.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} />
@@ -1456,8 +1585,8 @@ export const SplitCommentRow = ({
   };
   return (
     <PlaceRow className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
-      {half("LEFT", left, leftThreads, leftColumns)}
-      {half("RIGHT", right, rightThreads, rightColumns)}
+      {half("LEFT", left, visibleLeftDrafts, leftThreads, leftColumns)}
+      {half("RIGHT", right, visibleRightDrafts, rightThreads, rightColumns)}
     </PlaceRow>
   );
 };
@@ -1503,51 +1632,194 @@ const AnnotationRows = ({
  * An explicit dismissal calls `discard()`. Every write goes to the composer's
  * OWN PR's tab (`saveDraftFor`), which may no longer be the active one.
  */
+export interface UseComposerDraftOptions {
+  /** Baseline body for edit composers: unchanged text saves nothing rather than creating a phantom draft. */
+  readonly baseline?: string;
+  /** Companion scope/blob anchor metadata saved alongside non-empty prose. */
+  readonly meta?: DraftMeta;
+  /** True for inline diff composers so saving a draft pins its reading place into `visits` for `g`. */
+  readonly pinVisit?: boolean;
+}
+
 export const useComposerDraft = (
   key: string,
   textareaRef: { current: HTMLTextAreaElement | null },
+  options?: UseComposerDraftOptions,
 ): {
   initial: string;
   onBlur: () => void;
+  onSettled: (value: string) => void;
+  bindUpload: (upload: { uploading: boolean; noteValue: (value: string) => void }) => void;
   submitting: (body: string) => void;
   sent: () => void;
+  cancel: () => void;
   discard: () => void;
 } => {
   // Read once: this is the textarea's `defaultValue`, and re-reading it while
   // the user types would fight the uncontrolled input.
   const initialRef = useRef(useUi.getState().drafts[key] ?? "");
+  const initialMetaRef = useRef(useUi.getState().draftMeta[key]);
+  const mountedValueRef = useRef(
+    initialRef.current || (options?.baseline !== undefined ? options.baseline : ""),
+  );
   const prRef = useRef(useUi.getState().pr);
+  const draftPlaceRef = useRef<Place | null>(null);
+  const instanceRef = useRef<DraftInstanceHandlers | null>(null);
+  const metaRef = useRef(options?.meta);
+  metaRef.current = options?.meta;
+  const baselineRef = useRef(options?.baseline);
+  baselineRef.current = options?.baseline;
+  const pinVisit = Boolean(options?.pinVisit);
+  const uploadRef = useRef<{ uploading: boolean; noteValue: (value: string) => void } | null>(null);
   const done = useRef(false);
-  const saveText = (text: string): void => {
-    if (prRef.current) saveDraftFor(prRef.current, key, text);
-    else saveDraft(key, text);
+  const prTab = prRef.current ? prTabKey(prRef.current) : null;
+
+  useLayoutEffect(() => {
+    if (pinVisit && prRef.current) {
+      draftPlaceRef.current = captureDraftPlace(key);
+    }
+  }, [key, pinVisit]);
+
+  const normalizeValue = (raw: string): string => {
+    if (raw.trim().length === 0) return "";
+    if (baselineRef.current !== undefined && raw === baselineRef.current) return "";
+    return raw;
   };
+
+  const saveText = (text: string): void => {
+    const normalized = normalizeValue(text);
+    const meta = normalized ? metaRef.current : undefined;
+    if (prRef.current) saveDraftFor(prRef.current, key, normalized, meta);
+    else saveDraft(key, normalized, meta);
+    if (normalized !== "") {
+      syncSiblingDraftDom(key, normalized, prTab, instanceRef.current);
+      if (pinVisit) {
+        pinVisitedPlace(prRef.current, draftPlaceRef.current ?? captureDraftPlace(key));
+      }
+    }
+  };
+
   const save = (): void => {
     // No textarea to read (already detached) says nothing about the text:
     // leave the saved draft as it is rather than overwrite it with "".
     const textarea = textareaRef.current;
     if (done.current || !textarea) return;
+    if (uploadRef.current?.uploading) {
+      uploadRef.current.noteValue(textarea.value);
+      return;
+    }
+    const activePr = useUi.getState().pr;
+    if (pinVisit && prRef.current && activePr && prTabKey(activePr) === prTab) {
+      const livePlace = captureDraftPlace(key);
+      if (!draftPlaceRef.current || (livePlace && sameDocument(draftPlaceRef.current, livePlace))) {
+        draftPlaceRef.current = livePlace;
+      }
+    }
     saveText(textarea.value);
   };
+
   const saveRef = useRef(save);
   saveRef.current = save;
-  useEffect(() => () => saveRef.current(), []);
+
+  useEffect(() => {
+    const handlers: DraftInstanceHandlers = {
+      isFocused: () =>
+        typeof document !== "undefined" &&
+        textareaRef.current !== null &&
+        document.activeElement === textareaRef.current,
+      shouldFlush: () => {
+        if (done.current) return false;
+        const textarea = textareaRef.current;
+        if (!textarea) return false;
+        return (
+          (typeof document !== "undefined" && document.activeElement === textarea) ||
+          textarea.value !== mountedValueRef.current
+        );
+      },
+      flush: () => saveRef.current(),
+      clearDom: () => {
+        done.current = true;
+        const textarea = textareaRef.current;
+        if (textarea) {
+          textarea.value = "";
+          mountedValueRef.current = "";
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      },
+      restoreDom: (text: string) => {
+        done.current = false;
+        const textarea = textareaRef.current;
+        if (textarea) {
+          textarea.value = text;
+          mountedValueRef.current = text;
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      },
+    };
+    instanceRef.current = handlers;
+    const unregister = registerDraftInstance(prTab, key, handlers);
+    return () => {
+      instanceRef.current = null;
+      unregister();
+      const textarea = textareaRef.current;
+      // Only write on unmount if not marked done by a sibling surface and if
+      // either no draft is currently saved or our value actually changed.
+      if (
+        !done.current &&
+        textarea &&
+        (textarea.value !== mountedValueRef.current || useUi.getState().drafts[key] === undefined)
+      ) {
+        saveRef.current();
+      }
+    };
+  }, [prTab, key]);
+
   const finish = (): void => {
     done.current = true;
+    // Mark all mounted sibling surfaces for `(prTab, key)` done BEFORE deleting
+    // `state.drafts[key]`, so unmounting a sibling surface never resurrects it.
+    clearMountedDraftDom(key, prRef.current ? prTabKey(prRef.current) : null);
     saveText("");
     if (textareaRef.current) {
       textareaRef.current.value = "";
+      mountedValueRef.current = "";
       done.current = false;
     }
   };
+
+  const cancel = (): void => {
+    if (initialRef.current !== "") {
+      done.current = true;
+      restoreMountedDraftDom(key, initialRef.current, prTab);
+      done.current = true;
+      const revertMeta = initialMetaRef.current ?? metaRef.current;
+      if (prRef.current) saveDraftFor(prRef.current, key, initialRef.current, revertMeta);
+      else saveDraft(key, initialRef.current, revertMeta);
+      return;
+    }
+    finish();
+  };
+
   return {
     initial: initialRef.current,
-    onBlur: save,
+    onBlur: () => {
+      done.current = false;
+      save();
+    },
+    onSettled: (value: string) => {
+      if (done.current) return;
+      saveText(value);
+    },
+    bindUpload: (upload) => {
+      uploadRef.current = upload;
+    },
     submitting: (body: string) => {
+      done.current = false;
       textareaRef.current?.blur();
       saveText(body);
     },
     sent: finish,
+    cancel,
     discard: finish,
   };
 };
@@ -1558,8 +1830,124 @@ export const useComposerDraft = (
  * of a virtualized diff) comes back as it was left. `CommentEditor` keeps the
  * draft itself.
  */
-export const useEditing = (commentId: string): [boolean, (editing: boolean) => void] =>
-  useState(() => Boolean(useUi.getState().drafts[editDraftKey(commentId)]));
+export const useEditing = (commentId: string): [boolean, (editing: boolean) => void] => {
+  const key = editDraftKey(commentId);
+  const [editing, setEditing] = useState(() => Boolean(useUi.getState().drafts[key]));
+  useEffect(
+    () =>
+      useUi.subscribe((state, prev) => {
+        if (prev.drafts[key] !== undefined && state.drafts[key] === undefined) {
+          setEditing(false);
+        }
+      }),
+    [key],
+  );
+  return [editing, setEditing];
+};
+
+const DraftPlacementsContext = createContext<DraftPlacements>(NO_DRAFT_PLACEMENTS);
+
+const DraftCard = ({
+  draftKey,
+  label,
+  badge = "Draft",
+  location,
+  text,
+  onResume,
+  onDiscard,
+}: {
+  draftKey: string;
+  label: string;
+  badge?: string;
+  location?: string;
+  text: string;
+  onResume: () => void;
+  onDiscard: () => void;
+}): ReactNode => {
+  const snippet = commentSnippet(text);
+  return (
+    <div className="comment-card draft draft-banner" data-draft-key={draftKey}>
+      <button
+        type="button"
+        className="draft-banner-main"
+        onClick={onResume}
+        aria-label={`Continue ${label}: ${snippet}`}
+      >
+        <PenLine size={12} className="draft-banner-icon" aria-hidden="true" />
+        <span className="chip pending-chip draft-chip">{badge}</span>
+        {location && <span className="chip thread-location">{location}</span>}
+        <span className="draft-banner-text">{snippet}</span>
+      </button>
+      <Tooltip content="Copy markdown">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon-btn draft-banner-action"
+          aria-label={`Copy ${label}`}
+          onClick={() => copyCommentMarkdown(text)}
+        >
+          <Copy size={13} aria-hidden="true" />
+        </button>
+      </Tooltip>
+      <Tooltip content="Discard draft">
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon-btn draft-banner-discard"
+          aria-label={`Discard ${label}`}
+          onClick={onDiscard}
+        >
+          <Trash2 size={13} aria-hidden="true" />
+        </button>
+      </Tooltip>
+    </div>
+  );
+};
+
+const LineDraftBanner = ({
+  placed,
+  filePath,
+}: {
+  placed: PlacedLineDraft;
+  filePath: string;
+}): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  const location = sideLineLabel(placed.side, placed.line, placed.startLine, placed.startSide);
+  return (
+    <DraftCard
+      draftKey={placed.draft.key}
+      label={`draft on ${location}`}
+      location={location}
+      text={placed.draft.text}
+      onResume={() => resumeLineDraft(placed, filePath, panelId)}
+      onDiscard={() => discardDraft(placed.draft.key)}
+    />
+  );
+};
+
+const LineDraftRows = ({
+  drafts,
+  filePath,
+  openKey,
+  columns,
+}: {
+  drafts: readonly PlacedLineDraft[];
+  filePath: string;
+  openKey: string | null;
+  columns: number;
+}): ReactNode => {
+  const visible = openKey ? drafts.filter((d) => d.draft.key !== openKey) : drafts;
+  if (visible.length === 0) return null;
+  return (
+    <>
+      {visible.map((placed) => (
+        <PlaceRow key={placed.draft.key} className="comment-row draft-row">
+          <td colSpan={columns}>
+            <LineDraftBanner placed={placed} filePath={filePath} />
+          </td>
+        </PlaceRow>
+      ))}
+    </>
+  );
+};
 
 /** The line composer's full-width row (unified view; split view uses `SplitCommentRow`). */
 const ComposerRow = ({
@@ -1577,9 +1965,24 @@ const ComposerRow = ({
 );
 
 /** The line composer's card, for a comment row's cell. */
-const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
+export const Composer = ({
+  target,
+  scopeOverride,
+  oldPathOverride,
+  headerLabel,
+  onJump,
+  onDone,
+  pinVisit = true,
+}: {
+  target: ComposerTarget;
+  scopeOverride?: string;
+  oldPathOverride?: string | null;
+  headerLabel?: string;
+  onJump?: () => void;
+  onDone?: () => void;
+  pinVisit?: boolean;
+}): ReactNode => {
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
   // Single-flight through the shared registry instead of a per-composer
   // `submittingRef`: the key is the ACTIVE panel's file (what `addComment`
@@ -1593,9 +1996,6 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   const posting = useInflight(anchorKey);
   /** WHICH button is posting — purely for the label, like the review bar's `submitting`. */
   const [mode, setMode] = useState<CommentMode | null>(null);
-  // An in-flight image upload blocks submission too: the body still holds the
-  // upload's `![Uploading …]()` placeholder until it settles.
-  const busy = posting || attach.uploading;
   // The diff this composer sits in: its rows are numbered in the SCOPE's
   // blobs, and the comment posts at the PR head's line — or, for content head
   // no longer has, at an earlier PR commit that has it (`resolveCommentAnchor`).
@@ -1603,7 +2003,8 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   // `commentRefusal` (the shared `commentModes` rules) withholds a button with
   // its reason instead of letting it fail on click.
   const diffFile = useContext(DiffFileContext);
-  const scope = useUi((state) => state.scope);
+  const activeScope = useUi((state) => state.scope);
+  const scope = scopeOverride ?? activeScope;
   // The rows' revs, recorded on the target when it first renders here: the
   // draft's line stays numbered in these rows' blobs even if a push refetches
   // them while it is open (see `ComposerTarget.revs`).
@@ -1616,25 +2017,41 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
       state.composer === target ? { composer: { ...target, revs: rowRevs } } : {},
     );
   }, [target, rowRevs]);
-  const commentAnchor = useCommentAnchor(
-    pr,
-    scope,
-    diffFile ?? { path, oldPath: path, displayPath: path },
-    anchored,
+  const effectiveOldPath =
+    oldPathOverride !== undefined ? oldPathOverride : (diffFile?.oldPath ?? path);
+  const anchorFile = useMemo(
+    () => diffFile ?? { path, oldPath: effectiveOldPath, displayPath: path },
+    [diffFile, path, effectiveOldPath],
   );
+  const commentAnchor = useCommentAnchor(pr, scope, anchorFile, anchored);
   const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
   const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
   /** Why the last submit didn't post — shown where the text is, until the next try. */
   const [failure, setFailure] = useState<string | null>(null);
-  const draft = useComposerDraft(
-    lineDraftKey(target.path, target.side, target.line, target.startLine, target.startSide),
-    mention.textareaRef,
+  const draftKey =
+    target.draftKey ??
+    lineDraftKey(target.path, target.side, target.line, target.startLine, target.startSide);
+  const draftMeta = useMemo(
+    (): DraftMeta => ({
+      scope,
+      oldPath: effectiveOldPath,
+      ...(anchored.rightStartLine !== undefined ? { rightStartLine: anchored.rightStartLine } : {}),
+      ...(anchored.revs !== undefined ? { revs: anchored.revs } : {}),
+    }),
+    [scope, effectiveOldPath, anchored.rightStartLine, anchored.revs],
   );
+  const draft = useComposerDraft(draftKey, mention.textareaRef, { meta: draftMeta, pinVisit });
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
+  // An in-flight image upload blocks submission too: the body still holds the
+  // upload's `![Uploading …]()` placeholder until it settles.
+  const busy = posting || attach.uploading;
+  const finishClose = onDone ?? closeComposer;
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
-      closeComposer();
+      finishClose();
       return;
     }
     // A duplicate click landing before React has re-rendered the disabled
@@ -1645,9 +2062,13 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
     setFailure(null);
     try {
       draft.submitting(body);
-      const outcome = await addCommentAt(diffFile, anchored, body, chosen);
-      if (outcome.posted) draft.sent();
-      else setFailure(outcome.reason);
+      const outcome = await addCommentAt(anchorFile, anchored, body, chosen, scope);
+      if (outcome.posted) {
+        draft.sent();
+        onDone?.();
+      } else {
+        setFailure(outcome.reason);
+      }
     } finally {
       setMode(null);
     }
@@ -1665,11 +2086,66 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
     () => resolveComposerRangeAnchor(file, target, rowRevs),
     [file, target, rowRevs],
   );
-  const rangeGap = !isCrossSideTarget(target) && anchor === null && target.startLine !== undefined;
+  const rangeGap =
+    file !== null &&
+    !isCrossSideTarget(target) &&
+    anchor === null &&
+    target.startLine !== undefined;
+  const hasSavedDraft = draft.initial !== "" || failure !== null;
+  const copyLiveDraft = (): void => {
+    const raw = mention.textareaRef.current?.value ?? draft.initial;
+    if (raw.trim()) copyCommentMarkdown(raw);
+  };
+  const cancelComposer = (): void => {
+    if (failure === null) draft.cancel();
+    finishClose();
+  };
   return (
     <div className="comment-card draft" data-pin="">
       <header>
-        <span>New comment on {location}</span>
+        <span className={headerLabel ? "mono" : undefined}>
+          {headerLabel ?? `New comment on ${location}`}
+        </span>
+        <span className="btn-row btn-row-tight">
+          {onJump && (
+            <Tooltip content="Open in diff">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label="Open in diff"
+                onClick={onJump}
+              >
+                <CornerUpRight size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip content="Copy markdown">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon-btn draft-banner-action"
+              aria-label="Copy draft"
+              onClick={copyLiveDraft}
+            >
+              <Copy size={13} aria-hidden="true" />
+            </button>
+          </Tooltip>
+          {hasSavedDraft && (
+            <Tooltip content="Delete draft">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                aria-label="Delete draft"
+                disabled={busy}
+                onClick={() => {
+                  discardDraft(draftKey);
+                  onDone?.();
+                }}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          )}
+        </span>
       </header>
       <SuggestionAnchorProvider value={anchor}>
         <MarkdownEditor
@@ -1686,10 +2162,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
             if (!busy && reviewRefusal === null) void save("review");
           }}
           onCancel={() => {
-            if (!busy) {
-              draft.discard();
-              closeComposer();
-            }
+            if (!busy) cancelComposer();
           }}
         />
       </SuggestionAnchorProvider>
@@ -1706,7 +2179,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
         </div>
       )}
       <div className="btn-row">
-        <button className="btn" onClick={closeComposer} disabled={busy}>
+        <button className="btn" onClick={cancelComposer} disabled={busy}>
           Cancel
         </button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
@@ -1756,21 +2229,44 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
  * (see `addComment`), and it carries the PR ref, since a path is only unique
  * within one PR — two tabs on different PRs can comment on the same file at once.
  */
-const FileComposer = ({ path }: { path: string }): ReactNode => {
+export const FileComposer = ({
+  path,
+  draftKey,
+  scopeOverride,
+  headerLabel,
+  onJump,
+  onDone,
+  pinVisit = true,
+}: {
+  path: string;
+  draftKey?: string;
+  scopeOverride?: string;
+  headerLabel?: string;
+  onJump?: () => void;
+  onDone?: () => void;
+  pinVisit?: boolean;
+}): ReactNode => {
   // One of the file's threads block's items (see `ThreadCard`).
   const composerRef = useRef<HTMLDivElement>(null);
   usePlaceBlock(composerRef, { kind: "block" });
   const mention = useMentionAutocomplete();
-  const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
   const pr = useUi((state) => state.pr);
+  const activeScope = useUi((state) => state.scope);
+  const scope = scopeOverride ?? activeScope;
   const composerKey = pr ? fileCommentKey(pr, path) : null;
   const posting = useInflight(composerKey);
   /** WHICH button is posting — for the label only, exactly like `ComposerRow`. */
   const [mode, setMode] = useState<CommentMode | null>(null);
+  const effectiveDraftKey = draftKey ?? fileDraftKey(path);
+  const draft = useComposerDraft(effectiveDraftKey, mention.textareaRef, {
+    meta: { scope },
+    pinVisit,
+  });
+  const attach = useAttachmentPaste(mention.textareaRef, { onSettled: draft.onSettled });
+  draft.bindUpload(attach);
   // An in-flight upload blocks submission: the body still holds its placeholder.
   const busy = posting || attach.uploading;
-  const draft = useComposerDraft(fileDraftKey(path), mention.textareaRef);
   // A whole-file comment is always at head, on no range: only the
   // pending-review rule can refuse it.
   const singleRefusal = commentModes({
@@ -1780,11 +2276,12 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
   }).single;
   /** Why the last submit didn't post — see `ComposerRow`. */
   const [failure, setFailure] = useState<string | null>(null);
+  const finishClose = onDone ?? (() => closeFileComposer(path));
   const save = async (chosen: CommentMode): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
-      closeFileComposer();
+      finishClose();
       return;
     }
     // The registry drops a duplicate click that lands before React re-renders
@@ -1794,10 +2291,10 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
     setFailure(null);
     try {
       draft.submitting(body);
-      const outcome = await addFileComment(path, body, chosen);
+      const outcome = await addFileComment(path, body, chosen, effectiveDraftKey, scope);
       if (outcome.posted) {
         draft.sent();
-        closeFileComposer(path);
+        finishClose();
       } else {
         setFailure(outcome.reason);
       }
@@ -1805,10 +2302,61 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
       setMode(null);
     }
   };
+  const hasSavedDraft = draft.initial !== "" || failure !== null;
+  const copyLiveDraft = (): void => {
+    const raw = mention.textareaRef.current?.value ?? draft.initial;
+    if (raw.trim()) copyCommentMarkdown(raw);
+  };
+  const cancelFileComposer = (): void => {
+    if (failure === null) draft.cancel();
+    finishClose();
+  };
   return (
     <div className="comment-card draft file-comment-composer" data-pin="" ref={composerRef}>
       <header>
-        <span>New comment on this file</span>
+        <span className={headerLabel ? "mono" : undefined}>
+          {headerLabel ?? "New comment on this file"}
+        </span>
+        <span className="btn-row btn-row-tight">
+          {onJump && (
+            <Tooltip content="Open in diff">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-action"
+                aria-label="Open in diff"
+                onClick={onJump}
+              >
+                <CornerUpRight size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip content="Copy markdown">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon-btn draft-banner-action"
+              aria-label="Copy draft"
+              onClick={copyLiveDraft}
+            >
+              <Copy size={13} aria-hidden="true" />
+            </button>
+          </Tooltip>
+          {hasSavedDraft && (
+            <Tooltip content="Delete draft">
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                aria-label="Delete draft"
+                disabled={busy}
+                onClick={() => {
+                  discardDraft(effectiveDraftKey);
+                  onDone?.();
+                }}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          )}
+        </span>
       </header>
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
@@ -1823,10 +2371,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
           if (!busy) void save("review");
         }}
         onCancel={() => {
-          if (!busy) {
-            draft.discard();
-            closeFileComposer();
-          }
+          if (!busy) cancelFileComposer();
         }}
       />
       {failure !== null && (
@@ -1835,14 +2380,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
         </div>
       )}
       <div className="btn-row">
-        <button
-          className="btn"
-          onClick={() => {
-            draft.discard();
-            closeFileComposer();
-          }}
-          disabled={busy}
-        >
+        <button className="btn" onClick={cancelFileComposer} disabled={busy}>
           Cancel
         </button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
@@ -1901,8 +2439,15 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
       ),
     [review, path, session, scope],
   );
+  const panelId = useContext(PanelIdContext);
   const composerOpen = useUi((state) => state.fileComposerPath === path);
-  if (threads.length === 0 && !composerOpen) return null;
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const matchedFileDraft = useMemo(
+    () => fileDraftForScopePath(drafts, draftMeta, session ?? undefined, scope, path),
+    [drafts, draftMeta, session, scope, path],
+  );
+  if (threads.length === 0 && !composerOpen && !matchedFileDraft) return null;
   return (
     <div className="file-threads-block">
       <PlaceItemsContext.Provider value={true}>
@@ -1910,7 +2455,20 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
           <ThreadCard key={thread.id} thread={thread} />
         ))}
       </PlaceItemsContext.Provider>
-      {composerOpen && <FileComposer path={path} />}
+      {composerOpen ? (
+        <FileComposer path={path} draftKey={matchedFileDraft?.key} />
+      ) : (
+        matchedFileDraft && (
+          <DraftCard
+            draftKey={matchedFileDraft.key}
+            label={`file draft on ${path}`}
+            location="File"
+            text={matchedFileDraft.text}
+            onResume={() => openFileComposer(path, panelId)}
+            onDiscard={() => discardDraft(matchedFileDraft.key)}
+          />
+        )
+      )}
     </div>
   );
 };
@@ -1980,7 +2538,13 @@ export const useThreadPlacements = <F extends PlacementFile>(
    */
   expand = true,
   sessionProp?: SessionPayload,
-): { placements: ThreadPlacements; file: F } => {
+  lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
+): {
+  placements: ThreadPlacements;
+  draftPlacements: DraftPlacements;
+  shownPresent: ReadonlySet<string>;
+  file: F;
+} => {
   const review = useReview().data;
   const consumerSession = useConsumerSession();
   const session = sessionProp ?? consumerSession;
@@ -2001,10 +2565,12 @@ export const useThreadPlacements = <F extends PlacementFile>(
     [review, path, session, scope],
   );
   const sides = useMemo(() => diffSides(revs, file), [revs, file]);
-  const requests = useMemo(
-    () => (session && sides ? lineMapRequests(threads, session, sides) : []),
-    [threads, session, sides],
-  );
+  const requests = useMemo(() => {
+    if (!session || !sides) return [];
+    const threadReqs = lineMapRequests(threads, session, sides);
+    const draftReqs = draftLineMapRequests(lineDraftEntries, session, sides);
+    return draftReqs.length === 0 ? threadReqs : [...threadReqs, ...draftReqs];
+  }, [threads, lineDraftEntries, session, sides]);
   const lookup = useLineMaps(requests);
   // First pass against the rows the diff actually has: what is placed, what
   // is unplaceable (with its reason), and what is placed but HIDDEN by the
@@ -2013,6 +2579,10 @@ export const useThreadPlacements = <F extends PlacementFile>(
     () =>
       session && sides ? placeThreads(threads, session, sides, lookup, present) : NO_PLACEMENTS,
     [threads, session, sides, lookup, present],
+  );
+  const firstDrafts = useMemo(
+    () => placeLineDrafts(lineDraftEntries, session, sides, lookup, present),
+    [lineDraftEntries, session, sides, lookup, present],
   );
   // The scope's RIGHT blob is where context rows come from (an unchanged line
   // reads the same on both sides). No right side (a deleted file) means
@@ -2024,15 +2594,20 @@ export const useThreadPlacements = <F extends PlacementFile>(
   const rightBlob = sides?.right ?? null;
   const binary = file.binary ?? false;
   const expandable = canExpandThreads(expand, binary, file, hunks, rightBlob);
+  const hiddenWithDrafts = useMemo(
+    () =>
+      firstDrafts.hidden.length === 0 ? first.hidden : [...first.hidden, ...firstDrafts.hidden],
+    [first.hidden, firstDrafts.hidden],
+  );
   const lineRequests = useMemo((): BlobLinesRequest[] => {
-    if (!expandable || !hunks || !rightBlob || first.hidden.length === 0) return NO_REGIONS;
-    return contextRegions(hunks, first.hidden).map((region) => ({
+    if (!expandable || !hunks || !rightBlob || hiddenWithDrafts.length === 0) return NO_REGIONS;
+    return contextRegions(hunks, hiddenWithDrafts).map((region) => ({
       rev: rightBlob.rev,
       path: rightBlob.path,
       from: region.from,
       to: region.to,
     }));
-  }, [expandable, hunks, rightBlob, first.hidden]);
+  }, [expandable, hunks, rightBlob, hiddenWithDrafts]);
   const { linesFor, filled } = useSettledBlobLines(lineRequests, rightBlob);
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
@@ -2054,7 +2629,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
   // must not be, or the thread waits forever (`retry: false`,
   // `staleTime: Infinity` — nothing ever resolves it).
   const expansionFate = useCallback(
-    (placement: Placement): UnplacedReason | "pending" => {
+    (placement: Placement<unknown>): UnplacedReason | "pending" => {
       if (binary) return "binary-file";
       if (!expand || !hunks) return "no-row";
       if (!rightBlob) return "deleted-file";
@@ -2079,7 +2654,11 @@ export const useThreadPlacements = <F extends PlacementFile>(
     const second = placeThreads(threads, session, sides, lookup, shownPresent);
     return settleHidden(second, expansionFate);
   }, [first, threads, session, sides, lookup, shownPresent, expansionFate]);
-  return { placements, file: shown };
+  const draftPlacements = useMemo(() => {
+    if (firstDrafts.hidden.length === 0) return firstDrafts;
+    return settleHiddenDrafts(firstDrafts, shownPresent, expansionFate);
+  }, [firstDrafts, shownPresent, expansionFate]);
+  return { placements, draftPlacements, shownPresent, file: shown };
 };
 
 export const useAnnotationPlacements = (
@@ -2313,6 +2892,104 @@ const DependencyItemsContext =
  * Computes `file`'s thread placements for the tab's scope, provides them to
  * the rows (and thread cards) below, and renders the unplaced block above.
  */
+const UnplacedDraftsBlock = ({
+  path,
+  unplaced,
+  shownPresent,
+}: {
+  path: string;
+  unplaced: readonly UnplacedLineDraft[];
+  shownPresent: ReadonlySet<string>;
+}): ReactNode => {
+  const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const openComposerTarget = useUi((state) => {
+    const c = state.composer;
+    if (!c) return null;
+    if (panelId && state.panels.active !== panelId) return null;
+    if (
+      state.dir !== null &&
+      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path
+    ) {
+      return null;
+    }
+    if (c.path !== null && c.path !== undefined && c.path !== path) return null;
+    return c;
+  });
+  const unplacedComposer =
+    openComposerTarget && !shownPresent.has(`${openComposerTarget.side}:${openComposerTarget.line}`)
+      ? openComposerTarget
+      : null;
+  const openKey = openComposerTarget
+    ? (openComposerTarget.draftKey ??
+      lineDraftKey(
+        openComposerTarget.path,
+        openComposerTarget.side,
+        openComposerTarget.line,
+        openComposerTarget.startLine,
+        openComposerTarget.startSide,
+      ))
+    : null;
+  const visibleUnplaced = useMemo(
+    () => (openKey ? unplaced.filter((u) => u.draft.key !== openKey) : unplaced),
+    [unplaced, openKey],
+  );
+  if (!unplacedComposer && visibleUnplaced.length === 0) return null;
+  return (
+    <div className="unplaced-drafts-block">
+      {unplacedComposer && <Composer target={unplacedComposer} />}
+      {visibleUnplaced.map(({ draft }) => {
+        const anchor = lineDraftShortAnchor(draft);
+        return (
+          <DraftCard
+            key={draft.key}
+            draftKey={draft.key}
+            label={`draft on ${anchor}`}
+            location={`${anchor} · outside current diff`}
+            text={draft.text}
+            onResume={() => resumeLineDraft(draft, path, panelId)}
+            onDiscard={() => discardDraft(draft.key)}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
+const CollapsedFileDraftsBlock = ({ path }: { path: string }): ReactNode => {
+  const session = useConsumerSession();
+  const scope = useUi((state) => state.scope);
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const lineDrafts = useMemo(
+    () =>
+      path
+        ? lineDraftsForScopePath(drafts, draftMeta, session ?? undefined, scope, path)
+        : EMPTY_LINE_DRAFTS,
+    [drafts, draftMeta, session, scope, path],
+  );
+  const panelId = useContext(PanelIdContext);
+  if (lineDrafts.length === 0) return null;
+  return (
+    <div className="unplaced-drafts-block">
+      {lineDrafts.map((draft) => {
+        const anchor = lineDraftShortAnchor(draft);
+        return (
+          <DraftCard
+            key={draft.key}
+            draftKey={draft.key}
+            label={`draft on ${anchor}`}
+            location={anchor}
+            text={draft.text}
+            onResume={() => resumeLineDraft(draft, path, panelId)}
+            onDiscard={() => discardDraft(draft.key)}
+          />
+        );
+      })}
+    </div>
+  );
+};
+
 const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
@@ -2326,8 +3003,34 @@ const PlacementsProvider = <F extends PlacementFile>({
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
   const isCommit = surface.kind === "commit";
-  const { scope, placements, shown, symbolMeta, annotationPlacements, expansionMount } =
-    usePlacementsWithSymbols(file, revs, noteGroups, typeof children === "function");
+  const filePath = file.displayPath ?? file.path ?? file.oldPath ?? "";
+  const session = useConsumerSession();
+  const activeScope = useUi((state) => (isCommit ? `commit:${surface.oid}` : state.scope));
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const lineDraftEntries = useMemo(
+    () =>
+      isCommit || !filePath
+        ? EMPTY_LINE_DRAFTS
+        : lineDraftsForScopePath(drafts, draftMeta, session ?? undefined, activeScope, filePath),
+    [isCommit, filePath, drafts, draftMeta, session, activeScope],
+  );
+  const {
+    scope,
+    placements,
+    draftPlacements,
+    shownPresent,
+    shown,
+    symbolMeta,
+    annotationPlacements,
+    expansionMount,
+  } = usePlacementsWithSymbols(
+    file,
+    revs,
+    noteGroups,
+    typeof children === "function",
+    lineDraftEntries,
+  );
   const matching = useDependencyItemsFor(isCommit ? "" : (file.displayPath ?? ""));
   const dependencyItemsMap = useMemo(() => {
     if (!matching || matching.length === 0) return NO_DEPENDENCY_ITEMS;
@@ -2342,30 +3045,39 @@ const PlacementsProvider = <F extends PlacementFile>({
   }, [matching]);
 
   return (
-    <PlacementsContext.Provider value={placements}>
-      <AnnotationsContext.Provider value={annotationPlacements}>
-        <DependencyItemsContext.Provider value={dependencyItemsMap}>
-          <SymbolMetaContext.Provider value={symbolMeta}>
-            {expansionMount}
-            {!isCommit && (
-              <>
-                <PlaceBlock>
-                  <UnplacedThreadsBlock placements={placements} scope={scope} />
-                </PlaceBlock>
-                <PlaceBlock>
-                  <UnplacedAnnotationsBlock
-                    placements={annotationPlacements}
-                    scope={scope}
-                    shown={shown}
-                  />
-                </PlaceBlock>
-              </>
-            )}
-            {typeof children === "function" ? children(shown) : children}
-          </SymbolMetaContext.Provider>
-        </DependencyItemsContext.Provider>
-      </AnnotationsContext.Provider>
-    </PlacementsContext.Provider>
+    <DraftPlacementsContext.Provider value={draftPlacements}>
+      <PlacementsContext.Provider value={placements}>
+        <AnnotationsContext.Provider value={annotationPlacements}>
+          <DependencyItemsContext.Provider value={dependencyItemsMap}>
+            <SymbolMetaContext.Provider value={symbolMeta}>
+              {expansionMount}
+              {!isCommit && (
+                <>
+                  <PlaceBlock>
+                    <UnplacedDraftsBlock
+                      path={filePath}
+                      unplaced={draftPlacements.unplaced}
+                      shownPresent={shownPresent}
+                    />
+                  </PlaceBlock>
+                  <PlaceBlock>
+                    <UnplacedThreadsBlock placements={placements} scope={scope} />
+                  </PlaceBlock>
+                  <PlaceBlock>
+                    <UnplacedAnnotationsBlock
+                      placements={annotationPlacements}
+                      scope={scope}
+                      shown={shown}
+                    />
+                  </PlaceBlock>
+                </>
+              )}
+              {typeof children === "function" ? children(shown) : children}
+            </SymbolMetaContext.Provider>
+          </DependencyItemsContext.Provider>
+        </AnnotationsContext.Provider>
+      </PlacementsContext.Provider>
+    </DraftPlacementsContext.Provider>
   );
 };
 
@@ -3926,6 +4638,7 @@ const UnifiedRow = memo(function UnifiedRow({
   prevLine,
   marks,
   placements,
+  draftPlacements,
   annotationPlacements,
   noteGroups,
   oneSided,
@@ -3937,6 +4650,7 @@ const UnifiedRow = memo(function UnifiedRow({
   /** The line's intraline marks, from its hunk's layout (`hunkLayout`). */
   marks: readonly Segment[] | undefined;
   placements: ThreadPlacements;
+  draftPlacements: DraftPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   oneSided?: OneSided | null;
@@ -3997,7 +4711,7 @@ const UnifiedRow = memo(function UnifiedRow({
       return null;
     const target = state.composer;
     const anchored =
-      (state.dir === null || target.path === undefined || target.path === path) &&
+      (target.path === null || target.path === undefined || target.path === path) &&
       ((rightAnchor !== null && target.side === "RIGHT" && target.line === rightAnchor) ||
         (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor));
     return anchored ? target : null;
@@ -4022,6 +4736,25 @@ const UnifiedRow = memo(function UnifiedRow({
   const inRange =
     (leftKey !== null && placements.ranges.has(leftKey)) ||
     (rightKey !== null && placements.ranges.has(rightKey));
+  const inDraftRange =
+    (leftKey !== null && draftPlacements.ranges.has(leftKey)) ||
+    (rightKey !== null && draftPlacements.ranges.has(rightKey));
+  const leftLineDrafts = leftKey !== null ? draftPlacements.groups.get(leftKey) : undefined;
+  const rightLineDrafts = rightKey !== null ? draftPlacements.groups.get(rightKey) : undefined;
+  const rowDrafts =
+    leftLineDrafts && rightLineDrafts
+      ? [...leftLineDrafts, ...rightLineDrafts]
+      : (leftLineDrafts ?? rightLineDrafts ?? EMPTY_PLACED_DRAFTS);
+  const openComposerKey = composer
+    ? (composer.draftKey ??
+      lineDraftKey(
+        composer.path,
+        composer.side,
+        composer.line,
+        composer.startLine,
+        composer.startSide,
+      ))
+    : null;
   const lineNotes = [
     ...(leftAnchor === null ? [] : notesAt(noteGroups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
@@ -4141,7 +4874,7 @@ const UnifiedRow = memo(function UnifiedRow({
     <>
       <MoveUI.UnifiedMoveMarkers line={line} columns={totalCols} />
       <tr
-        className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
+        className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-fold-symbol-id={fold?.symbolId}
@@ -4267,6 +5000,14 @@ const UnifiedRow = memo(function UnifiedRow({
         </td>
       </tr>
       {composer && <ComposerRow target={composer} columns={totalCols} />}
+      {rowDrafts.length > 0 && (
+        <LineDraftRows
+          drafts={rowDrafts}
+          filePath={path}
+          openKey={openComposerKey}
+          columns={totalCols}
+        />
+      )}
       {noteFormOpen && number !== null && (
         <NoteFormRow target={{ side, line: number }} columns={totalCols} />
       )}
@@ -4426,7 +5167,13 @@ export const RowChunk = ({
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
     if (isCommit) return false;
-    if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
+    if (
+      state.composer !== null &&
+      (state.composer.path === null ||
+        state.composer.path === undefined ||
+        state.composer.path === path) &&
+      anchorInRanges(state.composer.side, state.composer.line, ranges)
+    )
       return true;
     return (
       state.noteForm !== null && anchorInRanges(state.noteForm.side, state.noteForm.line, ranges)
@@ -4568,6 +5315,7 @@ const UnifiedRows = memo(function UnifiedRows({
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   // Each line's intraline marks, from the same per-hunk layout split view
   // reads, so both views mark the same text. `hunkLayout` caches per hunk, so
@@ -4603,6 +5351,7 @@ const UnifiedRows = memo(function UnifiedRows({
       prevLine={prevLine}
       marks={marksByHunk[hunkIndex]?.get(line)}
       placements={placements}
+      draftPlacements={draftPlacements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       oneSided={oneSided}
@@ -4623,7 +5372,11 @@ const UnifiedRows = memo(function UnifiedRows({
       ? 1
       : unifiedRowLines(line, wrapChars);
   const seedPx = chunkSeedPx();
-  const blockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
+  const baseBlockLayout = useRowPrefsKey(oneSided ? "one-column" : "unified", NO_SPLIT_RATIO);
+  const blockLayout =
+    draftPlacements.groups.size > 0
+      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
+      : baseBlockLayout;
   const heightScope = useBlockScope();
   return (
     <FileSymbolsProvider
@@ -4673,6 +5426,7 @@ const SplitCell = ({
   html,
   hasOccurrence,
   annotationLevel,
+  inDraftRange,
   fold,
   foldRow,
 }: {
@@ -4685,6 +5439,7 @@ const SplitCell = ({
   html: string | null;
   hasOccurrence?: boolean;
   annotationLevel?: CheckAnnotationLevel;
+  inDraftRange?: boolean;
   fold?: SymbolFoldInfo;
   foldRow?: boolean;
 }): ReactNode => {
@@ -4742,7 +5497,7 @@ const SplitCell = ({
           isFolded || foldRow ? " symbol-fold-cell" : ""
         }${fold ? " symbol-fold-marker-cell" : ""}${
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
-        }`}
+        }${inDraftRange ? " draft-range" : ""}`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
         title={provenance}
@@ -4821,6 +5576,7 @@ const SplitRow = memo(function SplitRow({
   leftMarks,
   rightMarks,
   placements,
+  draftPlacements,
   annotationPlacements,
   noteGroups,
   rightFold,
@@ -4833,6 +5589,7 @@ const SplitRow = memo(function SplitRow({
   leftMarks?: readonly Segment[];
   rightMarks?: readonly Segment[];
   placements: ThreadPlacements;
+  draftPlacements: DraftPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
   rightFold?: SymbolFoldInfo;
@@ -4876,7 +5633,9 @@ const SplitRow = memo(function SplitRow({
     (panelId ? state.panels.active === panelId : true) &&
     (state.dir === null ||
       (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
-    (state.dir === null || state.composer?.path === undefined || state.composer.path === path)
+    (state.composer?.path === null ||
+      state.composer?.path === undefined ||
+      state.composer.path === path)
       ? composerInPair(state.composer, left, right)
       : null,
   );
@@ -4888,6 +5647,16 @@ const SplitRow = memo(function SplitRow({
       ? noteFormInPair(state.noteForm, left, right)
       : null,
   );
+  const leftDrafts =
+    leftAnchor === null
+      ? EMPTY_PLACED_DRAFTS
+      : (draftPlacements.groups.get(`LEFT:${leftAnchor}`) ?? EMPTY_PLACED_DRAFTS);
+  const rightDrafts =
+    anchor === null
+      ? EMPTY_PLACED_DRAFTS
+      : (draftPlacements.groups.get(`RIGHT:${anchor}`) ?? EMPTY_PLACED_DRAFTS);
+  const leftInDraftRange = leftAnchor !== null && draftPlacements.ranges.has(`LEFT:${leftAnchor}`);
+  const rightInDraftRange = anchor !== null && draftPlacements.ranges.has(`RIGHT:${anchor}`);
   // Per PLACED side, never `thread.side` (see `SplitCommentRow`).
   const leftThreads = leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor);
   const rightThreads = anchor === null ? [] : threadsAt(placements.groups, "RIGHT", anchor);
@@ -4951,6 +5720,7 @@ const SplitRow = memo(function SplitRow({
           html={leftHtml}
           hasOccurrence={hasOccurrenceMark(leftMarksKey)}
           annotationLevel={rowAnnotations.left}
+          inDraftRange={leftInDraftRange}
           // A fold row is an unchanged line, and a context pair shares one
           // line object, so the left cell shows the right cell's fold.
           fold={rightFold}
@@ -4965,6 +5735,7 @@ const SplitRow = memo(function SplitRow({
           html={rightHtml}
           hasOccurrence={hasOccurrenceMark(rightMarksKey)}
           annotationLevel={rowAnnotations.right}
+          inDraftRange={rightInDraftRange}
           fold={rightFold}
           foldRow={isRightFolded}
         />
@@ -4972,8 +5743,11 @@ const SplitRow = memo(function SplitRow({
       <SplitCommentRow
         left={left}
         right={right}
+        path={path}
         composer={open}
         noteForm={noteFormTarget}
+        leftDrafts={leftDrafts}
+        rightDrafts={rightDrafts}
         leftThreads={leftThreads}
         rightThreads={rightThreads}
         leftColumns={layout.left.length}
@@ -5029,6 +5803,7 @@ const SplitRows = memo(function SplitRows({
   const paneWidth = useContext(PaneWidthContext);
   const foldsByRightLine = useContext(SymbolMetaContext).foldsByRightLine ?? EMPTY_SYMBOL_FOLDS;
   const placements = useContext(PlacementsContext);
+  const draftPlacements = useContext(DraftPlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
@@ -5071,6 +5846,7 @@ const SplitRows = memo(function SplitRows({
       leftMarks={pair.left ? marksByHunk[hunkIndex]?.get(pair.left) : undefined}
       rightMarks={pair.right ? marksByHunk[hunkIndex]?.get(pair.right) : undefined}
       placements={placements}
+      draftPlacements={draftPlacements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
       rightFold={
@@ -5090,7 +5866,11 @@ const SplitRows = memo(function SplitRows({
       ? 1
       : splitRowLines(pair, wrapChars);
   const seedPx = chunkSeedPx();
-  const blockLayout = useRowPrefsKey("split", splitRatio);
+  const baseBlockLayout = useRowPrefsKey("split", splitRatio);
+  const blockLayout =
+    draftPlacements.groups.size > 0
+      ? `${baseBlockLayout}\0d${draftPlacements.groups.size}`
+      : baseBlockLayout;
   const heightScope = useBlockScope();
   return (
     <FileSymbolsProvider
@@ -7086,6 +7866,9 @@ export const FileDiffBody = memo(function FileDiffBody({
           <FileThreadsBlock path={path} />
         </PlaceBlock>
         <PlaceBlock>
+          <CollapsedFileDraftsBlock path={path} />
+        </PlaceBlock>
+        <PlaceBlock>
           <CollapsedFileSummary path={path} />
         </PlaceBlock>
       </>
@@ -8704,6 +9487,7 @@ const collectPinnedLineKeys = (
   noteGroups: ReadonlyMap<string, NotePayload[]> | undefined,
   composer: ComposerTarget | null,
   noteForm: { side: Side; line: number } | null,
+  draftRanges?: ReadonlySet<string>,
 ): ReadonlySet<string> => {
   const keys = new Set<string>();
   for (const k of placements.groups.keys()) keys.add(k);
@@ -8713,13 +9497,24 @@ const collectPinnedLineKeys = (
   if (noteGroups) {
     for (const k of noteGroups.keys()) keys.add(k);
   }
+  if (draftRanges) {
+    for (const k of draftRanges) keys.add(k);
+  }
   if (composer) {
-    const lo = Math.min(composer.startLine ?? composer.line, composer.line);
-    const hi = Math.max(composer.startLine ?? composer.line, composer.line);
-    for (let line = lo; line <= hi; line++) {
-      keys.add(`${composer.side}:${line}`);
-      if (composer.startSide && composer.startSide !== composer.side) {
-        keys.add(`${composer.startSide}:${line}`);
+    if (composer.startSide !== undefined && composer.startSide !== composer.side) {
+      if (composer.startLine !== undefined) {
+        keys.add(`${composer.startSide}:${composer.startLine}`);
+      }
+      const rightLo = Math.min(composer.rightStartLine ?? composer.line, composer.line);
+      const rightHi = Math.max(composer.rightStartLine ?? composer.line, composer.line);
+      for (let line = rightLo; line <= rightHi; line++) {
+        keys.add(`${composer.side}:${line}`);
+      }
+    } else {
+      const lo = Math.min(composer.startLine ?? composer.line, composer.line);
+      const hi = Math.max(composer.startLine ?? composer.line, composer.line);
+      for (let line = lo; line <= hi; line++) {
+        keys.add(`${composer.side}:${line}`);
       }
     }
   }
@@ -8735,6 +9530,7 @@ const SymbolExpansionMount = <F extends PlacementFile>({
   revs,
   placements,
   noteGroups,
+  draftRanges,
   onUpdate,
 }: {
   file: F;
@@ -8742,6 +9538,7 @@ const SymbolExpansionMount = <F extends PlacementFile>({
   revs: DiffResponse["revs"] | null;
   placements: ThreadPlacements;
   noteGroups?: ReadonlyMap<string, NotePayload[]>;
+  draftRanges: ReadonlySet<string>;
   onUpdate: (state: {
     baseFile: F;
     file: F;
@@ -8753,7 +9550,7 @@ const SymbolExpansionMount = <F extends PlacementFile>({
     file: shown,
     symbolMeta,
     annotationPlacements,
-  } = useSymbolExpansion(file, scope, revs, placements, noteGroups);
+  } = useSymbolExpansion(file, scope, revs, placements, noteGroups, draftRanges);
   useLayoutEffect(() => {
     onUpdate({
       baseFile: file,
@@ -8770,9 +9567,12 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   revs: DiffResponse["revs"] | null,
   noteGroups: ReadonlyMap<string, NotePayload[]> | undefined,
   hasRenderPropChildren: boolean,
+  lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
 ): {
   scope: string;
   placements: ThreadPlacements;
+  draftPlacements: DraftPlacements;
+  shownPresent: ReadonlySet<string>;
   shown: F;
   symbolMeta: SymbolMetaContextValue;
   annotationPlacements: AnnotationPlacements;
@@ -8798,8 +9598,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     const sv = state.symbolView[path];
     const expLen = sv?.expanded.length ?? 0;
     const c = isCommit ? null : state.composer;
-    const hasComposer =
-      c !== null && (state.dir === null || c.path === undefined || c.path === path);
+    const hasComposer = c !== null && (c.path === null || c.path === undefined || c.path === path);
     const nf = isCommit ? null : state.noteForm;
     const hasNoteForm = nf !== null && (state.dir === null || state.path === path);
     if (expLen === 0 && !hasComposer && !hasNoteForm) {
@@ -8813,7 +9612,12 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   const scope = nulIdx === -1 ? stateKey : stateKey.slice(0, nulIdx);
   const hasExpandedSymbols = nulIdx !== -1 && stateKey[nulIdx + 1] === "1";
 
-  const { placements, file: threadShown } = useThreadPlacements(file, scope, revs);
+  const {
+    placements,
+    draftPlacements,
+    shownPresent,
+    file: threadShown,
+  } = useThreadPlacements(file, scope, revs, true, undefined, lineDraftEntries);
   const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
 
   const unexpandedSymbolMeta = useMemo((): SymbolMetaContextValue => {
@@ -8821,7 +9625,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     const ui = useUi.getState();
     const c =
       ui.composer !== null &&
-      (ui.dir === null || ui.composer.path === undefined || ui.composer.path === path)
+      (ui.composer.path === null || ui.composer.path === undefined || ui.composer.path === path)
         ? ui.composer
         : null;
     const nf = ui.noteForm !== null && (ui.dir === null || ui.path === path) ? ui.noteForm : null;
@@ -8831,6 +9635,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
       annotationPlacements.groups.size === 0 &&
       annotationPlacements.ranges.size === 0 &&
       (noteGroups?.size ?? 0) === 0 &&
+      draftPlacements.ranges.size === 0 &&
       c === null &&
       nf === null
     ) {
@@ -8842,6 +9647,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
       noteGroups,
       c,
       nf,
+      draftPlacements.ranges,
     );
     return pinnedLineKeys.size > 0 ? { pinnedLineKeys } : DEFAULT_SYMBOL_META;
   }, [
@@ -8851,6 +9657,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     placements,
     annotationPlacements,
     noteGroups,
+    draftPlacements.ranges,
     stateKey,
   ]);
 
@@ -8869,6 +9676,8 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   return {
     scope,
     placements,
+    draftPlacements,
+    shownPresent,
     shown: activeExpansion ? activeExpansion.file : threadShown,
     symbolMeta: activeExpansion ? activeExpansion.symbolMeta : unexpandedSymbolMeta,
     annotationPlacements: activeExpansion
@@ -8881,6 +9690,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
         revs={revs}
         placements={placements}
         noteGroups={noteGroups}
+        draftRanges={draftPlacements.ranges}
         onUpdate={setExpansionState}
       />
     ) : null,
@@ -8893,6 +9703,7 @@ const useSymbolExpansion = <F extends PlacementFile>(
   revs: DiffResponse["revs"] | null,
   placements: ThreadPlacements,
   noteGroupsProp?: ReadonlyMap<string, NotePayload[]>,
+  draftRanges: ReadonlySet<string> = EMPTY_PINNED_KEYS,
 ): {
   file: F;
   symbolMeta: SymbolMetaContextValue;
@@ -8983,7 +9794,7 @@ const useSymbolExpansion = <F extends PlacementFile>(
     if (isCommit) return null;
     const c = state.composer;
     if (!c) return null;
-    if (state.dir !== null && c.path !== undefined && c.path !== path) return null;
+    if (c.path !== null && c.path !== undefined && c.path !== path) return null;
     return c;
   });
   const noteForm = useUi((state) => {
@@ -8994,8 +9805,15 @@ const useSymbolExpansion = <F extends PlacementFile>(
 
   const pinnedLineKeys = useMemo(
     (): ReadonlySet<string> =>
-      collectPinnedLineKeys(placements, annotationPlacements, noteGroups, composer, noteForm),
-    [placements, annotationPlacements, noteGroups, composer, noteForm],
+      collectPinnedLineKeys(
+        placements,
+        annotationPlacements,
+        noteGroups,
+        composer,
+        noteForm,
+        draftRanges,
+      ),
+    [placements, annotationPlacements, noteGroups, composer, noteForm, draftRanges],
   );
 
   const hasExpandedSymbols = effectiveExpandedSymbols.length > 0;
@@ -9162,6 +9980,9 @@ export {
   DependencyItemsContext,
   diffCellMarksKey,
   DiffFileContext,
+  DraftCard,
+  DraftPlacementsContext,
+  EMPTY_PLACED_DRAFTS,
   FilePathContext,
   GutterCell,
   handleCommentLinkClick,
@@ -9169,6 +9990,7 @@ export {
   hasFindCurrent,
   hasOccurrenceMark,
   HunkHead,
+  LineDraftRows,
   NO_SPLIT_RATIO,
   NoteChips,
   NoteFormRow,
@@ -9177,6 +9999,7 @@ export {
   PlacementsProvider,
   renderDiffCellHtml,
   RestoreSelection,
+  RowRevsContext,
   ThreadsRow,
   useRowPrefsKey,
 };

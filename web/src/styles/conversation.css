@@ -609,3 +609,9 @@ td.num {
   font-weight: var(--w-medium);
   cursor: default;
 }
+
+.conversation-reply[data-empty="true"] .conversation-reply-discard,
+.conversation-reply:not([data-empty="false"]):has(textarea:placeholder-shown)
+  .conversation-reply-discard {
+  display: none;
+}

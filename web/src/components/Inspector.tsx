@@ -1,8 +1,9 @@
-import { type ReactNode, type RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 
+import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
-import { useNotes, useReview } from "../queries.ts";
+import { useNotes, useReview, useSession } from "../queries.ts";
 import { setInspectorTab, useUi, type InspectorTab } from "../store.ts";
 import { cx } from "../lib/cx.ts";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
@@ -19,11 +20,19 @@ export interface InspectorProps {
 
 export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode => {
   const activeTab: InspectorTab = useUi((state) => state.inspector.tab);
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const scope = useUi((state) => state.scope);
   const review = useReview().data;
+  const session = useSession().data;
   const notes = useNotes().data;
 
   const conversationCount = review?.conversation?.length ?? 0;
   const unresolvedCount = inboxProgress(review?.threads ?? []).unresolved;
+  const draftCount = useMemo(
+    () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta).length,
+    [drafts, draftMeta, review, session, scope],
+  );
   const notesCount = notes?.notes?.length ?? 0;
 
   return (
@@ -66,7 +75,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             type="button"
             role="tab"
             aria-selected={activeTab === "inbox"}
-            aria-label={`Review inbox${unresolvedCount > 0 ? `, ${unresolvedCount} unresolved` : ""}`}
+            aria-label={`Review inbox${unresolvedCount > 0 ? `, ${unresolvedCount} unresolved` : ""}${draftCount > 0 ? `, ${draftCount} draft${draftCount === 1 ? "" : "s"}` : ""}`}
             className={cx(
               "insp-tab",
               activeTab === "inbox" && "on",
@@ -76,7 +85,13 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             onClick={() => setInspectorTab("inbox")}
           >
             <InboxIcon />
-            {unresolvedCount > 0 && <span className={cx("n", styles["n"])}>{unresolvedCount}</span>}
+            {unresolvedCount > 0 ? (
+              <span className={cx("n", styles["n"])}>{unresolvedCount}</span>
+            ) : (
+              draftCount > 0 && (
+                <span className={cx("n quiet", styles["n"], styles["quiet"])}>{draftCount}</span>
+              )
+            )}
           </button>
         </Tooltip>
         <Tooltip content="Notes — your line notes across every commit and file">

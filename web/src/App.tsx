@@ -1458,7 +1458,7 @@ export const App = (): ReactNode => {
             title="Drag to resize (double-click to reset)"
             {...inspectorHandle.handleProps}
           />
-          <Inspector width={inspectorHandle.value} paneRef={inspectorRef} />
+          <Inspector key={prTabKey(pr)} width={inspectorHandle.value} paneRef={inspectorRef} />
         </>
       )}
     </main>

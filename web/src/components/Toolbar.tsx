@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, PenLine } from "lucide-react";
 import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
+import { flushActiveDrafts, resolveDrafts } from "../lib/drafts.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { rebaseStackKey, refreshKey, updateBranchKey, useInflight } from "../lib/inflight.ts";
@@ -154,7 +155,14 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const syncingOwnHead = refreshing || updatingBranch || rebasingStack;
   const pr = session?.pr;
   const summary = session?.summary;
+  const drafts = useUi((state) => state.drafts);
+  const draftMeta = useUi((state) => state.draftMeta);
+  const scope = useUi((state) => state.scope);
   const pendingCount = review?.threads ? pendingCommentCount(review.threads) : 0;
+  const draftCount = useMemo(
+    () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta).length,
+    [drafts, draftMeta, review, session, scope],
+  );
   const conversationCount = review?.conversation?.length ?? 0;
 
   // Progress computation
@@ -838,12 +846,23 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               styles["tb-btn"],
               styles["tb-btn-primary"],
             )}
-            onClick={() => useUi.setState({ drawerOpen: true })}
+            onClick={() => {
+              flushActiveDrafts();
+              useUi.setState({ drawerOpen: true });
+            }}
           >
             Review
             {pendingCount > 0 && (
               <Tooltip content="Unsubmitted pending comments">
                 <span className="pill">{pendingCount}</span>
+              </Tooltip>
+            )}
+            {draftCount > 0 && (
+              <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
+                <span className={cx("pill", styles["tb-draft-pill"])} data-draft-pill="">
+                  <PenLine size={10} aria-hidden="true" />
+                  {draftCount}
+                </span>
               </Tooltip>
             )}
           </button>

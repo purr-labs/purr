@@ -4,10 +4,12 @@ import { useLayoutEffect, useRef } from "react";
 
 import type { BlobPayload, DiffFile, DiffHunk, DiffResponse, FileView } from "@purr/api-types";
 
-import { cachedDiff, cachedSession, diffQuery } from "../queries.ts";
+import { cachedDiff, cachedSession, diffQuery, reviewKey } from "../queries.ts";
+import type { ReviewPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { effectiveContext, useUi, type UiState } from "../store.ts";
 import { collapsedSections } from "./collapsedSections.ts";
+import { pinnedDraftPathsInScope } from "./drafts.ts";
 import { cellText, findSegments, type FindFile } from "./find.ts";
 import { fileInScope } from "./files.ts";
 import { isGated } from "./largeDiff.ts";
@@ -114,6 +116,7 @@ export const readFindSources = (panelId: string): FindSources => {
   let shown: { path: string; fileView: FileView | null }[] = [];
   if (dir !== null) {
     if (session) {
+      const review = queryClient.getQueryData<ReviewPayload>(reviewKey(pr));
       shown = sectionOrder(session, {
         scope: state.scope,
         filter: state.filter,
@@ -122,6 +125,13 @@ export const readFindSources = (panelId: string): FindSources => {
         fileSortDirection: state.fileSortDirection,
         groupByDirectory: state.groupByDirectory,
         dir,
+        pinnedPaths: pinnedDraftPathsInScope(
+          state.drafts,
+          state.draftMeta,
+          review,
+          session,
+          state.scope,
+        ),
       }).map((fileView) => ({ path: fileView.path, fileView }));
     }
   } else if (path !== null) {
