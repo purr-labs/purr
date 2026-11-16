@@ -56,7 +56,9 @@ import {
 } from "../queries.ts";
 import { symbolsQuery } from "../queries/symbols.ts";
 import { queryClient } from "../queryClient.ts";
-import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
+import { GUIDE_CARDS, RELEASES, visibleReleases } from "../lib/discovery.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
+import { openExclusiveModal, openHelpTab, prTabKey, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -246,6 +248,52 @@ describe("Global bindings", () => {
     expect(useUi.getState().activeModal).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
     expect(useUi.getState().activeModal).toBe("selector");
+  });
+
+  it("⇧⌘P toggles the command palette", async () => {
+    covers("⇧⌘P");
+    await bootApp();
+    expect(useUi.getState().activeModal).toBeNull();
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, shiftKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorInitialQuery).toBe("> ");
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, shiftKey: true });
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(useUi.getState().selectorInitialQuery).toBe("");
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+  });
+
+  it("⌘K and ⇧⌘P switch seamlessly between PR mode and Command Mode while open", async () => {
+    await bootApp();
+
+    // Open in PR mode (⌘K) -> switch to Command Mode (⇧⌘P) -> second ⇧⌘P closes
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+    expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, shiftKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    expect(screen.getByRole("combobox", { name: "Run a command" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, shiftKey: true });
+    expect(useUi.getState().activeModal).toBeNull();
+
+    // Open in Command Mode (⇧⌘P) -> switch to PR mode (⌘K) -> second ⌘K closes
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, shiftKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    expect(screen.getByRole("combobox", { name: "Run a command" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+    expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(useUi.getState().activeModal).toBeNull();
   });
 
   it("⌘, opens the settings modal", async () => {
@@ -1282,5 +1330,160 @@ describe("every documented key has a real-binding test above", () => {
     const documented = SECTIONS.flatMap((section) => section.keys.map(([key]) => key));
     const missing = documented.filter((key) => !COVERED_KEYS.has(key));
     expect(missing, "add a describe/it above that drives this key's real binding").toEqual([]);
+  });
+});
+
+describe("Help Guide, Shortcuts, and What's new tabs", () => {
+  beforeEach(() => resetUi({ pr: null, booted: false }));
+
+  it("switches cleanly between Guide, Shortcuts, and What's new tabs", () => {
+    useUi.setState({ activeModal: "help", seenReleaseIds: [] });
+    render(<Help />);
+
+    const tabs = within(screen.getByRole("group", { name: "Help sections" }));
+    expect(tabs.getByRole("radio", { name: "Shortcuts" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(document.querySelector('[data-help-tab="shortcuts"]')).toBeTruthy();
+
+    fireEvent.click(tabs.getByRole("radio", { name: "Guide" }));
+    expect(tabs.getByRole("radio", { name: "Guide" }).getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector('[data-help-tab="guide"]')).toBeTruthy();
+    expect(useUi.getState().guideSeen).toBe(true);
+
+    // Unseen count badge stays visible until What's new is opened, then clears on view.
+    expect(document.querySelector("[data-whats-new-count]")?.textContent).toBe(
+      String(visibleReleases().length),
+    );
+    fireEvent.click(tabs.getByRole("radio", { name: /What's new/ }));
+    expect(tabs.getByRole("radio", { name: /What's new/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(document.querySelector('[data-help-tab="whats-new"]')).toBeTruthy();
+    expect(useUi.getState().seenReleaseIds).toEqual(RELEASES.map((release) => release.id));
+    expect(document.querySelector("[data-whats-new-count]")).toBeNull();
+  });
+
+  it("respects helpInitialTab when opened via openHelpTab vs openExclusiveModal", () => {
+    render(<Help />);
+    expect(screen.queryByRole("dialog", { name: "Help" })).toBeNull();
+
+    act(() => openHelpTab("guide"));
+    expect(document.querySelector('[data-help-tab="guide"]')).toBeTruthy();
+    expect(useUi.getState().guideSeen).toBe(true);
+
+    act(() => openExclusiveModal("help"));
+    expect(document.querySelector('[data-help-tab="shortcuts"]')).toBeTruthy();
+
+    act(() => useUi.setState({ activeModal: null, helpInitialTab: null, seenReleaseIds: [] }));
+    act(() => openHelpTab("whats-new"));
+    expect(document.querySelector('[data-help-tab="whats-new"]')).toBeTruthy();
+    expect(useUi.getState().seenReleaseIds).toEqual(RELEASES.map((release) => release.id));
+    // Unseen items still display their "New · v..." badge for the current open session.
+    for (const release of visibleReleases()) {
+      const card = document.querySelector<HTMLElement>(`[data-release-id="${release.id}"]`)!;
+      expect(within(card).getByText(`New · v${release.version}`)).toBeTruthy();
+    }
+  });
+
+  it("renders every GUIDE_CARDS entry with canonical shortcuts, rebase diagram, and accordion toggle", () => {
+    useUi.setState({ activeModal: "help", helpInitialTab: "guide", pr: null });
+    render(<Help />);
+
+    GUIDE_CARDS.forEach((card, index) => {
+      const section = document.querySelector<HTMLElement>(`[data-guide-card="${card.id}"]`)!;
+      expect(section).toBeTruthy();
+      const trigger = within(section).getByRole("button", { name: new RegExp(card.title) });
+      expect(trigger.getAttribute("aria-expanded")).toBe(index < 2 ? "true" : "false");
+
+      for (const sid of card.shortcutIds) {
+        expect(within(trigger).getByText(shortcutText(sid))).toBeTruthy();
+      }
+
+      if (index >= 2) {
+        expect(within(section).queryByText(card.body)).toBeNull();
+        fireEvent.click(trigger);
+        expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      }
+
+      expect(within(section).getByText(card.body)).toBeTruthy();
+
+      if (card.id === "commits-and-rebase") {
+        const diagram = within(section).getByText("Commit 1 + Commit 2 reviewed");
+        expect(diagram).toBeTruthy();
+        expect(within(section).getByText("All changes")).toBeTruthy();
+        expect(within(section).getByText("Author rebases & edits 2 files")).toBeTruthy();
+        expect(within(section).getByText("Since my review · 2 files")).toBeTruthy();
+      }
+
+      // No PR is open, so tryAction buttons stay hidden.
+      if (card.tryAction) {
+        expect(within(section).queryByRole("button", { name: card.tryAction.label })).toBeNull();
+      }
+    });
+  });
+
+  it("drives the real app action for every GUIDE_CARDS tryAction when a PR is open", async () => {
+    await bootApp(
+      makeSession({
+        headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
+      }),
+    );
+
+    for (const card of GUIDE_CARDS) {
+      if (!card.tryAction) continue;
+      act(() => openHelpTab("guide"));
+      const section = document.querySelector<HTMLElement>(`[data-guide-card="${card.id}"]`)!;
+      const trigger = within(section).getByRole("button", { name: new RegExp(card.title) });
+      if (trigger.getAttribute("aria-expanded") !== "true") {
+        fireEvent.click(trigger);
+      }
+
+      const actionBtn = within(section).getByRole("button", { name: card.tryAction.label });
+      fireEvent.click(actionBtn);
+      expect(useUi.getState().activeModal).toBeNull();
+
+      if (card.tryAction.id === "next-unreviewed") {
+        await waitFor(() =>
+          expect(useUi.getState().navCursor).toMatchObject({
+            path: "a.ts",
+            target: { kind: "file" },
+          }),
+        );
+      } else if (card.tryAction.id === "toggle-inbox") {
+        expect(useUi.getState().inboxOpen).toBe(true);
+        expect(useUi.getState().inspector).toEqual({ open: true, tab: "inbox" });
+      }
+    }
+  });
+
+  it("renders every RELEASES highlight with canonical shortcuts and drives open-commands", () => {
+    useUi.setState({
+      activeModal: "help",
+      helpInitialTab: "whats-new",
+      seenReleaseIds: RELEASES.map((release) => release.id),
+    });
+    render(<Help />);
+
+    for (const release of visibleReleases()) {
+      const article = document.querySelector<HTMLElement>(`[data-release-id="${release.id}"]`)!;
+      expect(article).toBeTruthy();
+      expect(within(article).getByText(release.title)).toBeTruthy();
+      expect(within(article).getByText(release.description)).toBeTruthy();
+      expect(within(article).getByText(`v${release.version}`)).toBeTruthy();
+      expect(within(article).getByText(release.date)).toBeTruthy();
+      expect(within(article).queryByText(`New · v${release.version}`)).toBeNull();
+
+      for (const sid of release.shortcutIds) {
+        expect(within(article).getByText(shortcutText(sid))).toBeTruthy();
+      }
+
+      if (release.actionId === "open-commands" && release.actionLabel) {
+        fireEvent.click(within(article).getByRole("button", { name: release.actionLabel }));
+        expect(useUi.getState().activeModal).toBe("selector");
+        expect(useUi.getState().selectorInitialQuery).toBe("> ");
+        act(() => openHelpTab("whats-new"));
+      }
+    }
   });
 });

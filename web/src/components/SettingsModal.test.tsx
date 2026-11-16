@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
+  act,
   fireEvent,
   render as rtlRender,
   screen,
@@ -12,6 +13,7 @@ import {
 import type { GcResult, StoragePayload, StorageRepoStatus } from "@purr/api-types";
 
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
+import { readGlobal, resetUiState } from "../lib/uiState.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import { setIntralineStylePref, useIntralineStyle } from "../intralineStyle.ts";
 import { setThemePref } from "../theme.ts";
@@ -84,11 +86,17 @@ describe("SettingsModal", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    resetUiState();
     resetDismissStackForTests();
     setThemePref("system");
     setColorVisionPref("default");
     setIntralineStylePref("background");
-    useUi.setState({ activeModal: null });
+    useUi.setState({
+      activeModal: null,
+      showKeybar: true,
+      showDiscoveryHints: true,
+      dismissedHints: [],
+    });
     queryClient.clear();
     fetchSpy = vi.fn<FakeFetch>((url) =>
       Promise.resolve(jsonResponse(url.endsWith("/api/storage") ? FIXTURE_PAYLOAD : {})),
@@ -267,6 +275,63 @@ describe("SettingsModal", () => {
       fireEvent.click(toggle);
       expect(useUi.getState().autoGroupByTitle).toBe(false);
       expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    });
+  });
+
+  describe("Keyboard & hints section", () => {
+    it("renders the shortcut hint bar toggle and toggles showKeybar state and persistence", () => {
+      useUi.setState({ activeModal: "settings", showKeybar: true });
+      render(<SettingsModal />);
+      const toggle = screen.getByRole("button", { name: "Show shortcut hint bar" });
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(toggle);
+      expect(useUi.getState().showKeybar).toBe(false);
+      expect(readGlobal().showKeybar).toBe(false);
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+
+      fireEvent.click(toggle);
+      expect(useUi.getState().showKeybar).toBe(true);
+      expect(readGlobal().showKeybar).toBe(true);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("renders contextual workflow hints toggle and resets dismissed hints when clicked", () => {
+      useUi.setState({
+        activeModal: "settings",
+        showDiscoveryHints: true,
+        dismissedHints: ["commit-stepping", "inbox-queue"],
+      });
+      render(<SettingsModal />);
+
+      expect(screen.getByRole("heading", { level: 3, name: "Keyboard & hints" })).toBeTruthy();
+
+      const hintsToggle = screen.getByRole("button", { name: "Show contextual workflow hints" });
+      expect(hintsToggle.getAttribute("aria-pressed")).toBe("true");
+
+      const resetBtn = screen.getByRole("button", { name: "Reset dismissed hints" });
+      fireEvent.click(resetBtn);
+      expect(useUi.getState().dismissedHints).toEqual([]);
+      expect(readGlobal().dismissedHints).toEqual([]);
+      expect(screen.queryByRole("button", { name: "Reset dismissed hints" })).toBeNull();
+
+      // Re-seed dismissed hints and verify turning off showDiscoveryHints hides reset button and persists
+      act(() => {
+        useUi.setState({ dismissedHints: ["rebase-carryover"] });
+      });
+      expect(screen.getByRole("button", { name: "Reset dismissed hints" })).toBeTruthy();
+
+      fireEvent.click(hintsToggle);
+      expect(useUi.getState().showDiscoveryHints).toBe(false);
+      expect(readGlobal().showDiscoveryHints).toBe(false);
+      expect(hintsToggle.getAttribute("aria-pressed")).toBe("false");
+      expect(screen.queryByRole("button", { name: "Reset dismissed hints" })).toBeNull();
+
+      fireEvent.click(hintsToggle);
+      expect(useUi.getState().showDiscoveryHints).toBe(true);
+      expect(readGlobal().showDiscoveryHints).toBe(true);
+      expect(hintsToggle.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByRole("button", { name: "Reset dismissed hints" })).toBeTruthy();
     });
   });
 

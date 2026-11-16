@@ -1,10 +1,11 @@
-import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { Copy } from "lucide-react";
+import { useEffect, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Copy, X } from "lucide-react";
 import { css, cva } from "styled-system/css";
 
 import type { ChecksRollupPayload, LastReviewPayload, ScopeBaselineReason } from "@purr/api-types";
 
 import { retryScopeView, selectCommit, switchScope } from "../actions.ts";
+import { shouldShowCommitSteppingHint } from "../lib/discovery.ts";
 import {
   parseScope,
   rangeViewOf,
@@ -12,12 +13,13 @@ import {
   sinceScopeOf,
   type SessionWithRanges,
 } from "../lib/scope.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useCommitChecks, useRangeViewFailed, useSession } from "../queries.ts";
-import { toast, useUi } from "../store.ts";
-import { Tooltip } from "@/ui";
+import { dismissDiscoveryHint, toast, useUi } from "../store.ts";
+import { IconButton, Kbd, Text, Tooltip } from "@/ui";
 import { useCloneHistory } from "./HistoryIndicator.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
@@ -229,6 +231,33 @@ const prRelativeIconClass = css({
   verticalAlign: "[-0.125em]",
 });
 
+const commitHintWrapClass = css({
+  paddingInline: "1.5",
+  paddingBottom: "2",
+});
+
+const commitHintCardClass = css({
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "space-between",
+  gap: "3",
+  paddingBlock: "4",
+  paddingInline: "4",
+  borderRadius: "control",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  fontSize: "caption",
+  lineHeight: "[1.4]",
+  color: "text.muted",
+});
+
+const commitHintTextClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+});
+
 /**
  * Copies a commit's full OID to the clipboard, preventing event propagation
  * to parent commit-row selectors and showing a brief "Copied" toast feedback.
@@ -414,6 +443,17 @@ export const CommitRail = (): ReactNode => {
   const commitChecks = commitChecksData?.checks;
   const commitChecksLoading = commitChecksData?.loading === true;
   const scope = useUi((state) => state.scope);
+  const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
+  const dismissedHints = useUi((state) => state.dismissedHints);
+  const currentScope = scope ?? "head";
+  const hasSteppedCommit = currentScope !== "head" && parseScope(currentScope)?.kind !== "since";
+
+  useEffect(() => {
+    if (hasSteppedCommit && !dismissedHints.includes("commit-stepping")) {
+      dismissDiscoveryHint("commit-stepping");
+    }
+  }, [hasSteppedCommit, dismissedHints]);
+
   const { clone, state: cloneState } = useCloneHistory(false);
   const baseRefName = session?.pr.baseRefName ?? "the base branch";
   const isCloneManaged = clone?.managed === true;
@@ -485,6 +525,32 @@ export const CommitRail = (): ReactNode => {
       <li data-sb-group="" className={sbGroupClass}>
         Commits
       </li>
+      {shouldShowCommitSteppingHint({
+        commitCount: commits.length,
+        scope: currentScope,
+        dismissedHints,
+        hasSteppedCommit,
+        showDiscoveryHints,
+      }) && (
+        <li data-discovery-hint="commit-stepping" className={commitHintWrapClass}>
+          <div className={commitHintCardClass}>
+            <span className={commitHintTextClass}>
+              <Text as="strong" size="caption" weight="semibold">
+                Review commit by commit:
+              </Text>{" "}
+              step with <Kbd>{shortcutText("pr.nextScope")}</Kbd> — untouched files stay reviewed in
+              All changes.
+            </span>
+            <IconButton
+              variant="ghost"
+              size="xs"
+              aria-label="Dismiss commit stepping tip"
+              onClick={() => dismissDiscoveryHint("commit-stepping")}
+              icon={<X size={12} aria-hidden="true" />}
+            />
+          </div>
+        </li>
+      )}
       {session.commitsLoading && (
         <li data-dir-label="" className={sbDirLabelClass}>
           <LoadingLine text="Loading more commits…" size="sm" inline />

@@ -49,6 +49,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "the changed-symbols menu list, to keep the arrow-key row visible",
   },
+  "components/PrSelector.tsx": {
+    writes: 1,
+    scrolls: "the PR finder / command palette listbox, to keep the arrow-key row visible",
+  },
 };
 
 const writesIn = (source: string): number =>

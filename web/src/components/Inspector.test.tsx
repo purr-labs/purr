@@ -316,3 +316,90 @@ describe("Inspector storage and state migrations", () => {
     expect(localStorage.getItem("purr.conversationWidth")).toBeNull();
   });
 });
+
+const threeUnresolvedReview = () =>
+  makeReview({
+    threads: [
+      makeThread({ id: "t1", isResolved: false }),
+      makeThread({ id: "t2", isResolved: false }),
+      makeThread({ id: "t3", isResolved: false }),
+      makeThread({ id: "t4", isResolved: true }),
+    ],
+  });
+
+describe("Inspector inbox queue discovery hint", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: true, inspector: { open: true, tab: "convo" } });
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("shows on Conversation tab when 3+ unresolved threads exist and hides below 3", () => {
+    const { container, unmount } = renderWithData(<Inspector width={320} />, {
+      review: threeUnresolvedReview(),
+      session: makeSession(),
+    });
+    const hint = container.querySelector('[data-discovery-hint="inbox-queue"]');
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain("3 unresolved threads");
+    unmount();
+
+    const twoUnresolved = makeReview({
+      threads: [
+        makeThread({ id: "t1", isResolved: false }),
+        makeThread({ id: "t2", isResolved: false }),
+        makeThread({ id: "t3", isResolved: true }),
+        makeThread({ id: "t4", isResolved: true }),
+      ],
+    });
+    const small = renderWithData(<Inspector width={320} />, {
+      review: twoUnresolved,
+      session: makeSession(),
+    });
+    expect(small.container.querySelector('[data-discovery-hint="inbox-queue"]')).toBeNull();
+  });
+
+  it("switches to Inbox on CTA click and auto-retires the hint", () => {
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: threeUnresolvedReview(),
+      session: makeSession(),
+    });
+    expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Inbox/ }));
+    expect(useUi.getState().inspector.tab).toBe("inbox");
+    expect(useUi.getState().dismissedHints).toContain("inbox-queue");
+
+    fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
+    expect(useUi.getState().inspector.tab).toBe("convo");
+    expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).toBeNull();
+  });
+
+  it("hides when dismissed and persists dismissal", () => {
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: threeUnresolvedReview(),
+      session: makeSession(),
+    });
+    expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss inbox tip" }));
+    expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).toBeNull();
+    expect(useUi.getState().dismissedHints).toContain("inbox-queue");
+  });
+
+  it("hides when showDiscoveryHints is false", () => {
+    resetUi({
+      pr: fixtureRef,
+      booted: true,
+      inspector: { open: true, tab: "convo" },
+      showDiscoveryHints: false,
+    });
+    const { container } = renderWithData(<Inspector width={320} />, {
+      review: threeUnresolvedReview(),
+      session: makeSession(),
+    });
+    expect(container.querySelector('[data-discovery-hint="inbox-queue"]')).toBeNull();
+  });
+});

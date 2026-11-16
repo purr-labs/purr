@@ -47,7 +47,14 @@ import {
   type TreeRow,
 } from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
-import { setFileSort, setGroupByDirectory, setTreeView, toggleDir, useUi } from "../store.ts";
+import {
+  setFileSort,
+  setGroupByDirectory,
+  setTreeView,
+  toggleDir,
+  toggleHideReviewed,
+  useUi,
+} from "../store.ts";
 import { Menu, Tooltip } from "@/ui";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { LoadingLine } from "./Spinner.tsx";
@@ -559,7 +566,7 @@ export const FileToolsRow = (): ReactNode => {
           type="button"
           className={toolBtnRecipe({ size: "md" })}
           aria-pressed={hideReviewed}
-          onClick={() => useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }))}
+          onClick={toggleHideReviewed}
         >
           <svg
             viewBox="0 0 16 16"

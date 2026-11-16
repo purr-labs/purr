@@ -54,6 +54,7 @@ import type {
 import type { LastSeenMark } from "./activity.ts";
 import { asDraftMetaMap, asDrafts, flushActiveDrafts, type DraftMeta } from "./drafts.ts";
 import { isColorVisionPref, type ColorVisionPref } from "./colorVision.ts";
+import { isDiscoveryHintId, type DiscoveryHintId } from "./discovery.ts";
 import { isIntralineStylePref, type IntralineStylePref } from "./intralineStyle.ts";
 import { isFileSortMode, isSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
 import { isViewMode, type ViewMode } from "./hash.ts";
@@ -178,6 +179,11 @@ export interface GlobalUiState {
   svgDiffMode?: RenderedDiffViewMode;
   imageDiffMode?: ImageDiffMode;
   imageZoom?: ImageZoomMode;
+  showKeybar?: boolean;
+  showDiscoveryHints?: boolean;
+  dismissedHints?: DiscoveryHintId[];
+  guideSeen?: boolean;
+  seenReleaseIds?: string[] | null;
 }
 
 /**
@@ -519,6 +525,25 @@ const asBrowseAuthors = (value: unknown): readonly string[] | undefined => {
   return normalizeGitHubLogins(strings);
 };
 
+const asDismissedHints = (value: unknown): DiscoveryHintId[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<DiscoveryHintId>();
+  for (const item of value) {
+    if (isDiscoveryHintId(item)) seen.add(item);
+  }
+  return Array.from(seen);
+};
+
+const asSeenReleaseIds = (value: unknown): string[] | null | undefined => {
+  if (value === null) return null;
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) seen.add(item);
+  }
+  return Array.from(seen);
+};
+
 const set = <T, K extends keyof T>(target: Partial<T>, key: K, value: T[K] | undefined): void => {
   if (value !== undefined) target[key] = value;
 };
@@ -579,6 +604,11 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "svgDiffMode", asGuarded(raw.svgDiffMode, isRenderedDiffViewMode));
   set(out, "imageDiffMode", asGuarded(raw.imageDiffMode, isImageDiffMode));
   set(out, "imageZoom", asGuarded(raw.imageZoom, isImageZoomMode));
+  set(out, "showKeybar", asBoolean(raw.showKeybar));
+  set(out, "showDiscoveryHints", asBoolean(raw.showDiscoveryHints));
+  set(out, "dismissedHints", asDismissedHints(raw.dismissedHints));
+  set(out, "guideSeen", asBoolean(raw.guideSeen));
+  set(out, "seenReleaseIds", asSeenReleaseIds(raw.seenReleaseIds));
   return out;
 };
 
@@ -1108,8 +1138,12 @@ export const clearPendingUiWrites = (): void => {
 };
 
 let bootWhitespaceMode: WhitespaceMode = "shown";
+let priorGlobalWithoutReleases = false;
 
 export const readBootWhitespaceMode = (): WhitespaceMode => bootWhitespaceMode;
+
+/** True when boot loaded an existing non-empty `global` store with no `seenReleaseIds` key yet. */
+export const hadPriorGlobalWithoutReleases = (): boolean => priorGlobalWithoutReleases;
 
 /**
  * Drops the cache and every pending write, sending nothing. `loadUiState` starts
@@ -1127,11 +1161,19 @@ export const readBootWhitespaceMode = (): WhitespaceMode => bootWhitespaceMode;
 export const resetUiState = (seed?: Partial<UiStatePayload>): void => {
   clearPendingUiWrites();
   bootWhitespaceMode = "shown";
+  priorGlobalWithoutReleases = false;
   chain = Promise.resolve();
   // A PARTIAL seed: callers name only the buckets they care about, and the rest
   // start empty. (`session` in particular was added after the first callers were
   // written, and none of them have a reason to seed a tab strip.)
   cache = seed ? { ...EMPTY, ...seed } : EMPTY;
+  if (
+    seed?.global &&
+    Object.keys(seed.global).length > 0 &&
+    seed.global.seenReleaseIds === undefined
+  ) {
+    priorGlobalWithoutReleases = true;
+  }
   reported = new Set();
 };
 
@@ -1174,6 +1216,8 @@ export const loadUiState = async (): Promise<void> => {
           }
         }
         cache = { global, prs, session };
+        priorGlobalWithoutReleases =
+          Object.keys(global).length > 0 && global.seenReleaseIds === undefined;
 
         // Migrate once on load:
         // 1. purr.conversationWidth -> purr.inspectorWidth

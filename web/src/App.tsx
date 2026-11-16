@@ -50,12 +50,12 @@ import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { MergeOperationsWithoutSession } from "./components/MergeBox.tsx";
-import { openComposer } from "./components/DiffPane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { Help } from "./components/Help.tsx";
 import { ImageLightbox } from "./components/ImageLightbox.tsx";
+import { Keybar } from "./components/Keybar.tsx";
 import { Landing } from "./components/Landing.tsx";
 import { PrDock } from "./components/PrDock.tsx";
 import { PrSelector } from "./components/PrSelector.tsx";
@@ -75,7 +75,7 @@ import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
 import { activeFindPanelId } from "./lib/findSources.ts";
-import { selectionQuery } from "./lib/findKeys.ts";
+import { runFindOpen, runLineComment, runLineNote } from "./lib/commandPalette.ts";
 import { useSelectionOccurrences } from "./lib/selectionOccurrences.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
@@ -87,7 +87,6 @@ import {
   resolveFindCommand,
   resolveReviewNavCommand,
   useDocumentShortcuts,
-  type ShortcutGateSnapshot,
   type ShortcutId,
 } from "./lib/shortcuts.ts";
 import { toggleChangedSymbolsMenu } from "./components/ChangedSymbolsMenu.tsx";
@@ -105,11 +104,14 @@ import {
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import { patHintMessage } from "./lib/patHints.ts";
 import {
+  bootstrapDiscoveryState,
+  buildShortcutGateSnapshot,
+  closeActiveModal,
   closePanelById,
   closeTab,
-  isSide,
   onTabClose,
-  openNoteForm,
+  openCommandPalette,
+  openExclusiveModal,
   prTabKey,
   restoredActiveTab,
   setActivePanelLocation,
@@ -582,34 +584,6 @@ const useHashSync = (settled: boolean): void => {
   }, [settled, pr, booted, path, dir, scope, view]);
 };
 
-/** Builds the single keyboard gate snapshot used across find, review nav, and workspace shortcuts. */
-const shortcutGateSnapshot = (
-  ui: UiState,
-  ready: boolean,
-  signedOut: boolean,
-): ShortcutGateSnapshot => {
-  const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
-  return {
-    signedOut,
-    activeModal: ui.activeModal,
-    drawerOpen: ui.drawerOpen,
-    searchPanelOpen: ui.searchPanelOpen,
-    lightboxOpen: ui.lightboxImage !== null,
-    sessionsMenuOpen: ui.sessionsMenuOpen,
-    prReady: ready,
-    hasPr: ui.pr !== null,
-    inCommitTab: ui.activeCommit !== null,
-    activePanelKind:
-      ui.activeCommit !== null
-        ? ui.commitBlobPanelId !== null && ui.commitActiveSurface === "blob"
-          ? "blob"
-          : "diff"
-        : activePanel
-          ? (activePanel.kind ?? "diff")
-          : undefined,
-  };
-};
-
 const PR_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   readonly [ShortcutId, () => void | Promise<void>]
 > = [
@@ -646,36 +620,8 @@ const DIFF_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
 const DIFF_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
   ["pr.toggleReviewed", toggleReviewed],
   ["pr.toggleHunkReviewed", toggleCurrentHunkReviewed],
-  [
-    "pr.commentLine",
-    () => {
-      const { focusLine, lineSelection, path } = useUi.getState();
-      if (lineSelection && path && lineSelection.path === path) {
-        openComposer(lineSelection.side, lineSelection.head);
-        return;
-      }
-      if (!focusLine) {
-        toast("Click a line first");
-        return;
-      }
-      const [side, line] = focusLine.split(":");
-      if (!side || !isSide(side) || !line) return;
-      openComposer(side, Number(line));
-    },
-  ],
-  [
-    "pr.noteLine",
-    () => {
-      const { focusLine } = useUi.getState();
-      if (!focusLine) {
-        toast("Click a line first");
-        return;
-      }
-      const [side, line] = focusLine.split(":");
-      if (!side || !isSide(side) || !line) return;
-      openNoteForm(side, Number(line));
-    },
-  ],
+  ["pr.commentLine", runLineComment],
+  ["pr.noteLine", runLineNote],
 ];
 
 /**
@@ -686,7 +632,7 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
     const target = event.target instanceof HTMLElement ? event.target : null;
     const typing = isTypingTarget(target);
     const ui = useUi.getState();
-    const gate = shortcutGateSnapshot(ui, ready, signedOut);
+    const gate = buildShortcutGateSnapshot(ui, { prReady: ready, signedOut });
 
     if (
       matchesShortcut(event, "global.finder") &&
@@ -695,7 +641,34 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
     ) {
       if (event.defaultPrevented) return;
       event.preventDefault();
-      toggleExclusiveModal("selector");
+      if (ui.activeModal === "selector") {
+        if (ui.selectorCommandMode) {
+          openExclusiveModal("selector");
+        } else {
+          closeActiveModal();
+        }
+      } else {
+        openExclusiveModal("selector");
+      }
+      return;
+    }
+
+    if (
+      matchesShortcut(event, "global.commands") &&
+      !signedOut &&
+      canRunShortcutScope("anywhere", event, gate)
+    ) {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      if (ui.activeModal === "selector") {
+        if (ui.selectorCommandMode) {
+          closeActiveModal();
+        } else {
+          openCommandPalette();
+        }
+      } else {
+        openCommandPalette();
+      }
       return;
     }
 
@@ -709,16 +682,13 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       );
       if (findCommand !== null) {
         event.preventDefault();
-        if (!pid) return;
-        const controller = findController(pid);
         if (findCommand === "open") {
-          const root = document.querySelector(
-            `[data-panel-id="${pid}"] [data-diff-root], [data-panel-id="${pid}"] [data-find-root], [data-find-root][data-panel-id="${pid}"]`,
-          );
-          const query = selectionQuery(window.getSelection(), root) ?? undefined;
-          controller.open(query);
-        } else if (findCommand === "next") controller.next();
-        else controller.prev();
+          runFindOpen();
+        } else if (pid) {
+          const controller = findController(pid);
+          if (findCommand === "next") controller.next();
+          else controller.prev();
+        }
         return;
       }
     }
@@ -1367,6 +1337,7 @@ export const App = (): ReactNode => {
   usePurrEvents();
   useSelectionOccurrences();
   useEffect(() => {
+    bootstrapDiscoveryState();
     try {
       localStorage.removeItem("purr.railHeight");
     } catch {
@@ -1545,6 +1516,7 @@ export const App = (): ReactNode => {
       <Toolbar />
       <SessionTelemetry />
       {content}
+      <Keybar />
       {pr !== null && activeCommit === null && <ReviewBar />}
       {(pr !== null || activeCommit !== null) && <SearchPanel />}
       <Toast />

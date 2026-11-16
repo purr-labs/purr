@@ -9,10 +9,13 @@ import type { IntralineStylePref } from "../lib/intralineStyle.ts";
 import { setIntralineStylePref, useIntralineStyle } from "../intralineStyle.ts";
 import {
   closeActiveModal,
+  resetDiscoveryHints,
   setAutoGroupByBranch,
   setAutoGroupByTitle,
   setShowCiAnnotations,
   setShowDependencyInsights,
+  setShowDiscoveryHints,
+  setShowKeybar,
   useUi,
 } from "../store.ts";
 import { SettingsAccount } from "./SettingsAccount.tsx";
@@ -190,6 +193,9 @@ export const SettingsModal = (): ReactNode => {
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const showKeybar = useUi((state) => state.showKeybar);
+  const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
+  const dismissedHints = useUi((state) => state.dismissedHints);
   const titleId = useId();
   const segClasses = segmentedGroupRecipe();
   const checkClasses = checkToggleRecipe();
@@ -370,6 +376,57 @@ export const SettingsModal = (): ReactNode => {
           <Text as="div" size="caption" tone="muted">
             Show health, security and end-of-life facts for the dependencies a PR changes, directly
             in the diff.
+          </Text>
+        </Stack>
+        <Stack gap="4">
+          <div role="heading" aria-level={3} className={sectionTitleClass}>
+            Keyboard &amp; hints
+          </div>
+          <Flex>
+            <button
+              type="button"
+              className={checkClasses.toggle}
+              aria-pressed={showKeybar}
+              onClick={() => setShowKeybar(!showKeybar)}
+            >
+              <span
+                className={checkClasses.box}
+                data-checked={showKeybar ? "" : undefined}
+                aria-hidden="true"
+              >
+                {showKeybar && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+              </span>
+              Show shortcut hint bar
+            </button>
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            Shows a compact bar at the bottom of the window with shortcuts for the active view.
+          </Text>
+          <Flex css={{ alignItems: "center", gap: "3", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className={checkClasses.toggle}
+              aria-pressed={showDiscoveryHints}
+              onClick={() => setShowDiscoveryHints(!showDiscoveryHints)}
+            >
+              <span
+                className={checkClasses.box}
+                data-checked={showDiscoveryHints ? "" : undefined}
+                aria-hidden="true"
+              >
+                {showDiscoveryHints && <Check size={11} strokeWidth={2.5} aria-hidden="true" />}
+              </span>
+              Show contextual workflow hints
+            </button>
+            {showDiscoveryHints && dismissedHints.length > 0 && (
+              <Button variant="ghost" size="sm" onClick={resetDiscoveryHints}>
+                Reset dismissed hints
+              </Button>
+            )}
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            Shows inline tips the first time you open a multi-commit PR, receive a force-push
+            carry-over, or have a queue of unresolved review threads.
           </Text>
         </Stack>
         <SettingsStorage />

@@ -297,10 +297,22 @@ describe("ChangedSinceNotice", () => {
     expect(screen.queryByRole("button", { name: "Since my review" })).toBeNull();
   });
 
-  it("a carry-over alone shows the chip, and the panel says what was carried", async () => {
+  it("a carry-over alone shows the chip, the panel says what was carried, and 'How carry-over works' opens the Guide", async () => {
     renderNotice(withCarryOver(withSignal([])));
     const dialog = await openPanel("Review carried over");
     expect(dialog.textContent).toContain(CARRIED_LINE);
+
+    const howBtn = within(dialog).getByRole("button", { name: "How carry-over works" });
+    fireEvent.click(howBtn);
+    expect(useUi.getState().sinceNotice).toBeNull();
+    expect(useUi.getState().activeModal).toBe("help");
+    expect(useUi.getState().helpInitialTab).toBe("guide");
+  });
+
+  it("omits 'How carry-over works' when carryOver is null", async () => {
+    renderNotice(withSignal([entryFor("src/widget.ts")]), [widgetDiff()]);
+    const dialog = await openPanel("1 changed since review");
+    expect(within(dialog).queryByRole("button", { name: "How carry-over works" })).toBeNull();
   });
 
   it("with other entries, the footer still says what was carried", async () => {

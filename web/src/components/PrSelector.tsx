@@ -23,6 +23,7 @@
 // mount/backdrop machinery.
 
 import {
+  Fragment,
   useEffect,
   useId,
   useMemo,
@@ -33,6 +34,7 @@ import {
 } from "react";
 import { Ellipsis, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useShallow } from "zustand/react/shallow";
 import {
   DEGRADED_REMOTE_STATUSES,
   isRemoteSearchable,
@@ -43,9 +45,10 @@ import {
   type SearchResultPr,
 } from "@purr/api-types";
 import { css, cva } from "styled-system/css";
-import { Box, Chip, Menu } from "@/ui";
+import { Box, Chip, Kbd, Menu } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
+import { filterPaletteCommands, type PaletteCommand } from "../lib/commandPalette.ts";
 import {
   initialScope,
   inScope,
@@ -66,10 +69,26 @@ import { identityFromSearchHit } from "../lib/tabIdentity.ts";
 import { relativeTime } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
-import { matchesShortcut } from "../lib/shortcuts.ts";
+import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
-import { prSearchPrefix, recentPrsKey, useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
-import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
+import {
+  prSearchPrefix,
+  recentPrsKey,
+  useAuth,
+  useBoot,
+  usePrSearch,
+  useRecentPrs,
+  useSession,
+} from "../queries.ts";
+import {
+  addTabsToGroup,
+  buildShortcutGateSnapshot,
+  closeActiveModal,
+  createTabGroup,
+  setSelectorCommandMode,
+  toast,
+  useUi,
+} from "../store.ts";
 import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
@@ -318,6 +337,164 @@ const rowMenuBtnClass = css({
   },
 });
 
+const commandChipClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "[color-mix(in srgb, {colors.accent} 34%, transparent)]",
+  borderRadius: "full",
+  background: "[color-mix(in srgb, {colors.accent} 12%, transparent)]",
+  color: "accent",
+  fontFamily: "mono",
+  fontSize: "small",
+  fontWeight: "semibold",
+});
+
+const commandChipLabelClass = css({
+  paddingBlock: "1",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "2",
+  whiteSpace: "nowrap",
+});
+
+const commandChipCloseClass = css({
+  border: "none",
+  background: "transparent",
+  color: "accent",
+  font: "[inherit]",
+  cursor: "pointer",
+  paddingBlock: "1",
+  paddingInlineStart: "2",
+  paddingInlineEnd: "3.5",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  opacity: "[0.75]",
+  "&:hover": {
+    opacity: "[1]",
+  },
+});
+
+const commandSectionClass = css({
+  fontSize: "small",
+  fontWeight: "semibold",
+  color: "text.muted",
+  paddingInline: "2",
+  paddingTop: "3",
+  paddingBottom: "1",
+  "&:first-child": {
+    paddingTop: "1",
+  },
+});
+
+const commandRowRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "4",
+    paddingBlock: "2.5",
+    paddingInline: "4",
+    borderRadius: "control",
+    cursor: "pointer",
+  },
+  variants: {
+    active: {
+      true: {
+        background: "selection.quiet",
+        boxShadow: "[inset 2px 0 0 {colors.accent}]",
+      },
+      false: {},
+    },
+    disabled: {
+      true: {
+        color: "text.muted",
+        opacity: "[0.65]",
+        cursor: "default",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+    disabled: false,
+  },
+});
+
+const commandTitleClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  fontSize: "body",
+});
+
+const commandSectionTagClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  flex: "none",
+  whiteSpace: "nowrap",
+});
+
+const commandHintClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  flex: "none",
+  whiteSpace: "nowrap",
+});
+
+const commandChordsClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flex: "none",
+});
+
+const footerClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "4",
+  paddingTop: "3",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline.soft",
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const footerHintClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flexWrap: "wrap",
+});
+
+const commandHintBtnClass = css({
+  border: "none",
+  background: "transparent",
+  color: "text.muted",
+  font: "[inherit]",
+  fontSize: "small",
+  paddingBlock: "1",
+  paddingInline: "2",
+  borderRadius: "sm",
+  cursor: "pointer",
+  flex: "none",
+  whiteSpace: "nowrap",
+  "&:hover": {
+    background: "control.hover",
+    color: "text",
+  },
+});
+
+const inlineCodeHintClass = css({
+  fontFamily: "mono",
+  color: "text",
+});
+
 // Built once: every result row renders one.
 const ROW_MENU_ICON = <Ellipsis size={14} aria-hidden="true" />;
 
@@ -390,7 +567,52 @@ interface ActionRow {
 }
 
 export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): ReactNode => {
-  const [query, setQuery] = useState("");
+  const selectorInitialQuery = useUi((state) => state.selectorInitialQuery);
+  const selectorCommandMode = useUi((state) => state.selectorCommandMode);
+  const isCommandMode = variant === "dialog" && selectorCommandMode;
+  const [query, setQuery] = useState<string>(() => {
+    if (variant !== "dialog") return "";
+    return selectorInitialQuery.trimStart().startsWith(">")
+      ? selectorInitialQuery.replace(/^\s*>\s?/, "")
+      : selectorInitialQuery;
+  });
+  const prevStoreModeRef = useRef({
+    initialQuery: selectorInitialQuery,
+    commandMode: selectorCommandMode,
+  });
+  useEffect(() => {
+    if (
+      variant === "dialog" &&
+      selectorInitialQuery.trimStart().startsWith(">") &&
+      !useUi.getState().selectorCommandMode
+    ) {
+      prevStoreModeRef.current = { initialQuery: selectorInitialQuery, commandMode: true };
+      setSelectorCommandMode(true);
+    }
+    // Only normalize a legacy initial `>` query on mount/variant switch.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [variant]);
+  useEffect(() => {
+    if (variant !== "dialog") return;
+    const prev = prevStoreModeRef.current;
+    if (prev.initialQuery === selectorInitialQuery && prev.commandMode === selectorCommandMode) {
+      return;
+    }
+    prevStoreModeRef.current = {
+      initialQuery: selectorInitialQuery,
+      commandMode: selectorCommandMode,
+    };
+    setQuery(
+      selectorInitialQuery.trimStart().startsWith(">")
+        ? selectorInitialQuery.replace(/^\s*>\s?/, "")
+        : selectorInitialQuery,
+    );
+    setActiveKey(null);
+    setOpenError(null);
+    setMenuOpen(false);
+    inputRef.current?.focus();
+  }, [variant, selectorInitialQuery, selectorCommandMode]);
+
   // The selection is a row KEY, not an index: streamed-in remote results
   // append below the local tiers, and a keyed selection stays on the row the
   // user arrowed to instead of jumping when the list grows.
@@ -418,6 +640,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   const listId = useId();
 
   const recents = useRecentPrs();
+  const auth = useAuth();
+  const session = useSession();
   const tabs = useUi((state) => state.tabs);
   const currentPr = useUi((state) => state.pr);
   // The boot payload carries gh's resolved base repo (staleTime Infinity —
@@ -450,11 +674,32 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     inputRef.current?.focus();
   };
 
+  const enterCommandMode = (): void => {
+    if (variant !== "dialog") return;
+    prevStoreModeRef.current = { initialQuery: selectorInitialQuery, commandMode: true };
+    setSelectorCommandMode(true);
+    setQuery("");
+    setActiveKey(null);
+    setOpenError(null);
+    setMenuOpen(false);
+    inputRef.current?.focus();
+  };
+
+  const exitCommandMode = (): void => {
+    prevStoreModeRef.current = { initialQuery: selectorInitialQuery, commandMode: false };
+    setSelectorCommandMode(false);
+    setActiveKey(null);
+    setOpenError(null);
+    inputRef.current?.focus();
+  };
+
   const client = useQueryClient();
   const currentScopeParam = scopeParam(scope);
   const trimmedQuery = query.trim();
-  const debouncedQuery = useDebouncedValue(trimmedQuery, SEARCH_DEBOUNCE_MS);
-  const search = usePrSearch(debouncedQuery, currentScopeParam);
+  const debouncedQuery = useDebouncedValue(isCommandMode ? "" : trimmedQuery, SEARCH_DEBOUNCE_MS);
+  const search = usePrSearch(isCommandMode ? "" : debouncedQuery, currentScopeParam, {
+    passive: isCommandMode,
+  });
   // The scope's blank-query answer (fetched on every open) says whether the
   // server holds the whole scope; subscribing keeps that reactive while a
   // typed query's own answer is still a placeholder.
@@ -493,7 +738,10 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // gh's resolved base repo. A full `owner/repo#N` or URL ignores the chip —
   // it is explicit.
   const bareNumberRepo = scopeRepo(scope) ?? currentRepo;
-  const pasted = useMemo(() => parsePrText(query, bareNumberRepo), [query, bareNumberRepo]);
+  const pasted = useMemo(
+    () => (isCommandMode ? null : parsePrText(query, bareNumberRepo)),
+    [isCommandMode, query, bareNumberRepo],
+  );
   const pastedRow = useMemo((): ActionRow | null => {
     if (!pasted) return null;
     const { owner, repo, number } = pasted;
@@ -526,6 +774,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [tabs, recents.data, remoteData, staleRemoteQuery]);
 
   const results = useMemo(() => {
+    if (isCommandMode) return [];
     const tierOf = (pr: SearchResultPr): number => {
       if (candidates.tabKeys.has(keyOf(pr).toLowerCase())) return TIER_TAB;
       if (pr.source === "search") return TIER_SEARCH;
@@ -538,7 +787,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     return rankPrs(query, candidates.merged, tierOf, { scope })
       .filter((pr) => keyOf(pr) !== pastedKey)
       .slice(0, MAX_RESULTS);
-  }, [candidates, query, pasted, scope]);
+  }, [isCommandMode, candidates, query, pasted, scope]);
 
   /**
    * "Search in owner/name": the replacement for the old speculative `repo:`
@@ -547,6 +796,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
    * expense, because the chip IS the repo.
    */
   const scopeRow = useMemo((): ActionRow | null => {
+    if (isCommandMode) return null;
     const first = query.trim().split(/\s+/)[0] ?? "";
     const typed = repoScopeOf(first);
     if (!typed || typed.kind !== "repo") return null;
@@ -562,19 +812,47 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       run: () => chooseScope(typed, { clearQuery: true }),
       kind: "scope",
     };
-  }, [scope, query, candidates.merged]);
+  }, [isCommandMode, scope, query, candidates.merged]);
+
+  const signedOut = auth.data?.state === "signed-out";
+  const prReady = Boolean(currentPr && session.data !== undefined);
+  const gate = useUi(
+    useShallow((ui) =>
+      buildShortcutGateSnapshot(ui, { prReady, signedOut, activeModalOverride: null }),
+    ),
+  );
+
+  const paletteCommands = useMemo(
+    () => (isCommandMode ? filterPaletteCommands(query, gate) : []),
+    [isCommandMode, query, gate],
+  );
+
+  const runPaletteCommand = (cmd: PaletteCommand): void => {
+    if (!cmd.available(gate)) return;
+    if (cmd.id === "global.finder") {
+      prevStoreModeRef.current = { initialQuery: "", commandMode: false };
+      setSelectorCommandMode(false);
+      setQuery("");
+      setActiveKey(null);
+    }
+    void cmd.run();
+  };
 
   const actionRows = useMemo(
-    () => [...(pastedRow ? [pastedRow] : []), ...(scopeRow ? [scopeRow] : [])],
-    [pastedRow, scopeRow],
+    () =>
+      isCommandMode ? [] : [...(pastedRow ? [pastedRow] : []), ...(scopeRow ? [scopeRow] : [])],
+    [isCommandMode, pastedRow, scopeRow],
   );
 
   // The rows the keyboard walks: the synthetic action rows on top, then the
-  // ranked results. The active row follows its key; a key that left the list
-  // (or none yet) falls back to the top row.
+  // ranked results (or filtered commands in Command Mode). The active row
+  // follows its key; a key that left the list (or none yet) falls back to the top row.
   const rowKeys = useMemo(
-    () => [...actionRows.map((row) => row.key), ...results.map(keyOf)],
-    [actionRows, results],
+    () =>
+      isCommandMode
+        ? paletteCommands.map((cmd) => `cmd:${cmd.id}`)
+        : [...actionRows.map((row) => row.key), ...results.map(keyOf)],
+    [isCommandMode, paletteCommands, actionRows, results],
   );
   const rowCount = rowKeys.length;
   const found = activeKey === null ? -1 : rowKeys.indexOf(activeKey);
@@ -640,6 +918,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   };
   useModalDismiss("selector", variant === "dialog", escapeAction);
 
+  const selectListboxIndex = (nextIndex: number): void => {
+    setActiveKey(rowKeys[nextIndex] ?? null);
+    document.getElementById(`${listId}-${nextIndex}`)?.scrollIntoView?.({ block: "nearest" });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     // Mid-composition (an IME candidate window is open) the arrows and Enter
     // belong to the IME: Enter commits the candidate, the arrows walk it. Acting
@@ -649,13 +932,30 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       event.preventDefault();
       if (!rowCount) return;
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActiveKey(rowKeys[(activeIndex + delta + rowCount) % rowCount] ?? null);
+      selectListboxIndex((activeIndex + delta + rowCount) % rowCount);
+      return;
+    }
+    if (isCommandMode && (event.key === "Home" || event.key === "End")) {
+      event.preventDefault();
+      if (!rowCount) return;
+      selectListboxIndex(event.key === "Home" ? 0 : rowCount - 1);
+      return;
+    }
+    // Backspace on an EMPTY command input exits Command Mode back to PR search.
+    if (isCommandMode && matchesShortcut(event, "finder.widenScope") && !query) {
+      event.preventDefault();
+      exitCommandMode();
       return;
     }
     // Backspace on an EMPTY input widens the chip: repo → owner → global.
     // Nothing else changes the scope on Backspace — the chip reads as one
     // character left of the caret, so this is where the key already points.
-    if (matchesShortcut(event, "finder.widenScope") && !query && scope.kind !== "global") {
+    if (
+      !isCommandMode &&
+      matchesShortcut(event, "finder.widenScope") &&
+      !query &&
+      scope.kind !== "global"
+    ) {
       event.preventDefault();
       chooseScope(widen(scope));
       return;
@@ -666,7 +966,12 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     // swallow every forward-Tab (a keyboard trap — nothing after the input
     // could be reached) and rewrite the scope from a selection the user never
     // made. With no highlight, Tab is just Tab.
-    if (matchesShortcut(event, "finder.narrowScope") && activeKey !== null && found !== -1) {
+    if (
+      !isCommandMode &&
+      matchesShortcut(event, "finder.narrowScope") &&
+      activeKey !== null &&
+      found !== -1
+    ) {
       const selected = results[activeIndex - resultOffset];
       if (selected) {
         event.preventDefault();
@@ -689,6 +994,11 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      if (isCommandMode) {
+        const selectedCommand = paletteCommands[activeIndex];
+        if (selectedCommand) runPaletteCommand(selectedCommand);
+        return;
+      }
       if (opening) return;
       const action = actionRows[activeIndex];
       if (action) {
@@ -702,6 +1012,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   };
 
   const searching =
+    !isCommandMode &&
     isRemoteSearchable(trimmedQuery) &&
     !scopeComplete &&
     (trimmedQuery !== debouncedQuery || search.isFetching);
@@ -716,7 +1027,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // there is no interval — so the only way out of degraded mode was to type.
   // The small grace period keeps the refetch on the far side of the server's own
   // view of `resetAt`, whose clock is not this one.
-  const retryAt = DEGRADED_REMOTE_STATUSES.has(remote.status) ? remote.resetAt : undefined;
+  const retryAt =
+    !isCommandMode && DEGRADED_REMOTE_STATUSES.has(remote.status) ? remote.resetAt : undefined;
   useEffect(() => {
     if (retryAt === undefined) return undefined;
     const at = Date.parse(retryAt);
@@ -729,6 +1041,16 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   }, [retryAt, client]);
 
   const status = ((): ReactNode => {
+    if (isCommandMode) {
+      if (rowCount === 0) {
+        return (
+          <div className={statusClass}>
+            No matching commands for “{query.trim()}”. Backspace on empty returns to PR search.
+          </div>
+        );
+      }
+      return null;
+    }
     if (opening)
       return <LoadingLine text={`Opening ${query.trim()}…`} size="sm" inline inset="md" />;
     if (openError)
@@ -812,31 +1134,45 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
             role: "dialog",
             "aria-modal": true,
             "data-exclusive-modal": "",
-            "aria-label": "Open a pull request",
+            "aria-label": isCommandMode ? "Command palette" : "Open a pull request",
           } as const)
         : {})}
     >
       <div className={fieldClass}>
-        {chipLabel !== null && (
-          <span className={scopeChipClass} data-scope-menu-part="trigger">
+        {isCommandMode ? (
+          <span className={commandChipClass} data-command-mode-chip="">
+            <span className={commandChipLabelClass}>&gt; Commands</span>
             <button
               type="button"
-              className={scopeChipNameClass}
-              aria-label={`Scope: ${chipLabel}. Change scope`}
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen(!menuOpen)}
-            >
-              {chipLabel}
-            </button>
-            <button
-              type="button"
-              className={scopeChipWidenClass}
-              aria-label={`Widen scope from ${chipLabel}`}
-              onClick={() => chooseScope(widen(scope))}
+              className={commandChipCloseClass}
+              aria-label="Exit command mode"
+              onClick={exitCommandMode}
             >
               <X size={12} aria-hidden="true" />
             </button>
           </span>
+        ) : (
+          chipLabel !== null && (
+            <span className={scopeChipClass} data-scope-menu-part="trigger">
+              <button
+                type="button"
+                className={scopeChipNameClass}
+                aria-label={`Scope: ${chipLabel}. Change scope`}
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen(!menuOpen)}
+              >
+                {chipLabel}
+              </button>
+              <button
+                type="button"
+                className={scopeChipWidenClass}
+                aria-label={`Widen scope from ${chipLabel}`}
+                onClick={() => chooseScope(widen(scope))}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            </span>
+          )
         )}
         <input
           {...NO_AUTOCORRECT}
@@ -851,22 +1187,34 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           aria-controls={listId}
           aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
           aria-autocomplete="list"
-          aria-label="Open a pull request"
+          aria-label={isCommandMode ? "Run a command" : "Open a pull request"}
           placeholder={
-            chipLabel === null
-              ? "Search all of GitHub — repo/title, #number, branch, URL…"
-              : `Search ${chipLabel} — title, #number, branch…`
+            isCommandMode
+              ? "Type a command or action…"
+              : chipLabel === null
+                ? "Search all of GitHub — repo/title, #number, branch, URL…"
+                : `Search ${chipLabel} — title, #number, branch…`
           }
           value={query}
           onChange={(event) => {
-            setQuery(event.target.value);
+            const nextValue = event.target.value;
+            if (variant === "dialog" && !isCommandMode && nextValue.trimStart().startsWith(">")) {
+              prevStoreModeRef.current = { initialQuery: selectorInitialQuery, commandMode: true };
+              setSelectorCommandMode(true);
+              setQuery(nextValue.replace(/^\s*>\s?/, ""));
+              setActiveKey(null);
+              setOpenError(null);
+              setMenuOpen(false);
+              return;
+            }
+            setQuery(nextValue);
             setActiveKey(null);
             setOpenError(null);
           }}
           onKeyDown={onKeyDown}
         />
       </div>
-      {menuOpen && (
+      {!isCommandMode && menuOpen && (
         <ScopeMenu
           choices={menuChoices}
           onClose={() => {
@@ -878,70 +1226,151 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         />
       )}
       {status}
-      <div role="listbox" id={listId} aria-label="Pull requests" className={listClass}>
-        {actionRows.map((row, index) => {
-          const isActive = activeIndex === index;
-          return (
-            <div
-              key={row.key}
-              id={`${listId}-${index}`}
-              role="option"
-              aria-selected={isActive}
-              data-active={isActive ? "" : undefined}
-              className={resultRecipe({ active: isActive, kind: row.kind })}
-              onMouseEnter={() => setActiveKey(row.key)}
-              onMouseDown={(event) => {
-                // mousedown, not click: the input keeps focus and blur never races the open.
-                event.preventDefault();
-                row.run();
-              }}
-            >
-              <span className={resultTitleClass}>{row.label}</span>
-            </div>
-          );
-        })}
-        {results.map((pr, index) => {
-          const isActive = index + resultOffset === activeIndex;
-          return (
-            <div
-              key={keyOf(pr)}
-              id={`${listId}-${index + resultOffset}`}
-              role="option"
-              aria-selected={isActive}
-              data-active={isActive ? "" : undefined}
-              className={resultRecipe({ active: isActive, kind: "default" })}
-              onMouseEnter={() => setActiveKey(keyOf(pr))}
-              onMouseDown={(event) => {
-                // mousedown, not click: the input keeps focus and blur never races the open.
-                event.preventDefault();
-                open(pr);
-              }}
-            >
-              <Row pr={pr} scope={scope} />
-              <span
-                className={rowActionsClass}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={(event) => event.stopPropagation()}
-              >
-                <Menu.Root>
-                  <Menu.Trigger
-                    type="button"
-                    tabIndex={-1}
-                    className={rowMenuBtnClass}
-                    aria-label={`Actions for #${pr.number}`}
+      <div
+        role="listbox"
+        id={listId}
+        aria-label={isCommandMode ? "Commands" : "Pull requests"}
+        className={listClass}
+      >
+        {isCommandMode ? (
+          paletteCommands.map((cmd, index) => {
+            const isAvailable = cmd.available(gate);
+            const isActive = index === activeIndex;
+            const prev = index > 0 ? paletteCommands[index - 1] : undefined;
+            const prevAvailable = prev ? prev.available(gate) : undefined;
+            const showSectionHeader =
+              !trimmedQuery &&
+              (index === 0 ||
+                (isAvailable ? prev?.section !== cmd.section : prevAvailable !== false));
+            const sectionHeading = !isAvailable ? "Unavailable right now" : cmd.section;
+            const chords = cmd.chordsText();
+            return (
+              <Fragment key={`cmd:${cmd.id}`}>
+                {showSectionHeader && (
+                  <div role="presentation" className={commandSectionClass}>
+                    {sectionHeading}
+                  </div>
+                )}
+                <div
+                  id={`${listId}-${index}`}
+                  role="option"
+                  aria-selected={isActive}
+                  aria-disabled={isAvailable ? undefined : "true"}
+                  data-active={isActive ? "" : undefined}
+                  data-disabled={isAvailable ? undefined : ""}
+                  data-command-id={cmd.id}
+                  className={commandRowRecipe({ active: isActive, disabled: !isAvailable })}
+                  onMouseEnter={() => setActiveKey(`cmd:${cmd.id}`)}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    if (!isAvailable) return;
+                    runPaletteCommand(cmd);
+                  }}
+                >
+                  <span className={commandTitleClass}>{cmd.title}</span>
+                  {trimmedQuery && <span className={commandSectionTagClass}>{cmd.section}</span>}
+                  {!isAvailable && cmd.unavailableHint && (
+                    <span className={commandHintClass}>{cmd.unavailableHint}</span>
+                  )}
+                  {chords.length > 0 && (
+                    <span className={commandChordsClass}>
+                      {chords.map((chord) => (
+                        <Kbd key={chord} variant="subtle">
+                          {chord}
+                        </Kbd>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              </Fragment>
+            );
+          })
+        ) : (
+          <>
+            {actionRows.map((row, index) => {
+              const isActive = activeIndex === index;
+              return (
+                <div
+                  key={row.key}
+                  id={`${listId}-${index}`}
+                  role="option"
+                  aria-selected={isActive}
+                  data-active={isActive ? "" : undefined}
+                  className={resultRecipe({ active: isActive, kind: row.kind })}
+                  onMouseEnter={() => setActiveKey(row.key)}
+                  onMouseDown={(event) => {
+                    // mousedown, not click: the input keeps focus and blur never races the open.
+                    event.preventDefault();
+                    row.run();
+                  }}
+                >
+                  <span className={resultTitleClass}>{row.label}</span>
+                </div>
+              );
+            })}
+            {results.map((pr, index) => {
+              const isActive = index + resultOffset === activeIndex;
+              return (
+                <div
+                  key={keyOf(pr)}
+                  id={`${listId}-${index + resultOffset}`}
+                  role="option"
+                  aria-selected={isActive}
+                  data-active={isActive ? "" : undefined}
+                  className={resultRecipe({ active: isActive, kind: "default" })}
+                  onMouseEnter={() => setActiveKey(keyOf(pr))}
+                  onMouseDown={(event) => {
+                    // mousedown, not click: the input keeps focus and blur never races the open.
+                    event.preventDefault();
+                    open(pr);
+                  }}
+                >
+                  <Row pr={pr} scope={scope} />
+                  <span
+                    className={rowActionsClass}
                     onMouseDown={(event) => event.stopPropagation()}
                     onClick={(event) => event.stopPropagation()}
                   >
-                    {ROW_MENU_ICON}
-                  </Menu.Trigger>
-                  <Menu.Portal>
-                    <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                      <Menu.Popup tone="pop">
-                        {tabGroups && tabGroups.length > 0 && (
-                          <>
-                            <AddToGroupMenuSection
-                              groups={tabGroups}
-                              onSelect={(g, event) => {
+                    <Menu.Root>
+                      <Menu.Trigger
+                        type="button"
+                        tabIndex={-1}
+                        className={rowMenuBtnClass}
+                        aria-label={`Actions for #${pr.number}`}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {ROW_MENU_ICON}
+                      </Menu.Trigger>
+                      <Menu.Portal>
+                        <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                          <Menu.Popup tone="pop">
+                            {tabGroups && tabGroups.length > 0 && (
+                              <>
+                                <AddToGroupMenuSection
+                                  groups={tabGroups}
+                                  onSelect={(g, event) => {
+                                    event.stopPropagation();
+                                    const ref = {
+                                      owner: pr.owner,
+                                      repo: pr.repo,
+                                      number: pr.number,
+                                    };
+                                    const identity: PrIdentity = {
+                                      title: pr.title ?? "",
+                                      headRefName: pr.branch,
+                                      asOf: new Date().toISOString(),
+                                    };
+                                    openPrBackground(ref, identity);
+                                    addTabsToGroup(g.id, [prRefKey(ref)]);
+                                    toast(`Added to ${g.name}`);
+                                  }}
+                                />
+                                <Menu.Separator />
+                              </>
+                            )}
+                            <Menu.Item
+                              onClick={(event) => {
                                 event.stopPropagation();
                                 const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
                                 const identity: PrIdentity = {
@@ -950,38 +1379,55 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
                                   asOf: new Date().toISOString(),
                                 };
                                 openPrBackground(ref, identity);
-                                addTabsToGroup(g.id, [prRefKey(ref)]);
-                                toast(`Added to ${g.name}`);
+                                createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
+                                toast("Created group");
                               }}
-                            />
-                            <Menu.Separator />
-                          </>
-                        )}
-                        <Menu.Item
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
-                            const identity: PrIdentity = {
-                              title: pr.title ?? "",
-                              headRefName: pr.branch,
-                              asOf: new Date().toISOString(),
-                            };
-                            openPrBackground(ref, identity);
-                            createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
-                            toast("Created group");
-                          }}
-                        >
-                          New group with this PR
-                        </Menu.Item>
-                      </Menu.Popup>
-                    </Menu.Positioner>
-                  </Menu.Portal>
-                </Menu.Root>
-              </span>
-            </div>
-          );
-        })}
+                            >
+                              New group with this PR
+                            </Menu.Item>
+                          </Menu.Popup>
+                        </Menu.Positioner>
+                      </Menu.Portal>
+                    </Menu.Root>
+                  </span>
+                </div>
+              );
+            })}
+          </>
+        )}
       </div>
+      {variant === "dialog" && (
+        <div className={footerClass} data-pr-selector-footer="">
+          {isCommandMode ? (
+            <span className={footerHintClass}>
+              <Kbd variant="subtle">{shortcutText("finder.widenScope")}</Kbd> on empty returns to PR
+              search
+              {" · "}
+              <Kbd variant="subtle">{formatChord({ key: "Enter" })}</Kbd> run command
+            </span>
+          ) : (
+            <>
+              <span className={footerHintClass}>
+                <Kbd variant="subtle">{shortcutText("finder.widenScope")}</Kbd> widen scope
+                {" · "}
+                <Kbd variant="subtle">{shortcutText("finder.narrowScope")}</Kbd> narrow
+              </span>
+              <button
+                type="button"
+                tabIndex={-1}
+                className={commandHintBtnClass}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  enterCommandMode();
+                }}
+                onClick={enterCommandMode}
+              >
+                Type <code className={inlineCodeHintClass}>&gt;</code> for commands
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 

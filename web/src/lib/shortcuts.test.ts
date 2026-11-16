@@ -8,6 +8,9 @@ import {
   canRunShortcutScope,
   createSequenceTracker,
   formatChord,
+  KEYBAR_ENTRIES,
+  KEYBAR_MAX_ITEMS,
+  keybarItems,
   matchesChord,
   matchesShortcut,
   pageReservedAccelerators,
@@ -15,8 +18,10 @@ import {
   resolveReviewNavCommand,
   SHORTCUTS,
   shortcutText,
+  verifyKeybarEntries,
   verifyShortcutRegistry,
   withShortcut,
+  type KeybarContext,
   type ShortcutDefinition,
   type ShortcutGateSnapshot,
 } from "./shortcuts.ts";
@@ -379,5 +384,56 @@ describe("shortcut registry & collision infrastructure", () => {
         activePanelKind: "blob",
       }),
     ).toBe(false);
+  });
+
+  it("verifies global.commands formatting and derives all Keybar contexts cleanly from SHORTCUTS", () => {
+    expect(shortcutText("global.commands", "MacIntel")).toBe("⇧⌘P");
+    expect(shortcutText("global.commands", "Linux x86_64")).toBe("Ctrl+Shift+P");
+    expect(shortcutText("global.commands", "Win32")).toBe("Ctrl+Shift+P");
+
+    expect(() => verifyKeybarEntries(SHORTCUTS, KEYBAR_ENTRIES)).not.toThrow();
+
+    const contexts: readonly KeybarContext[] = [
+      "browse",
+      "diff",
+      "diffSelection",
+      "commit",
+      "inbox",
+      "help",
+    ];
+    for (const ctx of contexts) {
+      const items = keybarItems(ctx, "MacIntel");
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.length).toBeLessThanOrEqual(KEYBAR_MAX_ITEMS);
+    }
+
+    expect(keybarItems("diff", "MacIntel")[0]).toEqual({
+      id: "pr.nextUnreviewed",
+      keys: ["n", "p"],
+      label: "Next unreviewed",
+    });
+    expect(keybarItems("diff", "MacIntel")[1]).toEqual({
+      id: "pr.toggleReviewed",
+      keys: ["r"],
+      label: "Mark file",
+      subId: "pr.toggleHunkReviewed",
+      subKey: "R",
+      subLabel: "hunk",
+    });
+    expect(keybarItems("browse", "Linux x86_64").find((i) => i.id === "global.commands")).toEqual({
+      id: "global.commands",
+      keys: ["Ctrl+Shift+P"],
+      label: "Commands",
+    });
+
+    expect(() =>
+      verifyKeybarEntries(SHORTCUTS, {
+        ...KEYBAR_ENTRIES,
+        help: Array.from({ length: KEYBAR_MAX_ITEMS + 1 }, (_, idx) => ({
+          id: idx === 0 ? "global.commands" : "global.finder",
+          label: "Overflow",
+        })),
+      }),
+    ).toThrow(/max 6/);
   });
 });

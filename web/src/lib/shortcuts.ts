@@ -254,8 +254,18 @@ export const SHORTCUTS = {
     chords: [{ mod: true, key: "k" }],
     help: {
       section: "Global",
-      description: "open another pull request — or paste a PR URL, owner/repo#N, or a number",
+      description:
+        "open another pull request — or paste a PR URL, owner/repo#N, or type > for commands",
       order: 10,
+    },
+  },
+  "global.commands": {
+    scope: "anywhere",
+    chords: [{ shift: true, mod: true, key: "p" }],
+    help: {
+      section: "Global",
+      description: "command palette — search and run any action",
+      order: 15,
     },
   },
   "finder.widenScope": {
@@ -968,6 +978,134 @@ verifyShortcutRegistry();
 /** Returns the formatted primary chord of `id` (e.g. `"⌘K"` on macOS, `"Ctrl+K"` on Linux/Windows). */
 export const shortcutText = (id: ShortcutId, platform?: string): string =>
   formatChord(SHORTCUTS[id].chords[0], platform);
+
+/* ----------------------------------------------------------- context keybar */
+
+export type KeybarContext = "browse" | "diff" | "diffSelection" | "commit" | "inbox" | "help";
+
+export interface KeybarItemSpec {
+  readonly id: ShortcutId;
+  /** Optional paired shortcut displayed on the same keycap group (e.g. `j` / `k`, `n` / `p`). */
+  readonly pairId?: ShortcutId;
+  readonly label: string;
+  /** Optional secondary shortcut shown inline (e.g. `⇧↵ background`, `⇧R hunk`, `⌘O split`). */
+  readonly subId?: ShortcutId;
+  readonly subLabel?: string;
+}
+
+export interface KeybarItem {
+  readonly id: ShortcutId;
+  readonly keys: readonly string[];
+  readonly label: string;
+  readonly subId?: ShortcutId;
+  readonly subKey?: string;
+  readonly subLabel?: string;
+}
+
+export const KEYBAR_MAX_ITEMS = 6;
+
+/**
+ * Canonical per-surface Keybar hints, derived 100% from `SHORTCUTS` so keycaps
+ * stay accurate across macOS / Linux / Windows and never drift from handlers.
+ */
+export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemSpec[]>> = {
+  browse: [
+    { id: "browse.nextRow", pairId: "browse.prevRow", label: "Move" },
+    {
+      id: "browse.openRow",
+      label: "Open PR",
+      subId: "browse.openRowBackground",
+      subLabel: "background",
+    },
+    { id: "global.finder", label: "Jump to PR" },
+    { id: "global.commands", label: "Commands" },
+    { id: "browse.focusFilter", label: "Filter" },
+    { id: "browse.groupByRepo", label: "Group by repo" },
+  ],
+  diff: [
+    { id: "pr.nextUnreviewed", pairId: "pr.prevUnreviewed", label: "Next unreviewed" },
+    {
+      id: "pr.toggleReviewed",
+      label: "Mark file",
+      subId: "pr.toggleHunkReviewed",
+      subLabel: "hunk",
+    },
+    { id: "pr.nextScope", pairId: "pr.prevScope", label: "Step commits" },
+    { id: "pr.definitionPeek", label: "Peek definition" },
+    { id: "pr.toggleInbox", label: "Inbox" },
+    { id: "global.commands", label: "Commands" },
+  ],
+  diffSelection: [
+    { id: "pr.toggleHunkReviewed", label: "Mark range" },
+    { id: "pr.commentLine", label: "Comment" },
+    { id: "pr.noteLine", label: "Note" },
+  ],
+  commit: [
+    { id: "pr.nextFile", pairId: "pr.prevFile", label: "Next file" },
+    { id: "pr.toggleView", label: "Split / unified" },
+    { id: "pr.definitionPeek", label: "Peek definition" },
+    { id: "pr.search", label: "Search" },
+    { id: "global.commands", label: "Commands" },
+  ],
+  inbox: [
+    { id: "inbox.next", pairId: "inbox.prev", label: "Next thread" },
+    { id: "inbox.open", label: "Show in diff", subId: "inbox.openSplit", subLabel: "split" },
+    { id: "inbox.resolve", label: "Resolve" },
+    { id: "inbox.copyLink", label: "Copy link" },
+  ],
+  help: [
+    { id: "global.commands", label: "Run command" },
+    { id: "global.finder", label: "Open PR" },
+  ],
+};
+
+export const verifyKeybarEntries = (
+  registry: Readonly<Record<string, ShortcutDefinition>> = SHORTCUTS,
+  entries: Readonly<Record<KeybarContext, readonly KeybarItemSpec[]>> = KEYBAR_ENTRIES,
+): void => {
+  for (const [context, items] of Object.entries(entries)) {
+    if (items.length > KEYBAR_MAX_ITEMS) {
+      throw new Error(
+        `Keybar context "${context}" has ${items.length} items (max ${KEYBAR_MAX_ITEMS})`,
+      );
+    }
+    const seen = new Set<string>();
+    for (const item of items) {
+      if (!(item.id in registry)) {
+        throw new Error(`Keybar "${context}" references unknown shortcut "${item.id}"`);
+      }
+      if (seen.has(item.id)) {
+        throw new Error(`Keybar "${context}" repeats shortcut "${item.id}"`);
+      }
+      seen.add(item.id);
+      if (item.pairId && !(item.pairId in registry)) {
+        throw new Error(`Keybar "${context}" references unknown pairId "${item.pairId}"`);
+      }
+      if (item.subId && !(item.subId in registry)) {
+        throw new Error(`Keybar "${context}" references unknown subId "${item.subId}"`);
+      }
+    }
+  }
+};
+
+verifyKeybarEntries();
+
+/** Resolves a `KeybarContext`'s formatted keycaps and labels directly from `SHORTCUTS`. */
+export const keybarItems = (context: KeybarContext, platform?: string): KeybarItem[] =>
+  KEYBAR_ENTRIES[context].map((spec) => ({
+    id: spec.id,
+    keys: spec.pairId
+      ? [shortcutText(spec.id, platform), shortcutText(spec.pairId, platform)]
+      : [shortcutText(spec.id, platform)],
+    label: spec.label,
+    ...(spec.subId
+      ? {
+          subId: spec.subId,
+          subKey: shortcutText(spec.subId, platform),
+          ...(spec.subLabel ? { subLabel: spec.subLabel } : {}),
+        }
+      : {}),
+  }));
 
 /** Formats `"Label (shortcut)"` from the canonical registry — the only way tooltips advertise keys. */
 export const withShortcut = (label: string, id: ShortcutId, platform?: string): string =>

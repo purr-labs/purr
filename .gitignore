@@ -18,5 +18,13 @@ desktop/gen/
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
 
+# Local compiled tree-sitter grammar artifacts (`bun run build:grammars`).
+grammars/dist/
+
 # Panda CSS generated design-system runtime & types (`panda codegen`).
 web/styled-system/
+
+# Local Impeccable developer overrides & hook consent.
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.codex/hooks.json

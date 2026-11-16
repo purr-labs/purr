@@ -19,7 +19,15 @@ import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
-import { closeSinceNotice, openSinceNotice, prTabKey, showAllSince, useUi } from "../store.ts";
+import {
+  closeSinceNotice,
+  openHelpTab,
+  openSinceNotice,
+  prTabKey,
+  showAllSince,
+  useUi,
+} from "../store.ts";
+import { HStack } from "@/ui";
 import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
@@ -362,16 +370,32 @@ export const ChangedSinceNotice = (): ReactNode => {
                     <div className={classes.note}>Some reviews were not checked for moved code</div>
                   )}
                   {unplaced > 0 && <div className={classes.note}>{unplacedSentence(unplaced)}</div>}
-                  {since !== null && (
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        closeSinceNotice();
-                        switchScope(since);
-                      }}
-                    >
-                      Since my review
-                    </Button>
+                  {(since !== null || carried !== null) && (
+                    <HStack gap="3">
+                      {since !== null && (
+                        <Button
+                          variant="ghost"
+                          onClick={() => {
+                            closeSinceNotice();
+                            switchScope(since);
+                          }}
+                        >
+                          Since my review
+                        </Button>
+                      )}
+                      {carried !== null && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            closeSinceNotice();
+                            openHelpTab("guide");
+                          }}
+                        >
+                          How carry-over works
+                        </Button>
+                      )}
+                    </HStack>
                   )}
                 </div>
               )}

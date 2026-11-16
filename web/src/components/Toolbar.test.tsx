@@ -36,6 +36,7 @@ import {
 } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { runExclusive, updateBranchKey } from "../lib/inflight.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
@@ -1221,12 +1222,45 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
 describe("Toolbar in Browse mode", () => {
   beforeEach(() => resetUi({ pr: null, tabs: [], lastReviewRef: null }));
 
-  it("renders the Browse heading, finder button, and settings in Browse mode", () => {
+  it("renders the Browse heading, visible finder trigger pill with shortcut badge, and settings in Browse mode", () => {
     renderWithData(<Toolbar />);
     expect(screen.getByRole("heading", { name: "Browse" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open a pull request" })).toBeTruthy();
+    const trigger = screen.getByRole("button", { name: "Open a pull request" });
+    expect(trigger).toBeTruthy();
+    expect(trigger.textContent).toContain("Open PR or > command…");
+    expect(trigger.querySelector("kbd")?.textContent).toBe(shortcutText("global.finder"));
     expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Open pull requests: 0 open" })).toBeTruthy();
+
+    fireEvent.click(trigger);
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(useUi.getState().selectorInitialQuery).toBe("");
+  });
+
+  it("renders the shortcut badge on the Commit toolbar finder trigger and opens the selector on click", () => {
+    resetUi({
+      pr: null,
+      tabs: [],
+      activeCommit: {
+        owner: "octo",
+        repo: "purr",
+        oid: "abcdef1234567890abcdef1234567890abcdef12",
+        tab: "tab-1",
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ status: 404, ok: false, json: async () => ({}) }),
+    );
+    try {
+      renderWithData(<Toolbar />);
+      const trigger = screen.getByRole("button", { name: "Open a pull request" });
+      expect(trigger.querySelector("kbd")?.textContent).toBe(shortcutText("global.finder"));
+      fireEvent.click(trigger);
+      expect(useUi.getState().activeModal).toBe("selector");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("omits all review-only controls in Browse mode", () => {

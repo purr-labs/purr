@@ -37,7 +37,7 @@ import {
   toggleSidebar,
   useUi,
 } from "../store.ts";
-import { Badge, type BadgeTone, Pill, Tooltip } from "@/ui";
+import { Badge, type BadgeTone, Kbd, Pill, Tooltip } from "@/ui";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
@@ -60,7 +60,7 @@ import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
-import { withShortcut } from "../lib/shortcuts.ts";
+import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
 
 const stateBadgeTone = (kind: string): BadgeTone => {
@@ -496,6 +496,40 @@ const toolbarBtnRecipe = cva({
     primary: false,
     spinning: false,
   },
+});
+
+const finderTriggerClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+  whiteSpace: "nowrap",
+  height: "controlMd",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  borderRadius: "md",
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  color: "text.muted",
+  gap: "3",
+  cursor: "pointer",
+  font: "[inherit]",
+  fontSize: "caption",
+  userSelect: "none",
+  "&:hover": {
+    borderColor: "border",
+    color: "text",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    outlineOffset: "px",
+  },
+});
+
+const finderTriggerCodeClass = css({
+  fontFamily: "mono",
+  color: "text",
 });
 
 const draftPillClass = css({
@@ -944,11 +978,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
-              className={toolbarBtnRecipe()}
+              className={finderTriggerClass}
               aria-label="Open a pull request"
               onClick={() => openExclusiveModal("selector")}
             >
               <SearchIcon />
+              <Kbd variant="subtle">{shortcutText("global.finder")}</Kbd>
             </button>
           </Tooltip>
           <HeaderSettingsSlot />
@@ -1000,11 +1035,15 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
-              className={toolbarBtnRecipe()}
+              className={finderTriggerClass}
               aria-label="Open a pull request"
               onClick={() => openExclusiveModal("selector")}
             >
               <SearchIcon />
+              <span>
+                Open PR or <code className={finderTriggerCodeClass}>&gt;</code> command…
+              </span>
+              <Kbd variant="subtle">{shortcutText("global.finder")}</Kbd>
             </button>
           </Tooltip>
           <HeaderSettingsSlot />

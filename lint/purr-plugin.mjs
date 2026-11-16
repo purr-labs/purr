@@ -35,6 +35,53 @@ const HARDCODED_SHORTCUT_HINT_MESSAGE =
 const ADHOC_UNDO_TOAST_MESSAGE =
   'Do not construct ad-hoc { label: "Undo" } toast actions; register undoable actions via offerUndo / offerClientUndoToast (web/src/lib/undoStack.ts) so keyboard Undo (u) and the snackbar always share one universal undo stack.';
 
+const ADHOC_LOCAL_STORAGE_MESSAGE =
+  "Do not call localStorage directly for UI/feature state; declare persisted state in GlobalUiState / PrUiState (web/src/lib/uiState.ts) and discovery hints/releases in web/src/lib/discovery.ts.";
+
+const LOCAL_STORAGE_METHODS = new Set(["getItem", "setItem", "removeItem"]);
+
+function isLocalStorageTarget(node) {
+  const target = unwrap(node);
+  if (!target) return false;
+  if (target.type === "Identifier" && target.name === "localStorage") return true;
+  if (
+    target.type === "MemberExpression" &&
+    !target.computed &&
+    target.object?.type === "Identifier" &&
+    (target.object.name === "window" || target.object.name === "globalThis") &&
+    target.property?.type === "Identifier" &&
+    target.property.name === "localStorage"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isAllowedLocalStorageCall(filename, method, firstArg) {
+  const normalized = filename.replaceAll("\\", "/");
+  if (
+    normalized.endsWith("web/src/lib/prepaintMirror.ts") ||
+    normalized.endsWith("web/src/lib/uiState.ts")
+  ) {
+    return true;
+  }
+  const argNode = unwrap(firstArg);
+  const key =
+    argNode?.type === "Literal" && typeof argNode.value === "string" ? argNode.value : null;
+  if (normalized.endsWith("web/src/store.ts") && key === "purr.sidebarOpen") {
+    return true;
+  }
+  if (
+    method === "removeItem" &&
+    key === "purr.railHeight" &&
+    (normalized.endsWith("web/src/App.tsx") ||
+      normalized.endsWith("web/src/components/Sidebar.tsx"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const SHORTCUT_HINT_ATTRS = new Set(["content", "title", "label", "resolveTooltip", "shortcut"]);
 
 // Matches hardcoded shortcut suffixes/badges such as:
@@ -441,6 +488,17 @@ export default {
                   message: RAW_KEYDOWN_MESSAGE,
                 });
               }
+            }
+            if (
+              isLocalStorageTarget(obj) &&
+              prop?.type === "Identifier" &&
+              LOCAL_STORAGE_METHODS.has(prop.name) &&
+              !isAllowedLocalStorageCall(context.filename ?? "", prop.name, node.arguments?.[0])
+            ) {
+              context.report({
+                node,
+                message: ADHOC_LOCAL_STORAGE_MESSAGE,
+              });
             }
           },
           JSXElement(node) {

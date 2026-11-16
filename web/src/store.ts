@@ -59,6 +59,7 @@ import type { InboxFilter } from "./lib/inbox.ts";
 import { panelLayoutOf } from "./lib/layoutStorage.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
 import {
+  hadPriorGlobalWithoutReleases,
   isImageDiffMode,
   isImageZoomMode,
   isProgressMode,
@@ -79,6 +80,14 @@ import {
   type ProgressMode,
   type RenderedDiffViewMode,
 } from "./lib/uiState.ts";
+import {
+  mergeSeenReleaseIds,
+  RELEASES,
+  resolveInitialSeenReleaseIds,
+  type DiscoveryHintId,
+  type HelpTab,
+} from "./lib/discovery.ts";
+import type { ShortcutGateSnapshot } from "./lib/shortcuts.ts";
 import { extendSelection, startSelection, type LineSelection } from "./lib/lineSelection.ts";
 import { groupTabs, type TabGroupColor, type TabGroupRecord } from "./lib/tabGroups.ts";
 import { applyBranchRules, makeContiguous } from "./lib/branchGroups.ts";
@@ -633,6 +642,12 @@ export interface UiState extends PrSnapshot {
    * the only writers.
    */
   activeModal: ModalKind | null;
+  /** Transient initial query for `PrSelector` when opened as Command Palette (`"> "`). */
+  selectorInitialQuery: string;
+  /** Whether the `PrSelector` dialog is currently in Command Mode (`⇧⌘P` / `>`). */
+  selectorCommandMode: boolean;
+  /** Transient initial tab for `Help` when opened via `openHelpTab`. */
+  helpInitialTab: HelpTab | null;
   /** Review navigation's pending reveal, restore pin and restore (see their types). */
   revealRequest: RevealRequest | null;
   restorePin: RestorePin | null;
@@ -706,6 +721,16 @@ export interface UiState extends PrSnapshot {
   imageDiffMode: ImageDiffMode;
   /** Image diff zoom level ("fit" | "1x" | "2x" | "4x" | "8x"); persisted, applies globally. */
   imageZoom: ImageZoomMode;
+  /** Whether the bottom context keybar is visible; persisted globally, default true. */
+  showKeybar: boolean;
+  /** Whether contextual workflow hints and the first-run Guide pill are visible; persisted globally, default true. */
+  showDiscoveryHints: boolean;
+  /** Feature discovery hints the user has explicitly dismissed; persisted globally. */
+  dismissedHints: readonly DiscoveryHintId[];
+  /** True once the user has opened or dismissed the Guide; persisted globally. */
+  guideSeen: boolean;
+  /** Seen What's New release IDs (`null` before first-boot baseline seed); persisted globally. */
+  seenReleaseIds: readonly string[] | null;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -1000,6 +1025,9 @@ export const useUi = create<UiState>(() => ({
   scope: hashLocation.commit ?? (hashLocation.conversation ? "head" : initialSnapshot.scope),
   view: initialView(),
   activeModal: null,
+  selectorInitialQuery: "",
+  selectorCommandMode: false,
+  helpInitialTab: null,
   revealRequest: null,
   restorePin: null,
   restoreIntent: null,
@@ -1023,6 +1051,11 @@ export const useUi = create<UiState>(() => ({
   svgDiffMode: initialSvgDiffMode(),
   imageDiffMode: initialImageDiffMode(),
   imageZoom: initialImageZoom(),
+  showKeybar: saved.showKeybar ?? true,
+  showDiscoveryHints: saved.showDiscoveryHints ?? true,
+  dismissedHints: saved.dismissedHints ?? [],
+  guideSeen: saved.guideSeen ?? false,
+  seenReleaseIds: saved.seenReleaseIds ?? null,
   hideWhitespace: readBootWhitespaceMode() === "hidden",
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
@@ -1168,6 +1201,9 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
         commitBlobPanelId: null,
         commitActiveSurface: "diff",
         activeModal: null,
+        selectorInitialQuery: "",
+        selectorCommandMode: false,
+        helpInitialTab: null,
         modalOpener: null,
         modalOpenerFallback: null,
         lastReviewRef: ref,
@@ -1212,6 +1248,9 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
       // toggle-off, `closeActiveModal`'s other callers, which close without
       // navigating anywhere).
       activeModal: null,
+      selectorInitialQuery: "",
+      selectorCommandMode: false,
+      helpInitialTab: null,
       modalOpener: null,
       modalOpenerFallback: null,
       find: {},
@@ -1965,11 +2004,14 @@ export const nextInGroup = (): void => {
 export const showLanding = (): void => {
   flushActiveDrafts();
   useUi.setState((state) =>
-    state.pr === null
+    state.pr === null && state.activeCommit === null
       ? state
       : {
           stash: stashActive(state),
           pr: null,
+          activeCommit: null,
+          commitBlobPanelId: null,
+          commitActiveSurface: "diff",
           find: {},
           sessionsMenuOpen: false,
           ...freshSnapshot(),
@@ -2722,17 +2764,49 @@ export const focusConversationReply = (): void => {
  * (finder → ⌘, → Settings) keeps the ORIGINAL opener, so Settings still
  * hands focus back to the search button, not to the finder.
  */
-export const openExclusiveModal = (which: ModalKind): void =>
+export const openExclusiveModal = (
+  which: ModalKind,
+  options?: {
+    readonly selectorInitialQuery?: string;
+    readonly selectorCommandMode?: boolean;
+    readonly helpInitialTab?: HelpTab | null;
+  },
+): void =>
   useUi.setState((state) => {
-    if (state.activeModal !== null) return { activeModal: which };
+    const selectorInitialQuery = which === "selector" ? (options?.selectorInitialQuery ?? "") : "";
+    const selectorCommandMode =
+      which === "selector"
+        ? (options?.selectorCommandMode ?? selectorInitialQuery.trimStart().startsWith(">"))
+        : false;
+    const modalPatch = {
+      activeModal: which,
+      selectorInitialQuery,
+      selectorCommandMode,
+      helpInitialTab: which === "help" ? (options?.helpInitialTab ?? null) : null,
+    };
+    if (state.activeModal !== null) return modalPatch;
     const opener = document.activeElement;
     return {
-      activeModal: which,
+      ...modalPatch,
       modalOpener: opener,
       modalOpenerFallback:
         opener instanceof Element ? opener.closest(`[${TOOLTIP_TRIGGER_ATTR}]`) : null,
     };
   });
+
+export const setSelectorCommandMode = (selectorCommandMode: boolean): void => {
+  useUi.setState((state) =>
+    state.selectorCommandMode === selectorCommandMode ? state : { selectorCommandMode },
+  );
+};
+
+export const openCommandPalette = (): void => {
+  openExclusiveModal("selector", { selectorInitialQuery: "> ", selectorCommandMode: true });
+};
+
+export const openHelpTab = (tab: HelpTab): void => {
+  openExclusiveModal("help", { helpInitialTab: tab });
+};
 
 /**
  * The keyboard TOGGLE for one of the three (⌘K, ⌘,, `?`): closes it if it is
@@ -2836,8 +2910,47 @@ export const closeActiveModal = (): void =>
   useUi.setState((state) => {
     if (state.activeModal === null) return state;
     focusSurvivingOpener(state.modalOpener, state.modalOpenerFallback);
-    return { activeModal: null, modalOpener: null, modalOpenerFallback: null };
+    return {
+      activeModal: null,
+      selectorInitialQuery: "",
+      selectorCommandMode: false,
+      helpInitialTab: null,
+      modalOpener: null,
+      modalOpenerFallback: null,
+    };
   });
+
+/** Builds the single keyboard gate snapshot used across find, review nav, Command Palette, and workspace shortcuts. */
+export const buildShortcutGateSnapshot = (
+  ui: UiState,
+  options: {
+    readonly prReady: boolean;
+    readonly signedOut: boolean;
+    readonly activeModalOverride?: unknown;
+  },
+): ShortcutGateSnapshot => {
+  const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
+  return {
+    signedOut: options.signedOut,
+    activeModal:
+      options.activeModalOverride !== undefined ? options.activeModalOverride : ui.activeModal,
+    drawerOpen: ui.drawerOpen,
+    searchPanelOpen: ui.searchPanelOpen,
+    lightboxOpen: ui.lightboxImage !== null,
+    sessionsMenuOpen: ui.sessionsMenuOpen,
+    prReady: options.prReady,
+    hasPr: ui.pr !== null,
+    inCommitTab: ui.activeCommit !== null,
+    activePanelKind:
+      ui.activeCommit !== null
+        ? ui.commitBlobPanelId !== null && ui.commitActiveSurface === "blob"
+          ? "blob"
+          : "diff"
+        : activePanel
+          ? (activePanel.kind ?? "diff")
+          : undefined,
+  };
+};
 
 /** Toggles the review inbox for the active tab (header button / `i`). */
 export const toggleInbox = (): void => {
@@ -3266,6 +3379,77 @@ export const setImageZoom = (imageZoom: ImageZoomMode): void => {
   if (useUi.getState().imageZoom === imageZoom) return;
   useUi.setState({ imageZoom });
   persistGlobal({ imageZoom });
+};
+
+export const setShowKeybar = (showKeybar: boolean): void => {
+  if (useUi.getState().showKeybar === showKeybar) return;
+  useUi.setState({ showKeybar });
+  persistGlobal({ showKeybar });
+};
+
+export const setShowDiscoveryHints = (showDiscoveryHints: boolean): void => {
+  if (useUi.getState().showDiscoveryHints === showDiscoveryHints) return;
+  useUi.setState({ showDiscoveryHints });
+  persistGlobal({ showDiscoveryHints });
+};
+
+export const resetDiscoveryHints = (): void => {
+  if (useUi.getState().dismissedHints.length > 0) {
+    useUi.setState({ dismissedHints: [] });
+  }
+  persistGlobal({ dismissedHints: [] });
+};
+
+export const toggleHideReviewed = (): void => {
+  useUi.setState((state) => ({ hideReviewed: !state.hideReviewed }));
+};
+
+export const dismissDiscoveryHint = (id: DiscoveryHintId): void => {
+  const current = useUi.getState().dismissedHints;
+  if (current.includes(id)) return;
+  const dismissedHints = [...current, id];
+  useUi.setState({ dismissedHints });
+  persistGlobal({ dismissedHints });
+};
+
+export const markGuideSeen = (): void => {
+  const state = useUi.getState();
+  if (state.guideSeen && state.seenReleaseIds !== null) return;
+  const seenReleaseIds =
+    state.seenReleaseIds === null ? RELEASES.map((release) => release.id) : state.seenReleaseIds;
+  useUi.setState({
+    guideSeen: true,
+    ...(state.seenReleaseIds === null ? { seenReleaseIds } : {}),
+  });
+  persistGlobal({
+    guideSeen: true,
+    ...(state.seenReleaseIds === null ? { seenReleaseIds: [...seenReleaseIds] } : {}),
+  });
+};
+
+export const markReleasesSeen = (ids?: readonly string[]): void => {
+  const toMark = ids ?? RELEASES.map((release) => release.id);
+  const current = useUi.getState().seenReleaseIds;
+  const merged = mergeSeenReleaseIds(current, toMark);
+  if (
+    current !== null &&
+    merged.length === current.length &&
+    merged.every((id, idx) => id === current[idx])
+  ) {
+    return;
+  }
+  useUi.setState({ seenReleaseIds: merged });
+  persistGlobal({ seenReleaseIds: merged });
+};
+
+export const bootstrapDiscoveryState = (): void => {
+  if (useUi.getState().seenReleaseIds !== null) return;
+  const seeded = resolveInitialSeenReleaseIds({
+    seenReleaseIds: null,
+    hasPriorGlobalState: hadPriorGlobalWithoutReleases(),
+  });
+  useUi.setState({ seenReleaseIds: seeded });
+  persistGlobal({ seenReleaseIds: seeded });
 };
 
 const EMPTY_SYMBOL_FILE_VIEW: SymbolFileViewState = { expanded: [], unfolded: [] };

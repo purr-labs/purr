@@ -4,10 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
-import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey } from "../queries.ts";
+import { bootKey, prSearchKey, prSearchPrefix, recentPrsKey, sessionKey } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
-import { resetUi } from "../test/fixtures.tsx";
-import { openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
+import { shortcutText } from "../lib/shortcuts.ts";
+import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { openCommandPalette, openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
 import { PrSelector } from "./PrSelector.tsx";
 
 const recents: RecentPr[] = [
@@ -1369,5 +1370,277 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     expect(state.tabs).toHaveLength(1);
     expect(state.tabs[0]?.number).toBe(42);
     expect(state.tabGroups[0]?.keys).toContain("octo/purr#42");
+  });
+});
+
+describe("PrSelector Command Mode", () => {
+  beforeEach(() => {
+    resetUi({ pr: null, booted: false });
+    resetDismissStackForTests();
+  });
+
+  it("opens normally in PR mode and only enters Command Mode on '>' or openCommandPalette()", () => {
+    openExclusiveModal("selector");
+    renderDialogHarness();
+
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeDefined();
+    expect(screen.getByRole("listbox", { name: "Pull requests" })).toBeDefined();
+    expect(screen.getByRole("button", { name: /Type > for commands/ })).toBeDefined();
+  });
+
+  it("typing '>' on empty input enters Command Mode, filters commands without remote PR search, and runs on Enter", () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ prs: [], remote: { status: "ok" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+      });
+      client.setQueryData(recentPrsKey(), { prs: recents });
+      client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+      client.setQueryData(sessionKey(fixtureRef), makeSession());
+      resetUi({ pr: fixtureRef, tabs: [fixtureRef], activeModal: "selector" });
+
+      render(
+        <QueryClientProvider client={client}>
+          <DialogHarness />
+        </QueryClientProvider>,
+      );
+
+      type(">");
+      expect(document.querySelector("[data-command-mode-chip]")?.textContent).toContain(
+        "> Commands",
+      );
+      expect(screen.getByRole("combobox", { name: "Run a command" })).toBeDefined();
+      expect(input().value).toBe("");
+
+      type("inbox");
+      settle();
+      // Typing in Command Mode must not trigger GitHub PR search queries.
+      const searchCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).includes("/api/prs/search?q=inbox"),
+      );
+      expect(searchCalls).toHaveLength(0);
+
+      const options = screen.getAllByRole("option");
+      expect(options[0]?.textContent).toContain("Toggle Review Inbox");
+      expect(options[0]?.textContent).toContain(shortcutText("pr.toggleInbox"));
+
+      fireEvent.keyDown(input(), { key: "Enter" });
+      expect(useUi.getState().activeModal).toBeNull();
+      expect(useUi.getState().inboxOpen).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens directly in Command Mode via openCommandPalette(), supports Home/End/Arrow nav, and runs on click", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(recentPrsKey(), { prs: recents });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
+    openCommandPalette();
+
+    render(
+      <QueryClientProvider client={client}>
+        <DialogHarness />
+      </QueryClientProvider>,
+    );
+
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    expect(screen.getByRole("listbox", { name: "Commands" })).toBeDefined();
+    expect(input().value).toBe("");
+
+    // End jumps to the last command; Home jumps back to the first.
+    const allOptions = screen.getAllByRole("option");
+    expect(allOptions.length).toBeGreaterThan(5);
+    fireEvent.keyDown(input(), { key: "End" });
+    expect(allOptions.at(-1)?.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(input(), { key: "Home" });
+    expect(allOptions[0]?.getAttribute("aria-selected")).toBe("true");
+
+    // Filter to heatmap and run by mouseDown.
+    type("heatmap");
+    const heatmapOption = screen.getByRole("option", { name: /Toggle commit heatmap gutter/ });
+    expect(heatmapOption.textContent).toContain(shortcutText("pr.toggleBlameGutter"));
+    fireEvent.mouseDown(heatmapOption);
+    expect(useUi.getState().blameGutterOpen).toBe(true);
+    expect(useUi.getState().activeModal).toBeNull();
+  });
+
+  it("reacts when openCommandPalette() is invoked while the PR selector is already open", () => {
+    openExclusiveModal("selector");
+    renderDialogHarness();
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+
+    act(() => openCommandPalette());
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    expect(input().value).toBe("");
+  });
+
+  it("clicking 'Type > for commands' enters Command Mode and keeps input focused", () => {
+    openExclusiveModal("selector");
+    renderDialogHarness();
+
+    fireEvent.click(screen.getByRole("button", { name: /Type > for commands/ }));
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("pasting '> heatmap' enters Command Mode with 'heatmap' in the input", () => {
+    openExclusiveModal("selector");
+    renderDialogHarness();
+
+    type("> heatmap");
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    expect(input().value).toBe("heatmap");
+    expect(screen.getAllByRole("option")[0]?.textContent).toContain("Toggle commit heatmap gutter");
+  });
+
+  it("Backspace on empty command input or clicking chip × exits Command Mode without widening the PR scope chip", () => {
+    openCommandPalette();
+    renderDialogHarness();
+
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    expect(chip()).toBeNull();
+
+    // Backspace on empty exits Command Mode and restores the original PR scope chip intact.
+    fireEvent.keyDown(input(), { key: "Backspace" });
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+    expect(chipText()).toBe("faux-org/demo");
+
+    // Re-enter via '>' and exit via the chip's × button.
+    type(">");
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Exit command mode" }));
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+    expect(chipText()).toBe("faux-org/demo");
+    expect(document.activeElement).toBe(input());
+  });
+
+  it("marks PR/diff commands unavailable on Browse with aria-disabled='true' and ignores activation", () => {
+    openCommandPalette();
+    renderDialogHarness();
+
+    const inboxOption = screen.getByRole("option", { name: /Toggle Review Inbox/ });
+    expect(inboxOption.getAttribute("aria-disabled")).toBe("true");
+    expect(inboxOption.textContent).toContain("Open a pull request first");
+
+    // Clicking an unavailable command does nothing and keeps the palette open.
+    fireEvent.mouseDown(inboxOption);
+    expect(useUi.getState().inboxOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBe("selector");
+
+    // Pressing Enter on an unavailable command also does nothing.
+    type("inbox");
+    const filteredInbox = screen.getByRole("option", { name: /Toggle Review Inbox/ });
+    expect(filteredInbox.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().inboxOpen).toBe(false);
+    expect(useUi.getState().activeModal).toBe("selector");
+  });
+
+  it("switches modals cleanly when running a modal command such as Open Settings", () => {
+    openCommandPalette();
+    renderDialogHarness();
+
+    type("settings");
+    const settingsOption = screen.getByRole("option", { name: /Open Settings/ });
+    expect(settingsOption.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().activeModal).toBe("settings");
+  });
+
+  it("Escape clears command query first, then closes the dialog", () => {
+    openCommandPalette();
+    renderDialogHarness();
+
+    type("help");
+    expect(input().value).toBe("help");
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(input().value).toBe("");
+    expect(useUi.getState().activeModal).toBe("selector");
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(useUi.getState().activeModal).toBeNull();
+  });
+
+  it("syncs selectorCommandMode across typed '>' and Backspace exits so openExclusiveModal/openCommandPalette switch cleanly", () => {
+    openExclusiveModal("selector");
+    renderDialogHarness();
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+
+    // Typing '>' updates selectorCommandMode; openExclusiveModal("selector") switches back to PR mode
+    type("> help");
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+
+    act(() => openExclusiveModal("selector"));
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+    expect(input().value).toBe("");
+
+    // Switching to Command Mode, exiting via Backspace, then re-opening via openCommandPalette()
+    act(() => openCommandPalette());
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    fireEvent.keyDown(input(), { key: "Backspace" });
+    expect(useUi.getState().selectorCommandMode).toBe(false);
+    expect(document.querySelector("[data-command-mode-chip]")).toBeNull();
+
+    act(() => openCommandPalette());
+    expect(useUi.getState().selectorCommandMode).toBe(true);
+    expect(document.querySelector("[data-command-mode-chip]")).not.toBeNull();
+  });
+
+  it("finds standalone commands like 'Go to PR dashboard', disables on Browse, and navigates back when a PR is open", () => {
+    // On Browse (`pr === null`): disabled with "Already on PR dashboard" and no <kbd> chord boxes
+    openCommandPalette();
+    renderDialogHarness();
+
+    type("dashboard");
+    const browseOption = screen.getByRole("option", { name: /Go to PR dashboard/ });
+    expect(browseOption.getAttribute("aria-disabled")).toBe("true");
+    expect(browseOption.textContent).toContain("Already on PR dashboard");
+    expect(browseOption.querySelectorAll("kbd")).toHaveLength(0);
+
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(useUi.getState().activeModal).toBe("selector");
+
+    // With a PR open: available, and Enter returns to Browse (`pr === null`, modal closed)
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(recentPrsKey(), { prs: recents });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef] });
+    openCommandPalette();
+
+    render(
+      <QueryClientProvider client={client}>
+        <DialogHarness />
+      </QueryClientProvider>,
+    );
+
+    const inputs = screen.getAllByRole("combobox", { name: "Run a command" });
+    const activeInput = inputs.at(-1)!;
+    fireEvent.change(activeInput, { target: { value: "dashboard" } });
+    const prOption = screen.getAllByRole("option", { name: /Go to PR dashboard/ }).at(-1)!;
+    expect(prOption.getAttribute("aria-disabled")).toBeNull();
+    expect(prOption.querySelectorAll("kbd")).toHaveLength(0);
+
+    fireEvent.keyDown(activeInput, { key: "Enter" });
+    expect(useUi.getState().activeModal).toBeNull();
+    expect(useUi.getState().pr).toBeNull();
+    expect(useUi.getState().lastReviewRef).toEqual(fixtureRef);
   });
 });

@@ -1,12 +1,14 @@
-import { useMemo, type ReactNode, type RefObject } from "react";
-import { cx, sva } from "styled-system/css";
+import { useEffect, useMemo, type ReactNode, type RefObject } from "react";
+import { X } from "lucide-react";
+import { css, cx, sva } from "styled-system/css";
 
-import { Tooltip } from "@/ui";
+import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
+import { shouldShowInboxQueueHint } from "../lib/discovery.ts";
 import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
-import { withShortcut } from "../lib/shortcuts.ts";
+import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
-import { setInspectorTab, useUi, type InspectorTab } from "../store.ts";
+import { dismissDiscoveryHint, setInspectorTab, useUi, type InspectorTab } from "../store.ts";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
@@ -93,6 +95,45 @@ const inspectorRecipe = sva({
 
 const inspectorClasses = inspectorRecipe();
 
+const inboxHintSlotClass = css({
+  paddingBlockStart: "4",
+  paddingInline: "4",
+  flex: "none",
+});
+
+const inboxHintCardClass = css({
+  paddingBlock: "4",
+  paddingInline: "4",
+  borderRadius: "control",
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  fontSize: "caption",
+  lineHeight: "[1.4]",
+  color: "text.muted",
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+});
+
+const inboxHintTopRowClass = css({
+  display: "flex",
+  alignItems: "flex-start",
+  justifyContent: "space-between",
+  gap: "3",
+});
+
+const inboxHintTextClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+});
+
+const inboxHintActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+});
+
 export interface InspectorProps {
   width?: number;
   paneRef?: RefObject<HTMLElement | null>;
@@ -100,6 +141,8 @@ export interface InspectorProps {
 
 export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode => {
   const activeTab: InspectorTab = useUi((state) => state.inspector.tab);
+  const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
+  const dismissedHints = useUi((state) => state.dismissedHints);
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
@@ -107,8 +150,20 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
   const session = useSession().data;
   const notes = useNotes().data;
 
+  useEffect(() => {
+    if (activeTab === "inbox" && !dismissedHints.includes("inbox-queue")) {
+      dismissDiscoveryHint("inbox-queue");
+    }
+  }, [activeTab, dismissedHints]);
+
   const conversationCount = review?.conversation?.length ?? 0;
   const unresolvedCount = inboxProgress(review?.threads ?? []).unresolved;
+  const showInboxHint = shouldShowInboxQueueHint({
+    inspectorTab: activeTab,
+    unresolvedCount,
+    dismissedHints,
+    showDiscoveryHints,
+  });
   const draftCount = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta).length,
     [drafts, draftMeta, review, session, scope],
@@ -181,6 +236,33 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
           </button>
         </Tooltip>
       </div>
+
+      {showInboxHint && (
+        <div className={inboxHintSlotClass}>
+          <div data-discovery-hint="inbox-queue" className={inboxHintCardClass}>
+            <div className={inboxHintTopRowClass}>
+              <span className={inboxHintTextClass}>
+                <Text as="strong" size="caption" weight="semibold">
+                  {unresolvedCount} unresolved threads
+                </Text>{" "}
+                — triage them one by one with <Kbd>{shortcutText("pr.toggleInbox")}</Kbd>.
+              </span>
+              <IconButton
+                variant="ghost"
+                size="xs"
+                aria-label="Dismiss inbox tip"
+                onClick={() => dismissDiscoveryHint("inbox-queue")}
+                icon={<X size={12} aria-hidden="true" />}
+              />
+            </div>
+            <div className={inboxHintActionsClass}>
+              <Button size="sm" onClick={() => setInspectorTab("inbox")}>
+                Switch to Inbox <Kbd>{shortcutText("pr.toggleInbox")}</Kbd>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeTab === "convo" && <ConversationPane inInspector />}
       {activeTab === "inbox" && (

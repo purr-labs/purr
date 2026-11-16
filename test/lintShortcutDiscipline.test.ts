@@ -31,7 +31,7 @@ void test("purr/shortcut-discipline lint rule with real repository config", (t: 
   mkdirSync(join(tmp, "web/src/components"), { recursive: true });
   mkdirSync(join(tmp, "web/src/lib"), { recursive: true });
 
-  // Violations: raw document/window/body keydown listeners, hardcoded shortcut hints, raw <Kbd> text, and ad-hoc Undo toast actions
+  // Violations: raw document/window/body keydown listeners, hardcoded shortcut hints, raw <Kbd> text, ad-hoc Undo toast actions, and direct localStorage calls
   writeFileSync(
     join(tmp, "web/src/components/BadShortcuts.tsx"),
     `export function BadShortcuts() {
@@ -44,7 +44,10 @@ void test("purr/shortcut-discipline lint rule with real repository config", (t: 
   const opt = "Match case (on) — ⌥C";
   const kbdEl = <Kbd>⌘K</Kbd>;
   const adhocUndo = { label: "Undo", run: () => {} };
-  return { stale, chord, pcChord, opt, kbdEl, adhocUndo };
+  const lsGet = localStorage.getItem("purr.hintDismissed");
+  window.localStorage.setItem("purr.guideSeen", "1");
+  globalThis.localStorage.removeItem("purr.seenReleases");
+  return { stale, chord, pcChord, opt, kbdEl, adhocUndo, lsGet };
 }
 `,
   );
@@ -65,6 +68,19 @@ void test("purr/shortcut-discipline lint rule with real repository config", (t: 
   );
 
   writeFileSync(
+    join(tmp, "web/src/lib/prepaintMirror.ts"),
+    `export const readMirror = (key: string) => localStorage.getItem(key);
+export const writeMirror = (key: string, val: string) => localStorage.setItem(key, val);
+`,
+  );
+
+  writeFileSync(
+    join(tmp, "web/src/lib/uiState.ts"),
+    `export const readLegacy = (key: string) => localStorage.getItem(key);
+`,
+  );
+
+  writeFileSync(
     join(tmp, "web/src/components/CleanTooltips.tsx"),
     `export function CleanTooltips() {
   const a = "Re-fetch the PR";
@@ -80,6 +96,8 @@ void test("purr/shortcut-discipline lint rule with real repository config", (t: 
     "web/src/components/BadShortcuts.tsx",
     "web/src/lib/shortcuts.ts",
     "web/src/lib/undoStack.ts",
+    "web/src/lib/prepaintMirror.ts",
+    "web/src/lib/uiState.ts",
     "web/src/components/CleanTooltips.tsx",
   ];
 
@@ -102,11 +120,12 @@ void test("purr/shortcut-discipline lint rule with real repository config", (t: 
   const shortcutDiagnostics = diagnostics.filter((d) => d.code.includes("shortcut-discipline"));
   assert.equal(
     shortcutDiagnostics.length,
-    9,
-    `expected 9 shortcut-discipline diagnostics on BadShortcuts.tsx, got ${JSON.stringify(shortcutDiagnostics)}`,
+    12,
+    `expected 12 shortcut-discipline diagnostics on BadShortcuts.tsx, got ${JSON.stringify(shortcutDiagnostics)}`,
   );
   assert.equal(
     shortcutDiagnostics.every((d) => d.filename?.endsWith("BadShortcuts.tsx")),
     true,
   );
+  assert.equal(shortcutDiagnostics.filter((d) => d.message.includes("GlobalUiState")).length, 3);
 });

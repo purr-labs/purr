@@ -71,6 +71,12 @@ Every web query is defined once with `defineQuery()` in `web/src/queries/` (its 
 - **Virtualized diff canvas boundary & semantic DOM queries:** Keep high-volume diff row/cell styles (`<tr>`/`<td>` across 30k-line diffs) in `web/src/styles/diff-canvas.css`, GFM prose in `prose.css`, and syntax roles in `syntax.css` (`@layer reset, base, tokens, recipes, utilities;` in `panda.css`). Never query DOM elements by CSS class in JS or tests—use `role`, `aria-*`, or `data-*` attributes.
 - **Rebasing older WIP branches:** Delete any `*.module.css` files and legacy global classes (`.btn*`, `.chip*`, `.empty`, …), compose `@/ui` primitives + module-local `css`/`cva`/`sva`, and update `.class` test/DOM selectors to `role` / `aria-*` / `data-*`. See `docs/superpowers/specs/2026-11-15-panda-design-system-design.md`.
 
+### 2.9 Feature Discovery & Shortcut Discipline
+
+- **One shortcut & command registry (`SHORTCUTS` + `commandPalette.ts`):** Every keyboard shortcut lives in `SHORTCUTS` (`web/src/lib/shortcuts.ts`, enforced by `purr/shortcut-discipline`) and **must** be classified in `COMMAND_HANDLERS` or `NON_PALETTE_SHORTCUTS` (`web/src/lib/commandPalette.ts`, enforced at load/test time by `verifyCommandRegistry()`), while non-shortcut workspace actions live in `STANDALONE_COMMANDS` (`web/src/lib/commandPalette.ts`); together they populate the `⌘K >` / `⇧⌘P` Command Palette. Share action functions (e.g. `runLineComment`, `runLineNote`, `runFindOpen`, `toggleHideReviewed`) and `buildShortcutGateSnapshot` (`web/src/store.ts`) across keyboard dispatch, UI controls, and the Command Palette rather than duplicating logic (§5).
+- **Context Keybar (`KEYBAR_ENTRIES`):** Primary per-surface hints in the bottom `Keybar` derive from `KEYBAR_ENTRIES` (`web/src/lib/shortcuts.ts`), capped at `<= 6` items per context by `verifyKeybarEntries()`.
+- **Discovery & persistence (`discovery.ts`):** User-facing workflow concepts and release highlights live in `GUIDE_CARDS`, `DISCOVERY_HINTS`, and `RELEASES` (`web/src/lib/discovery.ts`), governed by `showDiscoveryHints` / `showKeybar` in `SettingsModal`, persisted solely via `GlobalUiState` (`web/src/lib/uiState.ts` — direct `localStorage` is banned by `purr/shortcut-discipline`), and integration-tested against real actions in `Help.test.tsx`.
+
 ---
 
 ## 3. Scroll Preservation & Viewport Invariants

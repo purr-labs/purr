@@ -97,8 +97,9 @@ const ALL: [&Item; 10] = [
 
 // The chords the page handles; see the header.
 #[cfg(test)]
-const RESERVED: [&str; 16] = [
+const RESERVED: [&str; 17] = [
     "CmdOrCtrl+K",
+    "CmdOrCtrl+Shift+P",
     "CmdOrCtrl+,",
     "CmdOrCtrl+\\",
     "CmdOrCtrl+F",

@@ -1380,3 +1380,89 @@ describe("BASELINE_REASON_TEXT", () => {
     expect(BASELINE_REASON_TEXT["git-version"]).toBe("your git is older than 2.38");
   });
 });
+
+describe("CommitRail commit-stepping discovery hint", () => {
+  const threeCommitSession = () =>
+    makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
+      lastReview: makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11" }),
+    });
+
+  beforeEach(() => {
+    resetUi({ scope: "head" });
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("shows on 3+ commits at head and hides on fewer than 3 commits", () => {
+    const { container, unmount } = renderWithData(<CommitRail />, {
+      session: threeCommitSession(),
+    });
+    const hint = container.querySelector('[data-discovery-hint="commit-stepping"]');
+    expect(hint).not.toBeNull();
+    expect(hint?.textContent).toContain("Review commit by commit:");
+    unmount();
+
+    const twoCommits = makeSession({
+      commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22")],
+    });
+    const small = renderWithData(<CommitRail />, { session: twoCommits });
+    expect(small.container.querySelector('[data-discovery-hint="commit-stepping"]')).toBeNull();
+  });
+
+  it("hides when dismissed and persists dismissal", () => {
+    const { container } = renderWithData(<CommitRail />, {
+      session: threeCommitSession(),
+    });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss commit stepping tip" }));
+
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).toBeNull();
+    expect(useUi.getState().dismissedHints).toContain("commit-stepping");
+  });
+
+  it("auto-retires permanently once the user selects a commit scope", () => {
+    const session = threeCommitSession();
+    seedSession(queryClient, fixtureRef, session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).not.toBeNull();
+
+    fireEvent.click(commitRowsOf(container)[0]!);
+    expect(useUi.getState().scope).toBe("aaaa11");
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).toBeNull();
+    expect(useUi.getState().dismissedHints).toContain("commit-stepping");
+
+    // Returning to All changes keeps the hint retired
+    act(() => {
+      useUi.setState({ scope: "head" });
+    });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).toBeNull();
+  });
+
+  it("does not retire when visiting a since-review scope", () => {
+    const session = threeCommitSession();
+    seedSession(queryClient, fixtureRef, session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).not.toBeNull();
+
+    fireEvent.click(sinceRow(container)!);
+    expect(useUi.getState().scope).toBe("since:aaaa11");
+    expect(useUi.getState().dismissedHints).not.toContain("commit-stepping");
+
+    act(() => {
+      useUi.setState({ scope: "head" });
+    });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).not.toBeNull();
+  });
+
+  it("hides when showDiscoveryHints is false", () => {
+    resetUi({ scope: "head", showDiscoveryHints: false });
+    const { container } = renderWithData(<CommitRail />, {
+      session: threeCommitSession(),
+    });
+    expect(container.querySelector('[data-discovery-hint="commit-stepping"]')).toBeNull();
+  });
+});

@@ -188,15 +188,21 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
     it("Help sheet traps focus on Tab", () => {
       useUi.setState({ activeModal: "help" });
       renderWithData(<Help />);
-      const closeBtn = screen.getByRole("button", { name: "Close help" });
-      closeBtn.focus();
-      expect(document.activeElement).toBe(closeBtn);
+      const dialog = screen.getByRole("dialog", { name: "Help" });
+      const focusables = focusableIn(dialog);
+      expect(focusables.length).toBeGreaterThan(1);
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
 
+      last.focus();
+      expect(document.activeElement).toBe(last);
       fireEvent.keyDown(document, { key: "Tab" });
-      expect(document.activeElement).toBe(closeBtn);
+      expect(document.activeElement).toBe(first);
 
+      first.focus();
+      expect(document.activeElement).toBe(first);
       fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
-      expect(document.activeElement).toBe(closeBtn);
+      expect(document.activeElement).toBe(last);
     });
 
     it("SearchPanel traps focus on Tab", () => {
