@@ -24,6 +24,7 @@
       {
         "allow": [
           "__PURR_PERF__",
+          "__PURR_VERSION__",
           "__purrPerf",
           "__purrStore",
           "__purrPrefetchDiff",

@@ -28,38 +28,25 @@ of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
 ## Install
 
 The installers put the desktop app and a `purr` command in place, with no
-admin rights. They need an authenticated `gh` (`gh auth login`) and an OpenSSH
-client with `ssh-keygen` 8.1 or newer (built in on macOS and most Linux; on
-Windows, the optional "OpenSSH Client" feature). Every release carries a
-signature over `SHA256SUMS` (`SHA256SUMS.sig`, made with a key only the release
-workflow holds). The installer checks that signature against the public key
-embedded in the install script itself, then checks the download against the
-now-trusted `SHA256SUMS`, and installs nothing if either fails. The signature
-is the trust root, so a compromised release host cannot hand you a different
-app; the checksum is what catches a corrupt download.
+admin rights. They need only an OpenSSH client with `ssh-keygen` 8.1 or newer
+(built in on macOS and most Linux; on Windows, the optional "OpenSSH Client"
+feature). Every release on `https://releases.purr-labs.com` carries an ed25519
+signature over `SHA256SUMS` (`SHA256SUMS.sig`). The installer checks that
+signature against the public key embedded in the install script itself, then
+checks the download against the now-trusted `SHA256SUMS`, and installs nothing
+if either fails. The signature is the trust root, so a compromised release host
+cannot hand you a different app; the checksum catches a corrupt download.
 
-macOS and Linux, from the private repo through `gh` (`curl` cannot fetch a
-private release asset):
+macOS and Linux:
 
-```
-gh release download --repo faux-org/demo --pattern install.sh -O - | sh
+```sh
+curl -fsSL https://releases.purr-labs.com/install.sh | sh
 ```
 
 Windows (PowerShell):
 
-```
-iex ((gh release download --repo faux-org/demo --pattern install.ps1 -O -) -join "`n")
-```
-
-From a plain HTTPS host that serves `latest.txt` and `vX.Y.Z/<asset>`, the
-variable has to reach `sh`, not `curl`:
-
-```
-curl -fsSL https://<host>/install.sh | PURR_DOWNLOAD_BASE=https://<host> sh
-```
-
-```
-$env:PURR_DOWNLOAD_BASE='https://<host>'; irm https://<host>/install.ps1 | iex
+```powershell
+irm https://releases.purr-labs.com/install.ps1 | iex
 ```
 
 What lands where:
@@ -102,17 +89,11 @@ downloaded in a browser is marked: on macOS, right-click → Open, or run
 
 ### Cutting a release
 
-Bump `version` in `package.json`, commit, then `git tag vX.Y.Z && git push
-origin vX.Y.Z`. The Release workflow builds macOS (Apple silicon only; Intel
-Macs are not supported yet), Linux x64 and Windows x64, and creates a draft
-release holding the assets (the macOS archive, the AppImage and the Windows
-installer, each with its updater `.sig`), a signed `SHA256SUMS`
-(`SHA256SUMS.sig`), both install scripts and `latest.json`, the manifest the
-in-app updater reads; review it and publish. For a dry run, use Actions →
-Release → Run workflow with `dry_run`. The release is refused until both
-signing keys are set up (the SSH release key and the updater key, including
-its public half in `desktop/tauri.conf.json`); see
-[docs/releasing.md](docs/releasing.md) for the keys and the steps.
+Releases are built across any mix of local machines, Docker (`desktop/Dockerfile.linux`),
+and selective per-platform GitHub Actions runs (`release.yml`), signed locally
+with `~/.purr-keys/`, and published to Cloudflare R2 (`https://releases.purr-labs.com`)
+via `bun run release:publish`. See [docs/releasing.md](docs/releasing.md) for
+one-time R2/key setup and the exact commands.
 
 ## Running from a fresh clone
 

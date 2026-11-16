@@ -1,6 +1,5 @@
-// Secrets never reach the log. A process-wide registry holds every secret
-// string the shell has handled (today: the GitHub token the updater reads from
-// `gh auth token`); the log's formatter (`main.rs`, `log_line`) runs every
+// Secrets never reach the log. A process-wide registry holds any secret string
+// the shell has handled; the log's formatter (`main.rs`, `log_line`) runs every
 // message through `redact` before it is written to the file or to stdout. The
 // code that reads a secret registers it at once; the redaction does not depend
 // on every log call site remembering to leave it out.
@@ -22,6 +21,7 @@ fn registry() -> &'static Mutex<Vec<String>> {
 
 /// Adds `secret` to the registry, so that `redact` removes it from now on.
 /// Surrounding whitespace is not part of the secret.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn register(secret: &str) {
     let secret = secret.trim();
     if secret.len() < MIN_SECRET_LEN {

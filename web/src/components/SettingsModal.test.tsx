@@ -122,6 +122,8 @@ describe("SettingsModal", () => {
     // actually wired up to its heading.
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const versionRow = dialog.querySelector("[data-settings-version]");
+    expect(versionRow?.textContent).toMatch(/^purr v\d+\.\d+\.\d+/);
   });
 
   it("moves focus into the dialog on open and restores it to the trigger on close", () => {

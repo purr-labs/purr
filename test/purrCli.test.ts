@@ -779,3 +779,20 @@ void test("signed-in start with broken pre-open ref fails startup", async (t) =>
     }),
   );
 });
+
+void test("purr --version and -v print the version without needing a repo or GitHub auth", (t) => {
+  const emptyDir = tmpDir(t, "purr-cli-version-");
+  for (const flag of ["--version", "-v"]) {
+    const out = execFileSync(process.execPath, [BIN_PATH, flag], {
+      cwd: emptyDir,
+      env: {
+        ...process.env,
+        PURR_STATE_DIR: tmpDir(t, "purr-state-"),
+        PURR_CACHE_DIR: tmpDir(t, "purr-cache-"),
+      },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.match(out.trim(), /^purr \d+\.\d+\.\d+/);
+  }
+});

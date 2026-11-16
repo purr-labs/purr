@@ -1,7 +1,7 @@
 // The desktop server entry, run for real with a fake `gh` on PATH; no
 // network, no GitHub. It leaves its launch directory before it starts, and
-// after `ready` it tells the shell where `gh` is (the shell's updater runs
-// `gh auth token` itself).
+// reports `ready` (plus `theme` when pinned) without exposing `gh` paths or
+// tokens to the shell.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -119,7 +119,7 @@ exit 1
 });
 
 void test(
-  "desktopMain reports ready, then where gh is and the PATH it runs with",
+  "desktopMain reports ready and never sends a gh message",
   { skip: process.platform === "win32" },
   async (t) => {
     const bin = tmpDir(t, "purr-desktop-main-bin-");
@@ -140,26 +140,30 @@ void test(
     t.after(() => child.kill());
 
     const messages: unknown[] = [];
-    const seen = new Promise<void>((resolve, reject) => {
-      createInterface({ input: child.stdout }).on("line", (line) => {
-        if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
-        messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
-        if (messages.length === 2) resolve();
-      });
-      child.on("error", reject);
-      child.on("exit", () => reject(new Error(`exited after ${messages.length} message(s)`)));
+    const childClosed = new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
     });
-    await seen;
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
+      messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
+    });
+
+    for (let i = 0; i < 50; i++) {
+      if (messages.length >= 1) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(messages.length >= 1, "timed out waiting for ready message");
+
     // The shell going away (stdin EOF) is how the server is asked to stop.
     child.stdin.end();
+    await childClosed;
 
-    assert.equal(messages.length, 2);
+    assert.equal(messages.length, 1);
     const ready = messages[0];
     assert.ok(typeof ready === "object" && ready !== null);
     assert.equal(Reflect.get(ready, "kind"), "ready");
     const port: unknown = Reflect.get(ready, "port");
     assert.ok(typeof port === "number" && port > 0);
-    assert.deepEqual(messages[1], { kind: "gh", path: fakeGh, envPath: path });
   },
 );
 

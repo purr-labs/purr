@@ -1,0 +1,63 @@
+# Reproducible Linux x64 AppImage build environment (`x86_64-unknown-linux-gnu`).
+#
+# Built and run via `bun scripts/release.ts build-linux-docker` with
+# `--platform linux/amd64`, so the same image works natively on an x86_64 Linux
+# machine and under Rosetta on Apple silicon Macs.
+#
+# Ubuntu 22.04 is the oldest supported Ubuntu shipping `webkit2gtk-4.1`, keeping
+# the AppImage runnable on older glibc distributions (matching `.github/workflows/release.yml`).
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    curl \
+    file \
+    git \
+    libayatana-appindicator3-dev \
+    librsvg2-dev \
+    libssl-dev \
+    libwebkit2gtk-4.1-dev \
+    libxdo-dev \
+    patchelf \
+    pkg-config \
+    rsync \
+    unzip \
+    wget \
+    xdg-utils \
+    xz-utils \
+  && rm -rf /var/lib/apt/lists/*
+
+# Rust stable toolchain in /opt/rustup + /opt/cargo so mounting cache volumes at
+# /opt/cargo/registry and /opt/cargo/git never shadows /opt/cargo/bin.
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH="/opt/cargo/bin:/usr/local/bin:${PATH}"
+
+RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+  | sh -s -- -y --default-toolchain stable --profile minimal --target x86_64-unknown-linux-gnu \
+  && rustc --version \
+  && cargo --version
+
+# Official Bun baseline Linux x64 binary (baseline avoids AVX2 faults under
+# Rosetta 2 on Apple silicon Macs as well as older x86_64 CPUs), verified against
+# the release's SHASUMS256.txt.
+ARG BUN_VERSION=1.4.4
+RUN set -eux; \
+    base="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}"; \
+    asset="bun-linux-x64-baseline.zip"; \
+    curl --proto '=https' --tlsv1.2 -fsSL "${base}/SHASUMS256.txt" -o /tmp/SHASUMS256.txt; \
+    curl --proto '=https' --tlsv1.2 -fsSL "${base}/${asset}" -o "/tmp/${asset}"; \
+    grep " ${asset}\$" /tmp/SHASUMS256.txt | (cd /tmp && sha256sum -c -); \
+    unzip -oq "/tmp/${asset}" -d /tmp; \
+    install -m 0755 /tmp/bun-linux-x64-baseline/bun /usr/local/bin/bun; \
+    rm -rf /tmp/SHASUMS256.txt "/tmp/${asset}" /tmp/bun-linux-x64-baseline; \
+    bun --version
+
+# Tauri's linuxdeploy bundles AppImages by executing its own AppImage plugins;
+# APPIMAGE_EXTRACT_AND_RUN=1 lets it run in unprivileged Docker without /dev/fuse.
+ENV APPIMAGE_EXTRACT_AND_RUN=1
+
+WORKDIR /work

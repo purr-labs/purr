@@ -51,6 +51,13 @@ const sectionTitleClass = css({
   color: "text.muted",
 });
 
+const versionFooterClass = css({
+  paddingTop: "4",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline",
+});
+
 const segmentedGroupRecipe = sva({
   slots: ["root", "item"],
   base: {
@@ -431,6 +438,13 @@ export const SettingsModal = (): ReactNode => {
         </Stack>
         <SettingsStorage />
         <SettingsPrivacy />
+        {typeof __PURR_VERSION__ !== "undefined" && (
+          <div className={versionFooterClass} data-settings-version="">
+            <Text as="div" size="caption" tone="muted" mono>
+              purr v{__PURR_VERSION__}
+            </Text>
+          </div>
+        )}
       </Stack>
     </Sheet>
   );

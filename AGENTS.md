@@ -206,7 +206,7 @@ One server-owned module (`account`, in `src/account/account.ts`) is the only pla
 - **Redirects:** Use `redirect: "manual"`. Re-check each hop; send the token only on the first hop to the fixed destination (see `walkAssetRedirects` in `src/server.ts`). Never allow `fetch` to follow redirects automatically with credentials.
 - **Overrides are not trust.** Test or debug overrides of a token-bearing endpoint must not exist in release builds, or must be limited to loopback.
 - **Generations and currency:** Before dispatching an HTTP request, the transport verifies the lease is current (`isCurrent(lease)`). A stale lease never dispatches and rejects with `AccountChangedError`. No response, 401 status, or rate-limit header from an older generation ever writes to a cache, updates the budget, or invalidates the current account. Writes are never retried across generations. Web mutations must carry the opaque `X-Purr-Account` revision, which the server enforces.
-- **The desktop updater exception:** The desktop updater's `gh auth token --hostname github.com` command in `desktop/src/update.rs` is the one bounded exception outside the account context while release artifacts remain private. It checks only `github.com` so an Enterprise host's credential can never reach `api.github.com`.
+- **No credentials in the desktop updater:** `desktop/src/update.rs` fetches `latest.json` and signed update archives from `https://releases.purr-labs.com` without any GitHub or R2 credentials, confining download URLs to that host and verifying minisign signatures against `desktop/tauri.conf.json`.
 - **The token never leaves the server.** The token is never transmitted to the browser, logs, error messages, query strings, URLs, or into subprocess arguments.
 
 ### 6.2 Red Flags
@@ -244,12 +244,26 @@ Purr is an ordinary React + TanStack Query web app on a Bun/TypeScript server. I
 - Reading or writing the query cache directly in components instead of through queries and mutations.
 - A reviewer or newcomer needing a design document to follow ordinary data loading.
 
+---
+
+## 8. Desktop Builds & Releasing
+
+Full setup and release instructions live in `docs/releasing.md` (and the `release` skill in `.claude/skills/release/SKILL.md`).
+
+- **Unsigned local dev/prod builds:**
+  - `bun run dev:desktop` — debug Tauri shell + local sidecar (`desktop/`).
+  - `bun run build:desktop` — quick native bundle on the current OS (no updater signing key needed).
+  - `TAURI_CONFIG='{"bundle":{"externalBin":null,"resources":null}}' cargo test --manifest-path desktop/Cargo.toml` — runs the Rust desktop unit tests without building the sidecar first.
+- **Signed release builds & Cloudflare R2 publishing (`scripts/release.ts`, staging into `dist/release/`):**
+  - Keep `package.json` and `desktop/Cargo.toml` `version` identical (enforced by `test/constantsParity.test.ts` and `scripts/package-desktop-release.ts`).
+  - `bun run release:macos` — builds & signs `purr-X.Y.Z-darwin-arm64.app.tar.gz` (+ `.sig`) locally on macOS.
+  - `bun run release:linux-docker` — builds & signs `purr-X.Y.Z-linux-x64.AppImage` (+ `.sig`) in `desktop/Dockerfile.linux` (`ubuntu:22.04`, works natively on Linux x64 or via Rosetta on Apple Silicon without touching host `node_modules` or `desktop/target`). On an Ubuntu 22.04 host, `bun scripts/release.ts build-linux` builds without Docker.
+  - `gh workflow run release.yml -f windows=true` then `bun run release:pull-ci` — builds selected platform(s) in GitHub Actions (Windows by default; tag pushes never trigger CI) and pulls the signed artifact(s) into `dist/release/`, verifying commit SHA matches `HEAD`.
+  - `bun run release:publish` (`-- --dry-run` to verify locally) — writes `latest.json` + `SHA256SUMS`, signs `SHA256SUMS.sig` with `~/.purr-keys/release`, verifies signatures, uploads `vX.Y.Z/*` (`immutable`) to Cloudflare R2 (`https://releases.purr-labs.com`), and flips `install.sh`, `install.ps1`, `latest.json`, and `latest.txt` (`Cache-Control: no-cache`) last.
+
 <!-- graft:start -->
 
 ## Graft — repo context graph
-
-Optional: this section applies only when the `graft` CLI is installed
-(`npm i -g @nanonets/graft`). Without it, skip this section and search as usual.
 
 This repo is indexed in `graft/`: small linked markdown nodes that explain each
 system and carry exact file:line spans, kept in sync with the code through git.

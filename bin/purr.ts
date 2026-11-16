@@ -27,6 +27,7 @@ import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
 import { terminalSafe } from "../src/terminalText.ts";
+import { VERSION } from "../src/version.ts";
 import {
   DISCLOSURE_VERSION,
   TERMINAL_NOTICE,
@@ -75,6 +76,7 @@ options:
                     (download the first time blame or file history needs it),
                     never (only when asked). The saved default lives in
                     Settings -> Storage.
+  -v, --version     print the purr version and exit
   -h, --help
 
 gc options (report-only unless applied):
@@ -101,6 +103,7 @@ const PARSE_OPTIONS = {
   "idle-days": { type: "string" },
   "max-size": { type: "string" },
   all: { type: "boolean", default: false },
+  version: { type: "boolean", short: "v" },
   help: { type: "boolean", short: "h" },
 } as const;
 
@@ -155,6 +158,11 @@ const printStatus = async (session: Session): Promise<void> => {
 const cli: { account: Account | null } = { account: null };
 
 const main = async () => {
+  if (options.version) {
+    console.log(`purr ${VERSION}`);
+    return;
+  }
+
   // First on purpose: someone who wants to turn telemetry off should never
   // have to find a git clone, a valid GH_HOST or a GitHub sign-in first.
   if (command === "telemetry") {

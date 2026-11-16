@@ -29,5 +29,11 @@ export const USAGE_PATH = "/usage/v1";
 /** Where the daily usage report goes. Permanent: every shipped client keeps it. */
 export const USAGE_ENDPOINT = `https://usage.purr-labs.com${USAGE_PATH}`;
 
+/**
+ * Public Cloudflare R2 custom domain hosting Purr desktop releases, installer
+ * scripts (`install.sh`, `install.ps1`), `latest.txt`, and `latest.json`.
+ */
+export const RELEASES_BASE_URL = "https://releases.purr-labs.com";
+
 /** Authoritative IANA top-level domain list URL. */
 export const IANA_TLD_LIST_URL = "https://data.iana.org/TLD/tlds-alpha-by-domain.txt";

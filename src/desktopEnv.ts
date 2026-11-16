@@ -1,7 +1,7 @@
 // Pure helpers for the desktop server entry (`src/desktopMain.ts`), kept apart
 // from it so the server suite covers them without starting a server.
 
-import { delimiter as pathDelimiter, posix, win32 } from "node:path";
+import { delimiter as pathDelimiter } from "node:path";
 import type { ThemePref } from "@purr/api-types";
 
 /** The prefix of every message line; matches `MESSAGE_PREFIX` in `desktop/src/sidecar.rs`. */
@@ -13,12 +13,6 @@ export type DesktopMessage =
   /** `message` is the dialog text; the server exits 1 right after. */
   | { kind: "fatal"; message: string }
   /**
-   * Where `gh` is, sent once after `ready`. The shell's updater runs
-   * `gh auth token` itself, so it needs the executable and the PATH it runs
-   * with; the shell never searches for `gh` and never sends a token back.
-   */
-  | { kind: "gh"; path: string; envPath: string }
-  /**
    * The user's theme preference (`light`, `dark`, or `system`), sent on start
    * from stored UI state and again whenever `PUT /api/ui-state/global` updates
    * `theme`. Lets the shell match its native window frame, traffic lights,
@@ -29,61 +23,6 @@ export type DesktopMessage =
 /** One stdout line. JSON, so a multi-line dialog text stays on one line. */
 export const desktopMessageLine = (message: DesktopMessage): string =>
   `${DESKTOP_MESSAGE_PREFIX}${JSON.stringify(message)}\n`;
-
-/**
- * The first file named `name` (with one of `extensions`) in `pathValue`'s
- * folders that `isExecutable` accepts: the absolute path `gh` runs from on
- * that PATH. `extensions` is `[""]` where a bare name runs (Unix) and the
- * executable suffixes on Windows. Relative PATH entries are skipped: they
- * would depend on a working directory the shell does not share.
- */
-export const locateExecutable = ({
-  name,
-  pathValue,
-  platform,
-  extensions,
-  isExecutable,
-}: {
-  name: string;
-  pathValue: string;
-  platform: NodeJS.Platform;
-  extensions: string[];
-  isExecutable: (file: string) => boolean;
-}): string | null => {
-  const flavour = platform === "win32" ? win32 : posix;
-  for (const dir of pathValue.split(flavour.delimiter)) {
-    if (dir === "" || !flavour.isAbsolute(dir)) continue;
-    for (const extension of extensions) {
-      const file = flavour.join(dir, `${name}${extension}`);
-      if (isExecutable(file)) return file;
-    }
-  }
-  return null;
-};
-
-/**
- * The `gh` message for the shell's updater: where `gh` is on `path` (the PATH
- * the server resolved and runs gh with), or null when it cannot be located
- * (the updater then checks without a token).
- */
-export const ghReport = ({
-  path,
-  platform,
-  isExecutable,
-}: {
-  path: string;
-  platform: NodeJS.Platform;
-  isExecutable: (file: string) => boolean;
-}): DesktopMessage | null => {
-  const found = locateExecutable({
-    name: "gh",
-    pathValue: path,
-    platform,
-    extensions: platform === "win32" ? [".exe", ".cmd", ".bat"] : [""],
-    isExecutable,
-  });
-  return found === null ? null : { kind: "gh", path: found, envPath: path };
-};
 
 /**
  * `front` entries first, then whatever in `back` is not already present; empty

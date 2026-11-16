@@ -16,6 +16,15 @@ import { configDefaults, defineConfig } from "vitest/config";
 const rootDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(rootDir, "..");
 const isVitest = Boolean(process.env.VITEST);
+const pkgVersion: string = (() => {
+  const raw: unknown = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
+  return typeof raw === "object" &&
+    raw !== null &&
+    "version" in raw &&
+    typeof raw.version === "string"
+    ? raw.version
+    : "0.0.0";
+})();
 
 /**
  * Test files that cannot run inside a VM context and keep the ordinary
@@ -96,6 +105,7 @@ export default defineConfig({
   ],
   define: {
     __PURR_PERF__: JSON.stringify(process.env.PURR_PERF === "1"),
+    __PURR_VERSION__: JSON.stringify(pkgVersion),
   },
   build: {
     outDir: "dist",

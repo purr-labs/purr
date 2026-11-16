@@ -15,26 +15,18 @@ set -eu
 : "${HOME:?HOME must be set}"
 
 # --- Download source: THE place that knows where releases live. -------------
-# Switching hosts means changing these two functions and nothing else.
-# (check_base below only validates PURR_DOWNLOAD_BASE.)
-# Must match PURR_REPO_SLUG in packages/constants
-PURR_GH_REPO=faux-org/demo
+# Switching hosts means changing this default and nothing else.
+# (check_base below validates PURR_DOWNLOAD_BASE.)
+# Must match RELEASES_BASE_URL in packages/constants
+DEFAULT_DOWNLOAD_BASE=https://releases.purr-labs.com
 
 latest_tag() {
-  if [ -n "${PURR_DOWNLOAD_BASE:-}" ]; then
-    curl -fsSL --tlsv1.2 --proto-redir =https "$PURR_DOWNLOAD_BASE/latest.txt" | head -n 1 | tr -d '[:space:]'
-  else
-    gh release view --repo "$PURR_GH_REPO" --json tagName -q .tagName
-  fi
+  curl -fsSL --tlsv1.2 --proto-redir =https "$PURR_DOWNLOAD_BASE/latest.txt" | head -n 1 | tr -d '[:space:]'
 }
 
 # fetch <tag> <asset> <dir>
 fetch() {
-  if [ -n "${PURR_DOWNLOAD_BASE:-}" ]; then
-    curl -fsSL --tlsv1.2 --proto-redir =https -o "$3/$2" "$PURR_DOWNLOAD_BASE/$1/$2"
-  else
-    gh release download "$1" --repo "$PURR_GH_REPO" --pattern "$2" --dir "$3" --clobber
-  fi
+  curl -fsSL --tlsv1.2 --proto-redir =https -o "$3/$2" "$PURR_DOWNLOAD_BASE/$1/$2"
 }
 # ----------------------------------------------------------------------------
 
@@ -72,7 +64,7 @@ Options:
 
 Environment:
   PURR_VERSION         version to install, e.g. 1.2.3 or v1.2.3 (default: latest)
-  PURR_DOWNLOAD_BASE   plain-HTTPS release host instead of GitHub (via gh)
+  PURR_DOWNLOAD_BASE   override the release host (default: https://releases.purr-labs.com)
   PURR_BIN_DIR         where the `purr` command goes (default: ~/.local/bin)
 
 Downloads are verified against a signed SHA256SUMS; that needs ssh-keygen
@@ -133,21 +125,12 @@ case "$OS" in
   *) die "unsupported OS: $OS (this script supports macOS and Linux; on Windows use install.ps1)" ;;
 esac
 
-check_gh() {
-  if ! command -v gh >/dev/null 2>&1; then
-    die "the GitHub CLI (gh) is required: purr uses it to talk to GitHub.
-Install it with 'brew install gh' (macOS), your distro's package manager
-(Linux), or from https://cli.github.com, then re-run this script."
-  fi
-  gh auth status >/dev/null 2>&1 || die "gh is not logged in. Run 'gh auth login', then re-run this script."
-}
-
 # Plain HTTP would let anyone on the path swap both the asset and SHA256SUMS.
 # Only https, or http to this machine (a local test server), is accepted, and
 # no `@` anywhere, so `http://localhost:80@evil.example` (userinfo) cannot pass
 # as a loopback host.
 check_base() {
-  [ -n "${PURR_DOWNLOAD_BASE:-}" ] || return 0
+  PURR_DOWNLOAD_BASE=${PURR_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}
   PURR_DOWNLOAD_BASE=${PURR_DOWNLOAD_BASE%/}
   case "$PURR_DOWNLOAD_BASE" in
     *@* | *[[:space:]]*) die "PURR_DOWNLOAD_BASE must not contain '@' or whitespace (got: $PURR_DOWNLOAD_BASE)" ;;
@@ -500,7 +483,6 @@ uninstall() {
 }
 
 install() {
-  check_gh
   check_base
   detect_arch
   resolve_tag

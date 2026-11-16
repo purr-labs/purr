@@ -1,26 +1,16 @@
 // The self-updater. A background check ~10 s after the server first reports
-// ready and then once a day, plus Help -> "Check for Updates...", both through
+// ready and then once a day, plus "Check for Updates...", both through
 // `check_now`. An update is found, downloaded (signature verified against
 // `plugins.updater.pubkey` in tauri.conf.json), installed and the app restarted
-// by tauri-plugin-updater; this file decides where it looks, who it asks, and
-// when the server stops.
+// by tauri-plugin-updater; this file decides where it looks and when the server
+// stops.
 //
-// Where it looks. purr's releases live on GitHub, in a repository that may be
-// private, so nothing is fetched from a fixed public URL. At each check the
-// latest release is read from the GitHub API, its `latest.json` asset is found,
-// and that asset's API URL (`{api}/releases/assets/<id>`) is the updater's
-// endpoint; the manifest's own platform URLs must be API asset URLs too (the
-// release workflow writes them so, and the shell refuses any download URL
-// outside the release's asset API), and every request carries
-// `Accept: application/octet-stream`, which the API answers with a redirect to
-// the storage host. The token is the user's own, read from `gh auth token` at
-// each check with the `gh` that the server resolved and reported (the one
-// place `gh` is looked for is `src/desktopMain.ts`). It goes only to GitHub's
-// API: reqwest strips `Authorization` when a redirect changes host, port or
-// scheme, so it never reaches the storage host. It is not sent to the server,
-// not logged (`redact.rs` removes it from every line), not shown. With no
-// token, or with `gh` unable to give one, requests go out unauthenticated,
-// which is all a public repository needs.
+// Where it looks. Purr's releases are served publicly from Cloudflare R2 at
+// `https://releases.purr-labs.com`, while the source repository stays private.
+// At each check the updater fetches `{base}/latest.json` with no credentials,
+// and refuses any download URL outside `{base}/v...` on the same HTTPS origin.
+// The release host is not trusted: every update archive must carry a valid
+// minisign signature from the key baked into `tauri.conf.json`.
 //
 // Restarting. The download comes first, with the server still running and the
 // window still usable (its title shows the progress). Only a verified download
@@ -32,31 +22,27 @@
 // this process itself, after the server is already stopped.
 //
 // Test-only environment variables, for an end-to-end test against a fake
-// release server (see `Overrides`). They are ignored unless set, and none
-// weakens signature verification: a package must still be signed by the key
-// in tauri.conf.json.
+// loopback release server (see `Overrides`). They are ignored unless compiled
+// with `--features e2e-overrides`, and none weakens signature verification: a
+// package must still be signed by the key in tauri.conf.json.
 
-use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use serde::Deserialize;
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::redact;
-use crate::sidecar::{self, GhCommand, Server};
+use crate::sidecar::{self, Server};
 
-/// The API root of the repository releases are published in.
-// Must match PURR_REPO_SLUG in packages/constants
-const DEFAULT_API_BASE: &str = "https://api.github.com/repos/faux-org/demo";
+/// Public Cloudflare R2 custom domain hosting Purr releases.
+// Must match RELEASES_BASE_URL in packages/constants
+const DEFAULT_RELEASES_BASE: &str = "https://releases.purr-labs.com";
 
-/// The release asset that tells the updater what is current and where it is.
+/// The manifest at `{base}/latest.json` that tells the updater what is current.
 const MANIFEST_ASSET: &str = "latest.json";
 
 /// After the server first reports ready: long enough not to compete with the
@@ -71,21 +57,21 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// would turn into days of use.
 const SCHEDULER_TICK: Duration = Duration::from_secs(15 * 60);
 
-/// One request to the releases API or for the manifest.
+/// One request for the manifest.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The package download as a whole.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// `gh auth token` reads a local file or the keychain; this is generous.
-const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
-
 const WINDOW_TITLE: &str = "purr";
 const PUBKEY_PLACEHOLDER: &str = "PURR_UPDATER_PUBLIC_KEY_PLACEHOLDER";
 
-/// Test-only: replaces `DEFAULT_API_BASE`. Must be https.
+/// Test-only: replaces `DEFAULT_RELEASES_BASE`. Must be https on loopback.
 #[cfg_attr(not(feature = "e2e-overrides"), allow(dead_code))]
-const API_BASE_ENV: &str = "PURR_UPDATE_API_BASE";
+const BASE_ENV: &str = "PURR_UPDATE_BASE";
+/// Legacy test-only alias for `PURR_UPDATE_BASE`.
+#[cfg_attr(not(feature = "e2e-overrides"), allow(dead_code))]
+const LEGACY_API_BASE_ENV: &str = "PURR_UPDATE_API_BASE";
 /// Test-only: a PEM file of extra root certificates to trust for the update
 /// requests (the throwaway CA of a fake https release server).
 const CA_FILE_ENV: &str = "PURR_UPDATE_CA_FILE";
@@ -109,7 +95,7 @@ fn is_loopback_host(base: &str) -> bool {
 /// The test-only settings above, read once.
 #[derive(Debug, Default, PartialEq)]
 struct Overrides {
-    api_base: Option<String>,
+    base: Option<String>,
     ca_file: Option<PathBuf>,
     manual_check_after: Option<Duration>,
     auto_accept: bool,
@@ -130,13 +116,14 @@ impl Overrides {
     #[cfg_attr(not(feature = "e2e-overrides"), allow(dead_code))]
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let non_empty = |name| get(name).filter(|value| !value.trim().is_empty());
+        let raw_base = non_empty(BASE_ENV).or_else(|| non_empty(LEGACY_API_BASE_ENV));
         Self {
-            api_base: non_empty(API_BASE_ENV).and_then(|base| {
+            base: raw_base.and_then(|base| {
                 let trimmed = base.trim().trim_end_matches('/');
                 if is_loopback_host(trimmed) {
                     Some(trimmed.into())
                 } else {
-                    log::warn!("ignoring non-loopback {API_BASE_ENV}: {trimmed}");
+                    log::warn!("ignoring non-loopback {BASE_ENV}: {trimmed}");
                     None
                 }
             }),
@@ -148,8 +135,8 @@ impl Overrides {
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.api_base.as_deref().unwrap_or(DEFAULT_API_BASE)
+    fn base(&self) -> &str {
+        self.base.as_deref().unwrap_or(DEFAULT_RELEASES_BASE)
     }
 }
 
@@ -190,70 +177,82 @@ fn check_due(last: Option<SystemTime>, now: SystemTime) -> bool {
     })
 }
 
-#[derive(Deserialize)]
-struct Release {
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    id: u64,
-    name: String,
-}
-
-fn check_https(api_base: &str) -> Result<(), String> {
-    if !api_base.starts_with("https://") {
-        return Err(format!("the update server {api_base} is not https"));
+fn check_https(base: &str) -> Result<(), String> {
+    if !base.starts_with("https://") {
+        return Err(format!("the update server {base} is not https"));
     }
     Ok(())
 }
 
-/// Allows only an https URL on the same host and port as `api_base`, with a path
-/// starting with the API base's path followed by `/releases/assets/`.
-fn asset_url_allowed(api_base: &str, url: &Url) -> Result<(), String> {
+/// Allows only an https URL without userinfo, query, fragment, or percent-encoding
+/// on the same host and port as `base`, with exact path `{base_path}/v<ver>/purr-<asset>`.
+fn asset_url_allowed(base: &str, url: &Url) -> Result<(), String> {
     if url.scheme() != "https" {
         return Err(format!("download URL is not https: {url}"));
     }
-    let base = Url::parse(api_base)
-        .map_err(|err| format!("the update server {api_base} is not a URL: {err}"))?;
-    if url.host() != base.host() {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("download URL must not contain credentials: {url}"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
         return Err(format!(
-            "download URL host does not match release API: {url}"
+            "download URL must not contain query or fragment: {url}"
         ));
     }
-    if url.port_or_known_default() != base.port_or_known_default() {
+    let parsed_base =
+        Url::parse(base).map_err(|err| format!("the update server {base} is not a URL: {err}"))?;
+    if url.host() != parsed_base.host() {
         return Err(format!(
-            "download URL port does not match release API: {url}"
+            "download URL host does not match release host: {url}"
         ));
     }
-    let base_path = base.path().trim_end_matches('/');
-    let prefix = format!("{base_path}/releases/assets/");
-    if !url.path().starts_with(&prefix) {
+    if url.port_or_known_default() != parsed_base.port_or_known_default() {
         return Err(format!(
-            "download URL path does not start with {prefix}: {url}"
+            "download URL port does not match release host: {url}"
         ));
+    }
+    if url.path().contains('%') || url.path().contains('\\') {
+        return Err(format!(
+            "download URL path contains encoded or backslash characters: {url}"
+        ));
+    }
+    let base_path = parsed_base.path().trim_end_matches('/');
+    let Some(rest) = url.path().strip_prefix(&format!("{base_path}/")) else {
+        return Err(format!(
+            "download URL path is outside {base_path}/: {url}"
+        ));
+    };
+    let mut parts = rest.split('/');
+    let (Some(tag), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!(
+            "download URL path must be {base_path}/v<version>/<asset>: {url}"
+        ));
+    };
+    if !tag.starts_with('v') || tag.len() < 2 || tag == "." || tag == ".." {
+        return Err(format!("download URL version segment is invalid: {url}"));
+    }
+    if !file.starts_with("purr-") || file.contains("..") {
+        return Err(format!("download URL asset name is invalid: {url}"));
     }
     Ok(())
 }
 
-/// The updater's endpoint: the API URL of the latest release's manifest
-/// asset. `api_base` must be https (the token is sent with the request).
-fn manifest_endpoint(api_base: &str, release_json: &str) -> Result<Url, String> {
-    check_https(api_base)?;
-    let release: Release = serde_json::from_str(release_json)
-        .map_err(|err| format!("the latest release could not be read: {err}"))?;
-    let asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == MANIFEST_ASSET)
-        .ok_or_else(|| format!("the latest release has no {MANIFEST_ASSET}"))?;
-    Url::parse(&format!("{api_base}/releases/assets/{}", asset.id))
-        .map_err(|err| format!("the update server {api_base} is not a URL: {err}"))
-}
-
-/// `Bearer <token>` for the `Authorization` header.
-fn bearer(token: &str) -> String {
-    format!("Bearer {token}")
+/// The updater's static manifest endpoint: `{base}/latest.json`.
+fn manifest_endpoint(base: &str) -> Result<Url, String> {
+    check_https(base)?;
+    let trimmed = base.trim_end_matches('/');
+    let url = Url::parse(&format!("{trimmed}/{MANIFEST_ASSET}"))
+        .map_err(|err| format!("the update server {base} is not a URL: {err}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!(
+            "the update server {base} must not contain credentials"
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(format!(
+            "the update server {base} must not contain query or fragment"
+        ));
+    }
+    Ok(url)
 }
 
 fn available_message(version: &str) -> String {
@@ -285,66 +284,6 @@ fn progress_title(downloaded: u64, total: Option<u64>) -> String {
     }
 }
 
-/// Runs `command` for at most `timeout` and returns its trimmed stdout if it
-/// exited successfully. Stdin is null, stderr discarded.
-fn capture_stdout(mut command: Command, timeout: Duration) -> Option<String> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a release build has no console, so a console child would open one.
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    // Not joined: a grandchild that inherited the pipe would hold it open
-    // past the child's own end (or its kill), and this must not wait for it.
-    let (sender, output) = mpsc::channel();
-    thread::spawn(move || {
-        let mut out = String::new();
-        let _ = stdout.by_ref().take(64 * 1024).read_to_string(&mut out);
-        let _ = sender.send(out);
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    if !status?.success() {
-        return None;
-    }
-    let out = output.recv_timeout(Duration::from_secs(1)).ok()?;
-    Some(out.trim().to_string())
-}
-
-/// The user's GitHub token, from `gh auth token --hostname github.com`; `None`
-/// when `gh` is not known, fails, or has none. Registered for redaction before
-/// anything else can see it.
-fn read_token(gh: Option<&GhCommand>) -> Option<String> {
-    let gh = gh?;
-    let mut command = Command::new(&gh.path);
-    command.args(["auth", "token", "--hostname", "github.com"]);
-    if let Some(path) = &gh.env_path {
-        command.env("PATH", path);
-    }
-    let token = capture_stdout(command, TOKEN_TIMEOUT).filter(|token| !token.is_empty());
-    match &token {
-        Some(token) => redact::register(token),
-        None => log::info!("no GitHub token from gh; checking for updates unauthenticated"),
-    }
-    token
-}
-
 fn ensure_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Fails only if one was installed meanwhile, which is as good.
@@ -362,60 +301,14 @@ fn extra_roots(overrides: &Overrides) -> Result<Vec<reqwest::Certificate>, Strin
         .map_err(|err| format!("{CA_FILE_ENV} {} is not PEM: {err}", file.display()))
 }
 
-/// The latest release's manifest endpoint, asked of the GitHub API.
-async fn latest_manifest_endpoint(
-    overrides: &Overrides,
-    token: Option<&str>,
-) -> Result<Url, String> {
-    let api_base = overrides.api_base();
-    check_https(api_base)?;
-    let mut client = reqwest::Client::builder()
-        .user_agent(format!("purr-desktop/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(REQUEST_TIMEOUT);
-    for root in extra_roots(overrides)? {
-        client = client.add_root_certificate(root);
-    }
-    let client = client
-        .build()
-        .map_err(|err| format!("the update check could not start: {err}"))?;
-    let mut request = client
-        .get(format!("{api_base}/releases/latest"))
-        .header("Accept", "application/vnd.github+json");
-    if let Some(token) = token {
-        request = request.header("Authorization", bearer(token));
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| format!("GitHub could not be reached: {err}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("GitHub answered {status} to the release lookup"));
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|err| format!("the latest release could not be read: {err}"))?;
-    manifest_endpoint(api_base, &body)
-}
-
 /// The newer release, if there is one.
-async fn find_update(
-    app: &AppHandle,
-    overrides: &Overrides,
-    token: Option<&str>,
-) -> Result<Option<Update>, String> {
+async fn find_update(app: &AppHandle, overrides: &Overrides) -> Result<Option<Update>, String> {
     ensure_crypto_provider();
-    let endpoint = latest_manifest_endpoint(overrides, token).await?;
+    let endpoint = manifest_endpoint(overrides.base())?;
     let roots = extra_roots(overrides)?;
-    let mut builder = app
+    let updater = app
         .updater_builder()
         .endpoints(vec![endpoint])
-        .map_err(|err| err.to_string())?
-        // The manifest and the package are both release assets: the API hands
-        // out an asset's bytes for this Accept (the plugin would otherwise ask
-        // for JSON, then for a stream, and the manifest is the former only).
-        .header("Accept", "application/octet-stream")
         .map_err(|err| err.to_string())?
         .timeout(REQUEST_TIMEOUT)
         .configure_client(move |mut client| {
@@ -423,17 +316,13 @@ async fn find_update(
                 client = client.add_root_certificate(root.clone());
             }
             client
-        });
-    if let Some(token) = token {
-        builder = builder
-            .header("Authorization", bearer(token))
-            .map_err(|err| err.to_string())?;
-    }
-    let updater = builder.build().map_err(|err| err.to_string())?;
+        })
+        .build()
+        .map_err(|err| err.to_string())?;
     let mut update = updater.check().await.map_err(|err| err.to_string())?;
     if let Some(update) = update.as_mut() {
-        asset_url_allowed(overrides.api_base(), &update.download_url)
-            .map_err(|err| format!("the update manifest points outside the release ({err})"))?;
+        asset_url_allowed(overrides.base(), &update.download_url)
+            .map_err(|err| format!("the update manifest points outside the release host ({err})"))?;
         // The check's timeout would otherwise cap the package download too.
         update.timeout = Some(DOWNLOAD_TIMEOUT);
     }
@@ -533,8 +422,7 @@ fn run_check(app: &AppHandle, manual: bool) {
     }
     let overrides = Overrides::from_env();
     log::info!("checking for updates");
-    let token = read_token(app.state::<Server>().gh().as_ref());
-    match tauri::async_runtime::block_on(find_update(app, &overrides, token.as_deref())) {
+    match tauri::async_runtime::block_on(find_update(app, &overrides)) {
         Ok(Some(update)) => {
             log::info!("update {} is available", update.version);
             let accepted = overrides.auto_accept
@@ -639,110 +527,121 @@ pub fn on_server_ready(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    const RELEASE: &str = r#"{
-        "tag_name": "v0.3.0",
-        "assets": [
-            {"id": 11, "name": "purr_0.3.0_amd64.deb", "size": 1},
-            {"id": 4242, "name": "latest.json", "size": 1}
-        ]
-    }"#;
-
     #[test]
-    fn the_endpoint_is_the_manifest_assets_api_url() {
+    fn the_endpoint_is_latest_json_on_the_release_host() {
         assert_eq!(
-            manifest_endpoint("https://api.github.com/repos/faux-org/demo", RELEASE)
+            manifest_endpoint("https://releases.purr-labs.com")
                 .unwrap()
                 .as_str(),
-            "https://api.github.com/repos/faux-org/demo/releases/assets/4242"
+            "https://releases.purr-labs.com/latest.json"
         );
-    }
-
-    #[test]
-    fn a_release_without_a_manifest_is_an_error_that_says_so() {
-        let release = r#"{"assets":[{"id":1,"name":"purr.deb"}]}"#;
         assert_eq!(
-            manifest_endpoint("https://x.test/r", release).unwrap_err(),
-            "the latest release has no latest.json"
+            manifest_endpoint("https://127.0.0.1:8443/r/")
+                .unwrap()
+                .as_str(),
+            "https://127.0.0.1:8443/r/latest.json"
         );
-        assert!(manifest_endpoint("https://x.test/r", r#"{"assets":[]}"#).is_err());
     }
 
     #[test]
-    fn an_unreadable_release_is_an_error() {
-        for json in [
+    fn a_non_https_or_credentialed_update_server_is_refused() {
+        for base in [
+            "http://127.0.0.1:8080/r",
+            "ftp://x.test",
+            "x.test/r",
             "",
-            "[]",
-            "{}",
-            r#"{"assets":[{"id":"x","name":"latest.json"}]}"#,
+            "https://user:pass@releases.purr-labs.com",
         ] {
-            assert!(
-                manifest_endpoint("https://x.test/r", json).is_err(),
-                "{json}"
-            );
+            assert!(manifest_endpoint(base).is_err(), "{base}");
         }
+        assert!(check_https("https://releases.purr-labs.com").is_ok());
     }
 
     #[test]
-    fn a_non_https_update_server_is_refused_before_any_token_is_sent() {
-        for base in ["http://127.0.0.1:8080/r", "ftp://x.test", "x.test/r", ""] {
-            assert!(check_https(base).is_err(), "{base}");
-        }
-        assert!(check_https("https://api.github.com/repos/faux-org/demo").is_ok());
-    }
-
-    #[test]
-    fn asset_urls_must_be_https_on_the_same_host_and_port_under_assets_api() {
-        let base = "https://api.github.com/repos/faux-org/demo";
-        let allowed =
-            Url::parse("https://api.github.com/repos/faux-org/demo/releases/assets/123").unwrap();
+    fn asset_urls_must_be_https_on_the_same_host_and_port_under_a_version_prefix() {
+        let base = "https://releases.purr-labs.com";
+        let allowed = Url::parse(
+            "https://releases.purr-labs.com/v0.3.0/purr-0.3.0-darwin-arm64.app.tar.gz",
+        )
+        .unwrap();
         assert!(asset_url_allowed(base, &allowed).is_ok());
 
-        let wrong_host = Url::parse("https://objects.githubusercontent.com/x").unwrap();
+        let wrong_host = Url::parse("https://evil.example/v0.3.0/purr.AppImage").unwrap();
         assert!(asset_url_allowed(base, &wrong_host).is_err());
 
         let not_https =
-            Url::parse("http://api.github.com/repos/faux-org/demo/releases/assets/1").unwrap();
+            Url::parse("http://releases.purr-labs.com/v0.3.0/purr.AppImage").unwrap();
         assert!(asset_url_allowed(base, &not_https).is_err());
 
-        let other_repo =
-            Url::parse("https://api.github.com/repos/other/repo/releases/assets/1").unwrap();
-        assert!(asset_url_allowed(base, &other_repo).is_err());
+        let outside_version_prefix =
+            Url::parse("https://releases.purr-labs.com/other/purr.AppImage").unwrap();
+        assert!(asset_url_allowed(base, &outside_version_prefix).is_err());
+
+        let dot_traversal =
+            Url::parse("https://releases.purr-labs.com/v0.3.0/../other").unwrap();
+        // `Url::parse` normalises `..`, which takes it out of `/v`, and literal encoded/raw segments fail too.
+        assert!(asset_url_allowed(base, &dot_traversal).is_err());
+
+        let with_userinfo =
+            Url::parse("https://tok@releases.purr-labs.com/v0.3.0/purr-0.3.0.AppImage").unwrap();
+        assert!(asset_url_allowed(base, &with_userinfo).is_err());
+
+        let with_query =
+            Url::parse("https://releases.purr-labs.com/v0.3.0/purr-0.3.0.AppImage?sig=1").unwrap();
+        assert!(asset_url_allowed(base, &with_query).is_err());
+
+        let with_encoded_slash =
+            Url::parse("https://releases.purr-labs.com/v0.3.0/%2e%2e%2fevil").unwrap();
+        assert!(asset_url_allowed(base, &with_encoded_slash).is_err());
+
+        let wrong_asset_prefix =
+            Url::parse("https://releases.purr-labs.com/v0.3.0/install.sh").unwrap();
+        assert!(asset_url_allowed(base, &wrong_asset_prefix).is_err());
+
+        let extra_nesting =
+            Url::parse("https://releases.purr-labs.com/v0.3.0/sub/purr-0.3.0.AppImage").unwrap();
+        assert!(asset_url_allowed(base, &extra_nesting).is_err());
 
         let wrong_port =
-            Url::parse("https://api.github.com:444/repos/faux-org/demo/releases/assets/1").unwrap();
+            Url::parse("https://releases.purr-labs.com:444/v0.3.0/purr.AppImage").unwrap();
         assert!(asset_url_allowed(base, &wrong_port).is_err());
 
-        let local_base = "https://127.0.0.1:48441";
-        let local_allowed = Url::parse("https://127.0.0.1:48441/releases/assets/102").unwrap();
+        let local_base = "https://127.0.0.1:48441/r";
+        let local_allowed =
+            Url::parse("https://127.0.0.1:48441/r/v0.3.0/purr-0.3.0-linux-x64.AppImage").unwrap();
         assert!(asset_url_allowed(local_base, &local_allowed).is_ok());
 
-        let local_wrong_port = Url::parse("https://127.0.0.1:48442/blob/102").unwrap();
+        let local_wrong_port =
+            Url::parse("https://127.0.0.1:48442/r/v0.3.0/purr-0.3.0-linux-x64.AppImage").unwrap();
         assert!(asset_url_allowed(local_base, &local_wrong_port).is_err());
     }
 
     #[test]
-    fn overridden_api_base_is_accepted_only_for_loopback_hosts() {
+    fn overridden_base_is_accepted_only_for_loopback_hosts() {
         assert!(is_loopback_host("https://127.0.0.1:8080/r"));
         assert!(is_loopback_host("https://localhost:8080/r"));
         assert!(is_loopback_host("https://[::1]:8080/r"));
-        assert!(!is_loopback_host(
-            "https://api.github.com/repos/faux-org/demo"
-        ));
+        assert!(!is_loopback_host("https://releases.purr-labs.com"));
         assert!(!is_loopback_host("https://example.com/r"));
         assert!(!is_loopback_host("not-a-url"));
 
         for host in ["127.0.0.1:9", "localhost:9", "[::1]:9"] {
             let o = Overrides::from_lookup(|name| {
-                (name == API_BASE_ENV).then(|| format!("https://{host}/r"))
+                (name == BASE_ENV).then(|| format!("https://{host}/r"))
             });
-            assert_eq!(o.api_base(), format!("https://{host}/r"));
+            assert_eq!(o.base(), format!("https://{host}/r"));
         }
 
-        let o = Overrides::from_lookup(|name| {
-            (name == API_BASE_ENV).then(|| "https://api.github.com/repos/other/repo".into())
+        let legacy = Overrides::from_lookup(|name| {
+            (name == LEGACY_API_BASE_ENV).then(|| "https://127.0.0.1:9/legacy/".into())
         });
-        assert_eq!(o.api_base(), DEFAULT_API_BASE);
-        assert_eq!(o.api_base, None);
+        assert_eq!(legacy.base(), "https://127.0.0.1:9/legacy");
+
+        let o = Overrides::from_lookup(|name| {
+            (name == BASE_ENV).then(|| "https://evil.example/r".into())
+        });
+        assert_eq!(o.base(), DEFAULT_RELEASES_BASE);
+        assert_eq!(o.base, None);
     }
 
     #[test]
@@ -759,20 +658,12 @@ mod tests {
     }
 
     #[test]
-    fn the_authorization_value_is_a_bearer_token() {
-        assert_eq!(bearer("abc"), "Bearer abc");
-    }
-
-    #[test]
     fn the_overrides_are_read_from_the_environment_and_default_to_nothing() {
         assert_eq!(Overrides::from_lookup(|_| None), Overrides::default());
-        assert_eq!(
-            Overrides::default().api_base(),
-            "https://api.github.com/repos/faux-org/demo"
-        );
+        assert_eq!(Overrides::default().base(), "https://releases.purr-labs.com");
         let overrides = Overrides::from_lookup(|name| {
             match name {
-                API_BASE_ENV => Some(" https://127.0.0.1:9/r/ "),
+                BASE_ENV => Some(" https://127.0.0.1:9/r/ "),
                 CA_FILE_ENV => Some("/tmp/ca.pem"),
                 MANUAL_CHECK_MS_ENV => Some("1500"),
                 AUTO_ACCEPT_ENV => Some("1"),
@@ -780,7 +671,7 @@ mod tests {
             }
             .map(String::from)
         });
-        assert_eq!(overrides.api_base(), "https://127.0.0.1:9/r");
+        assert_eq!(overrides.base(), "https://127.0.0.1:9/r");
         assert_eq!(overrides.ca_file, Some(PathBuf::from("/tmp/ca.pem")));
         assert_eq!(
             overrides.manual_check_after,
@@ -856,62 +747,5 @@ mod tests {
             progress_title(5, Some(0)),
             "purr \u{2014} downloading update"
         );
-    }
-
-    #[cfg(unix)]
-    fn shell(script: &str) -> Command {
-        let mut command = Command::new("sh");
-        command.args(["-c", script]);
-        command
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn captured_stdout_is_trimmed_and_needs_a_successful_exit() {
-        let ok = capture_stdout(shell("echo '  tok  '"), Duration::from_secs(5));
-        assert_eq!(ok.as_deref(), Some("tok"));
-        assert_eq!(
-            capture_stdout(shell("echo tok; exit 1"), Duration::from_secs(5)),
-            None
-        );
-        assert_eq!(
-            capture_stdout(Command::new("/nonexistent/gh"), Duration::from_secs(5)),
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_command_that_outlives_its_timeout_is_killed() {
-        let started = Instant::now();
-        assert_eq!(
-            capture_stdout(shell("sleep 30"), Duration::from_millis(200)),
-            None
-        );
-        assert!(started.elapsed() < Duration::from_secs(10));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_token_is_read_with_gh_auth_token_under_the_given_path_and_is_registered() {
-        let dir = std::env::temp_dir().join(format!("purr-gh-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let gh = dir.join("gh");
-        // Prints its arguments, so the test sees what was run, and PATH.
-        std::fs::write(&gh, "#!/bin/sh\necho \"gho_$*_$PATH\"\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let command = GhCommand {
-            path: gh.to_string_lossy().into_owned(),
-            env_path: Some("/custom/bin".into()),
-        };
-        let token = read_token(Some(&command)).unwrap();
-        assert_eq!(token, "gho_auth token --hostname github.com_/custom/bin");
-        assert_eq!(
-            redact::redact(&format!("Bearer {token}")),
-            "Bearer [redacted]"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(read_token(None), None);
     }
 }

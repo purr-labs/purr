@@ -27,29 +27,21 @@ $ProgressPreference = 'SilentlyContinue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
 # --- Download source: THE place that knows where releases live. -------------
-# Switching hosts means changing these two functions and nothing else.
-# (Get-DownloadBase below only validates PURR_DOWNLOAD_BASE.)
-# Must match PURR_REPO_SLUG in packages/constants
-$GhRepo = 'faux-org/demo'
-# The validated PURR_DOWNLOAD_BASE ('' for GitHub via gh), set by Install-Purr.
+# Switching hosts means changing this default and nothing else.
+# (Get-DownloadBase below validates PURR_DOWNLOAD_BASE.)
+# Must match RELEASES_BASE_URL in packages/constants
+$DefaultDownloadBase = 'https://releases.purr-labs.com'
+# The validated release base URL, set by Install-Purr.
 $Ctx = @{ Base = '' }
 # https, or http to this machine (a local test server).
 $LocalOrHttps = '^(https://|http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/|$))'
 
 function Get-LatestTag {
-  if ($env:PURR_DOWNLOAD_BASE) {
-    return ((Invoke-Download "$($Ctx.Base)/latest.txt" $null).Content -split "\r?\n")[0].Trim()
-  }
-  $out = Invoke-Native { gh release view --repo $GhRepo --json tagName -q .tagName }
-  return ($out | Select-Object -First 1).ToString().Trim()
+  return ((Invoke-Download "$($Ctx.Base)/latest.txt" $null).Content -split "\r?\n")[0].Trim()
 }
 
 function Get-Asset([string]$tag, [string]$asset, [string]$dir) {
-  if ($env:PURR_DOWNLOAD_BASE) {
-    Invoke-Download "$($Ctx.Base)/$tag/$asset" (Join-Path $dir $asset) | Out-Null
-  } else {
-    Invoke-Native { gh release download $tag --repo $GhRepo --pattern $asset --dir $dir --clobber } | Out-Null
-  }
+  Invoke-Download "$($Ctx.Base)/$tag/$asset" (Join-Path $dir $asset) | Out-Null
 }
 # ----------------------------------------------------------------------------
 
@@ -68,17 +60,6 @@ function Say([string]$msg) { Write-Host "purr: $msg" }
 function Warn([string]$msg) { Write-Warning "purr: $msg" }
 function Fail([string]$msg) { throw "purr: $msg" }
 
-# Runs a native command and returns its output; throws on a nonzero exit.
-# Windows PowerShell 5.1 turns native stderr into terminating errors under
-# $ErrorActionPreference = 'Stop', so relax it just for the call.
-function Invoke-Native([scriptblock]$cmd) {
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $out = & $cmd 2>&1 } finally { $ErrorActionPreference = $prev }
-  if ($LASTEXITCODE -ne 0) { Fail "command failed ($LASTEXITCODE): $cmd`n$($out -join "`n")" }
-  return $out
-}
-
 # The NSIS installer is per user (installMode currentUser) and installs to
 # %LOCALAPPDATA%\purr; on a reinstall or update it reuses the location it
 # recorded in its uninstall key, so this follows that record when there is one.
@@ -94,23 +75,12 @@ function Get-InstallDir {
   return $dir
 }
 
-function Test-Gh {
-  if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-    Fail ("the GitHub CLI (gh) is required: purr uses it to talk to GitHub.`n" +
-      "Install it with 'winget install --id GitHub.cli' or from https://cli.github.com, then re-run this script.")
-  }
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { & gh auth status *> $null } finally { $ErrorActionPreference = $prev }
-  if ($LASTEXITCODE -ne 0) { Fail "gh is not logged in. Run 'gh auth login', then re-run this script." }
-}
-
 # Plain HTTP would let anyone on the path swap both the asset and SHA256SUMS.
 # No `@` anywhere, so `http://localhost:80@evil.example` (userinfo) cannot pass
 # as a local host.
 function Get-DownloadBase {
-  if (-not $env:PURR_DOWNLOAD_BASE) { return '' }
-  $b = $env:PURR_DOWNLOAD_BASE.TrimEnd('/')
+  $raw = if ($env:PURR_DOWNLOAD_BASE) { $env:PURR_DOWNLOAD_BASE } else { $DefaultDownloadBase }
+  $b = $raw.TrimEnd('/')
   if ($b -match '[@\s]') { Fail "PURR_DOWNLOAD_BASE must not contain '@' or whitespace (got: $b)" }
   if ($b -notmatch $LocalOrHttps) { Fail "PURR_DOWNLOAD_BASE must start with https:// (got: $b)" }
   return $b
@@ -331,7 +301,6 @@ function Invoke-Nsis([string]$exe, [string[]]$arguments) {
 }
 
 function Install-Purr {
-  Test-Gh
   $Ctx.Base = Get-DownloadBase
   $arch = Get-Arch
   $tag = Resolve-Tag
