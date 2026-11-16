@@ -441,7 +441,7 @@ describe("DiffPane mode changes", () => {
 
     const note = screen.getByRole("note");
     expect(note).toBeTruthy();
-    expect(note.className).toContain("scope-context-banner");
+    expect(note.hasAttribute("data-scope-context-banner")).toBe(true);
     expect(note.textContent).toBe("File mode changed from 100644 to 100755 · now executable");
   });
 
@@ -626,7 +626,7 @@ describe("DiffPane file-level threads", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    const block = document.querySelector(".file-threads-block");
+    const block = document.querySelector("[data-file-threads-block]");
     expect(block).toBeTruthy();
     expect(block!.textContent).toContain("this whole file needs work");
     // It renders BEFORE the diff table, not inside it — the diff table has no
@@ -641,15 +641,15 @@ describe("DiffPane file-level threads", () => {
   it("opening the file composer renders it in the file-threads block", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     act(() => openFileComposer("src/widget.ts"));
-    const block = document.querySelector(".file-threads-block");
+    const block = document.querySelector("[data-file-threads-block]");
     expect(block?.textContent).toContain("New comment on this file");
     // The file composer wears `data-pin` — one of `isPinned`'s DOM sources.
-    expect(block?.querySelector(".file-comment-composer[data-pin]")).toBeTruthy();
+    expect(block?.querySelector("[data-file-comment-composer][data-pin]")).toBeTruthy();
   });
 
   it("shows no block at all when there's neither a thread nor an open composer", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
-    expect(document.querySelector(".file-threads-block")).toBeNull();
+    expect(document.querySelector("[data-file-threads-block]")).toBeNull();
   });
 
   it("submitting the file composer via 'Start a review' posts subjectType FILE, mode review, and closes on success", async () => {
@@ -826,7 +826,7 @@ describe("DiffPane unified view anchoring", () => {
     });
     expect(screen.getByText("New comment on line R7")).toBeTruthy();
     // The composer wears `data-pin` — one of `isPinned`'s DOM sources.
-    expect(document.querySelector(".comment-card.draft[data-pin]")).toBeTruthy();
+    expect(document.querySelector('[data-comment-card][data-draft="true"][data-pin]')).toBeTruthy();
     // Its row is a place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
     expect(document.querySelector("tr.comment-row.composer[data-place-block]")).toBeTruthy();
   });
@@ -981,7 +981,7 @@ describe("DiffPane blame gutter affordance", () => {
     expect(useUi.getState().blamePanelOpen).toBe(true);
     const popover = screen.getByRole("dialog", { name: "Blame" });
     expect(popover).toBeTruthy();
-    expect(popover.className).toContain("blame-popover");
+    expect(popover.hasAttribute("data-blame-popover")).toBe(true);
 
     // The open trigger stays mounted as the popover's anchor (the strip
     // would otherwise unmount on mouse-leave and take the anchor with it).
@@ -1081,10 +1081,10 @@ describe("DiffPane notes", () => {
     act(() => openNoteForm("RIGHT", 8));
     expect(screen.getByPlaceholderText("Name (required)")).toBeTruthy();
     // The note form wears `data-pin` — one of `isPinned`'s DOM sources.
-    expect(document.querySelector(".note-form[data-pin]")).toBeTruthy();
+    expect(document.querySelector("[data-note-form][data-pin]")).toBeTruthy();
     // Its row is a place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
     expect(
-      document.querySelector(".note-form")?.closest("tr")?.hasAttribute("data-place-block"),
+      document.querySelector("[data-note-form]")?.closest("tr")?.hasAttribute("data-place-block"),
     ).toBe(true);
 
     fireEvent.change(screen.getByPlaceholderText("Name (required)"), {
@@ -1161,9 +1161,9 @@ describe("DiffPane note chip popover dismissal", () => {
       makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    expect(document.querySelector(".note-popover")).toBeTruthy();
+    expect(document.querySelector("[data-note-popover]")).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(document.querySelector(".note-popover")).toBeNull();
+    expect(document.querySelector("[data-note-popover]")).toBeNull();
   });
 
   it("a pointerdown outside the popover closes it", () => {
@@ -1173,9 +1173,9 @@ describe("DiffPane note chip popover dismissal", () => {
       makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    expect(document.querySelector(".note-popover")).toBeTruthy();
+    expect(document.querySelector("[data-note-popover]")).toBeTruthy();
     fireEvent.pointerDown(document.body);
-    expect(document.querySelector(".note-popover")).toBeNull();
+    expect(document.querySelector("[data-note-popover]")).toBeNull();
   });
 
   it("a pointerdown INSIDE the popover does not close it", () => {
@@ -1185,10 +1185,10 @@ describe("DiffPane note chip popover dismissal", () => {
       makeNotes([makeNote({ name: "needs-tests", side: "RIGHT", line: 8 })]),
     );
     fireEvent.click(screen.getByText(/needs-tests/));
-    const popover = document.querySelector(".note-popover");
+    const popover = document.querySelector("[data-note-popover]");
     expect(popover).toBeTruthy();
     if (popover) fireEvent.pointerDown(popover);
-    expect(document.querySelector(".note-popover")).toBeTruthy();
+    expect(document.querySelector("[data-note-popover]")).toBeTruthy();
   });
 
   // `renameNote` used to be void, and this popover closed on Save
@@ -1211,7 +1211,7 @@ describe("DiffPane note chip popover dismissal", () => {
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Rename failed/i));
     // Still open, with the typed edits intact — not discarded.
-    expect(document.querySelector(".note-popover")).toBeTruthy();
+    expect(document.querySelector("[data-note-popover]")).toBeTruthy();
     expect(nameInput.value).toBe("actually done");
     expect(noteInput.value).toBe("fixed in the last commit");
   });
@@ -1317,11 +1317,11 @@ describe("DiffPane comment editing", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     queryClient.setQueryData(reviewKey(fixtureRef), review);
     fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea");
     expect(textarea?.value).toBe("a comment");
     // The open edit draft wears `data-pin` on its card — one of `isPinned`'s
     // DOM sources.
-    expect(textarea?.closest(".comment-card")?.getAttribute("data-pin")).toBe("true");
+    expect(textarea?.closest("[data-comment-card]")?.getAttribute("data-pin")).toBe("true");
     fireEvent.change(textarea!, { target: { value: "sharper wording" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() =>
@@ -1354,7 +1354,7 @@ describe("DiffPane comment editing", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     queryClient.setQueryData(reviewKey(fixtureRef), review);
     fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
     fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
@@ -1388,7 +1388,7 @@ describe("DiffPane comment editing", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     queryClient.setQueryData(reviewKey(fixtureRef), review);
     fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
 
     const file = new File([new Uint8Array([137, 80])], "s.png", { type: "image/png" });
     fireEvent.paste(textarea, { clipboardData: { files: [file], types: ["Files"] } });
@@ -1456,7 +1456,7 @@ describe("DiffPane comment editing", () => {
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
     fireEvent.change(textarea, { target: { value: "sharper wording" } });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     await waitFor(() =>
@@ -1481,7 +1481,7 @@ describe("DiffPane comment editing", () => {
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     fireEvent.click(screen.getByText("Edit"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
     fireEvent.change(textarea, { target: { value: "abandoned edit" } });
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.getByText("a comment")).toBeTruthy(); // back to the read view, unsaved
@@ -1657,7 +1657,7 @@ describe("DiffPane comment affordances", () => {
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     const chip = screen.getByText("Outdated");
-    expect(chip.className).toContain("outdated-chip");
+    expect(chip.hasAttribute("data-outdated-chip")).toBe(true);
     expect(chip.getAttribute("title")).toBeNull();
     // The chip span isn't a native focus target (decorative info, not an
     // interactive affordance — see Tooltip.tsx's opt-in `tabIndex`), so its
@@ -1860,7 +1860,7 @@ describe("DiffPane thread reply composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
     const textarea = screen.getByPlaceholderText("Reply…");
     // The reply box wears `data-pin` — one of `isPinned`'s DOM sources.
-    expect(document.querySelector(".reply-box[data-pin]")).toBeTruthy();
+    expect(document.querySelector("[data-reply-box][data-pin]")).toBeTruthy();
     fireEvent.change(textarea, { target: { value: "sounds good" } });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     await waitFor(() =>
@@ -2052,7 +2052,7 @@ const highlightedByText = (): Map<string, string> => {
       (child) =>
         !child.classList.contains("marker") &&
         !child.classList.contains("line-actions") &&
-        !child.classList.contains("chip-cluster") &&
+        !child.hasAttribute("data-chip-cluster") &&
         child.closest(".line-actions") === null,
     );
     if (span) map.set(span.textContent ?? "", span.innerHTML);
@@ -2653,11 +2653,13 @@ describe("DiffPane split resize handle", () => {
     const rows = document.querySelectorAll("tr.comment-row");
     expect(rows).toHaveLength(1);
     const cell = rows[0]!.querySelector('td[data-comment-side="RIGHT"]')!;
-    expect(cell.matches(".thread, .comment-card")).toBe(false);
+    expect(cell.matches("[data-thread], [data-comment-card]")).toBe(false);
     const children = Array.from(cell.children);
-    expect(children.every((child) => child.matches(".thread, .comment-card"))).toBe(true);
-    expect(children.some((child) => child.matches(".thread"))).toBe(true);
-    expect(children.some((child) => child.matches(".comment-card"))).toBe(true);
+    expect(children.every((child) => child.matches("[data-thread], [data-comment-card]"))).toBe(
+      true,
+    );
+    expect(children.some((child) => child.matches("[data-thread]"))).toBe(true);
+    expect(children.some((child) => child.matches("[data-comment-card]"))).toBe(true);
   });
 });
 
@@ -3297,18 +3299,18 @@ describe("DiffPane offline local comments", () => {
   it("renders a local comment with the pending-sync chip instead of the pending chip", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [localThread()] }));
     expect(screen.getByText("written offline")).toBeTruthy();
-    const chip = document.querySelector(".local-chip")!;
+    const chip = document.querySelector("[data-local-chip]")!;
     expect(chip.textContent).toContain("pending sync");
-    expect(chip.querySelector("svg.cloud-off-icon")).toBeTruthy();
+    expect(chip.querySelector("svg[data-cloud-off-icon]")).toBeTruthy();
     // ONE offline story per comment: the plain "pending" chip stays off.
-    expect(document.querySelector(".pending-chip")).toBeNull();
+    expect(document.querySelector("[data-pending-chip]")).toBeNull();
   });
 
   it("shows a sync-failed chip carrying the replay error", () => {
     const thread = localThread();
     thread.comments = [{ ...thread.comments[0]!, syncError: "GraphQL: kaboom" }];
     renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
-    const chip = document.querySelector<HTMLElement>(".sync-error-chip")!;
+    const chip = document.querySelector<HTMLElement>("[data-sync-error]")!;
     expect(chip.textContent).toContain("sync failed");
     // The chip is a non-interactive span, so its tooltip is hover-only
     // (focus wiring is opt-in for natively focusable triggers) — open it
@@ -3367,13 +3369,13 @@ describe("DiffPane offline local comments", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, makeReview({ threads: [thread] }));
-    const reply = document.querySelector(".comment-card.reply")!;
+    const reply = document.querySelector('[data-comment-card][data-reply="true"]')!;
     expect(reply.textContent).toContain("reply written offline");
-    expect(reply.querySelector(".local-chip")).toBeTruthy();
+    expect(reply.querySelector("[data-local-chip]")).toBeTruthy();
     // The synced root keeps its reactions; the local reply gets none.
-    const root = document.querySelector(".comment-card:not(.reply)")!;
-    expect(root.querySelector(".reactions")).toBeTruthy();
-    expect(reply.querySelector(".reactions")).toBeNull();
+    const root = document.querySelector('[data-comment-card]:not([data-reply="true"])')!;
+    expect(root.querySelector("[data-reactions]")).toBeTruthy();
+    expect(reply.querySelector("[data-reactions]")).toBeNull();
   });
 });
 
@@ -4303,8 +4305,8 @@ describe("author chip (#15) — ThreadComment", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    const block = document.querySelector(".file-threads-block")!;
-    expect(block.querySelector(".author-chip")).toBeTruthy();
+    const block = document.querySelector("[data-file-threads-block]")!;
+    expect(block.querySelector("[data-author-chip]")).toBeTruthy();
   });
 
   it("shows no Author chip on a thread comment from someone other than the PR author", () => {
@@ -4324,8 +4326,8 @@ describe("author chip (#15) — ThreadComment", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    const block = document.querySelector(".file-threads-block")!;
-    expect(block.querySelector(".author-chip")).toBeNull();
+    const block = document.querySelector("[data-file-threads-block]")!;
+    expect(block.querySelector("[data-author-chip]")).toBeNull();
   });
 
   it("matches case-insensitively, since GitHub logins are", () => {
@@ -4345,8 +4347,8 @@ describe("author chip (#15) — ThreadComment", () => {
       ],
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
-    const block = document.querySelector(".file-threads-block")!;
-    expect(block.querySelector(".author-chip")).toBeTruthy();
+    const block = document.querySelector("[data-file-threads-block]")!;
+    expect(block.querySelector("[data-author-chip]")).toBeTruthy();
   });
 
   it("is absent for every comment when the session's pr.author never resolved", () => {
@@ -4367,8 +4369,8 @@ describe("author chip (#15) — ThreadComment", () => {
     });
     const sessionNoAuthor = makeSession({ pr: { ...makeSession().pr, author: undefined } });
     renderDiffPane(DIFF_WITH_CONTEXT, review, emptyNotes, sessionNoAuthor);
-    const block = document.querySelector(".file-threads-block")!;
-    expect(block.querySelector(".author-chip")).toBeNull();
+    const block = document.querySelector("[data-file-threads-block]")!;
+    expect(block.querySelector("[data-author-chip]")).toBeNull();
   });
 });
 
@@ -4807,7 +4809,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(useUi.getState().panels.active).toBe("p1");
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().noteForm).toEqual({ side: "RIGHT", line: 7 });
-    expect(document.querySelector(".note-form")).toBeTruthy();
+    expect(document.querySelector("[data-note-form]")).toBeTruthy();
   });
 
   it("when focus is on the right pane, clicking add comment on the left pane opens for the left pane line, not the focused right line", async () => {
@@ -5344,7 +5346,7 @@ describe("a line blame lives as long as its row", () => {
     expect(useUi.getState().blamePanelOpen).toBe(false);
     // The added line's own actions: one Blame, for its RIGHT side.
     expect(screen.getAllByRole("button", { name: "Blame this line" })).toHaveLength(1);
-    expect(document.querySelector(".blame-popover")).toBeNull();
+    expect(document.querySelector("[data-blame-popover]")).toBeNull();
     expect(asked.filter((url) => url.includes("/blame"))).toEqual([]);
   });
 

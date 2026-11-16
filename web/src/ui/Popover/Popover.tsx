@@ -10,11 +10,15 @@ import {
   type RefObject,
 } from "react";
 import { Popover as BasePopover } from "@base-ui/react";
+import { css, cx } from "styled-system/css";
 
-import { cx } from "../../lib/cx.ts";
 import { shouldCancelNestedClose } from "../surface.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
-import styles from "./Popover.module.css";
+
+const popoverPopupClass = css({
+  boxSizing: "border-box",
+  transition: "[opacity 150ms ease-out, transform 150ms ease-out]",
+});
 
 interface PopoverContextValue {
   popupRef: RefObject<HTMLElement | null>;
@@ -121,8 +125,9 @@ export const PopoverPopup = forwardRef<HTMLElement, PopoverPopupProps>(function 
             kind="popover"
             tone={tone}
             as={as}
+            data-popover-popup=""
             {...popupProps}
-            className={cx(styles["popover"], popupClassName, selfClassName)}
+            className={cx(popoverPopupClass, popupClassName, selfClassName)}
           >
             {children}
           </Surface>

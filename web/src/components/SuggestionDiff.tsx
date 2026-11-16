@@ -37,6 +37,8 @@
 
 import { createContext, memo, useContext, useMemo, useRef, type ReactNode } from "react";
 import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
+import { css, cva, cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 
 import { markdown } from "../markdown.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
@@ -51,6 +53,116 @@ import {
   type HighlightSide,
 } from "../queries.ts";
 import { Tooltip } from "./Tooltip.tsx";
+
+export const suggestionRecipe = sva({
+  slots: ["root", "head", "table", "note", "num", "sign", "code"],
+  base: {
+    root: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    head: {
+      fontSize: "small",
+      fontWeight: "semibold",
+      color: "text.muted",
+      paddingBlock: "1",
+      paddingInline: "0",
+    },
+    table: {
+      width: "full",
+      borderCollapse: "collapse",
+      fontFamily: "mono",
+      fontSize: "small",
+      lineHeight: "[1.5]",
+      background: "bg",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border.muted",
+      borderRadius: "control",
+      "& :where(td)": {
+        paddingBlock: "0",
+        paddingInline: "3",
+        whiteSpace: "pre",
+        borderStyle: "none",
+      },
+      "& .hl-section, & .hl-strong, & .hl-emphasis": {
+        fontWeight: "normal",
+        fontStyle: "normal",
+      },
+    },
+    note: {
+      fontSize: "small",
+      color: "text.muted",
+      paddingBlock: "1",
+      paddingInline: "0",
+    },
+    num: {
+      color: "text.muted",
+      textAlign: "right",
+      userSelect: "none",
+      minWidth: "[2.5em]",
+    },
+    sign: {
+      userSelect: "none",
+      width: "[1em]",
+      paddingBlock: "0",
+      paddingInline: "1",
+    },
+    code: {
+      width: "full",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+    },
+  },
+});
+
+const suggestionClasses = suggestionRecipe();
+
+const suggestionRowRecipe = cva({
+  base: {},
+  variants: {
+    kind: {
+      add: {
+        "& [data-excerpt-code]": {
+          background: "add.bg",
+        },
+        "& [data-excerpt-num], & [data-excerpt-sign]": {
+          background: "add.gutter",
+        },
+      },
+      del: {
+        "& [data-excerpt-code]": {
+          background: "del.bg",
+        },
+        "& [data-excerpt-num], & [data-excerpt-sign]": {
+          background: "del.gutter",
+        },
+      },
+    },
+  },
+});
+
+const proseSegmentClass = css({
+  "& > :first-child": {
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- strip outer margin on markdown prose between suggestion blocks
+    marginBlockStart: "0",
+  },
+  "& > :last-child": {
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- strip outer margin on markdown prose between suggestion blocks
+    marginBlockEnd: "0",
+  },
+});
+
+const suggestionBodyClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const applyLinkClass = css({
+  textDecoration: "none",
+});
 
 /**
  * The line range a suggestion in scope would replace, with its current text —
@@ -96,7 +208,12 @@ const ProseSegment = ({ text, delayMs }: { text: string; delayMs?: number }): Re
   const fenceHighlighters = useFenceHighlight(proseRef, rendered.fences, html, { delayMs });
   return (
     <>
-      <div ref={proseRef} className="comment-prose" dangerouslySetInnerHTML={html} />
+      <div
+        ref={proseRef}
+        data-suggestion-prose=""
+        className={proseSegmentClass}
+        dangerouslySetInnerHTML={html}
+      />
       {fenceHighlighters}
     </>
   );
@@ -113,11 +230,19 @@ const Row = memo(function Row({
 }): ReactNode {
   const innerHtml = useMemo(() => ({ __html: html }), [html]);
   return (
-    <tr className={`excerpt-${kind}`}>
-      <td className="excerpt-num">{number ?? ""}</td>
-      <td className="excerpt-sign">{kind === "add" ? "+" : "−"}</td>
+    <tr data-row-kind={kind} className={suggestionRowRecipe({ kind })}>
+      <td data-excerpt-num="" className={suggestionClasses.num}>
+        {number ?? ""}
+      </td>
+      <td data-excerpt-sign="" className={suggestionClasses.sign}>
+        {kind === "add" ? "+" : "−"}
+      </td>
       {/* Never markdown: escaped text first, then sanitized server highlight spans. */}
-      <td className="excerpt-code" dangerouslySetInnerHTML={innerHtml} />
+      <td
+        data-excerpt-code=""
+        className={suggestionClasses.code}
+        dangerouslySetInnerHTML={innerHtml}
+      />
     </tr>
   );
 });
@@ -182,9 +307,11 @@ export const SuggestionDiff = ({
     [added, addedLines, language],
   );
   return (
-    <div className="suggestion">
-      <div className="suggestion-head">Suggested change</div>
-      <table className="suggestion-diff">
+    <div data-suggestion="" className={suggestionClasses.root}>
+      <div data-suggestion-head="" className={suggestionClasses.head}>
+        Suggested change
+      </div>
+      <table data-suggestion-diff="" className={suggestionClasses.table}>
         <tbody>
           {removedHtml.map((html, index) => (
             // Both sides are read-only snapshots of one render; duplicate lines
@@ -202,7 +329,7 @@ export const SuggestionDiff = ({
         </tbody>
       </table>
       {added.length === 0 && (
-        <div className="suggestion-note">
+        <div data-suggestion-note="" className={suggestionClasses.note}>
           {removed.length === 0
             ? // No removed side to point at, so the copy can't claim "the line(s)
               // above" — all that's honest here is what the block itself says.
@@ -211,9 +338,14 @@ export const SuggestionDiff = ({
         </div>
       )}
       {url && (
-        <div className="suggestion-note">
+        <div data-suggestion-note="" className={suggestionClasses.note}>
           <Tooltip content="purr can't commit suggestions — GitHub has no API for it. Open the comment on github.com to apply this one.">
-            <a href={url} target="_blank" rel="noreferrer">
+            <a
+              className={cx(button({ variant: "ghost", size: "sm" }), applyLinkClass)}
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+            >
               Apply on github.com
             </a>
           </Tooltip>
@@ -251,7 +383,7 @@ export const SuggestionBody = ({
 }: SuggestionBodyProps): ReactNode => {
   const segments = useMemo(() => parseComment(text), [text]);
   return (
-    <div ref={containerRef} className={className}>
+    <div ref={containerRef} data-suggestion-body="" className={cx(suggestionBodyClass, className)}>
       {segments.map((segment, index) =>
         segment.kind === "text" ? (
           <ProseSegment key={index} text={segment.text} delayMs={delayMs} />

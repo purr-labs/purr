@@ -201,7 +201,7 @@ describe.each(["unified", "split"] as const)("the hover strip (%s)", (view) => {
     const host = row.querySelector<HTMLElement>('[data-action-host][data-action-line="30"]')!;
     expect(host.querySelector(".blame-button[data-blame-open]")).toBeTruthy();
     expect(document.querySelectorAll(".line-actions")).toHaveLength(1);
-    expect(document.querySelector(".blame-popover")).toBeTruthy();
+    expect(document.querySelector("[data-blame-popover]")).toBeTruthy();
   });
 
   it("the comment button opens the composer on the hovered line", async () => {

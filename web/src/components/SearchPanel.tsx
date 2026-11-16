@@ -18,7 +18,6 @@ import { queryProblem, type QueryProblem } from "@purr/search-query";
 import { jumpToSearchResult } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
-import { cx } from "../lib/cx.ts";
 import { fileInScope, filesInScope } from "../lib/files.ts";
 import { markRanges } from "../lib/markRanges.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
@@ -41,18 +40,326 @@ import { useBlobHighlight, type HighlightRepoRef } from "../lib/useBlobHighlight
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useCommitDetail, useSearch, useSession } from "../queries.ts";
 import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
-import { Button } from "../ui/Button/Button.tsx";
-import { Kbd } from "../ui/Kbd/Kbd.tsx";
-import { Segmented } from "../ui/Segmented/Segmented.tsx";
-import { Sheet, SheetKeys } from "../ui/Sheet/Sheet.tsx";
+import { css, sva } from "styled-system/css";
+import { Button, Kbd, Segmented, Sheet, SheetKeys, Text } from "@/ui";
 import { formatChord, matchesShortcut, shortcutText } from "../lib/shortcuts.ts";
 import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { SearchCrumbMenu } from "./SearchCrumbMenu.tsx";
-import jb from "./JumpBar.module.css";
-import styles from "./SearchPanel.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+const searchPanelClass = css({
+  display: "flex",
+  flexDirection: "column",
+  paddingBlock: "5",
+  paddingInline: "5.5",
+  minHeight: "[0]",
+  overflowX: "hidden",
+  overflowY: "hidden",
+});
+
+const searchHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  paddingBlockEnd: "4",
+});
+
+const searchInputRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  paddingBlockEnd: "4",
+});
+
+const searchInputClass = css({
+  flex: "[1]",
+  width: "full",
+  font: "[inherit]",
+  background: "bg",
+  color: "text",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "control",
+  paddingBlock: "3",
+  paddingInline: "4",
+});
+
+const searchLinesClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  paddingBlockEnd: "3",
+});
+
+const searchCtxClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const searchCtxInputClass = css({
+  width: "[56px]",
+  font: "[inherit]",
+  background: "bg",
+  color: "text",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "control",
+  paddingBlock: "1",
+  paddingInline: "3",
+});
+
+const searchCrumbsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  minWidth: "[0]",
+  paddingBlockEnd: "4",
+  fontSize: "caption",
+});
+
+const crumbSepClass = css({
+  color: "text.muted",
+  userSelect: "none",
+  fontSize: "caption",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+});
+
+const clearPathBtnClass = css({
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "2",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "sm",
+  height: "[20px]",
+  whiteSpace: "nowrap",
+  maxWidth: "[280px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  border: "none",
+  background: "transparent",
+  color: "text.muted",
+  font: "[inherit]",
+  fontSize: "caption",
+  cursor: "pointer",
+  "&:hover": {
+    background: "control.bg",
+    color: "text",
+  },
+});
+
+const clearPathIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+  // oxlint-disable-next-line @pandacss/prefer-token -- 0.3em icon gap preserves .mark-icon geometry
+  paddingInlineEnd: "[0.3em]",
+});
+
+const searchEmptyClass = css({
+  display: "grid",
+  placeItems: "center",
+  height: "full",
+  color: "text.muted",
+});
+
+const searchWidenClass = css({
+  display: "flex",
+  justifyContent: "center",
+  gap: "3",
+  paddingBlockStart: "4",
+});
+
+const searchSummaryClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  paddingBlockEnd: "3",
+});
+
+const searchResultsClass = css({
+  flex: "[1]",
+  overflowY: "auto",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4.5",
+});
+
+const searchSectionLabelClass = css({
+  fontSize: "small",
+  fontWeight: "semibold",
+  color: "text.muted",
+  paddingBlockStart: "2",
+});
+
+const searchGroupClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+});
+
+const searchGroupPathClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  paddingBlockEnd: "1",
+  wordBreak: "break-all",
+});
+
+const footerKeyClass = css({
+  paddingInlineStart: "2",
+});
+
+export const searchResultRecipe = sva({
+  slots: ["row", "line", "sign", "text"],
+  base: {
+    row: {
+      display: "flex",
+      alignItems: "stretch",
+      gap: "0",
+      width: "full",
+      textAlign: "left",
+      background: "transparent",
+      border: "none",
+      borderRadius: "control",
+      padding: "0",
+      color: "text",
+      cursor: "pointer",
+      fontFamily: "mono",
+      fontSize: "caption",
+      lineHeight: "[18px]",
+      overflow: "hidden",
+      transition: "[none]",
+      "&:hover": {
+        background: "bg.sunken",
+      },
+    },
+    line: {
+      color: "text.muted",
+      flexShrink: "[0]",
+      minWidth: "[3em]",
+      paddingBlock: "1",
+      paddingInlineStart: "3",
+      paddingInlineEnd: "2",
+      textAlign: "right",
+      fontVariantNumeric: "tabular-nums",
+      userSelect: "none",
+    },
+    sign: {
+      color: "text.muted",
+      flexShrink: "[0]",
+      width: "[1.25em]",
+      paddingBlock: "1",
+      paddingInlineStart: "0",
+      paddingInlineEnd: "1",
+      textAlign: "center",
+      userSelect: "none",
+    },
+    text: {
+      flex: "[1]",
+      minWidth: "[0]",
+      paddingBlock: "1",
+      paddingInline: "3",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+      "& mark": {
+        background: "[color-mix(in srgb, {colors.yellow} 45%, transparent)]",
+        color: "inherit",
+        borderRadius: "2xs",
+      },
+      "& .hl-section, & .hl-strong, & .hl-emphasis": {
+        fontWeight: "normal",
+        fontStyle: "normal",
+      },
+    },
+  },
+  variants: {
+    kind: {
+      add: {
+        row: {
+          background: "add.bg",
+          "&:hover": {
+            background: "[color-mix(in srgb, {colors.add.bg} 88%, {colors.text})]",
+          },
+        },
+        line: {
+          background: "add.gutter",
+        },
+        sign: {
+          background: "add.gutter",
+        },
+      },
+      del: {
+        row: {
+          background: "del.bg",
+          "&:hover": {
+            background: "[color-mix(in srgb, {colors.del.bg} 88%, {colors.text})]",
+          },
+        },
+        line: {
+          background: "del.gutter",
+        },
+        sign: {
+          background: "del.gutter",
+        },
+      },
+      context: {
+        row: {
+          background: "transparent",
+        },
+      },
+      repo: {
+        row: {
+          background: "transparent",
+        },
+      },
+    },
+    active: {
+      true: {
+        row: {
+          background: "bg.sunken",
+          boxShadow: "[inset 0 0 0 1px {colors.accent}]",
+        },
+      },
+      false: {},
+    },
+  },
+  compoundVariants: [
+    {
+      kind: "add",
+      active: true,
+      css: {
+        row: {
+          background: "[color-mix(in srgb, {colors.add.bg} 88%, {colors.text})]",
+        },
+      },
+    },
+    {
+      kind: "del",
+      active: true,
+      css: {
+        row: {
+          background: "[color-mix(in srgb, {colors.del.bg} 88%, {colors.text})]",
+        },
+      },
+    },
+  ],
+  defaultVariants: {
+    kind: "repo",
+    active: false,
+  },
+});
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -150,34 +457,34 @@ export const SearchStatusLine = ({
 }: SearchStatusLineProps): ReactNode => {
   switch (status) {
     case "idle":
-      return <div className="empty">Type to search.</div>;
+      return <div className={searchEmptyClass}>Type to search.</div>;
     case "unsearchable": {
       if (problem === null) return null;
       const text = queryProblemText(problem, "Search");
       return (
-        <div className="empty">
+        <div className={searchEmptyClass}>
           {text.sentence}
           {text.hint && <div>{text.hint}</div>}
         </div>
       );
     }
     case "searching":
-      return <LoadingLine text="Searching…" className="empty" />;
+      return <LoadingLine text="Searching…" className={searchEmptyClass} />;
     case "failed":
       if (isSnapshotChangedError(error) && hasResults) {
-        return <div className={styles["search-summary"]}>{summary}</div>;
+        return <div className={searchSummaryClass}>{summary}</div>;
       }
       return (
-        <div className="empty">
+        <div className={searchEmptyClass}>
           {isSnapshotChangedError(error) ? SNAPSHOT_CHANGED_NOTICE : "Search failed"}
         </div>
       );
     case "empty":
       return (
         <>
-          <div className="empty">No matches · {axes}</div>
+          <div className={searchEmptyClass}>No matches · {axes}</div>
           {(canWidenScope || canWidenPath) && (
-            <div className={styles["search-widen"]}>
+            <div className={searchWidenClass}>
               {canWidenScope && (
                 <Button variant="ghost" onClick={onWidenScope}>
                   Search all changes
@@ -193,7 +500,7 @@ export const SearchStatusLine = ({
         </>
       );
     case "results":
-      return <div className={styles["search-summary"]}>{summary}</div>;
+      return <div className={searchSummaryClass}>{summary}</div>;
   }
 };
 
@@ -310,24 +617,21 @@ const SearchGroup = ({
   );
 
   return (
-    <div ref={groupRef} data-group-path={group.path} className={styles["search-group"]}>
-      <div className={styles["search-group-path"]}>{group.path}</div>
+    <div ref={groupRef} data-group-path={group.path} className={searchGroupClass}>
+      <div className={searchGroupPathClass}>{group.path}</div>
       {group.results.map((result, rowIdx) => {
         const index = indexOfResult.get(result) ?? 0;
         const kind = rowKind(result);
         const sign = resultSign(kind);
+        const rowClasses = searchResultRecipe({ kind, active: index === activeIndex });
         return (
           <Tooltip key={index} layer="popover" content="Jump to this line">
             <button
               type="button"
               disabled={!actionable}
               data-kind={kind}
-              className={cx(
-                styles["search-result"],
-                styles[`search-result-${kind}`],
-                styles[kind],
-                index === activeIndex && styles["active"],
-              )}
+              data-active={index === activeIndex ? "" : undefined}
+              className={rowClasses.row}
               onFocus={() => onActivate(index)}
               onClick={(event) => onOpen(result, { split: event.metaKey || event.ctrlKey })}
               onKeyDown={(event) => {
@@ -338,12 +642,13 @@ const SearchGroup = ({
                 }
               }}
             >
-              <span className={styles["search-result-line"]}>{result.line}</span>
-              <span className={styles["search-result-sign"]} aria-hidden="true">
+              <span className={rowClasses.line}>{result.line}</span>
+              <span className={rowClasses.sign} aria-hidden="true">
                 {sign}
               </span>
               <span
-                className={cx("search-result-text", styles["search-result-text"])}
+                data-search-result-text=""
+                className={rowClasses.text}
                 dangerouslySetInnerHTML={rowHtmls[rowIdx]}
               />
             </button>
@@ -604,11 +909,13 @@ export const SearchPanel = (): ReactNode => {
       trap="manual"
       restoreFocus={false}
       aria-label="Search"
-      className={styles["search-panel"]}
+      className={searchPanelClass}
       onKeyDown={onPanelKeyDown}
     >
-      <header className={styles["search-header"]}>
-        <h3>Search</h3>
+      <header className={searchHeaderClass}>
+        <Text as="div" role="heading" aria-level={3} size="body" weight="semibold">
+          Search
+        </Text>
         <Button
           variant="ghost"
           aria-label="Close search"
@@ -617,10 +924,10 @@ export const SearchPanel = (): ReactNode => {
           <X size={16} aria-hidden="true" />
         </Button>
       </header>
-      <div className={styles["search-input-row"]}>
+      <div className={searchInputRowClass}>
         <input
           {...NO_AUTOCORRECT}
-          className={styles["search-input"]}
+          className={searchInputClass}
           type="search"
           placeholder="Search…"
           autoFocus
@@ -640,15 +947,16 @@ export const SearchPanel = (): ReactNode => {
         >
           <Button
             variant="ghost"
+            size="xs"
+            shape="pill"
             tabIndex={0}
-            className={styles["search-help"]}
             aria-label="Search syntax help"
           >
             ?
           </Button>
         </Tooltip>
       </div>
-      <div className={styles["search-lines"]}>
+      <div className={searchLinesClass}>
         <Segmented<SearchMode>
           size="mini"
           aria-label="Search lines"
@@ -657,14 +965,21 @@ export const SearchPanel = (): ReactNode => {
           options={MODES.map((value) => ({ value, label: LINE_LABELS[value] }))}
         />
         {mode === "context" && (
-          <label className={styles["search-ctx"]}>
+          <label className={searchCtxClass}>
             ±
-            <input type="number" min={0} max={SEARCH_MAX_CTX} value={ctx} onChange={ctxOnChange} />
+            <input
+              type="number"
+              min={0}
+              max={SEARCH_MAX_CTX}
+              value={ctx}
+              onChange={ctxOnChange}
+              className={searchCtxInputClass}
+            />
             lines
           </label>
         )}
       </div>
-      <div className={styles["search-crumbs"]}>
+      <div className={searchCrumbsClass}>
         <SearchCrumbMenu
           ariaLabel={`Search revision: ${revisionLabel}`}
           icon={<CommitIcon />}
@@ -677,7 +992,7 @@ export const SearchPanel = (): ReactNode => {
             if (activeCommit === null) setSearchScope(key);
           }}
         />
-        <span className={jb["jb-sepc"]}>/</span>
+        <span className={crumbSepClass}>/</span>
         <SearchCrumbMenu
           ariaLabel={`Search path: ${currentPath ?? "All files"}`}
           icon={currentPath !== null && !currentPath.endsWith("/") ? <FileIcon /> : <FolderIcon />}
@@ -692,11 +1007,11 @@ export const SearchPanel = (): ReactNode => {
         {currentPath !== null && (
           <button
             type="button"
-            className={cx("btn btn-quiet", jb["jb-seg-btn"], styles["search-clear-path"])}
+            className={clearPathBtnClass}
             aria-label="Clear the folder: search all files"
             onClick={() => setSearchPath(null)}
           >
-            <X size={12} className="inline-icon mark-icon" aria-hidden="true" />
+            <X size={12} className={clearPathIconClass} aria-hidden="true" />
             all files
           </button>
         )}
@@ -714,12 +1029,12 @@ export const SearchPanel = (): ReactNode => {
         onWidenPath={() => setSearchPath(null)}
       />
       {results.length > 0 && (
-        <div ref={resultsRef} className={styles["search-results"]}>
+        <div ref={resultsRef} className={searchResultsClass}>
           <Fragment key={resultSetKey}>
             {sections.map((section) => (
               <Fragment key={section.key}>
                 {section.label !== null && (
-                  <div className={styles["search-section-label"]} data-search-section={section.key}>
+                  <div className={searchSectionLabelClass} data-search-section={section.key}>
                     {section.label}
                   </div>
                 )}
@@ -745,16 +1060,16 @@ export const SearchPanel = (): ReactNode => {
         </div>
       )}
       <SheetKeys>
-        <span>
+        <span className={footerKeyClass}>
           <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd> move
         </span>
-        <span>
+        <span className={footerKeyClass}>
           <Kbd>{shortcutText("search.openResult")}</Kbd> open in diff
         </span>
-        <span>
+        <span className={footerKeyClass}>
           <Kbd>{shortcutText("search.openResultSplit")}</Kbd> open in split
         </span>
-        <span>
+        <span className={footerKeyClass}>
           <Kbd>{formatChord({ key: "Escape" })}</Kbd> close
         </span>
       </SheetKeys>

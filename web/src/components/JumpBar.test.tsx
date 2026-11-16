@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
@@ -106,7 +108,7 @@ describe("JumpBar's History button", () => {
     expect(useUi.getState().blamePanelOpen).toBe(true);
     const popover = screen.getByRole("dialog", { name: "History" });
     expect(popover).toBeTruthy();
-    expect(popover.className).toContain("blame-popover");
+    expect(popover.hasAttribute("data-blame-popover")).toBe(true);
 
     // Close button dismisses popover
     const closeBtn = popover.querySelector("header button")!;
@@ -139,7 +141,7 @@ describe("JumpBar path tooltip", () => {
     withTruncatedElements(() => {
       renderWithData(<JumpBar />);
       const label = screen.getByText("src/deep");
-      expect(label.className).toContain("content-path");
+      expect(label.hasAttribute("data-folder-label")).toBe(true);
       expect(hoverTooltipTextOf(label)).toBe("src/deep");
     });
   });
@@ -547,7 +549,7 @@ describe("JumpBar nothingToReview file", () => {
     expect(screen.queryByRole("checkbox", { name: /Reviewed/ })).toBeNull();
     const neutral = screen.getByTitle("Only whitespace changed. Show whitespace to review it.");
     expect(neutral).toBeTruthy();
-    expect(neutral.classList.contains("sb-nothing-to-review")).toBe(true);
+    expect(neutral.hasAttribute("data-nothing-to-review")).toBe(true);
     expect(iconText(neutral)).toBe("[equal-approximately]");
 
     // 2. In the ⋯ menu: CheckboxItem is omitted
@@ -578,5 +580,86 @@ describe("JumpBar nothingToReview file", () => {
     // In the ⋯ menu: includes Reviewed
     await openMore();
     expect(screen.getByRole("menuitemcheckbox", { name: /Reviewed/ })).toBeTruthy();
+  });
+});
+
+const blockOf = (src: string, name: string): string => {
+  const start = src.indexOf(`const ${name} =`);
+  if (start === -1) throw new Error(`missing ${name}`);
+  const end = src.indexOf("});", start);
+  return src.slice(start, end + 3);
+};
+
+describe("jump bar at narrow widths", () => {
+  const jumpBarSrc = readFileSync(join(dirname(__filename), "JumpBar.tsx"), "utf-8");
+  const copyFileMenuSrc = readFileSync(join(dirname(__filename), "CopyFileMenu.tsx"), "utf-8");
+
+  it("is an inline-size container named jumpbar", () => {
+    const bar = blockOf(jumpBarSrc, "jumpbarClass");
+    expect(bar).toMatch(/containerType:\s*"inline-size"/);
+    expect(bar).toMatch(/containerName:\s*"\[jumpbar\]"/);
+  });
+
+  it("clips the path at its own edge instead of painting it under the actions", () => {
+    const path = blockOf(jumpBarSrc, "jbPathClass");
+    expect(path).toMatch(/overflowX:\s*"clip"/);
+    // `hidden` would clip a focused segment's ring above and below.
+    expect(path).not.toMatch(/overflow(?:Y)?:\s*"hidden"/);
+    expect(path).toMatch(/paddingInline:\s*"2"/);
+    expect(path).toMatch(/marginInline:\s*"\[calc\(-1 \* \{spacing\.2\}\)\]"/);
+  });
+
+  it("gives way the chips first, then the commit and folder crumbs, and the file name last", () => {
+    const chip = Number(/flexShrink:\s*"\[(\d+)\]"/.exec(blockOf(jumpBarSrc, "jbChipClass"))?.[1]);
+    const crumb = Number(
+      /flexShrink:\s*"\[(\d+)\]"/.exec(blockOf(jumpBarSrc, "jbCrumbClass"))?.[1],
+    );
+    const fileBlock = blockOf(jumpBarSrc, "jbSegBtnRecipe");
+    const file = Number(/file:\s*\{[^}]*flex:\s*"\[0 (\d+) auto\]"/.exec(fileBlock)?.[1]);
+    expect(file).toBe(1);
+    expect(crumb / file).toBeGreaterThanOrEqual(1e6);
+    expect(chip / crumb).toBeGreaterThanOrEqual(1e6);
+  });
+
+  it("shrinks a chip to nothing, and a crumb to its icon, never to a sliver of it", () => {
+    const chip = blockOf(jumpBarSrc, "jbChipClass");
+    expect(chip).toMatch(/minWidth:\s*"\[0\]"/);
+    // No box shrinks past its own padding: the chip's is its text's.
+    expect(chip).toMatch(/padding:\s*"0"/);
+    expect(blockOf(jumpBarSrc, "jbChipTextClass")).toMatch(/paddingInline:\s*"3\.5"/);
+    // The global chip is a flex box, whose text never ellipsizes.
+    expect(chip).toMatch(/display:\s*"inline-block"/);
+    expect(chip).toMatch(/textOverflow:\s*"ellipsis"/);
+    const crumb = blockOf(jumpBarSrc, "jbCrumbClass");
+    expect(crumb).toMatch(/minWidth:\s*"\[58px\]"/);
+    // A separator shrunk with its segment painted half a chevron.
+    expect(blockOf(jumpBarSrc, "jbSepcClass")).toMatch(/flex:\s*"none"/);
+    expect(blockOf(jumpBarSrc, "jbSegLabelRecipe")).toMatch(/textOverflow:\s*"ellipsis"/);
+  });
+
+  it("drops the crumbs whole below a 760px bar", () => {
+    expect(blockOf(jumpBarSrc, "jbCrumbClass")).toMatch(
+      /"@container jumpbar \(max-width: 760px\)":\s*\{\s*display:\s*"none"/,
+    );
+  });
+
+  it("moves the display toggles into the ⋯ menu below a 960px bar", () => {
+    expect(blockOf(jumpBarSrc, "jbMoreClass")).toMatch(/display:\s*"none"/);
+    expect(blockOf(jumpBarSrc, "jbSecondaryClass")).toMatch(
+      /"@container jumpbar \(max-width: 960px\)":\s*\{\s*display:\s*"none"/,
+    );
+    expect(blockOf(jumpBarSrc, "jbMoreClass")).toMatch(
+      /"@container jumpbar \(max-width: 960px\)":\s*\{\s*display:\s*"inline-flex"/,
+    );
+  });
+
+  it("never shrinks the file path's copy button", () => {
+    expect(blockOf(copyFileMenuSrc, "copyTriggerRecipe")).toMatch(/flex:\s*"none"/);
+  });
+
+  it("drops the long half of the action labels below a 1200px bar", () => {
+    expect(blockOf(jumpBarSrc, "jbLongClass")).toMatch(
+      /"@container jumpbar \(max-width: 1200px\)":\s*\{\s*display:\s*"none"/,
+    );
   });
 });

@@ -84,7 +84,7 @@ const jsonSingleBody = (init: RequestInit | undefined): SingleReviewedRequest =>
 const checkboxFor = (dirLabel: string): HTMLInputElement => {
   const nameButton = screen.getByRole("button", { name: dirLabel });
   const row = nameButton.closest("li")!;
-  return row.querySelector<HTMLInputElement>(".dir-check")!;
+  return row.querySelector<HTMLInputElement>("[data-dir-check]")!;
 };
 
 describe("FilePane", () => {
@@ -92,7 +92,9 @@ describe("FilePane", () => {
 
   it("groups files under directory labels, using `(root)` for root-level files to distinguish from pinned `/`", () => {
     renderWithData(<FilePane />);
-    const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
+    const labels = [...document.querySelectorAll("[data-dir-label]")].map(
+      (node) => node.textContent,
+    );
     expect(labels).toEqual(["src", "(root)"]);
     expect(screen.getByText("widget.ts")).toBeTruthy();
     expect(screen.getByText("README.md")).toBeTruthy();
@@ -101,10 +103,14 @@ describe("FilePane", () => {
   it("filters files and hides reviewed ones from store state", () => {
     resetUi({ filter: fileFilter("widget") });
     const { container } = renderWithData(<FilePane />);
-    const fileNames = [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+    const fileNames = [...container.querySelectorAll("[data-file-name]")].map(
+      (el) => el.textContent,
+    );
     expect(fileNames).toEqual(["widget.ts"]);
     expect(
-      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-file-name] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["widget"]);
     expect(screen.queryByText("README.md")).toBeNull();
   });
@@ -125,13 +131,17 @@ describe("FilePane", () => {
     });
     resetUi({ filter: fileFilter("s/c/a") });
     const { container } = renderWithData(<FilePane />, { session });
-    expect(container.querySelector(".dir-label")?.textContent).toBe("src/common");
+    expect(container.querySelector("[data-dir-label]")?.textContent).toBe("src/common");
     expect(
-      [...container.querySelectorAll(".dir-label mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-dir-label] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["s", "c"]);
-    expect(container.querySelector(".file-name")?.textContent).toBe("Actions.tsx");
+    expect(container.querySelector("[data-file-name]")?.textContent).toBe("Actions.tsx");
     expect(
-      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-file-name] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["A"]);
     expect(screen.queryByText("Reducer.ts")).toBeNull();
     expect(screen.queryByText("README.md")).toBeNull();
@@ -147,16 +157,20 @@ describe("FilePane", () => {
     });
     resetUi({ treeView: true, filter: fileFilter("s/comm/ac") });
     const { container } = renderWithData(<FilePane />, { session });
-    expect([...container.querySelectorAll(".dir-name")].map((el) => el.textContent)).toEqual([
+    expect([...container.querySelectorAll("[data-dir-name]")].map((el) => el.textContent)).toEqual([
       "/",
       "src/common",
     ]);
     expect(
-      [...container.querySelectorAll(".dir-name mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-dir-name] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["s", "comm"]);
-    expect(container.querySelector(".file-name")?.textContent).toBe("Actions.tsx");
+    expect(container.querySelector("[data-file-name]")?.textContent).toBe("Actions.tsx");
     expect(
-      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-file-name] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["Ac"]);
     expect(screen.queryByText("Reducer.ts")).toBeNull();
   });
@@ -172,9 +186,9 @@ describe("FilePane", () => {
     });
     renderWithData(<FilePane />, { session });
     const row = screen.getByText("renamed.ts").closest("li")!;
-    expect(row.querySelector(".file-old-path")?.textContent).toBe("original.ts");
-    expect(iconText(row.querySelector(".rename-arrow")!)).toBe("[arrow-right]");
-    expect(row.querySelector(".file-name")?.textContent).toContain("renamed.ts");
+    expect(row.querySelector("[data-file-old-path]")?.textContent).toBe("original.ts");
+    expect(iconText(row.querySelector("[data-rename-arrow]")!)).toBe("[arrow-right]");
+    expect(row.querySelector("[data-file-name]")?.textContent).toContain("renamed.ts");
   });
 
   it("displays full paths for renamed file in flat view", () => {
@@ -189,8 +203,8 @@ describe("FilePane", () => {
     resetUi({ treeView: false, groupByDirectory: false });
     renderWithData(<FilePane />, { session });
     const row = screen.getByText("dest/renamed.ts").closest("li")!;
-    expect(row.querySelector(".file-old-path")?.textContent).toBe("src/original.ts");
-    expect(iconText(row.querySelector(".rename-arrow")!)).toBe("[arrow-right]");
+    expect(row.querySelector("[data-file-old-path]")?.textContent).toBe("src/original.ts");
+    expect(iconText(row.querySelector("[data-rename-arrow]")!)).toBe("[arrow-right]");
   });
 
   it("ctrl-clicking a file row opens it in a new split panel instead of selecting it in place", () => {
@@ -278,8 +292,8 @@ describe("FilePane", () => {
       expect(screen.getByText("a.ts")).toBeTruthy();
       expect(screen.getByText("b.ts")).toBeTruthy();
       expect(screen.getByText("README.md")).toBeTruthy();
-      // `.sb-group` does not duplicate `1/3` above `/`.
-      expect(container.querySelector(".sb-group")?.textContent).not.toContain("1/3");
+      // `[data-sb-group]` does not duplicate `1/3` above `/`.
+      expect(container.querySelector("[data-sb-group]")?.textContent).not.toContain("1/3");
     });
 
     it("clicking the root `/` name opens the whole-repo ('All files') folder view", () => {
@@ -342,7 +356,7 @@ describe("FilePane", () => {
         ],
       });
       renderWithData(<FilePane />, { session: treeSession });
-      const widget = document.querySelector<HTMLElement>(".dir-node .churn-widget");
+      const widget = document.querySelector<HTMLElement>("[data-dir-node] [data-churn-widget]");
       expect(widget).toBeTruthy();
       expect(widget?.textContent).toContain("+43");
       fireEvent.mouseEnter(widget!);
@@ -512,8 +526,8 @@ describe("FilePane", () => {
         renderWithData(<FilePane />, { session: halfDone });
         const rootRow = folderRowOf("/");
         const srcRow = folderRowOf("src");
-        expect(rootRow.querySelector(".dir-count")?.textContent).toBe("0/1");
-        expect(srcRow.querySelector(".dir-count")?.textContent).toBe("0/1");
+        expect(rootRow.querySelector("[data-dir-count]")?.textContent).toBe("0/1");
+        expect(srcRow.querySelector("[data-dir-count]")?.textContent).toBe("0/1");
         expect(checkboxFor("/").checked).toBe(false);
         expect(checkboxFor("/").indeterminate).toBe(false);
         expect(checkboxFor("src").checked).toBe(false);
@@ -798,7 +812,7 @@ describe("FilePane", () => {
         vi.stubGlobal("fetch", spy);
 
         renderWithData(<FilePane />, { session: fileSession, client: queryClient });
-        const check = document.querySelector<HTMLInputElement>("input.file-check")!;
+        const check = document.querySelector<HTMLInputElement>("input[data-file-check]")!;
         expect(check).toBeTruthy();
 
         // Click once to mark reviewed
@@ -862,7 +876,7 @@ describe("FilePane file tools row layout", () => {
 
   it("renders the toggles/sort/view-all controls in the file tools row", () => {
     renderWithData(<FilePane />);
-    const controlsRow = document.querySelector(".file-filter-controls")!;
+    const controlsRow = document.querySelector("[data-file-tools]")!;
     expect(controlsRow.contains(screen.getByRole("button", { name: "Flat" }))).toBe(true);
     expect(controlsRow.contains(screen.getByRole("button", { name: "Tree" }))).toBe(true);
     expect(controlsRow.contains(screen.getByText("Hide reviewed"))).toBe(true);
@@ -925,9 +939,11 @@ describe("FilePane flat-view directory grouping", () => {
     });
     resetUi({ fileSort: "size", fileSortDirection: "desc" });
     renderWithData(<FilePane />, { session });
-    const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
+    const labels = [...document.querySelectorAll("[data-dir-label]")].map(
+      (node) => node.textContent,
+    );
     expect(labels).toEqual([]);
-    const fileNames = [...document.querySelectorAll(".file .file-name")].map(
+    const fileNames = [...document.querySelectorAll("[data-file-row] [data-file-name]")].map(
       (node) => node.textContent,
     );
     expect(fileNames).toEqual(["hot/big.ts", "hot/also-big.ts", "cold/small.ts"]);
@@ -943,11 +959,13 @@ describe("FilePane flat-view directory grouping", () => {
     });
     resetUi({ fileSort: "size", fileSortDirection: "desc", groupByDirectory: true });
     renderWithData(<FilePane />, { session });
-    const labels = [...document.querySelectorAll(".dir-label")].map((node) => node.textContent);
+    const labels = [...document.querySelectorAll("[data-dir-label]")].map(
+      (node) => node.textContent,
+    );
     // "hot" appears exactly once, ahead of "cold" (its best-ranked file leads).
     expect(labels).toEqual(["hot", "cold"]);
     // j/k order (file rows in the list) follows the same grouped order.
-    const fileNames = [...document.querySelectorAll(".file .file-name")].map(
+    const fileNames = [...document.querySelectorAll("[data-file-row] [data-file-name]")].map(
       (node) => node.textContent,
     );
     expect(fileNames).toEqual(["big.ts", "also-big.ts", "small.ts"]);
@@ -974,7 +992,7 @@ describe("FilePane churn widget", () => {
       headFiles: [makeFile("src/widget.ts", { additions: 7, deletions: 2 })],
     });
     renderWithData(<FilePane />, { session });
-    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    const widget = document.querySelector<HTMLElement>("[data-file-row] [data-churn-widget]");
     expect(widget).toBeTruthy();
     expect(widget?.textContent).toContain("+7");
     expect(widget?.textContent).toContain("−2");
@@ -985,14 +1003,14 @@ describe("FilePane churn widget", () => {
       headFiles: [makeFile("pnpm-lock.yaml", { additions: 100, deletions: 3, generated: true })],
     });
     renderWithData(<FilePane />, { session });
-    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    const widget = document.querySelector<HTMLElement>("[data-file-row] [data-churn-widget]");
     expect(widget?.getAttribute("aria-label")).toContain("generated file");
   });
 
   // #12: a file row's own churn widget always renders its per-file
   // ChurnWidget with no `breakdown` (see `ChurnWidget.tsx`), so it never
   // gets the rich hover — the always-visible +a −d already IS the file's
-  // whole churn. The folder row above (`.dir-node .churn-widget`) DOES
+  // whole churn. The folder row above (`.dir-node [data-churn-widget]`) DOES
   // pass a breakdown and keeps its tooltip — see the "aggregated churn
   // widget" test in the tree-view describe block above.
   it("renders no tooltip trigger for a file's own churn widget", () => {
@@ -1000,7 +1018,7 @@ describe("FilePane churn widget", () => {
       headFiles: [makeFile("src/widget.ts", { additions: 7, deletions: 2 })],
     });
     renderWithData(<FilePane />, { session });
-    const widget = document.querySelector<HTMLElement>(".file .churn-widget");
+    const widget = document.querySelector<HTMLElement>("[data-file-row] [data-churn-widget]");
     fireEvent.mouseEnter(widget!);
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
@@ -1081,7 +1099,7 @@ describe("FilePane range-scope loading", () => {
     renderWithData(<FilePane />, { session });
 
     const fileRow = screen.getByText("temp.png").closest("li")!;
-    expect(fileRow.className).toContain("reverted");
+    expect(fileRow.getAttribute("data-reverted")).toBe("true");
     expect(screen.getByText("(reverted later)")).toBeTruthy();
   });
 });
@@ -1138,7 +1156,7 @@ describe("FilePane file row menu", () => {
     });
     vi.stubGlobal("fetch", spy);
     renderWithData(<FilePane />, { session: rowMenuSession(), client: queryClient });
-    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input.file-check");
+    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input[data-file-check]");
     expect(check?.indeterminate).toBe(true);
 
     fireEvent.contextMenu(fileRowOf("widget.ts"), { clientX: 40, clientY: 60 });
@@ -1200,7 +1218,7 @@ describe("FilePane changed-since-review marker", () => {
       name: "2 reviewed lines changed since your review",
     });
     expect(iconText(marker)).toBe("[rotate-ccw]2");
-    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input.file-check");
+    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input[data-file-check]");
     expect(check?.checked).toBe(false);
     expect(check?.indeterminate).toBe(true);
 
@@ -1349,12 +1367,12 @@ describe("FilePane nothingToReview files", () => {
     const wsRow = fileRowOf("whitespace.ts");
     const srcRow = folderRowOf("src");
     const rootRow = folderRowOf("/");
-    expect(wsRow.querySelector<HTMLInputElement>("input.file-check")).toBeNull();
-    expect(srcRow.querySelector<HTMLInputElement>("input.dir-check")).toBeNull();
-    expect(rootRow.querySelector<HTMLInputElement>("input.dir-check")).toBeNull();
+    expect(wsRow.querySelector<HTMLInputElement>("input[data-file-check]")).toBeNull();
+    expect(srcRow.querySelector<HTMLInputElement>("input[data-dir-check]")).toBeNull();
+    expect(rootRow.querySelector<HTMLInputElement>("input[data-dir-check]")).toBeNull();
 
     for (const row of [wsRow, srcRow, rootRow]) {
-      const neutralMarker = row.querySelector(".sb-nothing-to-review");
+      const neutralMarker = row.querySelector("[data-nothing-to-review]");
       expect(neutralMarker).toBeTruthy();
       expect(neutralMarker?.getAttribute("aria-label")).toBe(
         "Only whitespace changed. Show whitespace to review it.",

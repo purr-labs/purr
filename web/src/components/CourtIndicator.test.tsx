@@ -29,16 +29,17 @@ describe("CourtIndicator", () => {
     const { container } = render(
       <CourtIndicator verdict={verdict({ side: "nobody", reason: "merged", headline: "" })} />,
     );
-    expect(container.querySelector(".court-chip")).toBeNull();
+    expect(container.querySelector("[data-court-chip]")).toBeNull();
   });
 
-  it("carries the court-yours class only when the verdict is the viewer's own", () => {
+  it("carries data-yours='true' only when the verdict is the viewer's own", () => {
     const mine = render(<CourtIndicator verdict={verdict({ yours: true })} />);
-    expect(mine.container.querySelector(".court-yours")).toBeTruthy();
+    expect(mine.container.querySelector('[data-court-chip][data-yours="true"]')).toBeTruthy();
     mine.unmount();
 
     const notMine = render(<CourtIndicator verdict={verdict({ yours: false })} />);
-    expect(notMine.container.querySelector(".court-yours")).toBeNull();
+    expect(notMine.container.querySelector("[data-court-chip]")).toBeTruthy();
+    expect(notMine.container.querySelector('[data-yours="true"]')).toBeNull();
   });
 
   it("shows the capitalized headline and the why-line in its tooltip", () => {

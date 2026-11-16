@@ -468,7 +468,7 @@ describe("Navigation bindings", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     // The rail's first row is All changes (the Conversation is a pane now, not
     // a rail row) — the real per-commit rows start at index 1.
-    const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(1);
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-commit-row]")].slice(1);
     fireEvent.click(rows[2]!, { shiftKey: true });
     expect(useUi.getState().scope).toBe("aaaa11..cccc33");
   });
@@ -479,7 +479,7 @@ describe("Navigation bindings", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
-    const mains = popup.querySelectorAll<HTMLElement>(".sessions-row-main");
+    const mains = popup.querySelectorAll<HTMLElement>('[data-sessions-part="row-main"]');
     const first = mains[0];
     const second = mains[1];
     if (!first || !second) throw new Error("Expected session rows");
@@ -496,7 +496,7 @@ describe("Navigation bindings", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, other], sessionsMenuOpen: true });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
-    const first = popup.querySelector<HTMLElement>(".sessions-row-main");
+    const first = popup.querySelector<HTMLElement>('[data-sessions-part="row-main"]');
     if (!first) throw new Error("Expected session row");
     first.focus();
 
@@ -518,7 +518,7 @@ describe("Navigation bindings", () => {
     });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
-    const first = popup.querySelector<HTMLElement>(".sessions-row-main");
+    const first = popup.querySelector<HTMLElement>('[data-sessions-part="row-main"]');
     if (!first) throw new Error("Expected session row");
     first.focus();
 
@@ -537,7 +537,7 @@ describe("Navigation bindings", () => {
     });
     renderWithData(<App />);
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
-    const rows = popup.querySelectorAll<HTMLElement>(".sessions-row-main");
+    const rows = popup.querySelectorAll<HTMLElement>('[data-sessions-part="row-main"]');
     const second = rows[1];
     if (!second) throw new Error("Expected second session row");
     second.focus();
@@ -1001,7 +1001,7 @@ const openInboxPanel = (cursor: string | null = null) => {
 };
 
 const panelOf = (result: ReturnType<typeof openInboxPanel>): HTMLElement => {
-  const panel = result.container.querySelector<HTMLElement>(".inbox-panel");
+  const panel = result.container.querySelector<HTMLElement>("[data-inbox-panel]");
   if (!panel) throw new Error("inbox panel not rendered");
   return panel;
 };
@@ -1185,7 +1185,7 @@ const renderBrowser = (): { container: HTMLElement } => {
 };
 
 const dashboardOf = (container: HTMLElement): HTMLElement => {
-  const dashboard = container.querySelector<HTMLElement>(".pr-browser");
+  const dashboard = container.querySelector<HTMLElement>("[data-pr-browser]");
   if (!dashboard) throw new Error("PR dashboard not rendered");
   return dashboard;
 };
@@ -1215,9 +1215,9 @@ describe("PR dashboard bindings", () => {
     await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
     const dashboard = dashboardOf(container);
     fireEvent.keyDown(dashboard, { key: "j" });
-    expect(screen.getByText("Row B").closest("tr")?.className).toContain("active");
+    expect(screen.getByText("Row B").closest("tr")?.hasAttribute("data-active")).toBe(true);
     fireEvent.keyDown(dashboard, { key: "k" });
-    expect(screen.getByText("Row A").closest("tr")?.className).toContain("active");
+    expect(screen.getByText("Row A").closest("tr")?.hasAttribute("data-active")).toBe(true);
   });
 
   it("x / ⇧X selects and range-selects rows in the dashboard", async () => {
@@ -1246,11 +1246,11 @@ describe("PR dashboard bindings", () => {
     ]);
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
-    expect(container.querySelector(".pr-browser-group-header")).toBeNull();
+    expect(container.querySelector('[data-browse-part="group-header"]')).toBeNull();
     const dashboard = dashboardOf(container);
     fireEvent.keyDown(dashboard, { key: "g" });
     fireEvent.keyDown(dashboard, { key: "r" });
-    expect(container.querySelector(".pr-browser-group-header")).not.toBeNull();
+    expect(container.querySelector('[data-browse-part="group-header"]')).not.toBeNull();
   });
 
   it("y copies a link to the active row", async () => {

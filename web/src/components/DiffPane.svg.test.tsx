@@ -127,7 +127,7 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
 
     // Now in raw mode: the diff table should be rendered
     expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
-    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector("[data-rendered-raw-toolbar]")).not.toBeNull();
 
     // The Raw button is checked
     const rawButtons = screen.getAllByRole("radio", { name: "Raw" });
@@ -199,7 +199,7 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
 
     // Directly in raw mode
     expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
-    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector("[data-rendered-raw-toolbar]")).not.toBeNull();
 
     // Switching to another SVG file preserves Raw mode
     useUi.setState({
@@ -208,7 +208,7 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
     });
     rerender(<DiffPane />);
     expect(document.querySelector(".diff-table-wrap")).not.toBeNull();
-    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector("[data-rendered-raw-toolbar]")).not.toBeNull();
   });
 
   it("store actions setSvgMode and toggleSvgMode update global svgDiffMode without affecting markdownDiffMode", () => {
@@ -293,6 +293,6 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
 
     // Raw mode shows "File renamed without changes" and the rendered-raw-toolbar
     expect(screen.getByText("File renamed without changes")).toBeTruthy();
-    expect(document.querySelector(".rendered-raw-toolbar")).not.toBeNull();
+    expect(document.querySelector("[data-rendered-raw-toolbar]")).not.toBeNull();
   });
 });

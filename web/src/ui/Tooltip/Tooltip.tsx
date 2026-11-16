@@ -16,16 +16,68 @@ import {
 import { createPortal } from "react-dom";
 import { Tooltip as BaseTooltip } from "@base-ui/react";
 
+import { cva, css, cx } from "styled-system/css";
+
 import { useTooltip } from "../../lib/useTooltip.ts";
 import {
   TooltipAncestorsContext,
   TOOLTIP_TRIGGER_ATTR,
   useTooltipNesting,
 } from "../../lib/tooltipNesting.ts";
-import { cx } from "../../lib/cx.ts";
 import { Surface } from "../Surface/Surface.tsx";
 import { positionStyle } from "../surface.ts";
-import styles from "./Tooltip.module.css";
+
+const tooltipRecipe = cva({
+  base: {
+    zIndex: "tooltip",
+    paddingBlock: "3",
+    paddingInline: "4.5",
+    fontSize: "caption",
+    lineHeight: "[1.4]",
+    color: "text",
+    maxWidth: "[320px]",
+    whiteSpace: "normal",
+    // A long unbroken token (URL, path, hash in a commit message) would
+    // otherwise run past the max-width and out of the box.
+    overflowWrap: "anywhere",
+    "& kbd": {
+      fontFamily: "mono",
+      fontSize: "small",
+      paddingBlock: "0",
+      paddingInline: "2",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border.muted",
+      borderRadius: "sm",
+      background: "bg.sunken",
+      color: "accent",
+      whiteSpace: "nowrap",
+    },
+  },
+  variants: {
+    width: {
+      default: {},
+      wide: {
+        maxWidth: "[360px]",
+        width: "[360px]",
+      },
+    },
+    layer: {
+      default: {},
+      popover: {
+        zIndex: "popoverLayer",
+      },
+    },
+  },
+  defaultVariants: {
+    width: "default",
+    layer: "default",
+  },
+});
+
+const disabledWrapClass = css({
+  display: "inline-block",
+});
 
 /**
  * The subset of a trigger's own props this cares about — every intrinsic
@@ -209,6 +261,7 @@ export const Tooltip = ({
       document.querySelector(
         '[data-surface="sheet"], [data-surface="popover"], [role="dialog"]',
       ) !== null);
+  const effectiveLayer = inOverlay ? "popover" : "default";
 
   const tooltipNode =
     open &&
@@ -221,14 +274,11 @@ export const Tooltip = ({
           id={id}
           ref={tooltipRef}
           role="tooltip"
-          className={cx(
-            styles["tooltip"],
-            isBeside && styles["tooltip-beside"],
-            isAbove && styles["tooltip-above"],
-            width === "wide" && styles["tooltip-wide"],
-            inOverlay && styles["tooltip-layer-popover"],
-            className,
-          )}
+          className={cx(tooltipRecipe({ width, layer: effectiveLayer }), className)}
+          data-width={width}
+          data-layer={effectiveLayer}
+          data-beside={isBeside ? "" : undefined}
+          data-above={isAbove ? "" : undefined}
           data-side={position?.side}
           style={positionStyle(position)}
         >
@@ -245,7 +295,8 @@ export const Tooltip = ({
           ref={triggerRef}
           {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
           tabIndex={0}
-          className={styles["tooltip-disabled-wrap"]}
+          data-tooltip-disabled-wrap=""
+          className={disabledWrapClass}
           aria-describedby={describedBy}
           onMouseEnter={onMouseEnter}
           onMouseLeave={onMouseLeave}

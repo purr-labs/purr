@@ -45,27 +45,21 @@ export type BrowseColumnId =
 
 export interface BrowseColumn {
   readonly id: BrowseColumnId;
-  /**
-   * The class on this column's `<col>`, which is where its width lives
-   * (`styles.css`, `.pr-browser-col-*`). `null` for Title — the ONE column
-   * with no reserved width, so it absorbs whatever the others leave over.
-   */
-  readonly colClass: string | null;
 }
 
 const COLUMNS: readonly BrowseColumn[] = [
-  { id: "court", colClass: "pr-browser-col-court" },
-  { id: "repo", colClass: "pr-browser-col-repo" },
-  { id: "number", colClass: "pr-browser-col-number" },
-  { id: "title", colClass: null },
-  { id: "author", colClass: "pr-browser-col-author" },
-  { id: "role", colClass: "pr-browser-col-glyph" },
-  { id: "rev", colClass: "pr-browser-col-glyph" },
-  { id: "checks", colClass: "pr-browser-col-glyph" },
-  { id: "comments", colClass: "pr-browser-col-comments" },
-  { id: "created", colClass: "pr-browser-col-date" },
-  { id: "updated", colClass: "pr-browser-col-date" },
-  { id: "actions", colClass: "pr-browser-col-actions" },
+  { id: "court" },
+  { id: "repo" },
+  { id: "number" },
+  { id: "title" },
+  { id: "author" },
+  { id: "role" },
+  { id: "rev" },
+  { id: "checks" },
+  { id: "comments" },
+  { id: "created" },
+  { id: "updated" },
+  { id: "actions" },
 ];
 
 export interface BrowseColumnVisibility {

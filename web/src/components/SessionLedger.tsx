@@ -13,16 +13,23 @@ import {
 } from "react";
 import {
   AlertTriangle,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  CircleCheck,
+  CircleDashed,
   CircleX,
   Clock,
+  Dot,
   Ellipsis,
+  FileDiff,
   GitBranch,
   GitCommit,
   GitMerge,
   Layers2,
+  LoaderCircle,
+  MessageSquare,
   X,
 } from "lucide-react";
 import type {
@@ -33,10 +40,12 @@ import type {
   PrRefPayload,
 } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
+import { css, cva, cx } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
+import { Box, HStack, Spacer } from "@/ui";
 
 import { closeCommitSession } from "../actions.ts";
 import { tabActivity, type DotKind, type LastSeenMark } from "../lib/activity.ts";
-import { cx } from "../lib/cx.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { matchesShortcut } from "../lib/shortcuts.ts";
 import {
@@ -57,7 +66,6 @@ import {
   type SessionRowState,
   type SessionSince,
 } from "../lib/sessionRow.ts";
-import type { StatusMark } from "../lib/statusMark.ts";
 import { isTrackedActivity } from "../lib/tabCard.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
 import {
@@ -90,10 +98,9 @@ import {
   SessionSubmenu,
   StackGroupMenuItems,
 } from "./SessionMenuItems.tsx";
-import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
+import { StatusLineView } from "./statusIcons.tsx";
 import { TabCard } from "./TabCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./SessionLedger.module.css";
 
 const DEFAULT_HOVER_DELAY_MS = 400;
 const WARM_WINDOW_MS = 300;
@@ -101,9 +108,7 @@ const WARM_WINDOW_MS = 300;
 const ROW_MENU_ICON = <Ellipsis size={14} aria-hidden="true" />;
 const CLOSE_ICON = <X size={14} aria-hidden="true" />;
 const READY_MERGE_ICON = <GitMerge size={10} aria-hidden="true" />;
-const STATE_CHANGE_ICON = (
-  <GitMerge size={12} className="inline-icon mark-icon" aria-hidden="true" />
-);
+const STATE_CHANGE_ICON = <GitMerge size={12} aria-hidden="true" />;
 
 const shortTime = (iso: string): string => relativeTime(iso).replace(/ ago$/, "");
 
@@ -113,6 +118,943 @@ const groupRailColor = (group: Pick<TabGroup, "kind" | "color">): string =>
       ? TAB_GROUP_COLOR_CONFIG[group.color].dot
       : "var(--text-muted)"
     : "var(--purple)";
+
+/* ------------------------------------------------------------------ styles */
+
+const ledgerListClass = css({
+  display: "flex",
+  flexDirection: "column",
+  "& > :last-child": {
+    borderBottomWidth: "0",
+  },
+});
+
+const ledgerEmptyClass = css({
+  paddingBlock: "7",
+  paddingInline: "5",
+  textAlign: "center",
+  fontSize: "caption",
+  color: "text.muted",
+  userSelect: "none",
+});
+
+const draggingStyleClass = css({
+  "&.dragging": {
+    opacity: "[0.9]",
+    boxShadow: "pop",
+    zIndex: "raised",
+    position: "relative",
+    background: "bg.raised",
+    cursor: "grabbing",
+  },
+});
+
+const dropBeforeStyleClass = css({
+  "&.drop-before::before": {
+    content: '""',
+    position: "absolute",
+    // oxlint-disable-next-line @pandacss/prefer-token -- 1px border overlap for drag indicator
+    top: "[-1px]",
+    left: "0",
+    right: "0",
+    height: "[2px]",
+    background: "accent",
+    pointerEvents: "none",
+    zIndex: "sticky",
+  },
+});
+
+const dropAfterStyleClass = css({
+  "&.drop-after::after": {
+    content: '""',
+    position: "absolute",
+    // oxlint-disable-next-line @pandacss/prefer-token -- 1px border overlap for drag indicator
+    bottom: "[-1px]",
+    left: "0",
+    right: "0",
+    height: "[2px]",
+    background: "accent",
+    pointerEvents: "none",
+    zIndex: "sticky",
+  },
+});
+
+const groupHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "4",
+  minHeight: "[30px]",
+  paddingBlock: "0",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "3",
+  fontSize: "caption",
+  color: "text.muted",
+  fontWeight: "medium",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline.soft",
+  cursor: "grab",
+  userSelect: "none",
+  touchAction: "none",
+  position: "relative",
+  "&:focus": {
+    outline: "[none]",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid color-mix(in srgb, {colors.accent} 75%, transparent)]",
+    // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-2px)
+    outlineOffset: "[-2px]",
+  },
+  "&:hover, &:focus-visible, &:focus-within": {
+    background: "control.hover",
+  },
+});
+
+const groupHeaderLeftClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  minWidth: "[0]",
+  flex: "[1]",
+});
+
+const groupCollapseBtnClass = css({
+  flex: "none",
+  display: "grid",
+  placeItems: "center",
+  width: "[18px]",
+  height: "[18px]",
+  padding: "0",
+  color: "text.muted",
+  background: "transparent",
+  border: "none",
+  borderRadius: "sm",
+  cursor: "pointer",
+  "&:hover": {
+    background: "control.hover",
+    color: "text",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-2px)
+    outlineOffset: "[-2px]",
+  },
+});
+
+const groupMarkClass = css({
+  flex: "none",
+  display: "grid",
+  placeItems: "center",
+  width: "[14px]",
+  height: "[14px]",
+});
+
+const groupColorDotClass = css({
+  width: "[8px]",
+  height: "[8px]",
+  borderRadius: "full",
+  flexShrink: "[0]",
+  background: "[var(--rail, {colors.text.muted})]",
+});
+
+const groupIconClass = css({
+  color: "[var(--rail, {colors.purple})]",
+});
+
+const groupTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text",
+  whiteSpace: "nowrap",
+});
+
+const groupMetaClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  fontVariantNumeric: "tabular-nums",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const groupNewsClass = css({
+  fontSize: "small",
+  color: "accent",
+  background: "[color-mix(in srgb, {colors.accent} 12%, transparent)]",
+  paddingBlock: "0",
+  paddingInline: "3",
+  lineHeight: "[18px]",
+  height: "[18px]",
+  borderRadius: "full",
+  fontWeight: "semibold",
+  fontVariantNumeric: "tabular-nums",
+  flex: "none",
+});
+
+const groupPillRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "1.5",
+    paddingBlock: "0",
+    paddingInline: "3",
+    height: "[18px]",
+    lineHeight: "[18px]",
+    borderRadius: "full",
+    fontSize: "small",
+    fontWeight: "medium",
+    fontVariantNumeric: "tabular-nums",
+    color: "text.muted",
+    background: "control.bg",
+    flex: "none",
+  },
+  variants: {
+    tone: {
+      approved: {
+        background: "[color-mix(in srgb, {colors.green} 15%, transparent)]",
+        color: "green",
+      },
+      changes: {
+        background: "[color-mix(in srgb, {colors.red} 15%, transparent)]",
+        color: "red",
+      },
+      merged: {
+        background: "[color-mix(in srgb, {colors.purple} 15%, transparent)]",
+        color: "purple",
+      },
+      branch: {
+        fontFamily: "mono",
+        maxWidth: "[160px]",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+      },
+      rule: {
+        maxWidth: "[160px]",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        whiteSpace: "nowrap",
+      },
+    },
+  },
+});
+
+const groupPillIconClass = css({
+  flexShrink: "[0]",
+});
+
+const groupStatusPopoverClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  fontSize: "small",
+  maxWidth: "[320px]",
+});
+
+const groupStatusTitleClass = css({
+  fontWeight: "semibold",
+  fontSize: "caption",
+  color: "text.muted",
+  textTransform: "uppercase",
+  letterSpacing: "[0.04em]",
+});
+
+const groupStatusListClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+});
+
+const groupStatusDetailClass = css({
+  paddingInlineStart: "4",
+  color: "red",
+  fontSize: "caption",
+});
+
+const rowHoverMenuClass = css({
+  '&:hover [data-sessions-part="row-menu"], &:focus-within [data-sessions-part="row-menu"]': {
+    opacity: "[1]",
+  },
+});
+
+const rowHoverCloseClass = css({
+  '&:hover [data-sessions-part="close"], &:focus-within [data-sessions-part="close"]': {
+    opacity: "[0.9]",
+  },
+});
+
+const rowHoverCheckboxClass = css({
+  "&:hover [data-row-checkbox]": {
+    opacity: "[1]",
+  },
+});
+
+const rowRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "1",
+    minHeight: "[30px]",
+    paddingBlock: "0",
+    paddingInlineStart: "4",
+    paddingInlineEnd: "3",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "hairline.soft",
+    position: "relative",
+    userSelect: "none",
+    touchAction: "none",
+    cursor: "grab",
+    "&:hover, &:focus-within": {
+      background: "control.hover",
+    },
+    '&:has([data-sessions-part="row-main"]:focus-visible)': {
+      outline: "[2px solid color-mix(in srgb, {colors.accent} 75%, transparent)]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-2px)
+      outlineOffset: "[-2px]",
+    },
+  },
+  variants: {
+    selected: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 8%, transparent)]",
+      },
+      false: {},
+    },
+    active: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 10%, transparent)]",
+        "&:hover, &:focus-within": {
+          background: "[color-mix(in srgb, {colors.accent} 16%, transparent)]",
+        },
+      },
+      false: {},
+    },
+    commit: {
+      true: {
+        cursor: "pointer",
+      },
+      false: {},
+    },
+    indented: {
+      true: {
+        // oxlint-disable-next-line @pandacss/prefer-token -- 18px slot + 2x spacing.4 indent preserves SessionLedger.module.css geometry
+        paddingInlineStart: "[calc({spacing.4} + 18px + {spacing.4})]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    selected: false,
+    active: false,
+    commit: false,
+    indented: false,
+  },
+});
+
+const groupEditorItemClass = css({
+  position: "relative",
+  // oxlint-disable-next-line @pandacss/prefer-token -- 18px slot + 2x spacing.4 indent preserves SessionLedger.module.css geometry
+  paddingInlineStart: "[calc({spacing.4} + 18px + {spacing.4})]",
+});
+
+const groupRailClass = css({
+  position: "absolute",
+  top: "0",
+  bottom: "0",
+  // oxlint-disable-next-line @pandacss/prefer-token -- centers 2px rail inside 18px slot after spacing.4 inset
+  left: "[calc({spacing.4} + 18px / 2 - 1px)]",
+  width: "[2px]",
+  background: "[color-mix(in srgb, var(--rail, {colors.text.muted}) 55%, transparent)]",
+  pointerEvents: "none",
+});
+
+const checkboxWrapClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  width: "[calc(18px + {spacing.4} - {spacing.1})]",
+});
+
+const checkboxRecipe = cva({
+  base: {
+    cursor: "pointer",
+    opacity: "[0]",
+    "&:focus-visible, &:checked": {
+      opacity: "[1]",
+    },
+  },
+  variants: {
+    selecting: {
+      true: {
+        opacity: "[1]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    selecting: false,
+  },
+});
+
+const rowMainClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  height: "[30px]",
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  paddingBlock: "0",
+  paddingInlineStart: "0",
+  paddingInlineEnd: "2",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  fontSize: "body",
+  textAlign: "left",
+  cursor: "inherit",
+  userSelect: "none",
+  touchAction: "none",
+  "&:focus, &:focus-visible": {
+    outline: "[none]",
+  },
+});
+
+const rowDotSlotRecipe = cva({
+  base: {
+    flex: "none",
+    display: "inline-grid",
+    placeItems: "center",
+  },
+  variants: {
+    compactSlot: {
+      false: {
+        width: "[18px]",
+        height: "[18px]",
+      },
+      true: {
+        width: "[14px]",
+        height: "[14px]",
+      },
+    },
+  },
+  defaultVariants: {
+    compactSlot: false,
+  },
+});
+
+const tabDotRecipe = cva({
+  base: {
+    flex: "none",
+    width: "[6px]",
+    height: "[6px]",
+    borderRadius: "full",
+    background: "text.muted",
+  },
+  variants: {
+    kind: {
+      state: { background: "purple" },
+      "changes-requested": { background: "red" },
+      approved: { background: "green" },
+      "review-requested": { background: "accent" },
+      "checks-failure": { background: "red" },
+      commits: { background: "accent" },
+      "checks-success": { background: "green" },
+      commented: { background: "yellow" },
+      activity: { background: "text.muted" },
+    },
+  },
+});
+
+const rowActiveDotClass = css({
+  width: "[6px]",
+  height: "[6px]",
+  borderRadius: "full",
+  background: "accent",
+});
+
+const rowRefRecipe = cva({
+  base: {
+    fontFamily: "mono",
+    fontSize: "small",
+    flex: "none",
+    color: "text.muted",
+    fontVariantNumeric: "tabular-nums",
+    whiteSpace: "nowrap",
+  },
+  variants: {
+    active: {
+      true: {
+        color: "[color-mix(in srgb, {colors.text} 78%, transparent)]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+  },
+});
+
+const rowTitleWrapClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+});
+
+const rowTitleRecipe = cva({
+  base: {
+    minWidth: "[0]",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  variants: {
+    active: {
+      true: {
+        fontWeight: "medium",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+  },
+});
+
+const layerBadgeClass = css({
+  flex: "none",
+  display: "inline-grid",
+  placeItems: "center",
+  minWidth: "[18px]",
+  height: "[18px]",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "smAlt",
+  fontSize: "small",
+  fontWeight: "semibold",
+  fontVariantNumeric: "tabular-nums",
+  color: "purple",
+  background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+});
+
+const rowStateRecipe = cva({
+  base: {
+    flex: "none",
+    paddingBlock: "0",
+    paddingInline: "3",
+    height: "[18px]",
+    lineHeight: "[18px]",
+    borderRadius: "full",
+    fontWeight: "medium",
+    color: "text.muted",
+    background: "control.bg",
+  },
+  variants: {
+    size: {
+      sm: {
+        fontSize: "small",
+      },
+      xs: {
+        fontSize: "2xs",
+        textTransform: "uppercase",
+      },
+    },
+    state: {
+      merged: {
+        color: "purple",
+        background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+      },
+      closed: {
+        color: "red",
+        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+      },
+      draft: {},
+      ready: {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "1.5",
+        color: "green",
+        background: "[color-mix(in srgb, {colors.green} 14%, transparent)]",
+      },
+      queued: {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "1.5",
+        color: "yellow",
+        background: "[color-mix(in srgb, {colors.yellow} 14%, transparent)]",
+      },
+      "auto-merge": {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "1.5",
+        color: "accent",
+        background: "[color-mix(in srgb, {colors.accent} 14%, transparent)]",
+      },
+      conflicts: {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "1.5",
+        color: "red",
+        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+      },
+    },
+  },
+  compoundVariants: [
+    {
+      size: "xs",
+      state: "merged",
+      css: {
+        color: "text.muted",
+      },
+    },
+    {
+      size: "xs",
+      state: "closed",
+      css: {
+        color: "text.muted",
+      },
+    },
+  ],
+  defaultVariants: {
+    size: "sm",
+  },
+});
+
+const rowSinceRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "1.5",
+    fontSize: "caption",
+    color: "accent",
+    whiteSpace: "nowrap",
+    flex: "none",
+  },
+  variants: {
+    kind: {
+      approved: { color: "green" },
+      "checks-success": { color: "green" },
+      "changes-requested": { color: "red" },
+      "checks-failure": { color: "red" },
+      state: { color: "purple" },
+      commits: {},
+      commented: {},
+      "review-requested": {},
+      activity: {},
+    },
+  },
+});
+
+const rowSinceMoreClass = css({
+  color: "text.muted",
+  fontVariantNumeric: "tabular-nums",
+});
+
+const rowCiRecipe = cva({
+  base: {
+    display: "inline-grid",
+    placeItems: "center",
+    width: "[16px]",
+    height: "[16px]",
+    flex: "none",
+  },
+  variants: {
+    state: {
+      success: { color: "green" },
+      failure: { color: "red" },
+      running: { color: "yellow" },
+    },
+  },
+});
+
+const updatedClass = css({
+  width: "[44px]",
+  flex: "none",
+  fontSize: "caption",
+  color: "text.muted",
+  textAlign: "right",
+  fontVariantNumeric: "tabular-nums",
+  whiteSpace: "nowrap",
+});
+
+const rowTipClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  fontSize: "small",
+});
+
+const rowActionBtnRecipe = cva({
+  base: {
+    width: "iconXs",
+    height: "iconXs",
+    minWidth: "iconXs",
+    flex: "none",
+    display: "inline-grid",
+    placeItems: "center",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "transparent",
+    background: "transparent",
+    color: "text.muted",
+    cursor: "pointer",
+    borderRadius: "sm",
+    lineHeight: "[1]",
+    padding: "0",
+    "&:hover, &:focus-visible, &[data-popup-open]": {
+      opacity: "[1]",
+      color: "text",
+      background: "control.hover",
+      borderColor: "hairline",
+    },
+    "&:focus-visible": {
+      outline: "[2px solid {colors.accent}]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-2px)
+      outlineOffset: "[-2px]",
+    },
+  },
+  variants: {
+    role: {
+      menu: {
+        opacity: "[0]",
+      },
+      close: {
+        opacity: "[0.65]",
+      },
+      groupMenu: {},
+    },
+  },
+});
+
+const commitRowIconClass = css({
+  color: "text.muted",
+});
+
+const commitRowRefClass = css({
+  fontFamily: "mono",
+  fontSize: "code",
+  color: "text",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const commitRowBadgeClass = css({
+  flex: "none",
+  paddingBlock: "0",
+  paddingInline: "3",
+  lineHeight: "[18px]",
+  height: "[18px]",
+  borderRadius: "full",
+  fontSize: "small",
+  fontWeight: "medium",
+  color: "text.muted",
+  background: "control.bg",
+});
+
+const editorClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  paddingBlock: "4",
+  paddingInline: "5",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline.soft",
+  background: "bg.sunken",
+});
+
+const editorInputClass = css({
+  height: "controlMd",
+  paddingBlock: "0",
+  paddingInline: "4",
+  font: "[inherit]",
+  fontSize: "caption",
+  color: "text",
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "sm",
+  width: "full",
+  boxSizing: "border-box",
+  "&:focus-visible": {
+    outline: "[2px solid color-mix(in srgb, {colors.accent} 65%, transparent)]",
+    // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-1px)
+    outlineOffset: "[-1px]",
+    borderColor: "accent",
+  },
+});
+
+const editorControlsClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "4",
+});
+
+const editorSwatchClass = css({
+  width: "[16px]",
+  height: "[16px]",
+  padding: "0",
+  borderRadius: "full",
+  border: "none",
+  background: "[var(--swatch)]",
+  cursor: "pointer",
+  boxShadow: "[inset 0 0 0 1px {colors.hairline}]",
+  "&:hover": {
+    transform: "[scale(1.1)]",
+  },
+  '&[aria-pressed="true"]': {
+    boxShadow: "[0 0 0 2px {colors.bg.sunken}, 0 0 0 3.5px {colors.text}]",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    outlineOffset: "1",
+  },
+});
+
+const editorBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "controlSm",
+    paddingBlock: "0",
+    paddingInline: "4.5",
+    font: "[inherit]",
+    fontSize: "caption",
+    fontWeight: "medium",
+    borderRadius: "sm",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    cursor: "pointer",
+    "&:focus-visible": {
+      outline: "[2px solid {colors.accent}]",
+      outlineOffset: "px",
+    },
+  },
+  variants: {
+    primary: {
+      false: {
+        borderColor: "border",
+        background: "bg.raised",
+        color: "text.muted",
+        "&:hover": {
+          color: "text",
+          background: "control.hover",
+        },
+      },
+      true: {
+        borderColor: "transparent",
+        background: "primary",
+        color: "primary.fg",
+        "&:hover": {
+          color: "primary.fg",
+          background: "primary.hover",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    primary: false,
+  },
+});
+
+const selectionBarRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "4",
+    paddingTop: "2",
+    paddingBottom: "2",
+    paddingInlineStart: "5",
+    paddingInlineEnd: "4",
+    fontSize: "caption",
+    color: "text",
+    background: "[color-mix(in srgb, {colors.accent} 9%, {colors.bg.raised})]",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "[color-mix(in srgb, {colors.accent} 28%, transparent)]",
+  },
+  variants: {
+    variant: {
+      flush: {},
+      card: {
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "[color-mix(in srgb, {colors.accent} 28%, {colors.hairline})]",
+        borderRadius: "control",
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "flush",
+  },
+});
+
+const selectionCountClass = css({
+  fontWeight: "semibold",
+  fontVariantNumeric: "tabular-nums",
+});
+
+const selectionActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "2",
+});
+
+const selectionBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    height: "controlSm",
+    paddingBlock: "0",
+    paddingInline: "4",
+    font: "[inherit]",
+    fontSize: "caption",
+    fontWeight: "medium",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderRadius: "sm",
+    cursor: "pointer",
+  },
+  variants: {
+    ghost: {
+      false: {
+        color: "text",
+        background: "control.bg",
+        borderColor: "hairline",
+        "&:hover, &:focus-visible, &[data-popup-open]": {
+          color: "text",
+          background: "control.hover",
+          borderColor: "border",
+        },
+      },
+      true: {
+        color: "text.muted",
+        background: "transparent",
+        borderColor: "transparent",
+        "&:hover, &:focus-visible": {
+          color: "text",
+          background: "control.bg",
+          borderColor: "hairline",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    ghost: false,
+  },
+});
 
 const useWarmHoverDelay = (): {
   hoverDelayMs: number;
@@ -154,107 +1096,107 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
     {counts.ready > 0 && (
       <Tooltip
         content={
-          <div className={styles["group-status-popover"]}>
-            <div className={styles["group-status-title"]}>Ready to Merge</div>
-            <ul className={styles["group-status-list"]}>
+          <div className={groupStatusPopoverClass}>
+            <div className={groupStatusTitleClass}>Ready to Merge</div>
+            <div role="list" className={groupStatusListClass}>
               {counts.readyItems.map((item) => (
-                <li key={prTabKey(item.tab)}>
+                <div role="listitem" key={prTabKey(item.tab)}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         }
       >
-        <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
+        <span className={groupPillRecipe({ tone: "approved" })}>
           {READY_MERGE_ICON}
           {counts.ready}
-          <span className="visually-hidden"> ready to merge</span>
+          <span className={visuallyHidden()}> ready to merge</span>
         </span>
       </Tooltip>
     )}
     {counts.approved > 0 && (
       <Tooltip
         content={
-          <div className={styles["group-status-popover"]}>
-            <div className={styles["group-status-title"]}>Approved PRs</div>
-            <ul className={styles["group-status-list"]}>
+          <div className={groupStatusPopoverClass}>
+            <div className={groupStatusTitleClass}>Approved PRs</div>
+            <div role="list" className={groupStatusListClass}>
               {counts.approvedItems.map((item) => (
-                <li key={prTabKey(item.tab)}>
+                <div role="listitem" key={prTabKey(item.tab)}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         }
       >
-        <span className={cx(styles["group-pill"], styles["group-pill-approved"])}>
+        <span className={groupPillRecipe({ tone: "approved" })}>
           <Check size={11} aria-label="Approved" role="img" />
           {counts.approved}
-          <span className="visually-hidden"> approved</span>
+          <span className={visuallyHidden()}> approved</span>
         </span>
       </Tooltip>
     )}
     {counts.failingItems.length > 0 && (
       <Tooltip
         content={
-          <div className={styles["group-status-popover"]}>
-            <div className={styles["group-status-title"]}>Failing Checks & Reviews</div>
-            <ul className={styles["group-status-list"]}>
+          <div className={groupStatusPopoverClass}>
+            <div className={groupStatusTitleClass}>Failing Checks & Reviews</div>
+            <div role="list" className={groupStatusListClass}>
               {counts.failingItems.map((item) => (
-                <li key={prTabKey(item.tab)}>
+                <div role="listitem" key={prTabKey(item.tab)}>
                   <div>
                     <strong>{item.repo}</strong>
                     {item.branch ? ` (${item.branch})` : ""}
                   </div>
                   {item.failingChecks.length > 0 && (
-                    <div className={styles["group-status-detail"]}>
+                    <div className={groupStatusDetailClass}>
                       Checks: {item.failingChecks.join(", ")}
                     </div>
                   )}
                   {item.reviewDecision === "changes_requested" && (
-                    <div className={styles["group-status-detail"]}>Changes requested</div>
+                    <div className={groupStatusDetailClass}>Changes requested</div>
                   )}
                   {item.failureDetail &&
                     item.failingChecks.length === 0 &&
                     item.reviewDecision !== "changes_requested" && (
-                      <div className={styles["group-status-detail"]}>{item.failureDetail}</div>
+                      <div className={groupStatusDetailClass}>{item.failureDetail}</div>
                     )}
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         }
       >
-        <span className={cx(styles["group-pill"], styles["group-pill-changes"])}>
+        <span className={groupPillRecipe({ tone: "changes" })}>
           <CircleX size={11} aria-label="Failing" role="img" />
           {counts.failingItems.length}
-          <span className="visually-hidden"> failing</span>
+          <span className={visuallyHidden()}> failing</span>
         </span>
       </Tooltip>
     )}
     {counts.merged > 0 && (
       <Tooltip
         content={
-          <div className={styles["group-status-popover"]}>
-            <div className={styles["group-status-title"]}>Merged PRs</div>
-            <ul className={styles["group-status-list"]}>
+          <div className={groupStatusPopoverClass}>
+            <div className={groupStatusTitleClass}>Merged PRs</div>
+            <div role="list" className={groupStatusListClass}>
               {counts.mergedItems.map((item) => (
-                <li key={prTabKey(item.tab)}>
+                <div role="listitem" key={prTabKey(item.tab)}>
                   <strong>{item.repo}</strong>
                   {item.branch ? ` (${item.branch})` : ""}
-                </li>
+                </div>
               ))}
-            </ul>
+            </div>
           </div>
         }
       >
-        <span className={cx(styles["group-pill"], styles["group-pill-merged"])}>
+        <span className={groupPillRecipe({ tone: "merged" })}>
           <GitMerge size={11} aria-label="Merged" role="img" />
           {counts.merged}
-          <span className="visually-hidden"> merged</span>
+          <span className={visuallyHidden()}> merged</span>
         </span>
       </Tooltip>
     )}
@@ -264,21 +1206,20 @@ export const GroupStatusPills = ({ counts }: { counts: GroupStatusCounts }): Rea
 const GroupRulePills = ({ branch, title }: { branch?: string; title?: string }): ReactNode => (
   <>
     {branch && (
-      <span className={cx(styles["group-pill"], styles["group-pill-branch"])}>
-        <GitBranch size={10} className={styles["group-pill-icon"]} aria-hidden="true" />
+      <span className={groupPillRecipe({ tone: "branch" })}>
+        <GitBranch size={10} className={groupPillIconClass} aria-hidden="true" />
         <span>{branch}</span>
       </span>
     )}
     {title && !branch && (
-      <span className={cx(styles["group-pill"], styles["group-pill-rule"])}>
+      <span className={groupPillRecipe({ tone: "rule" })}>
         <span>{title}</span>
       </span>
     )}
   </>
 );
 
-export const selectionBtnClass = (ghost = false): string =>
-  cx(styles["selection-btn"], ghost && styles["selection-btn-ghost"]);
+export const selectionBtnClass = (ghost = false): string => selectionBtnRecipe({ ghost });
 
 export const BatchSelectionBar = ({
   count,
@@ -290,25 +1231,31 @@ export const BatchSelectionBar = ({
   variant?: "flush" | "card";
   ariaLabel?: string;
   children: ReactNode;
-}): ReactNode => (
-  <div
-    className={cx(styles["selection-bar"], variant === "card" && styles["selection-bar-card"])}
-    {...(ariaLabel ? { role: "region", "aria-label": ariaLabel } : {})}
-  >
-    <span className={styles["selection-count"]}>{count} selected</span>
-    <div className={styles["selection-actions"]}>{children}</div>
-  </div>
-);
+}): ReactNode => {
+  const bar = (
+    <div
+      className={selectionBarRecipe({ variant })}
+      {...(ariaLabel ? { role: "region", "aria-label": ariaLabel } : {})}
+    >
+      <span className={selectionCountClass}>{count} selected</span>
+      <div className={selectionActionsClass}>{children}</div>
+    </div>
+  );
+  if (variant === "card") {
+    return <Box css={{ paddingBottom: "2" }}>{bar}</Box>;
+  }
+  return bar;
+};
 
 export const SessionStateBadge = ({
   state,
-  className,
+  size = "sm",
 }: {
   state: SessionRowState | null;
-  className?: string;
+  size?: "sm" | "xs";
 }): ReactNode => {
   if (!state) return null;
-  const cls = cx(styles["row-state"], className);
+  const cls = rowStateRecipe({ state, size });
   if (state === "ready") {
     return (
       <span className={cls} data-state="ready">
@@ -348,7 +1295,30 @@ export const SessionStateBadge = ({
   );
 };
 
-const SINCE_MARK: Record<Exclude<DotKind, "state">, StatusMark> = {
+const PLAIN_STATUS_ICON: Record<
+  | "commits"
+  | "approved"
+  | "changes_requested"
+  | "commented"
+  | "requested"
+  | "checks_failure"
+  | "checks_success"
+  | "checks_running"
+  | "updated",
+  ReactNode
+> = {
+  commits: <ArrowUp size={12} aria-hidden="true" />,
+  approved: <Check size={12} aria-hidden="true" />,
+  changes_requested: <FileDiff size={12} aria-hidden="true" />,
+  commented: <MessageSquare size={12} aria-hidden="true" />,
+  requested: <CircleDashed size={12} aria-hidden="true" />,
+  checks_failure: <CircleX size={12} aria-hidden="true" />,
+  checks_success: <CircleCheck size={12} aria-hidden="true" />,
+  checks_running: <LoaderCircle size={12} aria-hidden="true" />,
+  updated: <Dot size={12} aria-hidden="true" />,
+};
+
+const SINCE_MARK: Record<Exclude<DotKind, "state">, keyof typeof PLAIN_STATUS_ICON> = {
   commits: "commits",
   approved: "approved",
   "changes-requested": "changes_requested",
@@ -358,16 +1328,17 @@ const SINCE_MARK: Record<Exclude<DotKind, "state">, StatusMark> = {
   "checks-success": "checks_success",
   activity: "updated",
 };
+
 const SinceIcon = ({ kind }: { kind: DotKind }): ReactNode =>
-  kind === "state" ? STATE_CHANGE_ICON : STATUS_MARK_ICON[SINCE_MARK[kind]];
+  kind === "state" ? STATE_CHANGE_ICON : PLAIN_STATUS_ICON[SINCE_MARK[kind]];
 
 export const SessionSinceView = ({ since }: { since: SessionSince | null }): ReactNode => {
   if (!since) return null;
   return (
-    <span className={styles["row-since"]} data-kind={since.kind}>
+    <span className={rowSinceRecipe({ kind: since.kind })} data-kind={since.kind}>
       <SinceIcon kind={since.kind} />
       <span>{since.text}</span>
-      {since.more > 0 && <span className={styles["row-since-more"]}>+{since.more}</span>}
+      {since.more > 0 && <span className={rowSinceMoreClass}>+{since.more}</span>}
     </span>
   );
 };
@@ -382,9 +1353,9 @@ const CHECKS_LABEL: Record<ChecksOverallState, string> = {
 const SessionChecksIcon = ({ state }: { state: ChecksOverallState | undefined }): ReactNode => {
   if (state === undefined || state === "none") return null;
   return (
-    <span className={styles["row-ci"]} data-ci={state}>
+    <span className={rowCiRecipe({ state })} data-ci={state}>
       <span role="img" aria-label={CHECKS_LABEL[state]}>
-        {STATUS_MARK_ICON[`checks_${state}`]}
+        {PLAIN_STATUS_ICON[`checks_${state}`]}
       </span>
     </span>
   );
@@ -399,7 +1370,7 @@ const SessionRowTip = ({
   title: string | undefined;
   act: ReturnType<typeof tabActivity>;
 }): ReactNode => (
-  <div className={styles["row-tip"]}>
+  <div className={rowTipClass}>
     <strong>{refText}</strong>
     {title && <span>{title}</span>}
     {act.tooltipLines.map((line, index) => (
@@ -455,7 +1426,7 @@ export const GroupEditor = ({
     <div
       role="dialog"
       aria-label={ariaLabel}
-      className={styles["editor"]}
+      className={editorClass}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -469,7 +1440,7 @@ export const GroupEditor = ({
         {...NO_AUTOCORRECT}
         ref={inputRef}
         type="text"
-        className={styles["editor-input"]}
+        className={editorInputClass}
         value={name}
         onChange={(e) => setName(e.target.value)}
         onKeyDown={(e) => {
@@ -482,15 +1453,15 @@ export const GroupEditor = ({
         placeholder="Group name"
         autoFocus
       />
-      <div className={styles["editor-controls"]}>
-        <div className={styles["editor-swatches"]}>
+      <div className={editorControlsClass}>
+        <HStack gap="3">
           {TAB_GROUP_COLORS.map((c) => {
             const isSelected = color === c;
             return (
               <button
                 key={c}
                 type="button"
-                className={styles["editor-swatch"]}
+                className={editorSwatchClass}
                 style={{ "--swatch": TAB_GROUP_COLOR_CONFIG[c].dot }}
                 aria-label={TAB_GROUP_COLOR_CONFIG[c].label}
                 aria-pressed={isSelected}
@@ -498,19 +1469,16 @@ export const GroupEditor = ({
               />
             );
           })}
-        </div>
-        <div className={styles["editor-actions"]}>
-          <button type="button" className={styles["editor-btn"]} onClick={onCancel}>
+        </HStack>
+        <Spacer />
+        <HStack gap="3">
+          <button type="button" className={editorBtnRecipe({ primary: false })} onClick={onCancel}>
             Cancel
           </button>
-          <button
-            type="button"
-            className={cx(styles["editor-btn"], styles["editor-btn-primary"])}
-            onClick={handleSave}
-          >
+          <button type="button" className={editorBtnRecipe({ primary: true })} onClick={handleSave}>
             {saveLabel}
           </button>
-        </div>
+        </HStack>
       </div>
     </div>
   );
@@ -524,6 +1492,7 @@ interface SessionLedgerRowProps {
   index: number;
   active: boolean;
   selected: boolean;
+  selecting: boolean;
   payload: PrActivityPayload | undefined;
   tabChecks: PrChecksPayload | undefined;
   mark: LastSeenMark | undefined;
@@ -557,6 +1526,7 @@ const SessionLedgerRow = memo(
     index,
     active,
     selected,
+    selecting,
     payload,
     tabChecks,
     mark,
@@ -592,7 +1562,7 @@ const SessionLedgerRow = memo(
     const mainButton = (
       <button
         type="button"
-        className={cx(styles["sessions-row-main"], "session-list-row")}
+        className={rowMainClass}
         data-sessions-part="row-main"
         data-session-list-row="true"
         aria-current={active ? "true" : undefined}
@@ -600,35 +1570,35 @@ const SessionLedgerRow = memo(
         onDragStart={(event) => event.preventDefault()}
         onClick={() => onActivate(tab)}
       >
-        <span className={styles["sessions-row-dot"]} aria-hidden="true">
+        <span
+          className={rowDotSlotRecipe({ compactSlot: showCheckbox || indented })}
+          aria-hidden="true"
+        >
           {kind ? (
-            <span className={`pr-tab-dot pr-tab-dot-${kind}`} />
+            <span className={tabDotRecipe({ kind })} />
           ) : active ? (
-            <span className={styles["sessions-row-active-dot"]} />
+            <span className={rowActiveDotClass} />
           ) : null}
         </span>
         <span
-          className={cx(
-            styles["row-ref"],
-            "pr-tab-ref",
-            variant === "band" ? "session-list-row-ref" : "sessions-row-ref",
-          )}
+          className={rowRefRecipe({ active })}
+          data-session-row-ref={variant === "band" ? "band" : "popover"}
         >
           {sessionLabel(tab)}
         </span>
-        <span className={styles["sessions-row-title-wrap"]}>
+        <span className={rowTitleWrapClass}>
           {position !== undefined && (
-            <span className={styles["layer"]} aria-label={`Layer ${position}`}>
+            <span className={layerBadgeClass} aria-label={`Layer ${position}`}>
               {position}
             </span>
           )}
-          <span className={styles["sessions-row-title"]}>{tabTitle ?? fullRef}</span>
+          <span className={rowTitleRecipe({ active })}>{tabTitle ?? fullRef}</span>
           <SessionStateBadge state={state} />
         </span>
         <SessionSinceView since={since} />
         <SessionChecksIcon state={checks} />
         {showUpdatedAge && (
-          <span className={styles["updated"]}>
+          <span className={updatedClass}>
             {identity?.updatedAt ? shortTime(identity.updatedAt) : ""}
           </span>
         )}
@@ -636,13 +1606,21 @@ const SessionLedgerRow = memo(
     );
 
     return (
-      <li
+      <div
+        role="listitem"
         className={cx(
-          styles["sessions-row"],
-          active && styles["active"],
-          indented && styles["stack-group-member"],
+          rowRecipe({ active, selected, indented }),
+          draggingStyleClass,
+          dropBeforeStyleClass,
+          dropAfterStyleClass,
+          rowHoverMenuClass,
+          rowHoverCloseClass,
+          rowHoverCheckboxClass,
         )}
         style={railColor ? { "--rail": railColor } : undefined}
+        data-session-row=""
+        {...(active ? { "data-active": "" } : {})}
+        {...(indented ? { "data-group-member": "" } : {})}
         {...(selected ? { "data-selected": "" } : {})}
         data-session-key={key}
         data-drag-item={key}
@@ -669,17 +1647,21 @@ const SessionLedgerRow = memo(
           }
         }}
       >
+        {indented && <span className={groupRailClass} aria-hidden="true" />}
         {showCheckbox && (
-          <input
-            type="checkbox"
-            className={styles["row-checkbox"]}
-            aria-label={`Select ${fullRef}`}
-            checked={selected}
-            onChange={(e) => {
-              const shiftKey = "shiftKey" in e.nativeEvent && Boolean(e.nativeEvent.shiftKey);
-              onToggleSelect?.(key, shiftKey);
-            }}
-          />
+          <span className={checkboxWrapClass}>
+            <input
+              type="checkbox"
+              data-row-checkbox=""
+              className={checkboxRecipe({ selecting })}
+              aria-label={`Select ${fullRef}`}
+              checked={selected}
+              onChange={(e) => {
+                const shiftKey = "shiftKey" in e.nativeEvent && Boolean(e.nativeEvent.shiftKey);
+                onToggleSelect?.(key, shiftKey);
+              }}
+            />
+          </span>
         )}
         {variant === "popover" ? (
           <Tooltip
@@ -707,8 +1689,9 @@ const SessionLedgerRow = memo(
           </Tooltip>
         )}
         <SessionSubmenu
-          triggerClassName={styles["sessions-row-menu-btn"]}
+          triggerClassName={rowActionBtnRecipe({ role: "menu" })}
           triggerAriaLabel={`Actions for ${fullRef}`}
+          triggerPart="row-menu"
           triggerChildren={ROW_MENU_ICON}
         >
           <SessionRowMenuItems
@@ -729,7 +1712,7 @@ const SessionLedgerRow = memo(
           >
             <button
               type="button"
-              className={styles["sessions-row-close"]}
+              className={rowActionBtnRecipe({ role: "close" })}
               data-sessions-part="close"
               aria-label={`Close ${fullRef}`}
               onClick={(event) => {
@@ -741,7 +1724,7 @@ const SessionLedgerRow = memo(
             </button>
           </Tooltip>
         )}
-      </li>
+      </div>
     );
   },
 );
@@ -816,7 +1799,7 @@ export const SessionLedger = ({
   const refocusHeaderKeyRef = useRef<string | null>(null);
   const refocusKeyRef = useRef<string | null>(null);
   const focusIndexAfterCloseRef = useRef<number | null>(null);
-  const listRef = useRef<HTMLUListElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const closeEditGroup = useCallback(() => {
     setEditingGroupId((prev) => {
@@ -874,9 +1857,9 @@ export const SessionLedger = ({
     containerRef: listRef,
     groups,
     tabs,
-    dropBeforeClass: styles["drop-before"] ?? "drop-before",
-    dropAfterClass: styles["drop-after"] ?? "drop-after",
-    draggingClass: styles["dragging"] ?? "dragging",
+    dropBeforeClass: "drop-before",
+    dropAfterClass: "drop-after",
+    draggingClass: "dragging",
     onAnnounceMove: (draggedKey, toDisplayIndex, total) => {
       if (!onAnnounceMove) return;
       const moved = tabs.find((t) => prTabKey(t) === draggedKey);
@@ -1132,23 +2115,21 @@ export const SessionLedger = ({
 
   const isEmpty = groups.length === 0 && commitTabs.length === 0;
   const showCheckbox = selection !== undefined;
+  const isSelecting = Boolean(selection && selection.selectedKeys.size > 0);
 
   return (
-    <ul
-      className={cx(
-        styles["ledger-list"],
-        "session-list-items",
-        showCheckbox && styles["with-checkbox"],
-        selection && selection.selectedKeys.size > 0 && styles["selecting"],
-        listClassName,
-      )}
+    <div
+      className={cx(ledgerListClass, listClassName)}
       ref={listRef}
       role="list"
       data-session-ledger=""
+      {...(isSelecting ? { "data-selecting": "" } : {})}
       onKeyDown={handleLedgerKeyDown}
     >
       {isEmpty && emptyMessage !== undefined && (
-        <li className={styles["ledger-empty"]}>{emptyMessage}</li>
+        <div role="listitem" className={ledgerEmptyClass}>
+          {emptyMessage}
+        </div>
       )}
       {groups.map((group) => {
         const inGroup = group.kind === "custom" || Boolean(group.stack);
@@ -1169,8 +2150,14 @@ export const SessionLedger = ({
         return (
           <Fragment key={group.key}>
             {group.kind === "custom" && counts && (
-              <li
-                className={cx(styles["group-header"], styles["tab-group-header"])}
+              <div
+                role="listitem"
+                className={cx(
+                  groupHeaderClass,
+                  draggingStyleClass,
+                  dropBeforeStyleClass,
+                  dropAfterStyleClass,
+                )}
                 style={{ "--rail": railColor }}
                 tabIndex={0}
                 data-sessions-part="group-header"
@@ -1191,10 +2178,10 @@ export const SessionLedger = ({
                   handleGroupHeaderKeyDown(e, group.id ?? group.key, group.collapsed)
                 }
               >
-                <div className={styles["group-header-left"]}>
+                <div className={groupHeaderLeftClass}>
                   <button
                     type="button"
-                    className={styles["group-collapse-btn"]}
+                    className={groupCollapseBtnClass}
                     aria-label={group.collapsed ? `Expand ${group.name}` : `Collapse ${group.name}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1207,22 +2194,21 @@ export const SessionLedger = ({
                       <ChevronDown size={14} aria-hidden="true" />
                     )}
                   </button>
-                  <span className={styles["group-mark"]} aria-hidden="true">
-                    <span className={styles["group-color-dot"]} />
+                  <span className={groupMarkClass} aria-hidden="true">
+                    <span className={groupColorDotClass} />
                   </span>
-                  <span className={styles["group-title"]}>{group.name}</span>
-                  <span className={styles["group-meta"]}>
+                  <span className={groupTitleClass}>{group.name}</span>
+                  <span className={groupMetaClass}>
                     {group.tabs.length === 1 ? "1 session" : `${group.tabs.length} sessions`}
                   </span>
-                  {groupUnseen > 0 && (
-                    <span className={styles["group-news"]}>{groupUnseen} new</span>
-                  )}
+                  {groupUnseen > 0 && <span className={groupNewsClass}>{groupUnseen} new</span>}
                   <GroupStatusPills counts={counts} />
                   <GroupRulePills branch={group.branch} title={group.title} />
                 </div>
                 <SessionSubmenu
-                  triggerClassName={styles["group-menu-btn"]}
+                  triggerClassName={rowActionBtnRecipe({ role: "groupMenu" })}
                   triggerAriaLabel={`Actions for group ${group.name}`}
+                  triggerPart="group-menu"
                   triggerChildren={ROW_MENU_ICON}
                 >
                   <CustomGroupMenuItems
@@ -1232,11 +2218,12 @@ export const SessionLedger = ({
                     onActivateTab={handleActivate}
                   />
                 </SessionSubmenu>
-              </li>
+              </div>
             )}
 
             {editingGroupId !== null && editingGroupId === group.id && (
-              <li className={styles["group-editor-item"]} style={{ "--rail": railColor }}>
+              <div role="listitem" className={groupEditorItemClass} style={{ "--rail": railColor }}>
+                <span className={groupRailClass} aria-hidden="true" />
                 <GroupEditor
                   key={group.id}
                   ariaLabel="Edit group"
@@ -1249,12 +2236,18 @@ export const SessionLedger = ({
                     closeEditGroup();
                   }}
                 />
-              </li>
+              </div>
             )}
 
             {group.stack && counts && (
-              <li
-                className={cx(styles["group-header"], styles["stack-group-header"])}
+              <div
+                role="listitem"
+                className={cx(
+                  groupHeaderClass,
+                  draggingStyleClass,
+                  dropBeforeStyleClass,
+                  dropAfterStyleClass,
+                )}
                 style={{ "--rail": railColor }}
                 tabIndex={0}
                 data-sessions-part="group-header"
@@ -1271,10 +2264,10 @@ export const SessionLedger = ({
                 }}
                 onKeyDown={(e) => handleGroupHeaderKeyDown(e, group.key, group.collapsed)}
               >
-                <div className={styles["group-header-left"]}>
+                <div className={groupHeaderLeftClass}>
                   <button
                     type="button"
-                    className={styles["group-collapse-btn"]}
+                    className={groupCollapseBtnClass}
                     aria-label={
                       group.collapsed
                         ? `Expand Stack #${group.stack.number}`
@@ -1291,30 +2284,29 @@ export const SessionLedger = ({
                       <ChevronDown size={14} aria-hidden="true" />
                     )}
                   </button>
-                  <span className={styles["group-mark"]} aria-hidden="true">
-                    <Layers2 size={13} className={styles["group-icon"]} />
+                  <span className={groupMarkClass} aria-hidden="true">
+                    <Layers2 size={13} className={groupIconClass} />
                   </span>
-                  <span className={styles["group-title"]}>Stack #{group.stack.number}</span>
-                  <span className={styles["group-meta"]}>
+                  <span className={groupTitleClass}>Stack #{group.stack.number}</span>
+                  <span className={groupMetaClass}>
                     {group.collapsed && group.tabs[0]
                       ? `${group.tabs[0].owner}/${group.tabs[0].repo} · `
                       : ""}
                     {group.tabs.length} of {group.stack.size} open · lands on{" "}
                     {group.stack.baseRefName}
                   </span>
-                  {groupUnseen > 0 && (
-                    <span className={styles["group-news"]}>{groupUnseen} new</span>
-                  )}
+                  {groupUnseen > 0 && <span className={groupNewsClass}>{groupUnseen} new</span>}
                   <GroupStatusPills counts={counts} />
                 </div>
                 <SessionSubmenu
-                  triggerClassName={styles["group-menu-btn"]}
+                  triggerClassName={rowActionBtnRecipe({ role: "groupMenu" })}
                   triggerAriaLabel={`Actions for Stack #${group.stack.number}`}
+                  triggerPart="group-menu"
                   triggerChildren={ROW_MENU_ICON}
                 >
                   <StackGroupMenuItems groupKey={group.key} />
                 </SessionSubmenu>
-              </li>
+              </div>
             )}
 
             {!group.collapsed &&
@@ -1330,6 +2322,7 @@ export const SessionLedger = ({
                     index={index}
                     active={samePrRef(tab, activePr)}
                     selected={Boolean(selection?.selectedKeys.has(key))}
+                    selecting={isSelecting}
                     payload={activity?.[key]}
                     tabChecks={checksMap[key]}
                     mark={lastSeen[key]}
@@ -1362,9 +2355,12 @@ export const SessionLedger = ({
         const shortOid = c.oid.slice(0, 7);
         const commitLabel = `${c.owner}/${c.repo} @ ${shortOid}`;
         return (
-          <li
+          <div
+            role="listitem"
             key={c.tab}
-            className={cx(styles["commit-row"], isActive && styles["active"])}
+            className={cx(rowRecipe({ active: isActive, commit: true }), rowHoverCloseClass)}
+            data-commit-row=""
+            {...(isActive ? { "data-active": "" } : {})}
             data-commit-tab={c.tab}
             onAuxClick={(event) => {
               if (event.button === 1) {
@@ -1375,17 +2371,17 @@ export const SessionLedger = ({
           >
             <button
               type="button"
-              className={styles["sessions-row-main"]}
+              className={rowMainClass}
               data-sessions-part="row-main"
               aria-current={isActive ? "true" : undefined}
               aria-label={`Commit ${commitLabel}`}
               onClick={() => onActivateCommit?.(c)}
             >
-              <span className={styles["sessions-row-dot"]} aria-hidden="true">
-                <GitCommit size={13} className={styles["commit-row-icon"]} />
+              <span className={rowDotSlotRecipe({ compactSlot: false })} aria-hidden="true">
+                <GitCommit size={13} className={commitRowIconClass} />
               </span>
-              <span className={styles["commit-row-ref"]}>{commitLabel}</span>
-              <span className={styles["commit-row-badge"]}>commit</span>
+              <span className={commitRowRefClass}>{commitLabel}</span>
+              <span className={commitRowBadgeClass}>commit</span>
             </button>
             <Tooltip
               content={`Close commit ${shortOid}`}
@@ -1395,7 +2391,7 @@ export const SessionLedger = ({
             >
               <button
                 type="button"
-                className={styles["sessions-row-close"]}
+                className={rowActionBtnRecipe({ role: "close" })}
                 data-sessions-part="close"
                 aria-label={`Close commit ${shortOid}`}
                 onClick={(e) => {
@@ -1409,9 +2405,9 @@ export const SessionLedger = ({
                 {CLOSE_ICON}
               </button>
             </Tooltip>
-          </li>
+          </div>
         );
       })}
-    </ul>
+    </div>
   );
 };

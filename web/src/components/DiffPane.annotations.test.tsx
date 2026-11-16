@@ -470,7 +470,7 @@ describe("DiffPane CI check annotations rendering", () => {
     expect(container.querySelector(".annotation-range-failure")).toBeNull();
     expect(screen.queryByText("SyntaxError")).toBeNull();
     expect(screen.queryByText("Unexpected token in widget parser")).toBeNull();
-    expect(container.querySelector(".unplaced-annotations")).toBeNull();
+    expect(container.querySelector("[data-unplaced-annotations]")).toBeNull();
   });
 
   it("renders unplaced annotations block for annotations on lines outside the rendered hunks", () => {
@@ -549,7 +549,7 @@ describe("DiffPane CI check annotations rendering", () => {
     });
 
     // Unplaced annotations block is present
-    const unplacedBlock = container.querySelector(".unplaced-annotations");
+    const unplacedBlock = container.querySelector("[data-unplaced-annotations]");
     expect(unplacedBlock).toBeTruthy();
     expect(screen.getByText(/1 CI check annotation on lines not in this view/)).toBeTruthy();
 
@@ -591,7 +591,7 @@ describe("DiffPane CI check annotations rendering", () => {
     });
     expect(container.querySelector('[class*="annotation-range-"]')).toBeNull();
     expect(screen.queryByText("Process completed with exit code 1.")).toBeNull();
-    expect(container.querySelector(".unplaced-annotations")).toBeNull();
+    expect(container.querySelector("[data-unplaced-annotations]")).toBeNull();
   });
 
   it("DiffPane places server-provided items in a commit scope with the provenance label and does NOT issue a second annotations request", () => {

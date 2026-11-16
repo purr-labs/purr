@@ -22,14 +22,79 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { CircleDashed, TriangleAlert, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { css, cva } from "styled-system/css";
 import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
 import { cancelCloneDeepen, cloneKey, startCloneDeepen, useClone, useSession } from "../queries.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
 import { keyPr, prKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
+import { Tooltip } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+
+const historyIndicatorRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    fontFamily: "mono",
+    fontSize: "small",
+    color: "text.muted",
+    background: "transparent",
+    border: "none",
+    padding: "0",
+  },
+  variants: {
+    interactive: {
+      true: {
+        cursor: "pointer",
+        "&:hover": {
+          color: "text",
+        },
+      },
+      false: {},
+    },
+    tone: {
+      default: {},
+      failed: {
+        color: "yellow",
+      },
+    },
+  },
+  defaultVariants: {
+    interactive: false,
+    tone: "default",
+  },
+});
+
+const historyProgressClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+});
+
+const historyCancelClass = css({
+  background: "transparent",
+  border: "none",
+  paddingBlock: "0",
+  paddingInline: "1",
+  cursor: "pointer",
+  color: "text.muted",
+  fontSize: "caption",
+  lineHeight: "[1]",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
 
 /**
  * What to show while a download runs, in falling order of how much it says:
@@ -194,9 +259,12 @@ export const HistoryIndicator = (): ReactNode => {
 
   if (state === "deepening" && data) {
     return (
-      <span className="history-indicator history-deepening">
+      <span
+        data-history-indicator="deepening"
+        className={historyIndicatorRecipe({ interactive: false, tone: "default" })}
+      >
         <Tooltip content={deepenTooltip(data)}>
-          <span className="history-progress">
+          <span className={historyProgressClass}>
             <Spinner size="sm" />
             <span>{deepenLabel(data)}</span>
           </span>
@@ -204,7 +272,7 @@ export const HistoryIndicator = (): ReactNode => {
         <Tooltip content="Stop downloading. Everything already downloaded is kept.">
           <button
             type="button"
-            className="history-cancel"
+            className={historyCancelClass}
             onClick={cancel}
             aria-label="Stop downloading the full history"
           >
@@ -222,11 +290,12 @@ export const HistoryIndicator = (): ReactNode => {
       <Tooltip content={`${data.error ?? ""} Click to download it${size}.`}>
         <button
           type="button"
-          className="history-indicator history-shallow"
+          data-history-indicator="shallow"
+          className={historyIndicatorRecipe({ interactive: true, tone: "default" })}
           onClick={download}
           aria-label={`Download the full history${size}`}
         >
-          <CircleDashed size={12} className="inline-icon" aria-hidden="true" />
+          <CircleDashed size={12} className={inlineIconClass} aria-hidden="true" />
           <span>history{size}</span>
         </button>
       </Tooltip>
@@ -238,11 +307,12 @@ export const HistoryIndicator = (): ReactNode => {
       <Tooltip content={`${data.error ?? "The history download failed."} Click to retry.`}>
         <button
           type="button"
-          className="history-indicator history-failed"
+          data-history-indicator="failed"
+          className={historyIndicatorRecipe({ interactive: true, tone: "failed" })}
           onClick={download}
           aria-label="Retry downloading the full history"
         >
-          <TriangleAlert size={12} className="inline-icon" aria-hidden="true" />
+          <TriangleAlert size={12} className={inlineIconClass} aria-hidden="true" />
           <span>history</span>
         </button>
       </Tooltip>
@@ -252,7 +322,7 @@ export const HistoryIndicator = (): ReactNode => {
   // `shallow`, from either the session snapshot or the clone route.
   const glyph = (
     <>
-      <CircleDashed size={12} className="inline-icon" aria-hidden="true" />
+      <CircleDashed size={12} className={inlineIconClass} aria-hidden="true" />
       <span>shallow</span>
     </>
   );
@@ -261,14 +331,20 @@ export const HistoryIndicator = (): ReactNode => {
       {clone.managed ? (
         <button
           type="button"
-          className="history-indicator history-shallow"
+          data-history-indicator="shallow"
+          className={historyIndicatorRecipe({ interactive: true, tone: "default" })}
           onClick={download}
           aria-label="Download the full history"
         >
           {glyph}
         </button>
       ) : (
-        <span className="history-indicator history-shallow">{glyph}</span>
+        <span
+          data-history-indicator="shallow"
+          className={historyIndicatorRecipe({ interactive: false, tone: "default" })}
+        >
+          {glyph}
+        </span>
       )}
     </Tooltip>
   );

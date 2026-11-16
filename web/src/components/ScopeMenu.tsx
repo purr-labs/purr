@@ -11,17 +11,44 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import { Menu } from "@base-ui/react";
+import { css } from "styled-system/css";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import type { ScopeMenuChoice } from "../lib/finderScope.ts";
-import styles from "./ScopeMenu.module.css";
+
+const scopeMenuClass = css({
+  padding: "2",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "control",
+  background: "bg.raised",
+  display: "flex",
+  flexDirection: "column",
+});
+
+const scopeMenuItemClass = css({
+  width: "full",
+  textAlign: "left",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  paddingBlock: "2.5",
+  paddingInline: "4",
+  borderRadius: "smAlt",
+  cursor: "pointer",
+  "&:hover": {
+    background: "bg.sunken",
+  },
+});
 
 /**
  * Moves DOM focus between the menu's own buttons. A real focus container,
  * not a list of things only a mouse can reach: opening it focuses the first
  * item, the arrows walk them (wrapping), and Enter/Space activate natively.
  */
-const moveMenuFocus = (menu: HTMLUListElement | null, delta: number): void => {
+const moveMenuFocus = (menu: HTMLElement | null, delta: number): void => {
   const items = [...(menu?.querySelectorAll("button") ?? [])];
   if (items.length === 0) return;
   const at = items.findIndex((item) => item === document.activeElement);
@@ -47,7 +74,7 @@ export const ScopeMenu = ({
    */
   onClose: () => void;
 }): ReactNode => {
-  const menuRef = useRef<HTMLUListElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   // Focus follows the menu open, so a keyboard user lands ON the choices
   // rather than having to guess that they exist.
@@ -88,8 +115,8 @@ export const ScopeMenu = ({
         }
       }}
     >
-      <ul
-        className={styles["pr-scope-menu"]}
+      <div
+        className={scopeMenuClass}
         data-scope-menu-part="menu"
         role="list"
         aria-label="Choose a scope"
@@ -109,9 +136,10 @@ export const ScopeMenu = ({
         }}
       >
         {choices.map((choice) => (
-          <li key={choice.key}>
+          <div key={choice.key} role="listitem">
             <button
               type="button"
+              className={scopeMenuItemClass}
               // The action is on CLICK, not mousedown: keyboard activation
               // synthesizes a click and never a mousedown, so a mousedown-only
               // handler made every item mouse-only. mousedown still suppresses
@@ -124,9 +152,9 @@ export const ScopeMenu = ({
             >
               {choice.label}
             </button>
-          </li>
+          </div>
         ))}
-      </ul>
+      </div>
     </Menu.Root>
   );
 };

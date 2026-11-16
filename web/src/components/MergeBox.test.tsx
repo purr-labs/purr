@@ -99,7 +99,7 @@ const renderBox = (
 
 const startButton = (): HTMLElement => screen.getByRole("button", { name: /Squash and merge/ });
 const confirmButton = (): HTMLElement | null =>
-  document.querySelector<HTMLElement>(".merge-confirm");
+  document.querySelector<HTMLElement>("[data-merge-confirm]");
 
 /**
  * Waits out the arming window on REAL timers, then waits for the re-render that flips
@@ -156,10 +156,10 @@ describe("step 1 sends nothing", () => {
   it("shows GitHub's default commit message, unedited", () => {
     renderBox();
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")?.value).toBe(
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")?.value).toBe(
       "Add widgets (#7)",
     );
-    expect(document.querySelector<HTMLTextAreaElement>(".merge-commit-body")?.value).toBe(
+    expect(document.querySelector<HTMLTextAreaElement>("[data-merge-commit-body]")?.value).toBe(
       "Co-authored-by: someone <s@s>",
     );
   });
@@ -178,10 +178,10 @@ describe("the layout that defeats a double-click (§3.1)", () => {
     // double-click at step 1's coordinates cannot be over it.
     renderBox();
     fireEvent.click(startButton());
-    const expanded = document.querySelector(".merge-expanded")!;
+    const expanded = document.querySelector("[data-merge-expanded]")!;
     expect(expanded.contains(confirmButton())).toBe(true);
     expect(expanded.contains(startButton())).toBe(false);
-    const title = document.querySelector(".merge-commit-title")!;
+    const title = document.querySelector("[data-merge-commit-title]")!;
     // `DOCUMENT_POSITION_FOLLOWING` — Confirm comes after the input.
     expect(
       title.compareDocumentPosition(confirmButton()!) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -191,7 +191,7 @@ describe("the layout that defeats a double-click (§3.1)", () => {
   it("puts Confirm LAST among the box's own buttons", () => {
     renderBox();
     fireEvent.click(startButton());
-    const buttons = [...document.querySelectorAll<HTMLElement>(".merge-box button")];
+    const buttons = [...document.querySelectorAll<HTMLElement>("[data-merge-box] button")];
     const confirmIndex = buttons.indexOf(confirmButton()!);
     expect(confirmIndex).toBeGreaterThan(buttons.indexOf(startButton()));
   });
@@ -282,27 +282,27 @@ describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => 
     // On #7: open the editor, tick the checkbox, type a subject.
     fireEvent.click(startButton());
     fireEvent.click(screen.getByLabelText("Delete branch after merging"));
-    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+    fireEvent.change(document.querySelector("[data-merge-commit-title]")!, {
       target: { value: "#7's own subject" },
     });
-    expect(document.querySelector(".merge-expanded")).not.toBeNull();
+    expect(document.querySelector("[data-merge-expanded]")).not.toBeNull();
 
     // Switch tabs.
     act(() => {
       useUi.setState({ pr: otherRef, tabs: [fixtureRef, otherRef] });
     });
-    await waitFor(() => expect(document.querySelector(".merge-box")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector("[data-merge-box]")).not.toBeNull());
 
     // #3's box is pristine: collapsed, unticked, and no stale-head notice (which
     // would otherwise fire because #7's pinned oid never matches #3's head).
-    expect(document.querySelector(".merge-expanded")).toBeNull();
+    expect(document.querySelector("[data-merge-expanded]")).toBeNull();
     expect(confirmButton()).toBeNull();
     expect(screen.getByLabelText("Delete branch after merging")).toHaveProperty("checked", false);
-    expect(document.querySelector(".merge-stale")).toBeNull();
+    expect(document.querySelector("[data-merge-stale]")).toBeNull();
 
     // And opening #3's editor shows GitHub's default subject, not #7's text.
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")?.value).toBe(
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")?.value).toBe(
       "Add widgets (#7)",
     );
   });
@@ -322,7 +322,7 @@ describe("an empty commit title (finding 6)", () => {
     fireEvent.click(startButton());
     await armConfirm();
 
-    const title = document.querySelector(".merge-commit-title")!;
+    const title = document.querySelector("[data-merge-commit-title]")!;
     fireEvent.change(title, { target: { value: "   " } });
     expect(confirmButton()?.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(confirmButton()!);
@@ -352,13 +352,13 @@ describe("Cancel and Escape collapse to step 1, keeping the edited text", () => 
   it("keeps the user's commit title across a Cancel", () => {
     renderBox();
     fireEvent.click(startButton());
-    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+    fireEvent.change(document.querySelector("[data-merge-commit-title]")!, {
       target: { value: "my own subject" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(confirmButton()).toBeNull();
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")?.value).toBe(
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")?.value).toBe(
       "my own subject",
     );
   });
@@ -375,7 +375,7 @@ describe("Cancel and Escape collapse to step 1, keeping the edited text", () => 
 describe("the head moving under an open editor (§3.4)", () => {
   it("says so, disables the button, and offers no Confirm at all", () => {
     renderBox(makeMergeBox(), { status: makeStatus({ changed: true, headMoved: true }) });
-    expect(document.querySelector(".merge-stale")?.textContent).toMatch(
+    expect(document.querySelector("[data-merge-stale]")?.textContent).toMatch(
       /New commits since this box was opened/,
     );
     expect(startButton()).toHaveProperty("disabled", true);
@@ -422,7 +422,7 @@ describe("the head moving under an open editor (§3.4)", () => {
       );
     });
     await waitFor(() => expect(confirmButton()).toBeNull());
-    expect(document.querySelector(".merge-stale")?.textContent).toMatch(
+    expect(document.querySelector("[data-merge-stale]")?.textContent).toMatch(
       /New commits since this box was opened/,
     );
     // And step 1 is still usable — collapsing to it only means something if it
@@ -430,7 +430,7 @@ describe("the head moving under an open editor (§3.4)", () => {
     expect(startButton()).toHaveProperty("disabled", false);
     fireEvent.click(startButton());
     expect(confirmButton()).not.toBeNull();
-    expect(document.querySelector(".merge-stale")).toBeNull();
+    expect(document.querySelector("[data-merge-stale]")).toBeNull();
     expect(mergeCalls()).toHaveLength(0);
   });
 
@@ -634,7 +634,7 @@ describe("the method chooser", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Rebase and merge/ }));
     fireEvent.click(screen.getByRole("button", { name: /Rebase and merge/ }));
     expect(confirmButton()).not.toBeNull();
-    expect(document.querySelector(".merge-commit-title")).toBeNull();
+    expect(document.querySelector("[data-merge-commit-title]")).toBeNull();
   });
 
   it("declares itself a menu button for assistive tech", () => {
@@ -661,7 +661,7 @@ describe("accessibility", () => {
 
   it("announces the status strip as a live region", () => {
     renderBox();
-    expect(document.querySelector(".merge-strip")?.getAttribute("role")).toBe("status");
+    expect(document.querySelector("[data-merge-strip]")?.getAttribute("role")).toBe("status");
   });
 
   it("states the merge target in words under Confirm", () => {
@@ -731,7 +731,7 @@ describe("stacked PRs (§5.4)", () => {
   it("shows the commit editor with the top-layer note (async-merge §4.2)", () => {
     renderBox(makeMergeBox({ stack }));
     fireEvent.click(screen.getByRole("button", { name: "Merge 3 pull requests into master" }));
-    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
+    expect(document.querySelector("[data-merge-commit-title]")).not.toBeNull();
     expect(screen.getByText(topLayerNote)).toBeTruthy();
   });
 
@@ -758,15 +758,15 @@ describe("stacked PRs (§5.4)", () => {
     expect(screen.getByRole("button", { name: /Squash and merge/ })).toBeTruthy();
     // One layer: the text is the whole merge, so no top-layer note.
     fireEvent.click(startButton());
-    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
+    expect(document.querySelector("[data-merge-commit-title]")).not.toBeNull();
     expect(screen.queryByText(topLayerNote)).toBeNull();
   });
 
   it("renders byte-identical to today's box for a non-stacked payload", () => {
     renderBox(makeMergeBox({ stack: null }));
     fireEvent.click(startButton());
-    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
-    expect(document.querySelector(".merge-stack-note")).toBeNull();
+    expect(document.querySelector("[data-merge-commit-title]")).not.toBeNull();
+    expect(document.querySelector("[data-merge-stack-note]")).toBeNull();
     expect(screen.getByLabelText("Delete branch after merging")).toBeTruthy();
   });
 });
@@ -777,14 +777,14 @@ describe("mutual exclusion with the review drawer (§2)", () => {
     // into a commit message is not the thing being un-armed.
     renderBox();
     fireEvent.click(startButton());
-    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+    fireEvent.change(document.querySelector("[data-merge-commit-title]")!, {
       target: { value: "still mine" },
     });
     act(() => useUi.setState({ drawerOpen: true }));
     expect(confirmButton()).toBeNull();
     act(() => useUi.setState({ drawerOpen: false }));
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")?.value).toBe(
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")?.value).toBe(
       "still mine",
     );
   });
@@ -951,14 +951,16 @@ describe("offers, bypass consent and operation notices", () => {
   it("collapses on a pin change, keeps the edits and says the target changed", async () => {
     const own = renderRead(mergeRead(makeMergeBox()));
     fireEvent.click(startButton());
-    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+    fireEvent.change(document.querySelector("[data-merge-commit-title]")!, {
       target: { value: "mine" },
     });
     await reread(own, makeMergeBox({ startActions: [{ action: "merge", pin: "pin-moved" }] }));
     expect(confirmButton()).toBeNull();
     expect(screen.getByText(TARGET_CHANGED_NOTICE)).toBeTruthy();
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")!.value).toBe("mine");
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")!.value).toBe(
+      "mine",
+    );
     expect(screen.queryByText(TARGET_CHANGED_NOTICE)).toBeNull();
   });
 
@@ -1002,7 +1004,7 @@ describe("offers, bypass consent and operation notices", () => {
     startButton().focus();
     await reread(own, autoOn, [makeMergeOperation({ state: "pending", result: undefined })]);
     expect(screen.queryByRole("button", { name: /Squash and merge/ })).toBeNull();
-    const notice = screen.getByText(/Merging in the background/).closest(".merge-op");
+    const notice = screen.getByText(/Merging in the background/).closest("[data-merge-op]");
     expect(notice).not.toBeNull();
     expect(document.activeElement).toBe(notice);
     expect(screen.getByRole("button", { name: "Disable auto-merge" })).toBeTruthy();
@@ -1056,7 +1058,7 @@ describe("offers, bypass consent and operation notices", () => {
     expect(screen.queryByRole("button", { name: BYPASS_BUTTON })).toBeNull();
     fireEvent.click(bypassBox()!);
     const start = screen.getByRole("button", { name: BYPASS_BUTTON });
-    expect(start.className).toContain("btn-danger");
+    expect(start.getAttribute("data-variant")).toBe("danger");
     expect(screen.getByText(/through a merge queue/)).toBeTruthy();
     fireEvent.click(start);
     await armConfirm();
@@ -1104,7 +1106,7 @@ describe("offers, bypass consent and operation notices", () => {
     renderBox(mergeAndBypass());
     fireEvent.click(bypassBox()!);
     fireEvent.click(screen.getByRole("button", { name: BYPASS_BUTTON }));
-    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+    fireEvent.change(document.querySelector("[data-merge-commit-title]")!, {
       target: { value: "mine" },
     });
     await armConfirm();
@@ -1113,7 +1115,9 @@ describe("offers, bypass consent and operation notices", () => {
     expect(screen.getByText(TARGET_CHANGED_NOTICE)).toBeTruthy();
     expect(bypassBox()!.checked).toBe(false);
     fireEvent.click(startButton());
-    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")!.value).toBe("mine");
+    expect(document.querySelector<HTMLInputElement>("[data-merge-commit-title]")!.value).toBe(
+      "mine",
+    );
   });
 });
 
@@ -1238,9 +1242,8 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
     );
     expect(screen.queryByRole("button", { name: /merge method/i })).toBeNull();
     const start = screen.getByRole("button", { name: "Merge when ready" });
-    expect(start.className).toBe("btn btn-primary");
-    expect(start.classList.contains("merge-start")).toBe(false);
-    expect(start.classList.contains("merge-start-solo")).toBe(false);
+    expect(start.getAttribute("data-variant")).toBe("verdict");
+    expect(start.hasAttribute("data-has-caret")).toBe(false);
     fireEvent.click(start);
     fireEvent.click(confirmButton()!);
     expect(mergeCalls()).toHaveLength(0);
@@ -1578,7 +1581,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         expect(screen.queryByRole("button", { name: "Update branch" })).toBeNull();
       });
       expect(sessionRefreshed).toBe(true);
-      expect(document.querySelector(".merge-stale")).toBeNull();
+      expect(document.querySelector("[data-merge-stale]")).toBeNull();
       // `Update branch` triggers exactly ONE `/merge` re-read, not a second one
       // when `status.updatedAt` advances from `14:32:30Z` to `15:48:08Z`.
       const mergeReadsAfter = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge")).length;
@@ -1642,9 +1645,12 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
         "disabled",
         true,
       );
-      const staleRefreshBtn = within(document.querySelector(".merge-stale")!).getByRole("button", {
-        name: "Refresh",
-      });
+      const staleRefreshBtn = within(document.querySelector("[data-merge-stale]")!).getByRole(
+        "button",
+        {
+          name: "Refresh",
+        },
+      );
       fireEvent.click(staleRefreshBtn);
 
       await waitFor(() => {
@@ -1653,7 +1659,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
           false,
         );
       });
-      expect(document.querySelector(".merge-stale")).toBeNull();
+      expect(document.querySelector("[data-merge-stale]")).toBeNull();
     });
   });
 
@@ -1955,7 +1961,7 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
     it("keeps merge-start split styling on a disabled start button when 2+ methods exist", () => {
       renderBox(makeMergeBox({ canMerge: false, startActions: [] }));
       expect(startButton().hasAttribute("disabled")).toBe(true);
-      expect(startButton().classList.contains("merge-start")).toBe(true);
+      expect(startButton().getAttribute("data-has-caret")).toBe("true");
     });
 
     it("drops merge-start split styling on a disabled start button when only 1 method exists", () => {

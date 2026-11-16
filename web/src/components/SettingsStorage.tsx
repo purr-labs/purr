@@ -10,13 +10,124 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { GcResult, HistoryPolicy, StoragePolicy, StorageRepoStatus } from "@purr/api-types";
+import { css } from "styled-system/css";
 
+import { Box, Button, Flex, Segmented, Stack, Text } from "@/ui";
 import { post, send } from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { relativeTime } from "../lib/time.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
 import { storageQuery, useStorage } from "../queries/storage.ts";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
+
+const sectionTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const loadingCaptionClass = css({
+  fontSize: "caption",
+});
+
+const storageBlockClass = css({
+  paddingTop: "5.5",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const blockHeadingClass = css({
+  fontSize: "body",
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const storagePathClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  wordBreak: "break-all",
+  userSelect: "text",
+});
+
+const reposListClass = css({
+  paddingTop: "4",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const repoCardClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  paddingBlock: "4",
+  paddingInline: "4.5",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline.soft",
+  borderRadius: "md",
+  background: "bg.sunken",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const repoNameClass = css({
+  fontFamily: "mono",
+  fontWeight: "medium",
+  color: "text",
+  wordBreak: "break-all",
+});
+
+const repoStateClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "loadingGapTight",
+});
+
+const detailsClass = css({
+  paddingTop: "2",
+});
+
+const summaryClass = css({
+  cursor: "pointer",
+  fontSize: "caption",
+  color: "text.muted",
+  userSelect: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const disclosureBodyClass = css({
+  paddingLeft: "4.5",
+  borderLeftWidth: "2px",
+  borderLeftStyle: "solid",
+  borderLeftColor: "hairline",
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+});
+
+const disclosureTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "medium",
+  color: "text",
+});
+
+const savedDataClass = css({
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline",
+  paddingTop: "5.5",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
 
 const IDLE_DAYS_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 7, label: "7 days" },
@@ -122,14 +233,18 @@ const RepoRow = ({
     switch (repo.history) {
       case "deepening":
         return (
-          <span className="settings-storage-repo-state">
+          <span className={repoStateClass}>
             <Spinner size="sm" />
             Downloading history
             {repo.deepenPercent === null ? "" : ` · ${repo.deepenPercent}%`}
           </span>
         );
       case "failed":
-        return <span className="settings-storage-repo-failed">History download failed</span>;
+        return (
+          <Text as="span" size="caption" tone="warning">
+            History download failed
+          </Text>
+        );
       case "large":
         return <span>Full history not downloaded · large repository</span>;
       case "full":
@@ -141,64 +256,73 @@ const RepoRow = ({
   };
 
   return (
-    <li className="settings-storage-repo">
-      <div className="settings-storage-repo-header">
-        <span className="settings-storage-repo-name">{repo.repo}</span>
-        <span className="settings-storage-repo-bytes">{formatBytes(repo.bytes)}</span>
-        <span className="settings-storage-repo-meta">
+    <div role="listitem" className={repoCardClass}>
+      <Flex align="baseline" wrap="wrap" justify="space-between" css={{ gap: "4" }}>
+        <span className={repoNameClass}>{repo.repo}</span>
+        <Text as="span" size="small" tone="muted" tabular>
+          {formatBytes(repo.bytes)}
+        </Text>
+        <Text as="span" size="small" tone="muted">
           {lastUsedText} · {verdict}
-        </span>
+        </Text>
         {repo.history === "deepening" && (
-          <button
-            type="button"
-            className="btn btn-ghost"
+          <Button
+            variant="ghost"
             disabled={busy}
             aria-label={`Stop history download for ${repo.repo}`}
             onClick={() => void cancel()}
           >
             Stop history download
-          </button>
+          </Button>
         )}
-      </div>
+      </Flex>
 
-      <details className="settings-storage-details">
-        <summary className="settings-storage-summary">{historySummary()}</summary>
-        <div className="settings-storage-disclosure-body">
-          <h5>Full repository history</h5>
-          <p className="settings-hint">
-            This downloads additional history for this cached repository; it does not open a new PR.
-            {repo.history === "large" && (
-              <>
-                {" "}
-                This repository is unusually large, so full history is not downloaded automatically.
-              </>
+      <details className={detailsClass}>
+        <summary className={summaryClass}>{historySummary()}</summary>
+        <Box css={{ paddingTop: "4" }}>
+          <div className={disclosureBodyClass}>
+            <div role="heading" aria-level={5} className={disclosureTitleClass}>
+              Full repository history
+            </div>
+            <Text as="div" size="caption" tone="muted">
+              This downloads additional history for this cached repository; it does not open a new
+              PR.
+              {repo.history === "large" && (
+                <>
+                  {" "}
+                  This repository is unusually large, so full history is not downloaded
+                  automatically.
+                </>
+              )}
+            </Text>
+            {(repo.history === "shallow" || repo.history === "large") && (
+              <Flex>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={`Download full history for ${repo.repo}`}
+                  onClick={() => void download()}
+                >
+                  Download full history
+                </Button>
+              </Flex>
             )}
-          </p>
-          {(repo.history === "shallow" || repo.history === "large") && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy}
-              aria-label={`Download full history for ${repo.repo}`}
-              onClick={() => void download()}
-            >
-              Download full history
-            </button>
-          )}
-          {repo.history === "failed" && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy}
-              aria-label={`Retry history download for ${repo.repo}`}
-              onClick={() => void download()}
-            >
-              Retry history download
-            </button>
-          )}
-        </div>
+            {repo.history === "failed" && (
+              <Flex>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label={`Retry history download for ${repo.repo}`}
+                  onClick={() => void download()}
+                >
+                  Retry history download
+                </Button>
+              </Flex>
+            )}
+          </div>
+        </Box>
       </details>
-    </li>
+    </div>
   );
 };
 
@@ -253,18 +377,24 @@ export const SettingsStorage = (): ReactNode => {
 
   if (isPending) {
     return (
-      <section className="settings-section settings-storage">
-        <h3>Storage</h3>
-        <LoadingLine text="Loading…" className="settings-hint loading-line-inline" />
-      </section>
+      <Stack gap="4">
+        <div role="heading" aria-level={3} className={sectionTitleClass}>
+          Storage
+        </div>
+        <LoadingLine text="Loading…" inline className={loadingCaptionClass} />
+      </Stack>
     );
   }
   if (isError || !data) {
     return (
-      <section className="settings-section settings-storage">
-        <h3>Storage</h3>
-        <p className="settings-hint">Storage lifecycle management is unavailable on this server.</p>
-      </section>
+      <Stack gap="4">
+        <div role="heading" aria-level={3} className={sectionTitleClass}>
+          Storage
+        </div>
+        <Text as="div" size="caption" tone="muted">
+          Storage lifecycle management is unavailable on this server.
+        </Text>
+      </Stack>
     );
   }
 
@@ -275,178 +405,186 @@ export const SettingsStorage = (): ReactNode => {
       : "";
 
   return (
-    <section className="settings-section settings-storage">
-      <h3>Storage</h3>
+    <Stack gap="4">
+      <div role="heading" aria-level={3} className={sectionTitleClass}>
+        Storage
+      </div>
 
       {/* 1. Repository cache */}
-      <div className="settings-storage-block">
-        <h4>Repository cache</h4>
-        <p className="settings-hint">
+      <div className={storageBlockClass}>
+        <div role="heading" aria-level={4} className={blockHeadingClass}>
+          Repository cache
+        </div>
+        <Text as="div" size="caption" tone="muted">
           Local copies created when you open pull requests. They help purr load diffs and repository
           history. These repositories are already cached.
-        </p>
-        <p className="settings-hint settings-storage-stats">
+        </Text>
+        <Text as="div" size="caption" tone="muted">
           {data.repos.length} cached {data.repos.length === 1 ? "repository" : "repositories"} ·{" "}
           {formatBytes(data.totalBytes)}
-        </p>
-        <p className="settings-hint settings-storage-path">
+        </Text>
+        <div className={storagePathClass}>
           {data.cacheDir}
           {cleanedLine}
-        </p>
+        </div>
       </div>
 
       {/* 2. Automatic cleanup */}
-      <div className="settings-storage-block">
-        <h4>Automatic cleanup</h4>
-        <div className="settings-storage-row">
-          <span>Remove unused cached repositories after</span>
-          <div
-            className="tree-toggle"
-            role="group"
+      <div className={storageBlockClass}>
+        <div role="heading" aria-level={4} className={blockHeadingClass}>
+          Automatic cleanup
+        </div>
+        <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+          <Text as="span" size="caption">
+            Remove unused cached repositories after
+          </Text>
+          <Segmented
             aria-label="Remove unused cached repositories after"
-          >
-            {IDLE_DAYS_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                className="tree-toggle-btn btn-toggle"
-                aria-pressed={data.policy.idleDays === option.value}
-                onClick={() => void setPolicy({ ...data.policy, idleDays: option.value })}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
+            itemRole="button"
+            value={String(data.policy.idleDays)}
+            onValueChange={(value) => void setPolicy({ ...data.policy, idleDays: Number(value) })}
+            options={IDLE_DAYS_OPTIONS.map((option) => ({
+              value: String(option.value),
+              label: option.label,
+            }))}
+          />
+        </Flex>
 
-        <div className="settings-storage-row">
-          <span>Cache size target</span>
-          <div className="tree-toggle" role="group" aria-label="Cache size target">
-            {MAX_BYTES_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                className="tree-toggle-btn btn-toggle"
-                aria-pressed={data.policy.maxBytes === option.value}
-                onClick={() => void setPolicy({ ...data.policy, maxBytes: option.value })}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <p className="settings-hint">
+        <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+          <Text as="span" size="caption">
+            Cache size target
+          </Text>
+          <Segmented
+            aria-label="Cache size target"
+            itemRole="button"
+            value={String(data.policy.maxBytes)}
+            onValueChange={(value) => void setPolicy({ ...data.policy, maxBytes: Number(value) })}
+            options={MAX_BYTES_OPTIONS.map((option) => ({
+              value: String(option.value),
+              label: option.label,
+            }))}
+          />
+        </Flex>
+        <Text as="div" size="caption" tone="muted">
           Repositories in use are kept, so the cache may exceed this target.
-        </p>
-        <button
-          type="button"
-          className="btn settings-storage-clean-btn"
-          disabled={cleaning}
-          onClick={() => void cleanUpNow()}
-        >
-          Clean up now
-        </button>
+        </Text>
+        <Flex css={{ paddingTop: "2" }}>
+          <Button disabled={cleaning} onClick={() => void cleanUpNow()}>
+            Clean up now
+          </Button>
+        </Flex>
       </div>
 
       {/* 3. Repository history */}
       {data.policy.history !== undefined && (
-        <div className="settings-storage-block">
-          <h4>Repository history</h4>
-          <div className="settings-storage-row">
-            <span>Repository history</span>
-            <div className="tree-toggle" role="group" aria-label="Repository history">
-              {HISTORY_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className="tree-toggle-btn btn-toggle"
-                  aria-pressed={data.policy.history === option.value}
-                  onClick={() => void setPolicy({ ...data.policy, history: option.value })}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
+        <div className={storageBlockClass}>
+          <div role="heading" aria-level={4} className={blockHeadingClass}>
+            Repository history
           </div>
-          <p className="settings-hint">{historyPolicyExplanation(data.policy.history)}</p>
+          <Flex align="center" justify="space-between" css={{ gap: "5" }}>
+            <Text as="span" size="caption">
+              Repository history
+            </Text>
+            <Segmented
+              aria-label="Repository history"
+              itemRole="button"
+              value={data.policy.history}
+              onValueChange={(value) => void setPolicy({ ...data.policy, history: value })}
+              options={HISTORY_OPTIONS}
+            />
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            {historyPolicyExplanation(data.policy.history)}
+          </Text>
         </div>
       )}
 
       {/* 4. Cached repositories */}
-      <div className="settings-storage-block">
-        <h4>Cached repositories</h4>
+      <div className={storageBlockClass}>
+        <div role="heading" aria-level={4} className={blockHeadingClass}>
+          Cached repositories
+        </div>
         {data.repos.length === 0 ? (
-          <p className="settings-hint">No cached repositories.</p>
+          <Text as="div" size="caption" tone="muted">
+            No cached repositories.
+          </Text>
         ) : (
-          <ul className="settings-storage-repos">
+          <div role="list" className={reposListClass}>
             {data.repos.map((repo) => (
               <RepoRow key={repo.repo} repo={repo} onChanged={refetch} />
             ))}
-          </ul>
+          </div>
         )}
       </div>
 
       {/* 5. Saved review data */}
-      <div className="settings-storage-block settings-storage-saved-data">
-        <h4>Saved review data</h4>
-        <p className="settings-hint">
-          {data.state.files} {data.state.files === 1 ? "PR" : "PRs"} ·{" "}
-          {formatBytes(data.state.bytes)}
-        </p>
-        <p className="settings-hint">
-          Cache cleanup deletes only cached repositories. Saved review data is preserved separately
-          and is not removed during cleanup.
-        </p>
-      </div>
+      <Box css={{ paddingTop: "6" }}>
+        <div className={savedDataClass}>
+          <div role="heading" aria-level={4} className={blockHeadingClass}>
+            Saved review data
+          </div>
+          <Text as="div" size="caption" tone="muted">
+            {data.state.files} {data.state.files === 1 ? "PR" : "PRs"} ·{" "}
+            {formatBytes(data.state.bytes)}
+          </Text>
+          <Text as="div" size="caption" tone="muted">
+            Cache cleanup deletes only cached repositories. Saved review data is preserved
+            separately and is not removed during cleanup.
+          </Text>
+        </div>
+      </Box>
 
       {/* 6. Legacy review data import */}
       {data.host && data.host !== "github.com" && data.hasLegacyData && (
-        <div className="settings-storage-block settings-storage-legacy-import">
-          <h4>Pre-update review data</h4>
-          <p className="settings-hint">
+        <div className={storageBlockClass}>
+          <div role="heading" aria-level={4} className={blockHeadingClass}>
+            Pre-update review data
+          </div>
+          <Text as="div" size="caption" tone="muted">
             Review data from before purr supported multiple GitHub hosts is saved in the default
             namespace.
-          </p>
-          <button
-            type="button"
-            className="btn settings-storage-clean-btn"
-            disabled={importing}
-            onClick={() => void runImport()}
-          >
-            {importing
-              ? "Importing…"
-              : `Import review data from before the update into ${data.host}`}
-          </button>
+          </Text>
+          <Flex css={{ paddingTop: "2" }}>
+            <Button disabled={importing} onClick={() => void runImport()}>
+              {importing
+                ? "Importing…"
+                : `Import review data from before the update into ${data.host}`}
+            </Button>
+          </Flex>
           {importResult && (
-            <div className="settings-storage-block">
+            <div className={storageBlockClass}>
               {importResult.copied.length > 0 && (
-                <div className="settings-storage-block">
-                  <p className="settings-hint">Copied ({importResult.copied.length})</p>
-                  <ul className="settings-storage-repos">
+                <div className={storageBlockClass}>
+                  <Text as="div" size="caption" tone="muted">
+                    Copied ({importResult.copied.length})
+                  </Text>
+                  <div role="list" className={reposListClass}>
                     {importResult.copied.map((item) => (
-                      <li key={item} className="settings-storage-path">
+                      <div role="listitem" key={item} className={storagePathClass}>
                         {item}
-                      </li>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 </div>
               )}
               {importResult.kept.length > 0 && (
-                <div className="settings-storage-block">
-                  <p className="settings-hint">Kept ({importResult.kept.length})</p>
-                  <ul className="settings-storage-repos">
+                <div className={storageBlockClass}>
+                  <Text as="div" size="caption" tone="muted">
+                    Kept ({importResult.kept.length})
+                  </Text>
+                  <div role="list" className={reposListClass}>
                     {importResult.kept.map((item) => (
-                      <li key={item} className="settings-storage-path">
+                      <div role="listitem" key={item} className={storagePathClass}>
                         {item}
-                      </li>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
       )}
-    </section>
+    </Stack>
   );
 };

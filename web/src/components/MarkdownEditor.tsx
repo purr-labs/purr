@@ -37,7 +37,9 @@ import {
   type Ref,
 } from "react";
 import { Bold, Code, Diff, ImagePlus, Italic, Link, List, Quote } from "lucide-react";
+import { cx, sva } from "styled-system/css";
 
+import { IconButton, Segmented, Tooltip } from "@/ui";
 import { markdown, type MarkdownFence } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { applyLink, prefixLines, wrapCode, wrapSelection } from "../lib/markdownEditing.ts";
@@ -45,13 +47,106 @@ import { hasSuggestion, insertSuggestion } from "../lib/suggestions.ts";
 import { useCommentRepo, useImageUrlResolver, useMentionUrlResolver } from "../queries.ts";
 import { openLightbox } from "../store.ts";
 import { SuggestionBody, useSuggestionAnchor } from "./SuggestionDiff.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import { matchesShortcut, withShortcut, type ShortcutId } from "../lib/shortcuts.ts";
 
 type Tab = "write" | "preview";
 
 const PREVIEW_HIGHLIGHT_DELAY_MS = 500;
 const EMPTY_FENCES: readonly MarkdownFence[] = [];
+
+const mdEditorRecipe = sva({
+  slots: [
+    "root",
+    "toolbarRow",
+    "toolbar",
+    "body",
+    "textarea",
+    "preview",
+    "previewEmpty",
+    "hiddenInput",
+  ],
+  base: {
+    root: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    toolbarRow: {
+      display: "flex",
+      flexWrap: "wrap",
+      alignItems: "center",
+      justifyContent: "space-between",
+      rowGap: "2",
+      columnGap: "4",
+    },
+    toolbar: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "1",
+    },
+    body: {
+      display: "block",
+    },
+    textarea: {
+      width: "full",
+      minHeight: "[68px]",
+      font: "[inherit]",
+      borderRadius: "control",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      background: "bg",
+      color: "text",
+      paddingBlock: "3",
+      paddingInline: "4",
+      resize: "vertical",
+    },
+    preview: {
+      width: "full",
+      boxSizing: "border-box",
+      borderRadius: "control",
+      minHeight: "[68px]",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      background: "bg",
+      color: "text",
+      paddingBlock: "3",
+      paddingInline: "4",
+      overflow: "auto",
+    },
+    previewEmpty: {
+      color: "text.muted",
+      fontStyle: "italic",
+    },
+    hiddenInput: {
+      display: "none",
+    },
+  },
+  variants: {
+    editorSize: {
+      compact: {
+        textarea: { minHeight: "[60px]" },
+        preview: { minHeight: "[60px]" },
+      },
+      default: {},
+      tall: {
+        textarea: { minHeight: "[160px]" },
+        preview: { minHeight: "[160px]" },
+      },
+    },
+    previewing: {
+      true: {
+        textarea: { display: "none" },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    editorSize: "default",
+    previewing: false,
+  },
+});
 
 /** Composes any number of refs (callback or object) onto one node — same
  * pattern as `Tooltip.tsx`'s `composeRefs`, duplicated locally rather than
@@ -165,6 +260,8 @@ export interface MarkdownEditorProps {
   "aria-label"?: string;
   /** Callback to attach files when user clicks the image/attach button or drops files. */
   attachFiles?: (files: File[] | FileList) => void;
+  /** Minimum height preset for the textarea and preview box. */
+  editorSize?: "compact" | "default" | "tall";
 }
 
 const handlePreviewClick = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -206,12 +303,14 @@ export const MarkdownEditor = ({
   onDragOver,
   "aria-label": ariaLabel,
   attachFiles,
+  editorSize = "default",
 }: MarkdownEditorProps): ReactNode => {
   const resolveMentionUrl = useMentionUrlResolver();
   const resolveImageUrl = useImageUrlResolver();
   const repo = useCommentRepo();
   const anchor = useSuggestionAnchor();
   const [tab, setTab] = useState<Tab>("write");
+  const classes = mdEditorRecipe({ editorSize, previewing: tab === "preview" });
   // A plain counter, not a value mirror: bumping it just forces a re-render,
   // so Preview always reads `nodeRef.current.value` FRESH at render time
   // rather than trusting a cached copy that could go stale. The textarea is
@@ -311,68 +410,52 @@ export const MarkdownEditor = ({
   };
 
   return (
-    <div className="md-editor" onKeyDown={handleContainerKeyDown}>
-      <div className="md-editor-toolbar-row">
-        {/* Write|Preview as a segmented button group — the SAME markup and
-            classes as the file pane's Flat/Tree group (see `FilePane.tsx`):
-            `.tree-toggle` wrapper, `.tree-toggle-btn.btn-toggle` buttons
-            driven by `aria-pressed`, not two independently-styled tabs. */}
-        <div className="tree-toggle" role="group" aria-label="Write or preview">
-          <button
-            type="button"
-            className="tree-toggle-btn btn-toggle"
-            aria-pressed={tab === "write"}
-            disabled={readOnly}
-            onClick={() => setTab("write")}
-          >
-            Write
-          </button>
-          <button
-            type="button"
-            className="tree-toggle-btn btn-toggle"
-            aria-pressed={tab === "preview"}
-            disabled={readOnly}
-            onClick={() => setTab("preview")}
-          >
-            Preview
-          </button>
-        </div>
+    <div data-md-editor="" className={classes.root} onKeyDown={handleContainerKeyDown}>
+      <div data-md-editor-toolbar-row="" className={classes.toolbarRow}>
+        <Segmented<Tab>
+          value={tab}
+          onValueChange={setTab}
+          aria-label="Write or preview"
+          itemRole="button"
+          options={[
+            { value: "write", label: "Write", disabled: readOnly },
+            { value: "preview", label: "Preview", disabled: readOnly },
+          ]}
+        />
         {tab === "write" && (
-          <div className="md-editor-toolbar" role="toolbar" aria-label="Formatting">
+          <div className={classes.toolbar} role="toolbar" aria-label="Formatting">
             {actions.map((action) => (
               <Tooltip key={action.title} content={action.title}>
-                <button
-                  type="button"
-                  className="btn md-editor-toolbar-btn"
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon={action.icon}
                   aria-label={action.title}
                   disabled={readOnly}
                   onClick={() => applyToolbar(action)}
-                >
-                  {action.icon}
-                </button>
+                />
               </Tooltip>
             ))}
             {attachFiles && (
               <>
                 <Tooltip content="Attach an image or file">
-                  <button
-                    type="button"
-                    className="btn md-editor-toolbar-btn"
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    icon={<ImagePlus size={14} aria-hidden="true" />}
                     aria-label="Attach an image or file"
                     disabled={readOnly}
                     onClick={() => {
                       if (!readOnly) fileInputRef.current?.click();
                     }}
-                  >
-                    <ImagePlus size={14} aria-hidden="true" />
-                  </button>
+                  />
                 </Tooltip>
                 <input
                   type="file"
                   ref={fileInputRef}
                   multiple
                   accept="image/*,application/pdf,.zip,.csv,.txt"
-                  style={{ display: "none" }}
+                  className={classes.hiddenInput}
                   onChange={(e) => {
                     if (e.target.files && e.target.files.length > 0) {
                       attachFiles(e.target.files);
@@ -385,9 +468,9 @@ export const MarkdownEditor = ({
           </div>
         )}
       </div>
-      <div className="md-editor-body">
+      <div className={classes.body}>
         <textarea
-          className={tab === "preview" ? "md-editor-hidden" : undefined}
+          className={classes.textarea}
           defaultValue={defaultValue}
           placeholder={placeholder}
           autoFocus={autoFocus}
@@ -410,17 +493,20 @@ export const MarkdownEditor = ({
               // the prose through the very same `markdown()`), so "what you see
               // is what you get" holds for suggestions too. No `url`: there is
               // nothing to apply on github.com until it's posted.
-              <SuggestionBody
-                text={liveText}
-                anchor={anchor}
-                className="md-editor-preview comment-body"
-                delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}
-              />
+              <div data-md-editor-preview="" className={classes.preview}>
+                <SuggestionBody
+                  text={liveText}
+                  anchor={anchor}
+                  className="comment-body"
+                  delayMs={PREVIEW_HIGHLIGHT_DELAY_MS}
+                />
+              </div>
             ) : (
               <>
                 <div
                   ref={previewRef}
-                  className="md-editor-preview comment-body"
+                  data-md-editor-preview=""
+                  className={cx(classes.preview, "comment-body")}
                   // See the module doc above: `markdown()` is the same pipeline
                   // every posted comment renders through — no new sink.
                   dangerouslySetInnerHTML={previewHtml}
@@ -430,7 +516,9 @@ export const MarkdownEditor = ({
               </>
             )
           ) : (
-            <div className="md-editor-preview md-editor-preview-empty">Nothing to preview</div>
+            <div data-md-editor-preview="" className={cx(classes.preview, classes.previewEmpty)}>
+              Nothing to preview
+            </div>
           ))}
         {after}
       </div>

@@ -683,13 +683,13 @@ describe("ChangedSinceNotice", () => {
       ),
     ).toBeTruthy();
 
-    // 4. Compare button on Moved to row has class "btn btn-ghost" (same as group head Open)
+    // 4. Compare button on Moved to row has ghost variant (same as group head Open)
     const compareBtn = screen.getByRole("button", { name: "Compare" });
     const openBtns = screen.getAllByRole("button", { name: "Open" });
     expect(compareBtn).toBeTruthy();
     expect(openBtns.length).toBeGreaterThan(0);
     expect(compareBtn.className).toBe(openBtns[0]!.className);
-    expect(compareBtn.className).toContain("btn-ghost");
+    expect(compareBtn.getAttribute("data-variant")).toBe("ghost");
   });
 
   it("renders 'Moved to lines 35–40' without path for a same-file move", async () => {

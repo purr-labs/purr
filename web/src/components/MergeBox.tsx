@@ -20,10 +20,12 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ChevronDown } from "lucide-react";
-import { Menu } from "@base-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
+import { css, cva, cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 
 import type { MergeOperationView, UpdateBranchMethod } from "@purr/api-types";
+import { Button, Menu, Spacer, Tooltip } from "@/ui";
 
 import {
   acknowledgeMergeOperation,
@@ -90,8 +92,480 @@ import {
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
-import styles from "./MergeBox.module.css";
+
+const mergeBoxRecipe = sva({
+  slots: [
+    "box",
+    "note",
+    "stale",
+    "staleRow",
+    "explainer",
+    "actions",
+    "actionBtn",
+    "startBtn",
+    "deleteBranch",
+    "expanded",
+    "editor",
+    "editorField",
+    "editorLabel",
+    "commitTitle",
+    "commitBody",
+    "resetWrap",
+    "confirmRow",
+    "confirmBtn",
+    "target",
+    "boxError",
+    "autoMerge",
+    "autoMergeSub",
+    "branchWrite",
+    "bypass",
+    "bypassScope",
+    "opLine",
+    "opLink",
+    "methodMenu",
+    "methodPositioner",
+    "methodList",
+    "methodOption",
+    "methodOptionInner",
+    "methodTitle",
+    "methodExplainer",
+  ],
+  base: {
+    box: {
+      position: "sticky",
+      bottom: "0",
+      zIndex: "local",
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+      paddingTop: "4.5",
+      paddingBottom: "5",
+      paddingInline: "5.5",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "hairline",
+      background: "bg.sunken",
+    },
+    note: {
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    stale: {
+      color: "yellow",
+    },
+    staleRow: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: "3",
+    },
+    explainer: {
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    actions: {
+      display: "flex",
+      alignItems: "center",
+      gap: "0",
+      "& > span": {
+        display: "flex",
+      },
+    },
+    actionBtn: {
+      height: "controlMd",
+      boxSizing: "border-box",
+    },
+    startBtn: {
+      height: "controlMd",
+      paddingBlock: "0",
+      paddingInline: "5",
+      fontSize: "body",
+      fontWeight: "semibold",
+      boxSizing: "border-box",
+    },
+    deleteBranch: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    expanded: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+      paddingTop: "4",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border.muted",
+    },
+    editor: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+    },
+    editorField: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    editorLabel: {
+      fontSize: "small",
+      fontWeight: "medium",
+      color: "text.muted",
+    },
+    commitTitle: {
+      width: "full",
+      paddingBlock: "3",
+      paddingInline: "4",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "control",
+      background: "bg",
+      color: "text",
+      font: "[inherit]",
+      fontSize: "body",
+    },
+    commitBody: {
+      width: "full",
+      paddingBlock: "3",
+      paddingInline: "4",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "control",
+      background: "bg",
+      color: "text",
+      font: "[inherit]",
+      fontSize: "body",
+      fontFamily: "mono",
+      resize: "vertical",
+    },
+    resetWrap: {
+      display: "flex",
+    },
+    confirmRow: {
+      display: "flex",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: "4",
+    },
+    confirmBtn: {
+      '&[aria-disabled="true"]': {
+        cursor: "default",
+      },
+      '&[data-blocked="true"]': {
+        opacity: "[0.55]",
+      },
+    },
+    target: {
+      fontSize: "caption",
+      color: "text.muted",
+      fontFamily: "mono",
+    },
+    boxError: {
+      display: "flex",
+      alignItems: "center",
+      gap: "4",
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    autoMerge: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    autoMergeSub: {
+      fontSize: "small",
+      color: "text.muted",
+    },
+    branchWrite: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+    },
+    bypass: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    bypassScope: {
+      color: "red",
+    },
+    opLine: {
+      flexBasis: "[100%]",
+      color: "text.muted",
+    },
+    opLink: {
+      color: "accent",
+    },
+    methodMenu: {
+      position: "relative",
+      display: "flex",
+    },
+    methodPositioner: {
+      zIndex: "popoverLayer",
+    },
+    methodList: {
+      minWidth: "[280px]",
+      padding: "2.5",
+      borderRadius: "md",
+    },
+    methodOption: {
+      paddingBlock: "3",
+      paddingInline: "4",
+      borderRadius: "sm",
+      "&:hover, &:focus-visible, &[data-highlighted]": {
+        background: "bg.sunken",
+      },
+      '&[aria-checked="true"] [data-merge-method-title]': {
+        color: "accent",
+      },
+    },
+    methodOptionInner: {
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "flex-start",
+      gap: "1",
+      width: "full",
+    },
+    methodTitle: {
+      fontSize: "body",
+      fontWeight: "semibold",
+    },
+    methodExplainer: {
+      fontSize: "caption",
+      color: "text.muted",
+      whiteSpace: "normal",
+    },
+  },
+  variants: {
+    standalone: {
+      true: {
+        box: {
+          position: "static",
+          maxWidth: "[560px]",
+          borderTopWidth: "0",
+          background: "transparent",
+        },
+      },
+      false: {},
+    },
+    hasCaret: {
+      true: {
+        startBtn: {
+          borderTopRightRadius: "none",
+          borderBottomRightRadius: "none",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    standalone: false,
+    hasCaret: false,
+  },
+});
+
+const mergeStripRecipe = cva({
+  base: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "1",
+    paddingBlock: "3",
+    paddingInline: "4.5",
+    borderLeftWidth: "[3px]",
+    borderLeftStyle: "solid",
+    borderLeftColor: "text.muted",
+    background: "bg.raised",
+    borderRadius: "sm",
+    boxShadow: "[0 0 0 0.5px {colors.hairline}]",
+  },
+  variants: {
+    tone: {
+      success: {
+        borderLeftColor: "green",
+        "& [data-merge-strip-headline]": { color: "green" },
+      },
+      warning: {
+        borderLeftColor: "yellow",
+        "& [data-merge-strip-headline]": { color: "yellow" },
+      },
+      blocked: {
+        borderLeftColor: "red",
+        "& [data-merge-strip-headline]": { color: "red" },
+      },
+      neutral: {
+        "& [data-merge-strip-headline]": { color: "text.muted" },
+      },
+    },
+  },
+  defaultVariants: {
+    tone: "neutral",
+  },
+});
+
+const mergeStripHeadlineClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+});
+
+const mergeStripDetailClass = css({
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const mergeOpRecipe = cva({
+  base: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    rowGap: "2",
+    columnGap: "4",
+    paddingBlock: "3",
+    paddingInline: "4.5",
+    borderLeftWidth: "[3px]",
+    borderLeftStyle: "solid",
+    borderLeftColor: "text.muted",
+    borderRadius: "sm",
+    background: "bg.raised",
+    boxShadow: "[0 0 0 0.5px {colors.hairline}]",
+    color: "text",
+    fontSize: "caption",
+    outline: "[none]",
+    "&:focus-visible": {
+      outline: "[2px solid {colors.accent}]",
+      outlineOffset: "px",
+    },
+  },
+  variants: {
+    tone: {
+      neutral: {},
+      warning: {
+        borderLeftColor: "yellow",
+      },
+      blocked: {
+        borderLeftColor: "red",
+      },
+    },
+  },
+  defaultVariants: {
+    tone: "neutral",
+  },
+});
+
+const mergeCaretRecipe = cva({
+  base: {
+    height: "controlMd",
+    minWidth: "controlMd",
+    borderTopLeftRadius: "none",
+    borderBottomLeftRadius: "none",
+    borderTopRightRadius: "control",
+    borderBottomRightRadius: "control",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    boxSizing: "border-box",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    font: "[inherit]",
+    cursor: "pointer",
+    "&:disabled": {
+      opacity: "[0.55]",
+      cursor: "default",
+    },
+  },
+  variants: {
+    tone: {
+      default: {
+        background: "bg.sunken",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "border",
+        color: "text",
+        "&:hover:not(:disabled)": {
+          borderColor: "text.muted",
+        },
+      },
+      verdict: {
+        background: "green",
+        borderTopWidth: "0",
+        borderRightWidth: "0",
+        borderBottomWidth: "0",
+        borderLeftWidth: "1px",
+        borderLeftStyle: "solid",
+        borderLeftColor: "[color-mix(in srgb, {colors.green.fg} 22%, transparent)]",
+        color: "green.fg",
+        boxShadow: "tbPrimary",
+        "&:hover:not(:disabled)": {
+          background: "verdict.hover",
+          borderLeftColor: "[color-mix(in srgb, {colors.green.fg} 22%, transparent)]",
+        },
+      },
+      danger: {
+        background: "transparent",
+        borderTopWidth: "1px",
+        borderRightWidth: "1px",
+        borderBottomWidth: "1px",
+        borderLeftWidth: "0",
+        borderStyle: "solid",
+        borderColor: "red",
+        color: "red",
+        "&:hover:not(:disabled)": {
+          background: "red",
+          borderColor: "red",
+          color: "red.fg",
+        },
+      },
+    },
+    leadingDisabled: {
+      true: {
+        opacity: "[0.55]",
+      },
+      false: {},
+    },
+  },
+  compoundVariants: [
+    {
+      tone: "verdict",
+      leadingDisabled: true,
+      css: {
+        "&:hover:not(:disabled)": {
+          opacity: "[0.8]",
+          background: "green",
+        },
+      },
+    },
+  ],
+  defaultVariants: {
+    tone: "default",
+    leadingDisabled: false,
+  },
+});
+
+const confirmHoverRecipe = cva({
+  variants: {
+    variant: {
+      verdict: {
+        '&[aria-disabled="true"]:hover': {
+          background: "green",
+        },
+      },
+      danger: {
+        '&[aria-disabled="true"]:hover': {
+          background: "transparent",
+          color: "red",
+        },
+      },
+    },
+  },
+});
+
+const mergeClasses = mergeBoxRecipe();
 
 /**
  * How long after expansion Confirm ignores clicks (§3.1). Long enough to absorb a
@@ -119,12 +593,16 @@ const MethodMenu = <T extends string>({
   options,
   onPick,
   disabled,
+  tone = "default",
+  leadingDisabled = false,
   triggerAriaLabel = "Choose a merge method",
   menuAriaLabel = "Merge method",
 }: {
   options: readonly MethodMenuOption<T>[];
   onPick: (key: T) => void;
   disabled: boolean;
+  tone?: "default" | "verdict" | "danger";
+  leadingDisabled?: boolean;
   triggerAriaLabel?: string;
   menuAriaLabel?: string;
 }): ReactNode => {
@@ -144,11 +622,11 @@ const MethodMenu = <T extends string>({
   };
 
   return (
-    <div className={styles["merge-method-menu"]}>
+    <div className={mergeClasses.methodMenu}>
       <Menu.Root open={open} onOpenChange={setOpen}>
         <Menu.Trigger
           type="button"
-          className={`btn ${styles["merge-caret"]}`}
+          className={mergeCaretRecipe({ tone, leadingDisabled })}
           aria-haspopup="menu"
           aria-label={triggerAriaLabel}
           disabled={disabled}
@@ -156,22 +634,27 @@ const MethodMenu = <T extends string>({
           <ChevronDown size={14} aria-hidden="true" />
         </Menu.Trigger>
         <Menu.Portal>
-          <Menu.Positioner side="bottom" align="end" sideOffset={4}>
-            <Menu.Popup
-              className={styles["merge-method-list"]}
-              role="menu"
-              aria-label={menuAriaLabel}
-            >
+          <Menu.Positioner
+            side="bottom"
+            align="end"
+            sideOffset={4}
+            className={mergeClasses.methodPositioner}
+          >
+            <Menu.Popup className={mergeClasses.methodList} role="menu" aria-label={menuAriaLabel}>
               {options.map((row) => (
                 <Menu.Item
                   key={row.key}
-                  className={styles["merge-method-option"]}
+                  className={mergeClasses.methodOption}
                   role="menuitem"
                   aria-checked={row.selected}
                   onClick={() => pick(row.key)}
                 >
-                  <span className={styles["merge-method-title"]}>{row.title}</span>
-                  <span className={styles["merge-method-explainer"]}>{row.explainer}</span>
+                  <span className={mergeClasses.methodOptionInner}>
+                    <span data-merge-method-title="" className={mergeClasses.methodTitle}>
+                      {row.title}
+                    </span>
+                    <span className={mergeClasses.methodExplainer}>{row.explainer}</span>
+                  </span>
                 </Menu.Item>
               ))}
             </Menu.Popup>
@@ -197,29 +680,33 @@ const CommitMessageEditor = ({
   onEdit: (patch: { headline?: string; body?: string }) => void;
   onReset: () => void;
 }): ReactNode => (
-  <div className="merge-editor">
-    <label className="merge-editor-field">
-      <span className="merge-editor-label">{COMMIT_TITLE_LABEL}</span>
+  <div className={mergeClasses.editor}>
+    <label className={mergeClasses.editorField}>
+      <span className={mergeClasses.editorLabel}>{COMMIT_TITLE_LABEL}</span>
       <input
         type="text"
-        className="merge-commit-title"
+        data-merge-commit-title=""
+        className={mergeClasses.commitTitle}
         value={editor.headline}
         onChange={(event) => onEdit({ headline: event.target.value })}
       />
     </label>
-    <label className="merge-editor-field">
-      <span className="merge-editor-label">{COMMIT_MESSAGE_LABEL}</span>
+    <label className={mergeClasses.editorField}>
+      <span className={mergeClasses.editorLabel}>{COMMIT_MESSAGE_LABEL}</span>
       <textarea
-        className="merge-commit-body"
+        data-merge-commit-body=""
+        className={mergeClasses.commitBody}
         rows={4}
         value={editor.body}
         onChange={(event) => onEdit({ body: event.target.value })}
       />
     </label>
     {editor.dirty && (
-      <button type="button" className="btn btn-ghost btn-sm merge-reset" onClick={onReset}>
-        {RESET_TO_DEFAULT}
-      </button>
+      <div className={mergeClasses.resetWrap}>
+        <Button variant="ghost" size="sm" onClick={onReset}>
+          {RESET_TO_DEFAULT}
+        </Button>
+      </div>
     )}
   </div>
 );
@@ -242,26 +729,36 @@ const BranchWriteRow = ({
   busyLabel,
   onClick,
   caretMenu,
-}: BranchWriteRowProps) => (
-  <div className="merge-branch-write">
-    {notice.headline !== null && (
-      <div className="merge-strip merge-strip-neutral">
-        <strong className="merge-strip-headline">{notice.headline}</strong>
-        {notice.lines.map((line) => (
-          <span key={line} className="merge-strip-detail">
-            {line}
-          </span>
-        ))}
+}: BranchWriteRowProps) => {
+  const rowClasses = mergeBoxRecipe({ hasCaret: Boolean(caretMenu) });
+  return (
+    <div className={rowClasses.branchWrite}>
+      {notice.headline !== null && (
+        <div className={mergeStripRecipe({ tone: "neutral" })}>
+          <strong data-merge-strip-headline="" className={mergeStripHeadlineClass}>
+            {notice.headline}
+          </strong>
+          {notice.lines.map((line) => (
+            <span key={line} className={mergeStripDetailClass}>
+              {line}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className={rowClasses.actions}>
+        <button
+          type="button"
+          className={cx(button({ variant: "default" }), rowClasses.startBtn)}
+          disabled={disabled}
+          onClick={onClick}
+        >
+          <ButtonProgress busy={busy} idleLabel={idleLabel} busyLabel={busyLabel} />
+        </button>
+        {caretMenu}
       </div>
-    )}
-    <div className="merge-actions">
-      <button type="button" className="btn merge-start" disabled={disabled} onClick={onClick}>
-        <ButtonProgress busy={busy} idleLabel={idleLabel} busyLabel={busyLabel} />
-      </button>
-      {caretMenu}
     </div>
-  </div>
-);
+  );
+};
 
 /**
  * The box's own component state, plus the derived flags the view-model needs.
@@ -365,30 +862,30 @@ const MergeOperationNoticeView = ({
   noticeRef?: Ref<HTMLDivElement>;
 }): ReactNode => (
   <div
-    className={`merge-note merge-op merge-op-${notice.tone}`}
+    data-merge-op=""
+    className={mergeOpRecipe({ tone: notice.tone })}
     role={notice.role}
     tabIndex={-1}
     ref={noticeRef}
   >
-    <span className="merge-op-text">{notice.text}</span>
+    <span>{notice.text}</span>
     {notice.lines.map((line) => (
-      <span key={line} className="merge-op-line">
+      <span key={line} className={mergeClasses.opLine}>
         {line}
       </span>
     ))}
     {notice.link !== null && (
-      <a className="merge-op-link" href={notice.link} target="_blank" rel="noreferrer">
+      <a className={mergeClasses.opLink} href={notice.link} target="_blank" rel="noreferrer">
         Open on GitHub
       </a>
     )}
     {notice.dismissible && (
-      <button
-        type="button"
-        className="btn btn-ghost"
-        onClick={() => void acknowledgeMergeOperation(notice.op)}
-      >
-        {DISMISS}
-      </button>
+      <>
+        <Spacer />
+        <Button variant="ghost" onClick={() => void acknowledgeMergeOperation(notice.op)}>
+          {DISMISS}
+        </Button>
+      </>
     )}
   </div>
 );
@@ -403,8 +900,9 @@ export const MergeOperationsWithoutSession = (): ReactNode => {
   const query = useMergeOperations({ open: true });
   const notice = pr === null ? null : operationNotices(query.data?.operations ?? NO_OPERATIONS, pr);
   if (pr === null || notice === null) return null;
+  const standaloneClasses = mergeBoxRecipe({ standalone: true });
   return (
-    <section className="merge-box merge-box-standalone" aria-label={`Merge #${pr.number}`}>
+    <section data-merge-box="" className={standaloneClasses.box} aria-label={`Merge #${pr.number}`}>
       <MergeOperationNoticeView notice={notice} />
     </section>
   );
@@ -590,15 +1088,17 @@ export const MergeBox = (): ReactNode => {
     if (notice === null && failure === null) return null;
     const error =
       failure === null ? null : (
-        <div className="merge-box-error" role="status">
+        <div className={mergeClasses.boxError} role="status">
           <span>Couldn&apos;t load the merge box{failure === "" ? "" : ` — ${failure}`}.</span>
-          <button type="button" className="btn" onClick={() => void query.refetch()}>
-            Retry
-          </button>
+          <Button onClick={() => void query.refetch()}>Retry</Button>
         </div>
       );
     return (
-      <section className="merge-box" aria-label={pr === null ? "Merge" : `Merge #${pr.number}`}>
+      <section
+        data-merge-box=""
+        className={mergeClasses.box}
+        aria-label={pr === null ? "Merge" : `Merge #${pr.number}`}
+      >
         {notice !== null && <MergeOperationNoticeView notice={notice} />}
         {error}
       </section>
@@ -632,59 +1132,65 @@ export const MergeBox = (): ReactNode => {
   const presentation = view.presentation;
 
   return (
-    <section className="merge-box" aria-label={`Merge #${pr.number}`}>
-      <div className={`merge-strip merge-strip-${view.strip.tone}`} role="status">
-        <strong className="merge-strip-headline">{view.strip.headline}</strong>
+    <section data-merge-box="" className={mergeClasses.box} aria-label={`Merge #${pr.number}`}>
+      <div
+        data-merge-strip=""
+        className={mergeStripRecipe({ tone: view.strip.tone })}
+        role="status"
+      >
+        <strong data-merge-strip-headline="" className={mergeStripHeadlineClass}>
+          {view.strip.headline}
+        </strong>
         {view.strip.detail !== null && (
-          <span className="merge-strip-detail">{view.strip.detail}</span>
+          <span className={mergeStripDetailClass}>{view.strip.detail}</span>
         )}
       </div>
 
       {view.autoMergeNotice !== null && (
-        <div className="merge-note merge-auto-merge">
+        <div className={cx(mergeClasses.note, mergeClasses.autoMerge)}>
           <span>{view.autoMergeNotice}</span>
           {view.autoMergeDetail !== null && (
-            <span className="merge-auto-merge-sub">{view.autoMergeDetail}</span>
+            <span className={mergeClasses.autoMergeSub}>{view.autoMergeDetail}</span>
           )}
         </div>
       )}
       {view.staleNotice !== null && (
-        <div className={`merge-note merge-stale ${styles["merge-stale-row"]}`}>
+        <div
+          data-merge-stale=""
+          className={cx(mergeClasses.note, mergeClasses.stale, mergeClasses.staleRow)}
+        >
           <span>{view.staleNotice}</span>
           {view.canRefreshStaleHead && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={refreshing}
-              onClick={() => void refresh(pr)}
-            >
+            <Button size="sm" disabled={refreshing} onClick={() => void refresh(pr)}>
               <ButtonProgress
                 busy={refreshing}
                 idleLabel={REFRESH_STALE_BUTTON}
                 busyLabel={REFRESH_STALE_BUSY}
               />
-            </button>
+            </Button>
           )}
         </div>
       )}
       {view.targetChangedNotice !== null && (
-        <div className="merge-note merge-stale" role="status">
+        <div
+          data-merge-stale=""
+          className={cx(mergeClasses.note, mergeClasses.stale)}
+          role="status"
+        >
           {view.targetChangedNotice}
         </div>
       )}
       {view.operationNotice !== null && (
         <MergeOperationNoticeView notice={view.operationNotice} noticeRef={noticeRef} />
       )}
-      {view.notice !== null && <div className="merge-note merge-locked">{view.notice}</div>}
-      {view.queueNotice !== null && (
-        <div className="merge-note merge-queue">{view.queueNotice}</div>
-      )}
+      {view.notice !== null && <div className={mergeClasses.note}>{view.notice}</div>}
+      {view.queueNotice !== null && <div className={mergeClasses.note}>{view.queueNotice}</div>}
 
       {view.kind === "post-merge" && view.branch?.kind === "button" && (
-        <div className="merge-actions">
+        <div className={mergeClasses.actions}>
           <button
             type="button"
-            className="btn"
+            className={cx(button({ variant: "default" }), mergeClasses.actionBtn)}
             disabled={deleting}
             onClick={() => void deleteHeadBranch()}
           >
@@ -697,14 +1203,14 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
       {view.kind === "post-merge" && view.branch?.kind === "note" && (
-        <div className="merge-note">{view.branch.text}</div>
+        <div className={mergeClasses.note}>{view.branch.text}</div>
       )}
 
       {view.canDisableAutoMerge && (
-        <div className="merge-actions">
+        <div className={mergeClasses.actions}>
           <button
             type="button"
-            className="btn merge-disable-auto"
+            className={cx(button({ variant: "default" }), mergeClasses.actionBtn)}
             disabled={autoMergeBusy}
             onClick={() => void disableAutoMerge()}
           >
@@ -717,11 +1223,11 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
       {view.canDequeue && (
-        <div className="merge-actions">
+        <div className={mergeClasses.actions}>
           {/* Immediate, no confirm step — GitHub's own Remove from queue (§4.7). */}
           <button
             type="button"
-            className="btn merge-dequeue"
+            className={cx(button({ variant: "default" }), mergeClasses.actionBtn)}
             disabled={dequeueBusy}
             onClick={() => void dequeueFromMergeQueue()}
           >
@@ -759,6 +1265,7 @@ export const MergeBox = (): ReactNode => {
                 },
               ]}
               disabled={branchWriteBusy}
+              leadingDisabled={branchWriteBusy}
               onPick={(method) => setUpdateMethod(method)}
               triggerAriaLabel="Choose an update method"
               menuAriaLabel="Update method"
@@ -779,7 +1286,7 @@ export const MergeBox = (): ReactNode => {
       )}
 
       {bypassShown && (
-        <label className="merge-bypass">
+        <label className={mergeClasses.bypass}>
           <input
             type="checkbox"
             checked={view.bypass.checked}
@@ -798,12 +1305,17 @@ export const MergeBox = (): ReactNode => {
       {splitShown &&
         (() => {
           const hasCaret = (presentation?.caret ?? true) && view.methods.length >= 2;
+          const startVariant = presentation?.danger ? "danger" : "verdict";
+          const splitClasses = mergeBoxRecipe({ hasCaret });
           const startBtn = (
             <button
               type="button"
-              className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"}${
-                hasCaret ? " merge-start" : ""
-              }`}
+              data-variant={startVariant}
+              data-has-caret={hasCaret ? "true" : undefined}
+              className={cx(
+                button({ variant: startVariant }),
+                hasCaret ? splitClasses.startBtn : splitClasses.actionBtn,
+              )}
               ref={startRef}
               // `view.canStart` already folds in `!ui.busy`, which covers merge,
               // auto-merge, update-branch, rebase-stack, and session refresh.
@@ -828,7 +1340,7 @@ export const MergeBox = (): ReactNode => {
           return (
             <>
               {/* Step 1. Expands only — nothing here sends a request. */}
-              <div className="merge-actions">
+              <div className={splitClasses.actions}>
                 {view.disabledReason !== null ? (
                   <Tooltip content={view.disabledReason}>{startBtn}</Tooltip>
                 ) : (
@@ -842,15 +1354,17 @@ export const MergeBox = (): ReactNode => {
                       explainer: row.explainer,
                       selected: row.selected,
                     }))}
+                    tone={startVariant}
+                    leadingDisabled={!view.canStart}
                     disabled={ui.busy}
                     onPick={(method) => set({ method })}
                   />
                 )}
               </div>
-              <div className="merge-explainer">{view.explainer}</div>
+              <div className={splitClasses.explainer}>{view.explainer}</div>
 
               {view.branch?.kind === "checkbox" && (
-                <label className="merge-delete-branch">
+                <label className={splitClasses.deleteBranch}>
                   <input
                     type="checkbox"
                     checked={view.branch.checked}
@@ -859,10 +1373,12 @@ export const MergeBox = (): ReactNode => {
                   {view.branch.label}
                 </label>
               )}
-              {view.branch?.kind === "note" && <div className="merge-note">{view.branch.text}</div>}
+              {view.branch?.kind === "note" && (
+                <div className={splitClasses.note}>{view.branch.text}</div>
+              )}
 
               {ui.expanded && presentation !== null && (
-                <div className="merge-expanded">
+                <div data-merge-expanded="" className={splitClasses.expanded}>
                   {view.editor !== null && (
                     <CommitMessageEditor
                       editor={view.editor}
@@ -878,26 +1394,34 @@ export const MergeBox = (): ReactNode => {
                     />
                   )}
                   {view.editorNote !== null && (
-                    <div className="merge-note merge-stack-note">{view.editorNote}</div>
+                    <div data-merge-stack-note="" className={splitClasses.note}>
+                      {view.editorNote}
+                    </div>
                   )}
                   {view.bypass.scopeLine !== null && (
-                    <div className="merge-note merge-bypass-scope">{view.bypass.scopeLine}</div>
+                    <div className={cx(splitClasses.note, splitClasses.bypassScope)}>
+                      {view.bypass.scopeLine}
+                    </div>
                   )}
                   {/* Step 2, LAST in the DOM and at the bottom of the expanded
                   editor — never where step 1 was. The second click of a
                   double-click lands in the title input above, not here. */}
-                  <div className="merge-confirm-row">
-                    <button type="button" className="btn btn-ghost" onClick={collapse}>
+                  <div className={splitClasses.confirmRow}>
+                    <Button variant="ghost" onClick={collapse}>
                       {CANCEL}
-                    </button>
-                    <span className="merge-target">{view.targetLine}</span>
-                    {view.stackMergeNumbers !== null && (
-                      <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
-                    )}
+                    </Button>
+                    <span className={splitClasses.target}>{view.targetLine}</span>
+                    {view.stackMergeNumbers !== null && <span>{view.stackMergeNumbers}</span>}
                     {/* Confirm is the LAST button in the box (§4.6). */}
                     <button
                       type="button"
-                      className={`btn ${presentation.danger ? "btn-danger" : "btn-primary"} merge-confirm`}
+                      data-merge-confirm=""
+                      data-variant={presentation.danger ? "danger" : "verdict"}
+                      className={cx(
+                        button({ variant: presentation.danger ? "danger" : "verdict" }),
+                        splitClasses.confirmBtn,
+                        confirmHoverRecipe({ variant: presentation.danger ? "danger" : "verdict" }),
+                      )}
                       aria-label={presentation.confirmAccessibleName}
                       // `aria-disabled` (not `disabled`) during the arming window:
                       // the button must not visibly flicker between disabled and

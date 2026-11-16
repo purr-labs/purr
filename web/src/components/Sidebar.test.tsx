@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 
@@ -15,30 +18,30 @@ describe("Sidebar structure with two independent scrollers", () => {
   it("renders commits and files scrollers with a fixed tools row and foot", () => {
     const { container } = renderWithData(<Sidebar />);
 
-    const aside = container.querySelector(".sb-sidebar")!;
+    const aside = container.querySelector("[data-sidebar]")!;
     expect(aside).toBeTruthy();
 
     // Upper scroller holds Scopes + Commits, in order, and nothing else
-    const rail = aside.querySelector(".commit-rail")!;
+    const rail = aside.querySelector("[data-commit-rail]")!;
     expect(rail).toBeTruthy();
-    const groups = rail.querySelectorAll(".sb-group");
+    const groups = rail.querySelectorAll("[data-sb-group]");
     expect(groups.length).toBeGreaterThanOrEqual(2);
     expect(groups[0]!.textContent).toContain("Scopes");
     expect(groups[1]!.textContent).toContain("Commits");
-    expect(rail.querySelector(".sb-filetools")).toBeNull();
-    expect(rail.querySelector(".file-list")).toBeNull();
+    expect(rail.querySelector("[data-file-tools]")).toBeNull();
+    expect(rail.querySelector("[data-file-tree]")).toBeNull();
 
     // Lower scroller holds the Files group
-    const files = aside.querySelector(".file-list")!;
+    const files = aside.querySelector("[data-file-tree]")!;
     expect(files).toBeTruthy();
     expect(files.textContent).toContain("Files");
 
     // File tools row is a direct fixed child of the aside, between the lists
-    const filetools = aside.querySelector(":scope > .sb-filetools")!;
+    const filetools = aside.querySelector(":scope > [data-file-tools]")!;
     expect(filetools).toBeTruthy();
 
     // The foot is outside both scrollers, pinned to the bottom of the sidebar
-    const foot = aside.querySelector(".sb-foot")!;
+    const foot = aside.querySelector("[data-sb-foot]")!;
     expect(foot).toBeTruthy();
     expect(foot.querySelector("#file-filter")).toBeTruthy();
   });
@@ -59,15 +62,17 @@ describe("Sidebar structure with two independent scrollers", () => {
         }}
       />,
     );
-    const handle = container.querySelector(".sidebar-split-handle")!;
+    const handle = container.querySelector('[data-resize-handle="sidebar-split"]')!;
     expect(handle).toBeTruthy();
     expect(handle.getAttribute("role")).toBe("separator");
     expect(handle.getAttribute("aria-orientation")).toBe("horizontal");
-    const aside = container.querySelector(".sb-sidebar")!;
-    const kids = Array.from(aside.children).map((el) => el.className);
-    const railIdx = kids.findIndex((cls) => cls.includes("commit-rail"));
-    const handleIdx = kids.findIndex((cls) => cls.includes("sidebar-split-handle"));
-    const toolsIdx = kids.findIndex((cls) => cls.includes("sb-filetools"));
+    const aside = container.querySelector("[data-sidebar]")!;
+    const kids = Array.from(aside.children);
+    const railIdx = kids.findIndex((el) => el.hasAttribute("data-commit-rail"));
+    const handleIdx = kids.findIndex(
+      (el) => el.getAttribute("data-resize-handle") === "sidebar-split",
+    );
+    const toolsIdx = kids.findIndex((el) => el.hasAttribute("data-file-tools"));
     expect(railIdx).toBeGreaterThanOrEqual(0);
     expect(handleIdx).toBe(railIdx + 1);
     expect(toolsIdx).toBe(handleIdx + 1);
@@ -81,10 +86,12 @@ describe("Sidebar structure with two independent scrollers", () => {
 
     fireEvent.change(filterInput, { target: { value: "widget" } });
     expect(useUi.getState().filter.query).toBe("widget");
-    const names = [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+    const names = [...container.querySelectorAll("[data-file-name]")].map((el) => el.textContent);
     expect(names).toEqual(["widget.ts"]);
     expect(
-      [...container.querySelectorAll(".file-name mark.filter-match")].map((el) => el.textContent),
+      [...container.querySelectorAll("[data-file-name] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      ),
     ).toEqual(["widget"]);
     expect(screen.queryByText("README.md")).toBeNull();
   });
@@ -179,14 +186,12 @@ describe("Sidebar file tools row", () => {
 
       const toggleBtn = screen.getByRole("button", { name: "Hide reviewed" });
       expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(toggleBtn.className).not.toContain("on");
       expect(screen.getByText("widget.ts")).toBeTruthy();
       expect(screen.getByText("README.md")).toBeTruthy();
 
       fireEvent.click(toggleBtn);
       expect(useUi.getState().hideReviewed).toBe(true);
       expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(toggleBtn.className).toContain("on");
 
       // Reviewed file is hidden, unreviewed file remains
       expect(screen.queryByText("widget.ts")).toBeNull();
@@ -195,7 +200,6 @@ describe("Sidebar file tools row", () => {
       fireEvent.click(toggleBtn);
       expect(useUi.getState().hideReviewed).toBe(false);
       expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(toggleBtn.className).not.toContain("on");
       expect(screen.getByText("widget.ts")).toBeTruthy();
     });
   });
@@ -224,43 +228,43 @@ describe("Sidebar collapse", () => {
     setSidebarOpen(true);
     const { container, rerender } = renderWithData(<App />);
 
-    expect(container.querySelector(".sb-sidebar")).toBeTruthy();
+    expect(container.querySelector("[data-sidebar]")).toBeTruthy();
 
     setSidebarOpen(false);
     rerender(<App />);
 
-    expect(container.querySelector(".sb-sidebar")).toBeNull();
+    expect(container.querySelector("[data-sidebar]")).toBeNull();
 
     setSidebarOpen(true);
     rerender(<App />);
 
-    expect(container.querySelector(".sb-sidebar")).toBeTruthy();
+    expect(container.querySelector("[data-sidebar]")).toBeTruthy();
   });
 });
 
 describe("Sidebar selection", () => {
   beforeEach(() => resetUi());
 
-  it("marks the active scope and active file with sb-sel and active classes", () => {
+  it("marks the active scope and active file with data-selected", () => {
     resetUi({ scope: "head", path: "src/widget.ts" });
     const { container } = renderWithData(<Sidebar />);
 
-    const allChangesRow = container.querySelector(".commit.sb-sel")!;
+    const allChangesRow = container.querySelector('[data-commit-row][data-selected="true"]')!;
     expect(allChangesRow).toBeTruthy();
     expect(allChangesRow.textContent).toContain("All changes");
 
-    const fileRow = container.querySelector(".file.sb-sel")!;
+    const fileRow = container.querySelector('[data-file-row][data-selected="true"]')!;
     expect(fileRow).toBeTruthy();
     expect(fileRow.textContent).toContain("widget.ts");
-    expect(fileRow.querySelector(".churn-widget")).toBeTruthy();
+    expect(fileRow.querySelector("[data-churn-widget]")).toBeTruthy();
   });
 
   it("renders file-dir-prefix when groupByDirectory is off", () => {
     resetUi({ scope: "head", path: "src/widget.ts", groupByDirectory: false });
     const { container } = renderWithData(<Sidebar />);
 
-    const fileRow = container.querySelector(".file.sb-sel")!;
-    expect(fileRow.querySelector(".file-dir-prefix")?.textContent).toBe("src/");
+    const fileRow = container.querySelector('[data-file-row][data-selected="true"]')!;
+    expect(fileRow.querySelector("[data-file-dir-prefix]")?.textContent).toBe("src/");
   });
 });
 
@@ -297,9 +301,11 @@ describe("Sidebar file filter regex and case toggles", () => {
     expect(regexBtn.getAttribute("aria-pressed")).toBe("true");
 
     const fileNames = () =>
-      [...container.querySelectorAll(".file-name")].map((el) => el.textContent);
+      [...container.querySelectorAll("[data-file-name]")].map((el) => el.textContent);
     const markedTexts = () =>
-      [...container.querySelectorAll(".file-list mark.filter-match")].map((el) => el.textContent);
+      [...container.querySelectorAll("[data-file-tree] mark[data-filter-match]")].map(
+        (el) => el.textContent,
+      );
 
     const filterInput = screen.getByPlaceholderText("Filter files (regex)");
     // Unescaped slashes filter live without /.../ delimiters:
@@ -360,5 +366,14 @@ describe("Sidebar file filter regex and case toggles", () => {
     fireEvent.click(screen.getByRole("button", { name: "Use regular expression" }));
     expect(filterInput.getAttribute("aria-invalid")).toBe("false");
     expect(screen.getByText("no files match")).toBeTruthy();
+  });
+
+  it("styles the sidebar split handle as a non-shrinking row-resize divider", () => {
+    const sidebarSrc = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "Sidebar.tsx"),
+      "utf-8",
+    );
+    expect(sidebarSrc).toMatch(/splitHandleClass\s*=\s*css\(\{[\s\S]*?cursor:\s*"row-resize"/);
+    expect(sidebarSrc).toMatch(/splitHandleClass\s*=\s*css\(\{[\s\S]*?flex:\s*"none"/);
   });
 });

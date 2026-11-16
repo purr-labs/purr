@@ -4,15 +4,15 @@
 // the design doc (§3.8) for the full rationale; the short version:
 //
 // Each swatch carries `data-theme="<mode>" data-theme-family="<id>"` itself,
-// so the family's own CSS token block (styles.css) cascades INTO the
-// button — its mini four-tone strip and its label are a live preview of
+// so the family's own CSS token block (tokens.css / families.css) cascades INTO
+// the button — its mini four-tone strip and its label are a live preview of
 // that family's actual colors, not a duplicated color table in TypeScript.
-// The pressed swatch (`.btn-toggle[aria-pressed="true"]`) is therefore
-// outlined in the family's own accent. Every swatch also carries
-// `data-color-vision`, matching the live pref: the colorblind CSS blocks
-// are keyed on that attribute too, and without it here a swatch's own
-// family block would re-declare `--green`/`--red` and preview the wrong
-// pair while the rest of the page is already blue/orange.
+// The pressed swatch (`[aria-pressed="true"]`) is therefore outlined in the
+// family's own accent. Every swatch also carries `data-color-vision`, matching
+// the live pref: the colorblind CSS blocks are keyed on that attribute too,
+// and without it here a swatch's own family block would re-declare `--green`/
+// `--red` and preview the wrong pair while the rest of the page is already
+// blue/orange.
 //
 // Both groups stay clickable regardless of which mode is currently
 // effective: the pick for the OTHER mode is stored and simply waits for the
@@ -20,11 +20,89 @@
 // touch `data-theme-family` unless the group they're for is the one in
 // effect) — the hint below the grids says so.
 import type { ReactNode } from "react";
+import { css } from "styled-system/css";
 
+import { Grid, Stack, Text } from "@/ui";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { DARK_FAMILIES, LIGHT_FAMILIES, type ThemeFamily } from "../lib/themeFamilies.ts";
 import { useColorVision } from "../colorVision.ts";
 import { setDarkFamily, setLightFamily, useTheme } from "../theme.ts";
+
+const pickerClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4.5",
+});
+
+const swatchClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  paddingBlock: "3",
+  paddingInline: "4",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  background: "bg.raised",
+  color: "text",
+  cursor: "pointer",
+  textAlign: "left",
+  font: "[inherit]",
+  "&:hover": {
+    borderColor: "text.muted",
+  },
+  '&[aria-pressed="true"], &[aria-pressed="true"]:hover': {
+    background: "bg.raised",
+    color: "text",
+    borderColor: "accent",
+    boxShadow: "accentRing",
+  },
+});
+
+const swatchStripClass = css({
+  display: "grid",
+  gridTemplateColumns: "[repeat(4, 1fr)]",
+  width: "[40px]",
+  height: "iconXs",
+  borderRadius: "smAlt",
+  overflow: "hidden",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  flex: "none",
+});
+
+const tileBaseClass = css({
+  display: "block",
+});
+
+const tileBgClass = css({
+  display: "block",
+  background: "bg",
+});
+
+const tileSunkenClass = css({
+  display: "block",
+  background: "bg.sunken",
+});
+
+const tilePrimaryClass = css({
+  display: "block",
+  background: "primary",
+});
+
+const tileGreenClass = css({
+  display: "block",
+  background: "green",
+});
+
+const swatchNameClass = css({
+  fontSize: "caption",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
 
 interface SwatchGroupProps<T extends ThemeFamily> {
   label: string;
@@ -41,32 +119,37 @@ const SwatchGroup = <T extends ThemeFamily>({
   onPick,
   colorVision,
 }: SwatchGroupProps<T>): ReactNode => (
-  <div className="theme-picker-group" role="group" aria-label={label}>
-    <div className="theme-picker-label">{label}</div>
-    <div className="theme-picker-grid">
+  <Stack gap="3" role="group" aria-label={label}>
+    <Text as="div" size="small" weight="medium" tone="muted">
+      {label}
+    </Text>
+    <Grid columns={2} gap="3">
       {families.map((family) => (
         <button
           key={family.id}
           type="button"
-          className="theme-swatch btn-toggle"
+          className={swatchClass}
           aria-pressed={family.id === currentId}
           data-theme={family.mode}
           data-theme-family={family.id}
           data-color-vision={colorVision}
           onClick={() => onPick(family.id)}
         >
-          <span className="theme-swatch-strip" aria-hidden="true">
-            <i></i>
-            <i></i>
-            <i></i>
-            <i></i>
+          <span className={swatchStripClass} aria-hidden="true">
+            <i className={tileBgClass}></i>
+            <i className={tileSunkenClass}></i>
+            <i className={tilePrimaryClass}></i>
+            <i className={tileGreenClass}></i>
           </span>
-          <span className="theme-swatch-name">{family.name}</span>
+          <span className={swatchNameClass}>{family.name}</span>
         </button>
       ))}
-    </div>
-  </div>
+    </Grid>
+  </Stack>
 );
+
+// Avoid unused warning if tileBaseClass isn't needed separately
+void tileBaseClass;
 
 /** The light/dark family picker, rendered by SettingsModal directly below
  * ThemeToggle. */
@@ -76,7 +159,7 @@ export const ThemePicker = (): ReactNode => {
   const colorVision = useColorVision((state) => state.pref);
 
   return (
-    <div className="theme-picker">
+    <div className={pickerClass} data-theme-picker="">
       <SwatchGroup
         label="Light theme"
         families={LIGHT_FAMILIES}
@@ -91,10 +174,10 @@ export const ThemePicker = (): ReactNode => {
         onPick={setDarkFamily}
         colorVision={colorVision}
       />
-      <p className="settings-hint">
+      <Text as="div" size="caption" tone="muted">
         Each mode keeps its own pick: the light one applies whenever the effective theme is light,
         the dark one whenever it is dark.
-      </p>
+      </Text>
     </div>
   );
 };

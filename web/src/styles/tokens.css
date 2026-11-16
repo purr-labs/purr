@@ -316,3 +316,30 @@
   --tab-group-gray: #94a3b8;
   --tab-group-pink: #f472b6;
 }
+
+/* Shared loader and chip-cluster spacing tokens */
+:root {
+  --loading-gap: 8px;
+  --loading-gap-tight: 5px;
+  --loading-inset: 0px;
+  --skeleton-row-height: 32px;
+  --chip-cluster-gap: 4px;
+  --chip-cluster-offset: 8px;
+}
+
+/* On macOS the native title bar is overlaid (`TitleBarStyle::Overlay`) onto a
+   52px (`NSWindowToolbarStyleUnified`) toolbar with traffic lights centered at
+   `x = 20pt`, `y_center = 26pt`. Reserve 88px leading space when windowed (72px
+   traffic lights + 16px gap) and 16px trailing space so controls and focus
+   rings clear Sonoma/Sequoia and Tahoe continuous-squircle window corners. In
+   native fullscreen (`data-fullscreen`), traffic lights move to the menu bar so
+   both ends match at 16px. */
+html[data-shell="desktop"][data-platform="macos"] {
+  --toolbar-h: 52px;
+  --toolbar-pad-start: 88px;
+  --toolbar-pad-end: var(--space-6);
+}
+
+html[data-shell="desktop"][data-platform="macos"][data-fullscreen] {
+  --toolbar-pad-start: var(--space-6);
+}

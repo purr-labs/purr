@@ -319,7 +319,7 @@ describe("MoveMarkerRow", () => {
       );
 
       // Exactly one marker row at source
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(screen.getByText("Copied to src/destA.ts:30–40, src/destB.ts:50–60")).toBeTruthy();
       expect(screen.getByText("Copied unchanged")).toBeTruthy();
       unmountSource();
@@ -349,7 +349,7 @@ describe("MoveMarkerRow", () => {
         </MoveContext.Provider>,
       );
 
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(
         screen.getByText("Copied from src/shared.ts:10–20 (also in src/destB.ts)"),
       ).toBeTruthy();
@@ -367,7 +367,7 @@ describe("MoveMarkerRow", () => {
         </MoveContext.Provider>,
       );
 
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(
         screen.getByText("Copied from src/shared.ts:10–20 (also in src/destA.ts)"),
       ).toBeTruthy();
@@ -491,7 +491,7 @@ describe("MoveMarkerRow", () => {
       );
 
       // Only 1 marker row rendered for line 10 even though there are 2 destination moves
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(screen.getByText("Copied to src/destA.ts:30–40, src/destB.ts:50–60")).toBeTruthy();
     });
 
@@ -572,7 +572,7 @@ describe("MoveMarkerRow", () => {
         </table>,
       );
 
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(screen.getByText("Copied to src/destA.ts:30–40, src/destB.ts:50–60")).toBeTruthy();
       expect(screen.getByText("Copied unchanged")).toBeTruthy();
       unmount();
@@ -602,7 +602,7 @@ describe("MoveMarkerRow", () => {
         </MoveContext.Provider>,
       );
 
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
       expect(
         screen.getByText("Copied from src/shared.ts:10–20 (also in src/destB.ts)"),
       ).toBeTruthy();
@@ -988,7 +988,7 @@ describe("MoveMarkerRow", () => {
         );
 
         // Exactly 1 marker row at target line 4 despite 2 source moves converging
-        expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+        expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
         expect(
           screen.getByText("Consolidated from src/priority-a.ts:3–11, src/priority-b.ts:7–15"),
         ).toBeTruthy();
@@ -1088,9 +1088,9 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(6, 6, 6, 6);
       renderWithCoverage(sourceMove, "source", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe("Reviewed");
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe("Reviewed");
       expect(chip?.getAttribute("title")).toBe(
         "6 of 6 moved lines reviewed here, 6 of 6 at the destination",
       );
@@ -1101,9 +1101,9 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(0, 6, 6, 6);
       renderWithCoverage(sourceMove, "source", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe(
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe(
         "Other side reviewed",
       );
       expect(chip?.getAttribute("title")).toBe(
@@ -1116,9 +1116,11 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(6, 6, 0, 6);
       renderWithCoverage(sourceMove, "source", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe("This side reviewed");
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe(
+        "This side reviewed",
+      );
       expect(chip?.getAttribute("title")).toBe(
         "6 of 6 moved lines reviewed here, 0 of 6 at the destination",
       );
@@ -1129,9 +1131,11 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(3, 6, 2, 6);
       renderWithCoverage(sourceMove, "source", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe("Partly reviewed");
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe(
+        "Partly reviewed",
+      );
       expect(chip?.getAttribute("title")).toBe(
         "3 of 6 moved lines reviewed here, 2 of 6 at the destination",
       );
@@ -1142,7 +1146,7 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(0, 6, 0, 6);
       renderWithCoverage(sourceMove, "source", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeNull();
     });
 
@@ -1150,9 +1154,11 @@ describe("MoveMarkerRow", () => {
       const cov = makeCoverage(2, 6, 6, 6);
       renderWithCoverage(targetMove, "target", cov);
 
-      const chip = document.querySelector(".move-review-chip");
+      const chip = document.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe("This side reviewed");
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe(
+        "This side reviewed",
+      );
       expect(chip?.getAttribute("title")).toBe(
         "6 of 6 moved lines reviewed here, 2 of 6 at the source",
       );
@@ -1194,7 +1200,7 @@ describe("MoveMarkerRow", () => {
         </MoveContext.Provider>,
       );
 
-      const chip = document.querySelector(".move-review-chip")!;
+      const chip = document.querySelector("[data-move-review-chip]")!;
       expect(chip).toBeTruthy();
       fireEvent.mouseDown(chip);
       expect(rowMouseDown).not.toHaveBeenCalled();
@@ -1277,7 +1283,7 @@ describe("SplitMoveMarkers", () => {
 
   it("puts a source marker in the left half only", () => {
     renderSplit([leaving], [], delLine, null);
-    const rows = document.querySelectorAll("tr.move-marker-row");
+    const rows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(rows.length).toBe(1);
     const [leftCell, rightCell] = cellsOf(rows[0]!);
     expect(leftCell!.colSpan).toBe(2);
@@ -1288,17 +1294,17 @@ describe("SplitMoveMarkers", () => {
     expect(rightCell!.dataset.moveId).toBeUndefined();
     expect(rightCell!.textContent).toBe("");
     // No right-side line on this row: the empty half matches the placeholder below.
-    expect(rightCell!.classList.contains("move-marker-empty-bare")).toBe(true);
+    expect(rightCell!.getAttribute("data-move-empty")).toBe("bare");
   });
 
   it("puts a target marker in the right half only, spanning the blame column when open", () => {
     renderSplit([], [arriving], null, addLine, 3);
-    const rows = document.querySelectorAll("tr.move-marker-row");
+    const rows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(rows.length).toBe(1);
     const [leftCell, rightCell] = cellsOf(rows[0]!);
     expect(leftCell!.colSpan).toBe(2);
     expect(leftCell!.textContent).toBe("");
-    expect(leftCell!.classList.contains("move-marker-empty-bare")).toBe(true);
+    expect(leftCell!.getAttribute("data-move-empty")).toBe("bare");
     expect(rightCell!.colSpan).toBe(3);
     expect(rightCell!.dataset.moveId).toBe("m-arriving");
     expect(rightCell!.dataset.moveRole).toBe("target");
@@ -1307,7 +1313,7 @@ describe("SplitMoveMarkers", () => {
 
   it("shares one row between an unrelated source and target starting on the same split row", () => {
     renderSplit([leaving], [arriving], delLine, addLine);
-    const rows = document.querySelectorAll("tr.move-marker-row");
+    const rows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(rows.length).toBe(1);
     const [leftCell, rightCell] = cellsOf(rows[0]!);
     expect(leftCell!.dataset.moveId).toBe("m-leaving");
@@ -1318,7 +1324,7 @@ describe("SplitMoveMarkers", () => {
     // The detector doesn't emit two ungrouped moves sharing a start line; this
     // guards the fallback, not a real-world layout.
     renderSplit([leaving, leavingToo], [arriving], delLine, addLine);
-    const rows = document.querySelectorAll("tr.move-marker-row");
+    const rows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(rows.length).toBe(2);
     const [firstLeft, firstRight] = cellsOf(rows[0]!);
     expect(firstLeft!.dataset.moveId).toBe("m-leaving");
@@ -1328,7 +1334,7 @@ describe("SplitMoveMarkers", () => {
     expect(secondRight!.dataset.moveId).toBeUndefined();
     expect(secondRight!.colSpan).toBe(2);
     // The right side does have a line here, so its empty half stays plain.
-    expect(secondRight!.classList.contains("move-marker-empty-bare")).toBe(false);
+    expect(secondRight!.getAttribute("data-move-empty")).not.toBe("bare");
   });
 });
 
@@ -1404,7 +1410,7 @@ describe("MoveIndexStatusBanner", () => {
       />,
     );
     const status1 = screen.getByRole("status");
-    expect(status1.classList.contains("move-loading")).toBe(true);
+    expect(status1.getAttribute("data-move-status")).toBe("loading");
     expect(status1.textContent).toContain("Move analysis is still running…");
     expect(status1.textContent).not.toContain("Move analysis stopped early");
 
@@ -1420,7 +1426,7 @@ describe("MoveIndexStatusBanner", () => {
       />,
     );
     const status2 = screen.getByRole("status");
-    expect(status2.classList.contains("move-loading")).toBe(true);
+    expect(status2.getAttribute("data-move-status")).toBe("loading");
     expect(status2.textContent).toContain("Move analysis is still running…");
     expect(status2.textContent).not.toContain("Move analysis stopped early");
 
@@ -1436,7 +1442,7 @@ describe("MoveIndexStatusBanner", () => {
       />,
     );
     const status3 = screen.getByRole("status");
-    expect(status3.classList.contains("move-limited")).toBe(true);
+    expect(status3.getAttribute("data-move-status")).toBe("limited");
     expect(status3.textContent).toContain("Move analysis stopped early");
     expect(status3.textContent).not.toContain("Move analysis is still running…");
   });

@@ -95,16 +95,15 @@ describe("MarkdownEditor", () => {
   // file pane's Flat/Tree group (`.tree-toggle` wrapper, `role="group"`,
   // `.tree-toggle-btn.btn-toggle` buttons), not a bespoke pair of tabs — and
   // it shares one toolbar row with the formatting actions, split left/right.
-  it("Write/Preview is a .tree-toggle button group, sharing one row with the formatting toolbar", () => {
+  it("Write/Preview is a segmented button group, sharing one row with the formatting toolbar", () => {
     resetUi();
     renderWithData(<Harness />, { mentionable: CANDIDATES });
     const group = screen.getByRole("group", { name: "Write or preview" });
-    expect(group.className).toContain("tree-toggle");
-    expect(writeTab().className).toContain("tree-toggle-btn");
-    expect(writeTab().className).toContain("btn-toggle");
-    expect(previewTab().className).toContain("tree-toggle-btn");
+    expect(group.getAttribute("data-size")).toBe("default");
+    expect(group.contains(writeTab())).toBe(true);
+    expect(group.contains(previewTab())).toBe(true);
     const toolbar = screen.getByRole("toolbar", { name: "Formatting" });
-    const row = group.closest(".md-editor-toolbar-row");
+    const row = group.closest("[data-md-editor-toolbar-row]");
     expect(row).not.toBeNull();
     expect(row?.contains(toolbar)).toBe(true);
   });
@@ -126,7 +125,7 @@ describe("MarkdownEditor", () => {
     const textarea = getTextarea();
     fireEvent.change(textarea, { target: { value: "```\nconst x = 1;\n```\nhi @alice" } });
     fireEvent.click(previewTab());
-    const preview = document.querySelector(".md-editor-preview")!;
+    const preview = document.querySelector("[data-md-editor-preview]")!;
     expect(preview.querySelector("pre code")?.textContent).toContain("const x = 1;");
     const mentionLink = preview.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@alice");
@@ -155,7 +154,7 @@ describe("MarkdownEditor", () => {
     const textarea = getTextarea();
     fireEvent.change(textarea, { target: { value: "cc @claude" } });
     fireEvent.click(previewTab());
-    const preview = document.querySelector(".md-editor-preview")!;
+    const preview = document.querySelector("[data-md-editor-preview]")!;
     const mentionLink = preview.querySelector("a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
@@ -286,14 +285,14 @@ describe("MarkdownEditor", () => {
     const textarea = getTextarea();
     fireEvent.change(textarea, { target: { value: "before" } });
     fireEvent.click(previewTab());
-    expect(document.querySelector(".md-editor-preview")?.textContent).toContain("before");
+    expect(document.querySelector("[data-md-editor-preview]")?.textContent).toContain("before");
     // Mutate directly, with no dispatched event — the same shape as the
     // mention hook's `accept` or the attachment hook's upload-settled swap.
     textarea.value = "after";
     // A re-render triggered by state that has nothing to do with this editor
     // — Preview stays on the whole time, never re-clicked.
     fireEvent.click(screen.getByText(/^bump/));
-    expect(document.querySelector(".md-editor-preview")?.textContent).toContain("after");
+    expect(document.querySelector("[data-md-editor-preview]")?.textContent).toContain("after");
   });
 
   it("mention autocomplete still functions inside the editor", () => {
@@ -319,7 +318,7 @@ describe("MarkdownEditor", () => {
     fireEvent.input(textarea);
     fireEvent.keyDown(textarea, { key: "Enter" }); // accepts via the mention hook, bypassing onChange
     fireEvent.click(previewTab());
-    expect(document.querySelector(".md-editor-preview")?.textContent).toContain("octocat");
+    expect(document.querySelector("[data-md-editor-preview]")?.textContent).toContain("octocat");
   });
 });
 
@@ -382,12 +381,16 @@ describe("MarkdownEditor suggest-a-change", () => {
     fireEvent.click(suggestButton());
     fireEvent.change(textarea, { target: { value: "```suggestion\nconst a = 2;\n```\n" } });
     fireEvent.click(previewTab());
-    const preview = document.querySelector(".md-editor-preview")!;
+    const preview = document.querySelector("[data-md-editor-preview]")!;
     expect(
-      [...preview.querySelectorAll("tr.excerpt-del .excerpt-code")].map((c) => c.textContent),
+      [...preview.querySelectorAll('tr[data-row-kind="del"] [data-excerpt-code]')].map(
+        (c) => c.textContent,
+      ),
     ).toEqual(["const a = 1;"]);
     expect(
-      [...preview.querySelectorAll("tr.excerpt-add .excerpt-code")].map((c) => c.textContent),
+      [...preview.querySelectorAll('tr[data-row-kind="add"] [data-excerpt-code]')].map(
+        (c) => c.textContent,
+      ),
     ).toEqual(["const a = 2;"]);
   });
 
@@ -416,9 +419,9 @@ describe("MarkdownEditor suggest-a-change", () => {
     renderWithData(<Harness suggestion={["const a = 1;"]} />, { mentionable: CANDIDATES });
     fireEvent.change(getTextarea(), { target: { value: "```ts\nconst a = 2;\n```" } });
     fireEvent.click(previewTab());
-    const preview = document.querySelector(".md-editor-preview")!;
+    const preview = document.querySelector("[data-md-editor-preview]")!;
     expect(preview.querySelector("pre code")?.textContent).toContain("const a = 2;");
-    expect(preview.querySelector("table.suggestion-diff")).toBeNull();
+    expect(preview.querySelector("table[data-suggestion-diff]")).toBeNull();
   });
 
   describe("readOnly prop", () => {
@@ -510,7 +513,7 @@ describe("MarkdownEditor suggest-a-change", () => {
       });
       fireEvent.click(previewTab());
 
-      const codes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
+      const codes = [...document.querySelectorAll("[data-md-editor-preview] pre > code.hl-fence")];
       expect(codes).toHaveLength(2);
       // Cached fence applies synchronously on render (0ms)
       expect(codes[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
@@ -538,7 +541,7 @@ describe("MarkdownEditor suggest-a-change", () => {
       // Cached fence is still applied immediately after the edit
       expect(
         document
-          .querySelectorAll(".md-editor-preview pre > code.hl-fence")[0]
+          .querySelectorAll("[data-md-editor-preview] pre > code.hl-fence")[0]
           ?.querySelector(".hl-keyword")?.textContent,
       ).toBe("const");
       expect(requestedBodies).toHaveLength(0);
@@ -588,7 +591,9 @@ describe("MarkdownEditor suggest-a-change", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
 
-      const finalCodes = [...document.querySelectorAll(".md-editor-preview pre > code.hl-fence")];
+      const finalCodes = [
+        ...document.querySelectorAll("[data-md-editor-preview] pre > code.hl-fence"),
+      ];
       expect(finalCodes[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(finalCodes[1]?.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(finalCodes[1]?.textContent).toBe("const draft3 = 4;\n");

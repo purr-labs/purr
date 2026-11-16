@@ -504,13 +504,13 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
     expect(screen.queryByRole("button", { name: "pump" })).toBeNull();
     const pumpSpan = screen.getByText("pump");
     expect(pumpSpan.tagName).toBe("SPAN");
-    expect(pumpSpan.classList.contains("hunk-symbol-seg")).toBe(true);
-    expect(pumpSpan.classList.contains("clickable")).toBe(false);
+    expect(pumpSpan.hasAttribute("data-symbol-seg")).toBe(true);
+    expect(pumpSpan.hasAttribute("data-symbol-clickable")).toBe(false);
 
     // Hunk 2 has `run` (40..50), which only has lines 44..50 in hunk 2 (partially visible).
     // Therefore `run` IS a button.
     const runBtn = screen.getByRole("button", { name: "run" });
-    expect(runBtn.classList.contains("clickable")).toBe(true);
+    expect(runBtn.getAttribute("data-symbol-clickable")).toBe("true");
 
     // Now test a file where functions have no enclosing container and are fully visible
     const SETTINGS_PATH = "src/settings.ts";
@@ -1562,15 +1562,13 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
 
     const stylesDir = join(dirname(__filename), "..", "styles");
     const styleFiles = [
+      "reset.css",
       "tokens.css",
       "families.css",
-      "base.css",
-      "controls.css",
-      "toolbar.css",
-      "sidebar.css",
-      "content.css",
-      "dock.css",
-      "diff.css",
+      "syntax.css",
+      "prose.css",
+      "dockview-theme.css",
+      "diff-canvas.css",
     ];
     const combinedCss = styleFiles.map((f) => readFileSync(join(stylesDir, f), "utf8")).join("\n");
 
@@ -2009,9 +2007,9 @@ describe("DiffPane symbol expansion and container folding (§3)", () => {
 
     // 1. A "Collapse JobScheduler" control exists in the note and is keyboard-reachable
     const collapseBtn = screen.getByRole("button", { name: "Collapse JobScheduler" });
-    expect(collapseBtn.classList.contains("hunk-symbol-seg")).toBe(true);
-    expect(collapseBtn.classList.contains("clickable")).toBe(true);
-    expect(collapseBtn.classList.contains("expanded")).toBe(true);
+    expect(collapseBtn.hasAttribute("data-symbol-seg")).toBe(true);
+    expect(collapseBtn.getAttribute("data-symbol-clickable")).toBe("true");
+    expect(collapseBtn.getAttribute("data-expanded")).toBe("true");
 
     // Activating it restores the original 8 hunks
     fireEvent.click(collapseBtn);

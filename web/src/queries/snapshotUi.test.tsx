@@ -250,7 +250,7 @@ describe("snapshot changes across windows (UI)", () => {
     const observersBefore = observedQuery.getObserversCount();
 
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeNull();
     expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
     expect(pinned(fixtureRef)).toBe("A");
 
@@ -272,7 +272,7 @@ describe("snapshot changes across windows (UI)", () => {
 
     // Shows the notice: refresh dot is visible, tooltip says exactly "Refreshed in another window"
     await waitFor(() => {
-      expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+      expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     });
     expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
 
@@ -309,7 +309,7 @@ describe("snapshot changes across windows (UI)", () => {
     // Toolbar shows no refresh dot or "Refreshed in another window"
     renderAppHarness(<Toolbar />);
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeNull();
     expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
   });
 
@@ -326,7 +326,7 @@ describe("snapshot changes across windows (UI)", () => {
     const renderedRow = screen.getByText("retargeted_code_still_displayed");
     expect(renderedRow).toBeTruthy();
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeNull();
 
     // A real transport 409 that puts the diff query into error state
     vi.stubGlobal(
@@ -354,7 +354,7 @@ describe("snapshot changes across windows (UI)", () => {
     expect(pinned(fixtureRef)).toBe("A");
 
     // Shows "Refreshed in another window" on the PR-updated affordance
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
   });
 
@@ -462,7 +462,7 @@ describe("snapshot changes across windows (UI)", () => {
 
       // 2. Assert: the PR-updated affordance says "Refreshed in another window"
       const refreshButton = screen.getByRole("button", { name: "Refresh" });
-      expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+      expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
       expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
 
       // Record count after the event/attempt
@@ -483,7 +483,7 @@ describe("snapshot changes across windows (UI)", () => {
       // Notice is cleared
       expect(elsewhere(fixtureRef)).toBeNull();
       const finalButton = screen.getByRole("button", { name: "Refresh" });
-      expect(finalButton.querySelector(".refresh-dot")).toBeNull();
+      expect(finalButton.querySelector("[data-refresh-dot]")).toBeNull();
       expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
       // Snapshot is adopted to B
       expect(pinned(fixtureRef)).toBe("B");
@@ -592,7 +592,7 @@ describe("snapshot changes across windows (UI)", () => {
 
       // 2. Assert: the PR-updated affordance says "Refreshed in another window"
       const refreshButton = screen.getByRole("button", { name: "Refresh" });
-      expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+      expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
       expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
 
       // Record count after the event/attempt; the conflict was really answered
@@ -614,7 +614,7 @@ describe("snapshot changes across windows (UI)", () => {
       // Notice is cleared
       expect(elsewhere(fixtureRef)).toBeNull();
       const finalButton = screen.getByRole("button", { name: "Refresh" });
-      expect(finalButton.querySelector(".refresh-dot")).toBeNull();
+      expect(finalButton.querySelector("[data-refresh-dot]")).toBeNull();
       expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
       // Snapshot is adopted to B
       expect(pinned(fixtureRef)).toBe("B");
@@ -654,7 +654,7 @@ describe("snapshot changes across windows (UI)", () => {
     expect(screen.getByText("session_conflict_code_still_displayed")).toBe(renderedRow);
     expect(pinned(fixtureRef)).toBe("A");
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
   });
 
@@ -667,7 +667,7 @@ describe("snapshot changes across windows (UI)", () => {
 
     renderAppHarness(<Toolbar />);
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe(SNAPSHOT_CHANGED_NOTICE);
 
     // Stub fetch for /refresh, /status, /review, etc.
@@ -704,7 +704,7 @@ describe("snapshot changes across windows (UI)", () => {
     await waitFor(() => {
       const btn = screen.getByRole("button", { name: "Refresh" });
       expect(elsewhere(fixtureRef)).toBeNull();
-      expect(btn.querySelector(".refresh-dot")).toBeNull();
+      expect(btn.querySelector("[data-refresh-dot]")).toBeNull();
     });
     const finalButton = screen.getByRole("button", { name: "Refresh" });
     expect(tooltipTextOf(finalButton)).toBe("Re-fetch the PR");
@@ -800,7 +800,9 @@ describe("snapshot changes across windows (UI)", () => {
       expect(screen.getByText(SNAPSHOT_CHANGED_NOTICE)).toBeTruthy();
     });
     const alertMain = screen.getByRole("alert");
-    expect(alertMain.querySelector(".pr-loading-hint")?.textContent).toBe(SNAPSHOT_CHANGED_NOTICE);
+    expect(alertMain.querySelector("[data-pr-loading-hint]")?.textContent).toBe(
+      SNAPSHOT_CHANGED_NOTICE,
+    );
     const appRefreshBtn = alertMain.querySelector("button");
     expect(appRefreshBtn).toBeTruthy();
     expect(appRefreshBtn?.textContent).toBe("Refresh");

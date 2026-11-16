@@ -209,7 +209,7 @@ describe("Escape after an inbox jump", () => {
 
   it("closes the inbox on the FIRST Escape after clicking Jump to diff", async () => {
     renderApp({ initialPr: fixtureRef }, withThread());
-    await waitFor(() => expect(document.querySelector(".inbox-panel")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector("[data-inbox-panel]")).not.toBeNull());
     fireEvent.click(screen.getByText(/rename this/));
     const jump = screen.getByRole("button", { name: "Jump to diff" });
     // A real mouse click is pointerdown then click; the pointerdown is what
@@ -226,8 +226,8 @@ describe("Escape after an inbox jump", () => {
 
   it("closes the inbox on the first Escape after a keyboard jump too", async () => {
     renderApp({ initialPr: fixtureRef }, withThread());
-    await waitFor(() => expect(document.querySelector(".inbox-panel")).not.toBeNull());
-    const panel = document.querySelector<HTMLElement>(".inbox-panel")!;
+    await waitFor(() => expect(document.querySelector("[data-inbox-panel]")).not.toBeNull());
+    const panel = document.querySelector<HTMLElement>("[data-inbox-panel]")!;
     fireEvent.keyDown(panel, { key: "n" });
     fireEvent.keyDown(panel, { key: "o" });
     expect(useUi.getState().inboxOpen).toBe(true);
@@ -338,7 +338,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     // Hovering the INACTIVE tab via sessions menu must not change that (the tooltip design's own
     // rule, still true now that the card has more to show).
     const inactive = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/purr#7"] .sessions-row-main',
+      '[data-session-key="octo/purr#7"] [data-sessions-part="row-main"]',
     )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
@@ -391,7 +391,7 @@ describe("a restored tab never costs a PR-scoped request", () => {
     expect(screen.getByText("Add widgets to the settings modal")).toBeDefined();
 
     const inactive = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/purr#7"] .sessions-row-main',
+      '[data-session-key="octo/purr#7"] [data-sessions-part="row-main"]',
     )!;
     act(() => {
       fireEvent.mouseEnter(inactive);
@@ -400,8 +400,8 @@ describe("a restored tab never costs a PR-scoped request", () => {
       await new Promise((resolve) => setTimeout(resolve, 450));
     });
     const card =
-      [...document.querySelectorAll<HTMLElement>(".tooltip-wide")].find((el) =>
-        el.textContent?.includes("octo/purr#7"),
+      [...document.querySelectorAll<HTMLElement>('[role="tooltip"][data-width="wide"]')].find(
+        (el) => el.textContent?.includes("octo/purr#7"),
       )?.textContent ?? "";
     expect(card).toContain("Add widgets to the settings modal");
     // ONE footer string for every tier now — not the tooltip layer's
@@ -494,16 +494,16 @@ describe("Global session navigation and Return to review integration", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
     expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
-    expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+    expect(document.querySelectorAll('[data-focus-fallback="sessions-trigger"]')).toHaveLength(1);
 
     // Browse mode
     act(() => showLanding());
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
     expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
-    expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+    expect(document.querySelectorAll('[data-focus-fallback="sessions-trigger"]')).toHaveLength(1);
 
     // Error state
     const client = new QueryClient({
@@ -531,7 +531,7 @@ describe("Global session navigation and Return to review integration", () => {
       );
       await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
       expect(document.querySelectorAll(".doctabs.pr-tabs")).toHaveLength(0);
-      expect(document.querySelectorAll(".tb-sessions-trigger")).toHaveLength(1);
+      expect(document.querySelectorAll('[data-focus-fallback="sessions-trigger"]')).toHaveLength(1);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -541,7 +541,7 @@ describe("Global session navigation and Return to review integration", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     // Configure review state on PR A
@@ -576,7 +576,7 @@ describe("Global session navigation and Return to review integration", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     // Navigate to Browse via toolbar Browse action
@@ -587,28 +587,28 @@ describe("Global session navigation and Return to review integration", () => {
 
     // SessionList band is visible with the open session
     const sessionBand = await waitFor(() => {
-      const el = document.querySelector(".session-list");
+      const el = document.querySelector("[data-session-list]");
       expect(el).not.toBeNull();
       return el!;
     });
     expect(screen.getByRole("heading", { name: "Open sessions 1" })).toBeDefined();
-    expect(sessionBand.querySelector(".session-list-row")).not.toBeNull();
-    expect(screen.getByText("purr#7", { selector: ".session-list-row-ref" })).toBeDefined();
+    expect(sessionBand.querySelector("[data-session-list-row]")).not.toBeNull();
+    expect(screen.getByText("purr#7", { selector: '[data-session-row-ref="band"]' })).toBeDefined();
 
     // Clicking the row restores the review session
-    const rowBtn = sessionBand.querySelector<HTMLButtonElement>(".session-list-row")!;
+    const rowBtn = sessionBand.querySelector<HTMLButtonElement>("[data-session-list-row]")!;
     fireEvent.click(rowBtn);
 
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
-    expect(document.querySelector(".session-list")).toBeNull();
-    expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined();
+    expect(document.querySelector("[data-session-list]")).toBeNull();
+    expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined();
   });
 
   it("navigates A → Browse → B → Browse → return B", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     // Browse from A
@@ -620,7 +620,7 @@ describe("Global session navigation and Return to review integration", () => {
     fireEvent.keyDown(document.body, { key: "t" });
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
     const tabB = popup.querySelector<HTMLElement>(
-      '[data-session-key="octo/widgets#3"] .sessions-row-main',
+      '[data-session-key="octo/widgets#3"] [data-sessions-part="row-main"]',
     )!;
     fireEvent.click(tabB);
     await waitFor(() => expect(useUi.getState().pr).toEqual(otherRef));
@@ -652,7 +652,9 @@ describe("Global session navigation and Return to review integration", () => {
     // New tab visible in sessions menu
     fireEvent.keyDown(document.body, { key: "t" });
     await screen.findByRole("dialog", { name: "Open pull requests" });
-    expect(screen.getByText("widgets#3", { selector: ".sessions-row-ref" })).toBeDefined();
+    expect(
+      screen.getByText("widgets#3", { selector: '[data-session-row-ref="popover"]' }),
+    ).toBeDefined();
   });
 
   it("allows return from Browse to a loading or failed PR", async () => {
@@ -673,7 +675,7 @@ describe("Global session navigation and Return to review integration", () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef, otherRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     act(() => showLanding());
@@ -692,8 +694,8 @@ describe("Global session navigation and Return to review integration", () => {
     // Browse header still renders trigger, menu lists 0 session rows and only 2 footer rows
     fireEvent.keyDown(document.body, { key: "t" });
     const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
-    expect(popup.querySelectorAll(".sessions-row")).toHaveLength(0);
-    expect(popup.querySelectorAll(".sessions-foot-btn")).toHaveLength(2);
+    expect(popup.querySelectorAll("[data-session-row]")).toHaveLength(0);
+    expect(popup.querySelectorAll('[data-sessions-part="foot"]')).toHaveLength(2);
   });
 
   it("shared finder and Settings controls exist exactly once in Browse", async () => {
@@ -760,7 +762,7 @@ describe("Global session navigation and Return to review integration", () => {
     }
   });
 
-  it("entering a review focuses .tb-sessions-trigger, never a PrDock tab", async () => {
+  it('entering a review focuses [data-focus-fallback="sessions-trigger"], never a PrDock tab', async () => {
     resetUi({ pr: null, tabs: [fixtureRef], booted: true });
     renderApp({ initialPr: null });
     await waitFor(() => expect(screen.getByRole("heading", { name: "Browse" })).toBeDefined());
@@ -771,16 +773,16 @@ describe("Global session navigation and Return to review integration", () => {
 
     await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
     await waitFor(() => {
-      expect(document.activeElement?.classList.contains("tb-sessions-trigger")).toBe(true);
+      expect(document.activeElement?.getAttribute("data-focus-fallback")).toBe("sessions-trigger");
     });
-    expect(document.activeElement?.closest(".dock-tab")).toBeNull();
+    expect(document.activeElement?.closest("[data-dock-tab]")).toBeNull();
   });
 
   it("active PR panels carry aria-label and have no dangling aria-labelledby", async () => {
     resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     const panel = document.querySelector("#active-pr-panel");
@@ -800,7 +802,7 @@ describe("PR details popover integration", () => {
   it("nested details dismissal on Escape does not reset Inspector, search panel, or review state", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     // Open inspector and set review state
@@ -833,7 +835,7 @@ describe("PR details popover integration", () => {
   it("switching PR or navigating to Browse with details open closes the popover and leaves no stale popover", async () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() =>
-      expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+      expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
     );
 
     // Open PR details
@@ -983,7 +985,7 @@ describe("composer submit keyboard flow", () => {
 
     act(() => openComposer("RIGHT", 7));
     const textarea = await waitFor(() => {
-      const el = document.querySelector<HTMLTextAreaElement>(".comment-card.draft textarea");
+      const el = document.querySelector<HTMLTextAreaElement>('[data-draft="true"] textarea');
       expect(el).not.toBeNull();
       return el!;
     });

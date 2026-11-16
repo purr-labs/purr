@@ -1,10 +1,35 @@
 import type { ReactNode } from "react";
 import { RotateCcw } from "lucide-react";
+import { css } from "styled-system/css";
 
 import { useSession } from "../queries.ts";
 import { openSinceNotice } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./SinceMarker.module.css";
+
+const sinceMarkerClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  paddingBlock: "0",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "2",
+  border: "none",
+  background: "transparent",
+  color: "yellow",
+  font: "[inherit]",
+  fontSize: "small",
+  lineHeight: "[inherit]",
+  whiteSpace: "nowrap",
+  cursor: "pointer",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
+
+const sinceIconClass = css({
+  flex: "none",
+});
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
@@ -48,7 +73,7 @@ export const SinceMarker = ({
     <Tooltip content={label}>
       <button
         type="button"
-        className={styles["since-marker"]}
+        className={sinceMarkerClass}
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
@@ -58,7 +83,7 @@ export const SinceMarker = ({
           if (event.key === "Enter") event.stopPropagation();
         }}
       >
-        <RotateCcw size={11} className="inline-icon mark-icon" aria-hidden="true" />
+        <RotateCcw size={11} className={sinceIconClass} aria-hidden="true" />
         {outstanding}
       </button>
     </Tooltip>

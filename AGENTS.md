@@ -11,7 +11,7 @@ Purr is a lightning-fast GitHub pull request review tool designed for **commit-b
 
 - **Stack:**
   - **Backend:** Bun >= 1.4.3 running TypeScript directly (`src/server.ts`, `bin/purr.ts`). No transpilation step. Bun is also the package manager, script runner and test runner; nothing in the dev loop, the gates or the hooks needs Node.
-  - **Frontend:** React 19 + Vite (`web/src/`). Fast, standalone Single Page Application served by the local backend.
+  - **Frontend:** React 19 + Vite (`web/src/`), styled with zero-runtime Panda CSS 2.5 (`panda.config.ts`, `@pandacss/vite`) and sealed `@/ui` primitives (`web/src/ui/index.ts`). Fast, standalone Single Page Application served by the local backend.
   - **State & Queries:** Zustand (`web/src/store.ts`) for UI state, TanStack React Query (`web/src/queries.ts`) for server queries.
   - **Desktop:** Tauri v2 shell (`desktop/`, Rust) running the server as a Bun sidecar (`src/desktopMain.ts`), bundled by `scripts/build-desktop-sidecar.ts`.
   - **Git Cache:** Local bare clones cached in `$XDG_CACHE_HOME/purr/repos/` (`~/.cache/purr/repos/`).
@@ -62,6 +62,14 @@ Derived data kept across requests goes through `createCache` (`src/cache.ts`); i
 ### 2.7 Client Cache Discipline: Canonical Query Definitions
 
 Every web query is defined once with `defineQuery()` in `web/src/queries/` (its class, account and policy); views read through those definitions and writes are `useMutation`. Code outside React uses the app's `queryClient` and its standard methods (reads, `invalidateQueries`, `resetQueries`, `removeQueries`, `cancelQueries`); components use `useQueryClient()`. Ad-hoc query option literals outside `web/src/queries/**`, `useCachedQuery` and `setOptions` are prohibited and enforced by lint (`purr/query-definitions`, `no-restricted-imports`, `no-restricted-properties`, `@tanstack/query/*`). Prefer the library's own features over custom cache code (§7).
+
+### 2.8 UI & Styling Discipline: `@/ui` Primitives and Panda CSS
+
+- **Check `@/ui` first (`web/src/ui/index.ts`, visual matrix at `/#__ui-gallery`):** Import layout patterns (`Stack`, `HStack`, `VStack`, `Box`, `Flex`, `Grid`, `Wrap`, …) and sealed primitives (`Button`, `IconButton`, `Badge`, `Chip`, `Pill`, `Segmented`, `Toggle`, `TextInput`, `ListRow`, `EmptyState`, `Notice`, `Menu*`, `Popover*`, `Sheet*`, `Surface`, `Text`, `Kbd`, `Tooltip`) from `@/ui`. Never hand-roll ad-hoc buttons, pills, segmented switches, or modals when a `@/ui` primitive fits; extend `@/ui` variants when needed, and follow `DESIGN.md`.
+- **Colocated Panda styles, zero `*.module.css`:** Style component-specific chrome with `css`, `cva`, and `sva` from `"styled-system/css"` using tokens from `panda.config.ts` (backed by `web/src/styles/tokens.css` & `families.css`; run `bun run codegen` after editing `panda.config.ts`). If a scale value is genuinely reused, register a token in `panda.config.ts` rather than adding `@pandacss/prefer-token` suppressions or `calc()` workarounds.
+- **Variants, never `cx(base, override)` or cross-file `cva`:** All Panda `css()`/`cva()` utilities share `@layer utilities` specificity `(0,1,0)`, so `cx(baseClass, overrideClass)` does **not** let the caller override the base—whichever rule sorts later in CSS wins. Express visual variations as `cva`/`sva` variants inside the owning module. Keep `cva`/`sva` module-local (`Scratch.test.tsx` & `styleDiscipline.test.ts`); shared multi-file recipes belong in `panda.config.ts` (`defineRecipe`) or share a plain `SystemStyleObject` base.
+- **Virtualized diff canvas boundary & semantic DOM queries:** Keep high-volume diff row/cell styles (`<tr>`/`<td>` across 30k-line diffs) in `web/src/styles/diff-canvas.css`, GFM prose in `prose.css`, and syntax roles in `syntax.css` (`@layer reset, base, tokens, recipes, utilities;` in `panda.css`). Never query DOM elements by CSS class in JS or tests—use `role`, `aria-*`, or `data-*` attributes.
+- **Rebasing older WIP branches:** Delete any `*.module.css` files and legacy global classes (`.btn*`, `.chip*`, `.empty`, …), compose `@/ui` primitives + module-local `css`/`cva`/`sva`, and update `.class` test/DOM selectors to `role` / `aria-*` / `data-*`. See `docs/superpowers/specs/2026-11-15-panda-design-system-design.md`.
 
 ---
 
@@ -132,10 +140,6 @@ bun run test:perf
 
 - To automatically format: `bun run fmt`
 - The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `bun perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
-- If line numbers in `web/src/styleDiscipline.test.ts` shift due to legitimate DOM query changes, resync the allowlist using:
-  ```bash
-  python3 /tmp/resync_queries.py
-  ```
 
 ### 4.3 Live Browser Verification
 

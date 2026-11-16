@@ -367,7 +367,7 @@
       },
       {
         "name": "The Verdict Gate Rule",
-        "body": "--green as a solid control fill is reserved exclusively for the gated Merge action (.btn-verdict / .merge-box .btn-primary + its joined method caret), while checkboxes and line review marks wear Purr Indigo (--comment-pin-bg). This preserves GitHub's \"go live\" muscle memory while keeping everyday review actions unified and immune to colorblind diff-hue remapping.",
+        "body": "--green as a solid control fill is reserved exclusively for the gated Merge action (<Button variant=\"verdict\"> + MergeBox's joined method caret), while checkboxes and line review marks wear Purr Indigo (--comment-pin-bg). This preserves GitHub's \"go live\" muscle memory while keeping everyday review actions unified and immune to colorblind diff-hue remapping.",
         "section": "colors"
       },
       {
@@ -392,16 +392,16 @@
       }
     ],
     "dos": [
-      "Do route every new color, radius, font size, and z-index through web/src/styles/tokens.css so all 15 theme families and both color-vision modes stay contrast-pinned (web/src/styles.test.ts).",
-      "Do use --primary for primary UI actions (--accent for links/focus) and reserve --green button fills on Purr themes strictly for the Merge verdict gate.",
-      "Do reuse the single raised-thumb Segmented recipe for every mutually exclusive view/mode switch (Unified|Split, Flat|Tree, Write|Preview, 3|12|Full, Settings toggles).",
-      "Do keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (Kbd), and --accent focus choreography rather than inventing theme-breaking hard-coded colors."
+      "Do compose UI from sealed @/ui primitives (web/src/ui/index.ts, visual matrix at /#__ui-gallery) and route every theme-dependent token through web/src/styles/tokens.css + panda.config.ts (bun run codegen) so all 15 theme families and both color-vision modes stay contrast-pinned (web/src/styles.test.ts).",
+      "Do use --primary (<Button variant=\"primary\">) for primary UI actions (--accent for links/focus) and reserve --green button fills (<Button variant=\"verdict\">) on Purr themes strictly for the Merge verdict gate.",
+      "Do reuse the single raised-thumb <Segmented> primitive for every mutually exclusive view/mode switch (Unified|Split, Flat|Tree, Write|Preview, 3|12|Full, Settings toggles).",
+      "Do keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (<Kbd>), and --accent focus choreography rather than inventing theme-breaking hard-coded colors."
     ],
     "donts": [
-      "Don't write raw hex, rgb(), or hsl() literals in component or module stylesheets (enforced by web/src/styleDiscipline.test.ts).",
-      "Don't fill pressed binary toggles (.btn-toggle[aria-pressed=\"true\"]) with solid --accent or style segmented controls as 999px bordered pills.",
+      "Don't create *.module.css files, use !important, override atomic Panda classes via cx(base, override) (add cva/sva variants instead), or write raw hex / rgb() / hsl() literals outside tokens.css and families.css (enforced by oxlint and web/src/styleDiscipline.test.ts).",
+      "Don't fill pressed binary toggles (<Toggle pressed>) with solid --accent or style segmented controls as 999px bordered pills.",
       "Don't use ALL-CAPS tracked-out kickers/eyebrows above sidebar groups or headings.",
-      "Don't attach CSS transitions to list rows, diff rows, or keyboard selection highlights (transition: none !important keeps j/k and arrow stepping instant)."
+      "Don't attach CSS transitions to list rows, diff rows, or keyboard selection highlights (transition: \"[none]\" keeps j/k and arrow stepping instant)."
     ]
   }
 }

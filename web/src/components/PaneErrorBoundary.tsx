@@ -3,6 +3,7 @@
 // unmounting the whole app (React unmounts the root on an uncaught error).
 // Navigating the pane elsewhere (`resetKey`) tries again.
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { EmptyState } from "../ui/EmptyState/EmptyState.tsx";
 
 interface Props {
   /** What the pane shows; a change clears a caught error and renders afresh. */
@@ -33,10 +34,6 @@ export class PaneErrorBoundary extends Component<Props, State> {
   override render(): ReactNode {
     const { error } = this.state;
     if (error === null) return this.props.children;
-    return (
-      <div className="empty" role="alert">
-        This diff could not be shown: {error.message}
-      </div>
-    );
+    return <EmptyState role="alert">This diff could not be shown: {error.message}</EmptyState>;
   }
 }

@@ -1,7 +1,9 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { FileText, X } from "lucide-react";
+import { cva, sva } from "styled-system/css";
 import type { NotePayload } from "@purr/api-types";
 
+import { Badge, Button, Chip, EmptyState, IconButton, Tooltip, Wrap } from "@/ui";
 import { deleteNote, jumpToNote, renameNote } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
@@ -10,8 +12,186 @@ import { noteKey, useInflight } from "../lib/inflight.ts";
 import { useNotes } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+const notesPanelRecipe = sva({
+  slots: [
+    "panel",
+    "header",
+    "title",
+    "closeBtn",
+    "list",
+    "rowEdit",
+    "rowMain",
+    "jump",
+    "rowNote",
+    "rowLocation",
+    "rowActions",
+    "input",
+  ],
+  base: {
+    panel: {
+      background: "bg.raised",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      overflowY: "auto",
+    },
+    header: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingBottom: "4",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+    },
+    closeBtn: {
+      display: "inline-flex",
+    },
+    list: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+    },
+    rowEdit: {
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "card",
+      paddingBlock: "4",
+      paddingInline: "4.5",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+    },
+    rowMain: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+    },
+    jump: {
+      background: "transparent",
+      borderWidth: "0",
+      color: "text",
+      fontWeight: "semibold",
+      cursor: "pointer",
+      padding: "0",
+      textAlign: "left",
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "2",
+      font: "[inherit]",
+      "&:disabled": {
+        color: "text.muted",
+        cursor: "not-allowed",
+      },
+    },
+    rowNote: {
+      color: "text.muted",
+      fontSize: "caption",
+    },
+    rowLocation: {
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "text.muted",
+      paddingTop: "1",
+      display: "flex",
+      alignItems: "center",
+      gap: "2",
+    },
+    rowActions: {
+      paddingTop: "2",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-start",
+      gap: "2",
+      flexWrap: "wrap",
+    },
+    input: {
+      display: "block",
+      width: "full",
+      font: "[inherit]",
+      background: "bg",
+      color: "text",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border.muted",
+      borderRadius: "control",
+      paddingBlock: "2",
+      paddingInline: "3",
+    },
+  },
+  variants: {
+    inInspector: {
+      true: {
+        panel: {
+          position: "static",
+          width: "full",
+          height: "full",
+          flex: "[1]",
+          borderWidth: "0",
+          borderRadius: "none",
+          boxShadow: "none",
+          background: "transparent",
+          paddingTop: "4.5",
+          paddingBottom: "5",
+          paddingInline: "5",
+          minHeight: "[0]",
+        },
+        closeBtn: {
+          display: "none",
+        },
+      },
+      false: {
+        panel: {
+          position: "fixed",
+          // oxlint-disable-next-line @pandacss/prefer-token -- 60px top offset clears toolbar below header
+          top: "[60px]",
+          right: "6",
+          bottom: "6",
+          width: "[340px]",
+          borderWidth: "1px",
+          borderRadius: "lg",
+          paddingBlock: "5",
+          paddingInline: "5.5",
+          zIndex: "overlay",
+          boxShadow: "pop",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    inInspector: false,
+  },
+});
+
+const noteRowRecipe = cva({
+  base: {
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    borderRadius: "card",
+    paddingBlock: "4",
+    paddingInline: "4.5",
+    display: "flex",
+    flexDirection: "column",
+    gap: "1",
+  },
+  variants: {
+    stale: {
+      true: {
+        opacity: "[0.7]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    stale: false,
+  },
+});
+
+const notesClasses = notesPanelRecipe();
 
 /** One note's editable name/note, toggled by an Edit button. */
 const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void }): ReactNode => {
@@ -39,9 +219,10 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
     }
   };
   return (
-    <div className="note-row-edit">
+    <div className={notesClasses.rowEdit}>
       <input
         {...NO_AUTOCORRECT}
+        className={notesClasses.input}
         ref={name}
         defaultValue={note.name}
         maxLength={50}
@@ -50,19 +231,20 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
         onKeyDown={onInputKeyDown}
       />
       <input
+        className={notesClasses.input}
         ref={body}
         defaultValue={note.note ?? ""}
         placeholder="Note (optional)"
         onKeyDown={onInputKeyDown}
       />
-      <div className="btn-row">
-        <button className="btn btn-sm" onClick={onDone}>
+      <Wrap gap="4" justify="end" align="center">
+        <Button size="sm" onClick={onDone}>
           Cancel
-        </button>
-        <button className="btn btn-primary btn-sm" onClick={save}>
+        </Button>
+        <Button variant="primary" size="sm" onClick={save}>
           Save
-        </button>
-      </div>
+        </Button>
+      </Wrap>
     </div>
   );
 };
@@ -76,8 +258,8 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
   const stale = note.resolved === null;
   if (editing) return <NoteEditor note={note} onDone={() => setEditing(false)} />;
   return (
-    <div className={`note-row ${stale ? "stale" : ""}`}>
-      <div className="note-row-main">
+    <div className={noteRowRecipe({ stale })}>
+      <div className={notesClasses.rowMain}>
         <Tooltip
           content={
             stale
@@ -86,41 +268,47 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
           }
         >
           <button
-            className="note-jump"
+            className={notesClasses.jump}
             disabled={stale}
             onClick={(event) => jumpToNote(note, { split: isSplitClick(event) })}
             onAuxClick={(event) => {
               if (isMiddleClick(event)) jumpToNote(note, { split: true });
             }}
           >
-            <FileText size={12} className="inline-icon mark-icon" aria-hidden="true" />
+            <FileText size={12} aria-hidden="true" />
             {note.name}
           </button>
         </Tooltip>
-        {stale && <span className="chip outdated-chip">stale</span>}
+        {stale && (
+          <Badge tone="neutral" variant="outline" size="sm">
+            stale
+          </Badge>
+        )}
       </div>
-      {note.note && <div className="note-row-note">{note.note}</div>}
-      <div className="note-row-location">
+      {note.note && <div className={notesClasses.rowNote}>{note.note}</div>}
+      <div className={notesClasses.rowLocation}>
         {note.resolved ? `${note.resolved.path}:${note.line}` : `line ${note.line}`}{" "}
-        <span className="chip">{note.side.toLowerCase()}</span>
+        <Chip>{note.side.toLowerCase()}</Chip>
       </div>
-      <div className="btn-row btn-row-tight btn-row-start">
-        <button
-          className="btn btn-ghost btn-sm"
+      <div className={notesClasses.rowActions}>
+        <Button
+          variant="ghost"
+          size="sm"
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => setEditing(true)}
         >
           <ButtonProgress busy={busy} idleLabel="Edit" busyLabel="Saving…" />
-        </button>
-        <button
-          className="btn btn-ghost btn-sm"
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => void deleteNote(note.id)}
         >
           <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -135,11 +323,11 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
 export const NotesPanel = ({
   open: openProp,
   onClose,
-  className,
+  inInspector = false,
 }: {
   open?: boolean;
   onClose?: () => void;
-  className?: string;
+  inInspector?: boolean;
 } = {}): ReactNode => {
   const storeOpen = useUi((state) => state.notesPanelOpen);
   const open = openProp ?? storeOpen;
@@ -147,27 +335,39 @@ export const NotesPanel = ({
   const handleClose = onClose ?? (() => useUi.setState({ notesPanelOpen: false }));
   if (!open) return null;
   const notes = data?.notes ?? [];
+  const classes = notesPanelRecipe({ inInspector });
   return (
-    <div className={`notes-panel${className ? ` ${className}` : ""}`}>
-      <header>
-        <h3>Notes</h3>
-        <button className="btn btn-ghost" aria-label="Close notes" onClick={handleClose}>
-          <X size={16} aria-hidden="true" />
-        </button>
-      </header>
-      {isPending && <LoadingLine text="Loading…" className="empty" />}
-      {isError && (!isSnapshotChangedError(error) || !data) && (
-        <div className="empty">
-          {isSnapshotChangedError(error) ? SNAPSHOT_CHANGED_NOTICE : "Could not load notes"}
+    <div data-notes-panel="" className={classes.panel}>
+      <header className={classes.header}>
+        <div role="heading" aria-level={3} className={classes.title}>
+          Notes
         </div>
+        <div className={classes.closeBtn}>
+          <IconButton
+            variant="ghost"
+            icon={<X size={16} aria-hidden="true" />}
+            aria-label="Close notes"
+            onClick={handleClose}
+          />
+        </div>
+      </header>
+      {isPending && (
+        <EmptyState compact>
+          <LoadingLine text="Loading…" />
+        </EmptyState>
+      )}
+      {isError && (!isSnapshotChangedError(error) || !data) && (
+        <EmptyState compact>
+          {isSnapshotChangedError(error) ? SNAPSHOT_CHANGED_NOTICE : "Could not load notes"}
+        </EmptyState>
       )}
       {!isPending &&
         (!isError || (isSnapshotChangedError(error) && Boolean(data))) &&
         notes.length === 0 && (
-          <div className="empty">No notes yet — note a line from the diff gutter.</div>
+          <EmptyState compact>No notes yet — note a line from the diff gutter.</EmptyState>
         )}
       {(!isError || (isSnapshotChangedError(error) && Boolean(data))) && (
-        <div className="note-list">
+        <div className={classes.list}>
           {notes.map((note) => (
             <NoteRow key={note.id} note={note} />
           ))}

@@ -711,7 +711,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       );
 
       await waitFor(() => {
-        const notReviewed = document.querySelectorAll(".not-previously-reviewed");
+        const notReviewed = document.querySelectorAll('[data-not-previously-reviewed="true"]');
         expect(notReviewed.length).toBeGreaterThan(0);
       });
       expect(screen.getAllByText("Not previously reviewed").length).toBeGreaterThan(0);
@@ -1025,7 +1025,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         expect(screen.getByRole("button", { name: "Show 8 lines you reviewed" })).toBeTruthy();
       });
 
-      const dialog = document.querySelector(".move-comparison-dialog");
+      const dialog = document.querySelector("[data-move-comparison-dialog]");
       expect(dialog).toBeTruthy();
       expect(dialog?.querySelectorAll("[style]").length).toBe(0);
       expect(container.querySelectorAll("[style]").length).toBe(0);

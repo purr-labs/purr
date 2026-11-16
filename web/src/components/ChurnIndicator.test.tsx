@@ -12,7 +12,7 @@ const baseChurn: ChurnPayload = {
 
 /** The indicator span itself (not its text), for hover/focus events. */
 const findIndicator = (container: HTMLElement): HTMLElement => {
-  const indicator = container.querySelector<HTMLElement>(".churn");
+  const indicator = container.querySelector<HTMLElement>("[data-churn-indicator]");
   if (!indicator) throw new Error("churn indicator not found");
   return indicator;
 };
@@ -106,7 +106,7 @@ describe("ChurnIndicator", () => {
     const { container } = render(<ChurnIndicator churn={churn} />);
     fireEvent.mouseEnter(findIndicator(container));
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.querySelectorAll(".churn-tooltip-files li")).toHaveLength(10);
+    expect(tooltip.querySelectorAll("[data-churn-files] li")).toHaveLength(10);
     expect(tooltip.textContent).toContain("+4 more");
   });
 
@@ -125,12 +125,12 @@ describe("ChurnIndicator", () => {
     const { container } = render(<ChurnIndicator churn={churn} />);
     fireEvent.mouseEnter(findIndicator(container));
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.querySelectorAll(".churn-tooltip-files li")).toHaveLength(10);
+    expect(tooltip.querySelectorAll("[data-churn-files] li")).toHaveLength(10);
     // 200 total, 10 shown → 190 more, not 40 (which `files.length - 10` would give).
     expect(tooltip.textContent).toContain("+190 more");
   });
 
-  it("renders .plus and .minus spans in handwritten and generated rows within body-portaled .churn-tooltip", () => {
+  it("renders plus and minus spans in handwritten and generated rows within body-portaled churn tooltip", () => {
     const churn: ChurnPayload = {
       handwritten: { additions: 10, deletions: 5 },
       generated: {
@@ -143,13 +143,13 @@ describe("ChurnIndicator", () => {
     };
     const { container } = render(<ChurnIndicator churn={churn} />);
     fireEvent.mouseEnter(findIndicator(container));
-    const tooltip = document.body.querySelector(".churn-tooltip");
+    const tooltip = document.body.querySelector("[data-churn-tooltip]");
     expect(tooltip).toBeTruthy();
-    const rows = tooltip!.querySelectorAll(".churn-tooltip-row");
+    const rows = tooltip!.querySelectorAll("[data-churn-row]");
     expect(rows).toHaveLength(2);
-    expect(rows[0]!.querySelector(".plus")?.textContent).toBe("+10");
-    expect(rows[0]!.querySelector(".minus")?.textContent).toBe("−5");
-    expect(rows[1]!.querySelector(".plus")?.textContent).toBe("+20");
-    expect(rows[1]!.querySelector(".minus")?.textContent).toBe("−4");
+    expect(rows[0]!.querySelector("[data-churn-plus]")?.textContent).toBe("+10");
+    expect(rows[0]!.querySelector("[data-churn-minus]")?.textContent).toBe("−5");
+    expect(rows[1]!.querySelector("[data-churn-plus]")?.textContent).toBe("+20");
+    expect(rows[1]!.querySelector("[data-churn-minus]")?.textContent).toBe("−4");
   });
 });

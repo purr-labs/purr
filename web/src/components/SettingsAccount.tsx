@@ -1,12 +1,35 @@
 import { useCallback, useState, type ReactNode } from "react";
 import type { AuthPayload } from "@purr/api-types";
+import { css } from "styled-system/css";
+
+import { Button, HStack, Stack, Text } from "@/ui";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { authSignOutKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
-import styles from "./SettingsModal.module.css";
+
+const sectionClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const sectionTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const accountLinkClass = css({
+  color: "accent",
+  textDecoration: "none",
+  fontSize: "caption",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
 
 export const SettingsAccount = (): ReactNode => {
   const signOut = useAuthMutation(
@@ -49,25 +72,28 @@ export const SettingsAccount = (): ReactNode => {
           : "unknown source";
 
   return (
-    <section className={styles["settings-section"]} aria-label="GitHub account">
-      <h3>GitHub account</h3>
+    <section className={sectionClass} aria-label="GitHub account">
+      <div role="heading" aria-level={3} className={sectionTitleClass}>
+        GitHub account
+      </div>
 
       {auth?.state === "signed-in" ? (
-        <div className={styles["account-signed-in"]}>
-          <p className={styles["settings-hint"]}>
-            <strong>@{auth.login}</strong> via {sourceLabel}
-          </p>
+        <Stack gap="4">
+          <Text as="div" size="caption" tone="muted">
+            <Text as="strong" size="caption" weight="semibold" tone="muted">
+              @{auth.login}
+            </Text>{" "}
+            via {sourceLabel}
+          </Text>
 
           {auth.warning && (
             <>
-              <p className={styles["settings-hint"]} role="status">
+              <Text as="div" size="caption" tone="muted" role="status">
                 {auth.warning}
-              </p>
+              </Text>
               {auth.keychainRetry && (
-                <div className={styles["account-actions"]}>
-                  <button
-                    type="button"
-                    className="btn"
+                <HStack gap="4">
+                  <Button
                     aria-busy={keychainBusy || undefined}
                     onClick={() => void handleRetryKeychain()}
                   >
@@ -76,72 +102,65 @@ export const SettingsAccount = (): ReactNode => {
                       idleLabel="Try again"
                       busyLabel="Waiting for the keychain…"
                     />
-                  </button>
-                </div>
+                  </Button>
+                </HStack>
               )}
               {keychainError && (
-                <p className={styles["settings-error"]} role="alert">
+                <Text as="div" size="caption" tone="danger" role="alert">
                   {keychainError}
-                </p>
+                </Text>
               )}
             </>
           )}
 
           {auth.credentialStorage === "file" && (
-            <p className={styles["settings-hint"]}>
+            <Text as="div" size="caption" tone="muted">
               Credential stored in a file (system keychain unavailable).
-            </p>
+            </Text>
           )}
 
           {auth.source === "app" && (
-            <p className={styles["settings-hint"]}>
+            <Text as="div" size="caption" tone="muted">
               <a
                 href="https://github.com/settings/applications"
                 target="_blank"
                 rel="noreferrer"
-                className={styles["settings-link"]}
+                className={accountLinkClass}
               >
                 Revoke purr's app access on GitHub
               </a>
-            </p>
+            </Text>
           )}
 
-          <div className={styles["account-actions"]}>
-            <button
-              type="button"
-              className="btn"
-              aria-busy={signOutBusy || undefined}
-              onClick={() => void handleSignOut()}
-            >
+          <HStack gap="4">
+            <Button aria-busy={signOutBusy || undefined} onClick={() => void handleSignOut()}>
               <ButtonProgress busy={signOutBusy} idleLabel="Sign out" busyLabel="Signing out…" />
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => setShowChangeSource(!showChangeSource)}
-            >
+            </Button>
+            <Button variant="ghost" onClick={() => setShowChangeSource(!showChangeSource)}>
               {showChangeSource ? "Hide options" : "Change source"}
-            </button>
-          </div>
+            </Button>
+          </HStack>
           {signOutError && (
-            <p className={styles["settings-error"]} role="alert">
+            <Text as="div" size="caption" tone="danger" role="alert">
               {signOutError}
-            </p>
+            </Text>
           )}
-          <p className={styles["settings-hint"]}>
+          <Text as="div" size="caption" tone="muted">
             {auth.source === "gh"
               ? "Stops using your GitHub CLI login. The CLI stays signed in; purr won't use it again until you choose a source."
               : `Deletes the login purr stored for @${auth.login}. Your GitHub CLI login is untouched.`}
-          </p>
-        </div>
+          </Text>
+        </Stack>
       ) : (
-        <p className={styles["settings-hint"]}>Not signed in to GitHub.</p>
+        <Text as="div" size="caption" tone="muted">
+          Not signed in to GitHub.
+        </Text>
       )}
 
       {(showChangeSource || auth?.state !== "signed-in") && (
-        <div className={styles["account-options-wrapper"]}>
+        <Stack gap="4" css={{ paddingTop: "4" }}>
           <SignInOptions variant="settings" onSuccess={handleSuccess} />
-        </div>
+        </Stack>
       )}
     </section>
   );

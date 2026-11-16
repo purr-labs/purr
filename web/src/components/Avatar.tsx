@@ -15,8 +15,26 @@
 // carry an avatar.
 
 import { useState, type ReactNode } from "react";
+import { css, cx } from "styled-system/css";
 
 import { isValidLogin } from "../lib/author.ts";
+
+const avatarClass = css({
+  flex: "none",
+  borderRadius: "full",
+  objectFit: "cover",
+  verticalAlign: "middle",
+});
+
+const avatarFallbackClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  background: "bg.sunken",
+  color: "text.muted",
+  fontFamily: "mono",
+  fontWeight: "semibold",
+});
 
 /**
  * `alt=""`: every call site already has the login as adjacent visible text
@@ -48,17 +66,11 @@ export const Avatar = ({
     setLastLogin(login);
     setBroken(false);
   }
-  const cls = ["avatar", className].filter(Boolean).join(" ");
-  // A login that doesn't match GitHub's own charset never came from GitHub —
-  // an anonymized comment, a malformed cache entry, or an adversarial value
-  // some other layer failed to reject. Building a `github.com/<login>.png`
-  // URL out of it anyway would hand that string straight to an `<img src>`;
-  // refusing it and falling back to the initials placeholder is the safe
-  // direction to fail, same as `broken` below.
   if (broken || !isValidLogin(login)) {
     return (
       <span
-        className={`${cls} avatar-fallback`}
+        data-avatar-fallback=""
+        className={cx(avatarClass, avatarFallbackClass, className)}
         style={{ width: size, height: size, fontSize: Math.round(size * 0.55) }}
         aria-hidden="true"
       >
@@ -68,7 +80,7 @@ export const Avatar = ({
   }
   return (
     <img
-      className={cls}
+      className={cx(avatarClass, className)}
       // `size * 2`: GitHub's own UI requests 2x for HiDPI screens the same
       // way — a 20px avatar rendered on a retina display shows a blurry
       // upscaled 20px bitmap otherwise. `referrerPolicy="no-referrer"` keeps

@@ -11,10 +11,69 @@
 // waiting for. Under `prefers-reduced-motion` it holds the icon pose and
 // pulses, the same fallback `Spinner` uses.
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { cx, sva } from "styled-system/css";
 
 import spriteUrl from "../assets/kraken-loader.svg?url";
-import styles from "./KrakenLoader.module.css";
 import { LoadingLine } from "./Spinner.tsx";
+
+export const krakenRecipe = sva({
+  slots: ["loader", "strip", "line", "splash"],
+  base: {
+    loader: {
+      display: "inline-block",
+      flex: "none",
+      width: "[var(--kraken-size)]",
+      height: "[var(--kraken-size)]",
+      overflow: "hidden",
+      color: "text.muted",
+      // Held invisible for --kraken-appear (negative once a wait is already that
+      // old), so a quick load never flashes it.
+      animationName: "krakenAppear",
+      animationDuration: "[160ms]",
+      animationTimingFunction: "[ease-out]",
+      animationDelay: "[var(--kraken-appear)]",
+      animationFillMode: "[both]",
+      "@media (prefers-reduced-motion: reduce)": {
+        animationName: "spinnerPulse",
+        animationDuration: "[1.4s]",
+        animationTimingFunction: "[ease-in-out]",
+        animationDelay: "[0s]",
+        animationIterationCount: "[infinite]",
+        animationFillMode: "[none]",
+      },
+    },
+    strip: {
+      display: "block",
+      width: "[calc(var(--kraken-size) * 114)]",
+      height: "full",
+      backgroundColor: "current",
+      WebkitMask: "[var(--kraken-sprite) 0 0 / 100% 100% no-repeat]",
+      mask: "[var(--kraken-sprite) 0 0 / 100% 100% no-repeat]",
+      animationName: "krakenStrip",
+      animationDuration: "[3800ms]",
+      animationTimingFunction: "[steps(114)]",
+      animationDelay: "[var(--kraken-delay)]",
+      animationIterationCount: "[infinite]",
+      willChange: "transform",
+      "@media (prefers-reduced-motion: reduce)": {
+        animationName: "[none]",
+        transform: "[translateX(calc(-100% * 89 / 114))]",
+      },
+    },
+    line: {
+      flexDirection: "column",
+      alignContent: "center",
+    },
+    splash: {
+      display: "grid",
+      flex: "[1]",
+      placeItems: "center",
+      minHeight: "[0]",
+    },
+  },
+});
+
+const krakenClasses = krakenRecipe();
 
 // Printed by the generator; KrakenLoader.test.tsx pins FRAMES to the sprite.
 export const KRAKEN_FRAMES = 114;
@@ -31,14 +90,10 @@ export const KRAKEN_BOOT_STARTED_AT = performance.now();
 
 export type KrakenStart = "rise" | "bubbles";
 
-/** The custom properties KrakenLoader.module.css reads — typed, not an
- * `as CSSProperties` assertion (same approach as App.tsx's `SidebarStyle`). */
+/** The dynamic per-instance custom properties read by `krakenRecipe`. */
 type KrakenStyle = CSSProperties & {
   "--kraken-size": string;
   "--kraken-sprite": string;
-  "--kraken-frames": string;
-  "--kraken-loop": string;
-  "--kraken-rest": string;
   "--kraken-delay": string;
   "--kraken-appear": string;
 };
@@ -72,15 +127,12 @@ export const KrakenLoader = ({
   const style: KrakenStyle = {
     "--kraken-size": `${size}px`,
     "--kraken-sprite": `url("${spriteUrl}")`,
-    "--kraken-frames": String(KRAKEN_FRAMES),
-    "--kraken-loop": `${KRAKEN_LOOP_MS}ms`,
-    "--kraken-rest": String(KRAKEN_REST_FRAME),
     "--kraken-delay": `${offset === 0 ? 0 : -offset}ms`,
     "--kraken-appear": `${KRAKEN_APPEAR_MS - elapsed}ms`,
   };
   return (
-    <span className={styles.loader} aria-hidden="true" style={style}>
-      <span className={styles.strip} />
+    <span className={krakenClasses.loader} aria-hidden="true" style={style}>
+      <span className={krakenClasses.strip} />
     </span>
   );
 };
@@ -103,7 +155,7 @@ export const KrakenLoadingLine = ({
   <LoadingLine
     text={text}
     indicator={<KrakenLoader {...loader} />}
-    className={[styles.line, className].filter(Boolean).join(" ")}
+    className={cx(krakenClasses.line, className)}
   />
 );
 
@@ -114,7 +166,7 @@ export const KrakenLoadingLine = ({
  * picks up the first's loop mid-motion.
  */
 export const KrakenSplash = (): ReactNode => (
-  <div className={styles.splash}>
+  <div className={krakenClasses.splash}>
     <KrakenLoadingLine text="Starting purr…" since={KRAKEN_BOOT_STARTED_AT} />
   </div>
 );

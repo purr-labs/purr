@@ -25,10 +25,11 @@ import {
   formatSymbolKind,
   unchangedSymbols,
 } from "@purr/symbols";
+import { css, cva } from "styled-system/css";
+import { Popover } from "@/ui";
 
 import { jumpToSymbolLine } from "../actions.ts";
 import { isSplitClick } from "../lib/clicks.ts";
-import { cx } from "../lib/cx.ts";
 import { isMarkdownFilename, isSvgFilename } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { isSubsequence } from "../lib/fuzzy.ts";
@@ -41,11 +42,378 @@ import { extractSessionContext, SessionContext, useSession } from "../queries/se
 import { useFileSymbols } from "../queries/symbols.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { useUi } from "../store.ts";
-import { Popover } from "../ui/Popover/Popover.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import jb from "./JumpBar.module.css";
-import searchStyles from "./SearchCrumbMenu.module.css";
-import styles from "./ChangedSymbolsMenu.module.css";
+
+const symCrumbClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flexShrink: "[1000000000]",
+  minWidth: "[58px]",
+  overflow: "clip",
+  overflowClipMargin: "[4px]",
+  "@container jumpbar (max-width: 760px)": {
+    display: "none",
+  },
+});
+
+const sepcClass = css({
+  color: "text.muted",
+  userSelect: "none",
+  fontSize: "caption",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flex: "none",
+});
+
+const symBtnClass = css({
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "4",
+  paddingBlock: "0",
+  paddingInline: "1",
+  borderRadius: "sm",
+  height: "[20px]",
+  whiteSpace: "nowrap",
+  maxWidth: "[180px]",
+  flexShrink: "[1]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  fontSize: "caption",
+  cursor: "pointer",
+  "&:hover, &[data-state='open']": {
+    background: "control.bg",
+    color: "text",
+  },
+});
+
+const symIconClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "[14px]",
+  height: "[14px]",
+  borderRadius: "sm",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  color: "text.muted",
+  fontFamily: "mono",
+  fontSize: "small",
+  fontStyle: "italic",
+  fontWeight: "semibold",
+  lineHeight: "[1]",
+  flex: "none",
+});
+
+const symSegLabelClass = css({
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const caretClass = css({
+  display: "inline-block",
+  width: "[0]",
+  height: "[0]",
+  borderLeftWidth: "[3px]",
+  borderLeftStyle: "solid",
+  borderLeftColor: "transparent",
+  borderRightWidth: "[3px]",
+  borderRightStyle: "solid",
+  borderRightColor: "transparent",
+  borderTopWidth: "[4px]",
+  borderTopStyle: "solid",
+  borderTopColor: "text.muted",
+  flex: "none",
+});
+
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
+const symPopupClass = css({
+  minWidth: "[340px]",
+  maxWidth: "[480px]",
+  maxHeight: "[420px]",
+  display: "flex",
+  flexDirection: "column",
+  padding: "3",
+  borderRadius: "md",
+  zIndex: "hovercard",
+  fontSize: "caption",
+  color: "text",
+  outline: "[none]",
+});
+
+const symFilterRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  paddingBlock: "2",
+  paddingInline: "4",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "sm",
+  background: "bg",
+  flex: "none",
+  "&:focus-within": {
+    borderColor: "accent",
+  },
+});
+
+const symFilterInputClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  fontSize: "caption",
+  outline: "[none]",
+  padding: "0",
+  "&::placeholder": {
+    color: "text.muted",
+  },
+});
+
+const symFilterKbdClass = css({
+  flex: "none",
+  fontFamily: "sans",
+  fontSize: "small",
+  color: "text.muted",
+  userSelect: "none",
+});
+
+const menuLabelClass = css({
+  paddingBlockStart: "4",
+  paddingBlockEnd: "2",
+  paddingInline: "4",
+  fontSize: "small",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const symListClass = css({
+  overflowY: "auto",
+  minHeight: "[0]",
+  flex: "[1 1 auto]",
+});
+
+const symRowRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "3",
+    paddingBlock: "2",
+    paddingInline: "4",
+    borderRadius: "sm",
+    cursor: "pointer",
+    userSelect: "none",
+    outline: "[none]",
+    width: "full",
+    border: "none",
+    background: "transparent",
+    font: "[inherit]",
+    color: "text",
+    textAlign: "left",
+    boxSizing: "border-box",
+    transition: "[none]",
+    "&:hover, &[data-highlighted]": {
+      background: "selection.quiet",
+    },
+    "&:focus, &:focus-visible": {
+      background: "selection.quiet",
+      outline: "[2px solid {colors.accent}]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- -2px inset outline offset preserves ChangedSymbolsMenu.module.css geometry
+      outlineOffset: "[-2px]",
+    },
+  },
+  variants: {
+    muted: {
+      true: {
+        color: "text.muted",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    muted: false,
+  },
+});
+
+const symbolStatusBadgeRecipe = cva({
+  base: {
+    width: "[14px]",
+    textAlign: "center",
+    fontFamily: "mono",
+    fontSize: "small",
+    fontWeight: "semibold",
+    display: "inline-block",
+    flex: "none",
+  },
+  variants: {
+    status: {
+      added: { color: "green" },
+      removed: { color: "red" },
+      moved: { color: "text.muted" },
+      modified: { color: "accent" },
+    },
+  },
+});
+
+const symMainClass = css({
+  display: "flex",
+  alignItems: "baseline",
+  gap: "3",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  overflow: "hidden",
+});
+
+const symNameRecipe = cva({
+  base: {
+    fontFamily: "mono",
+    fontSize: "caption",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  variants: {
+    movedAway: {
+      true: {
+        color: "text.muted",
+        textDecoration: "line-through",
+      },
+      false: {},
+    },
+    muted: {
+      true: {
+        color: "text.muted",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    movedAway: false,
+    muted: false,
+  },
+});
+
+const symNoteClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+/* The kind label never truncates: the symbol name shrinks first. */
+const symKindClass = css({
+  flex: "[0 0 auto]",
+  color: "text.muted",
+  fontSize: "small",
+  whiteSpace: "nowrap",
+});
+
+const symRightClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "4.5",
+  paddingInlineStart: "4",
+  flex: "none",
+});
+
+const symLeftCountClass = css({
+  fontSize: "small",
+  fontVariantNumeric: "tabular-nums",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const churnWidgetClass = css({
+  position: "relative",
+  flex: "none",
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  cursor: "default",
+  whiteSpace: "nowrap",
+});
+
+const churnPlusClass = css({
+  color: "green",
+});
+
+const churnMinusClass = css({
+  color: "red",
+});
+
+const symEmptyClass = css({
+  padding: "4",
+  fontSize: "small",
+  color: "text.muted",
+  textAlign: "center",
+});
+
+const symUnchangedCaretClass = css({
+  width: "[10px]",
+  flex: "none",
+  textAlign: "center",
+  color: "text.muted",
+});
+
+const symUnchangedCountClass = css({
+  flex: "none",
+  fontSize: "small",
+  fontWeight: "medium",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const symUnchangedNamesClass = css({
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const symMenuCountClass = css({
+  flex: "none",
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const menuSepWrapClass = css({
+  paddingBlock: "2",
+});
+
+const menuSepClass = css({
+  height: "[1px]",
+  background: "hairline.soft",
+});
+
+const menuHintClass = css({
+  paddingBlock: "2",
+  paddingInline: "4",
+  fontSize: "small",
+  color: "text.muted",
+});
 
 let registeredToggle: (() => boolean) | null = null;
 
@@ -71,20 +439,23 @@ const renderStatusBadge = (status: ChangedSymbolStatus): ReactNode => {
   switch (status) {
     case "added":
       return (
-        <span className="status status-dot status-added A" data-symbol-status-badge="A">
+        <span className={symbolStatusBadgeRecipe({ status: "added" })} data-symbol-status-badge="A">
           A
         </span>
       );
     case "removed":
       return (
-        <span className="status status-dot status-removed D" data-symbol-status-badge="D">
+        <span
+          className={symbolStatusBadgeRecipe({ status: "removed" })}
+          data-symbol-status-badge="D"
+        >
           D
         </span>
       );
     case "movedAway":
       return (
         <span
-          className={cx("status status-dot", styles["sym-status-moved"])}
+          className={symbolStatusBadgeRecipe({ status: "moved" })}
           data-symbol-status-badge="movedAway"
           aria-label="Moved away"
         >
@@ -94,7 +465,7 @@ const renderStatusBadge = (status: ChangedSymbolStatus): ReactNode => {
     case "movedHere":
       return (
         <span
-          className={cx("status status-dot", styles["sym-status-moved"])}
+          className={symbolStatusBadgeRecipe({ status: "moved" })}
           data-symbol-status-badge="movedHere"
           aria-label="Moved here"
         >
@@ -105,7 +476,10 @@ const renderStatusBadge = (status: ChangedSymbolStatus): ReactNode => {
     case "formattingOnly":
     default:
       return (
-        <span className="status status-dot status-modified M" data-symbol-status-badge="M">
+        <span
+          className={symbolStatusBadgeRecipe({ status: "modified" })}
+          data-symbol-status-badge="M"
+        >
           M
         </span>
       );
@@ -179,8 +553,8 @@ const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): Reac
   if (!hasChanged) return null;
 
   return (
-    <span className={cx(jb["jb-crumb"], styles["sym-crumb"])}>
-      <span className={cx("sepc", jb["jb-sepc"])}>›</span>
+    <span className={symCrumbClass}>
+      <span className={sepcClass}>›</span>
       <Popover.Root open={open} onOpenChange={setOpen} modal={false}>
         <Tooltip
           content={withShortcut("Changed symbols in this file", "pr.changedSymbols")}
@@ -189,19 +563,15 @@ const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): Reac
           <Popover.Trigger
             ref={triggerRef}
             type="button"
-            className={cx(
-              "btn btn-quiet jb-seg-btn jb-symbols-btn",
-              jb["jb-seg-btn"],
-              styles["sym-btn"],
-            )}
+            className={symBtnClass}
             aria-label="Changed symbols"
             data-testid="changed-symbols-trigger"
           >
-            <span className={styles["sym-icon"]} aria-hidden="true">
+            <span className={symIconClass} aria-hidden="true">
               f
             </span>
-            <span className={cx("jb-seg-label", jb["jb-seg-label"])}>{`${leafCount} changed`}</span>
-            <span className={jb["jb-caret"]} />
+            <span className={symSegLabelClass}>{`${leafCount} changed`}</span>
+            <span className={caretClass} />
           </Popover.Trigger>
         </Tooltip>
         {open && payload && (
@@ -438,18 +808,13 @@ const ChangedSymbolsOpenPopup = ({
 
   return (
     <Popover.Portal>
-      <Popover.Positioner
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        className={searchStyles["search-menu-layer"]}
-      >
+      <Popover.Positioner side="bottom" align="start" sideOffset={4} className={popoverLayerClass}>
         <Popover.Popup
           role="dialog"
           aria-label={`Changed symbols in ${path}`}
           data-symbols-menu=""
           data-testid="changed-symbols-menu"
-          className={cx(jb["jb-menu"], styles["sym-popup"])}
+          className={symPopupClass}
           initialFocus={() => {
             if (
               filterInputRef.current?.isConnected &&
@@ -462,7 +827,7 @@ const ChangedSymbolsOpenPopup = ({
           finalFocus={() => (triggerRef.current?.isConnected ? triggerRef.current : false)}
           onKeyDown={onPopupKeyDown}
         >
-          <div className={styles["sym-filter-row"]}>
+          <div className={symFilterRowClass}>
             <input
               {...NO_AUTOCORRECT}
               ref={filterInputRef}
@@ -472,7 +837,7 @@ const ChangedSymbolsOpenPopup = ({
               aria-autocomplete="list"
               aria-controls={listId}
               aria-activedescendant={activeRowId}
-              className={styles["sym-filter-input"]}
+              className={symFilterInputClass}
               placeholder="Filter symbols…"
               aria-label="Filter symbols"
               value={filter}
@@ -482,20 +847,20 @@ const ChangedSymbolsOpenPopup = ({
                 setUnchangedExpansion("auto");
               }}
             />
-            <kbd className={styles["sym-filter-kbd"]} aria-hidden="true">
+            <kbd className={symFilterKbdClass} aria-hidden="true">
               {shortcutText("pr.changedSymbols")}
             </kbd>
           </div>
-          <div className={jb["jb-menu-lbl"]}>{`Changed in ${path}`}</div>
+          <div className={menuLabelClass}>{`Changed in ${path}`}</div>
           <div
             id={listId}
             ref={listRef}
-            className={styles["sym-list"]}
+            className={symListClass}
             role="listbox"
             aria-label="Changed symbols"
           >
             {filteredChanged.length === 0 ? (
-              <div className={styles["sym-empty"]}>No matching changed symbols</div>
+              <div className={symEmptyClass}>No matching changed symbols</div>
             ) : (
               filteredChanged.map((item, idx) => {
                 const leaf = item.path[item.path.length - 1];
@@ -519,7 +884,7 @@ const ChangedSymbolsOpenPopup = ({
                     data-symbol-depth={depth}
                     data-symbol-status={item.status}
                     data-symbol-name={leaf.name}
-                    className={cx(jb["jb-menu-item"], styles["sym-row"])}
+                    className={symRowRecipe()}
                     style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onFocus={() => setActiveIndex(idx)}
@@ -527,47 +892,46 @@ const ChangedSymbolsOpenPopup = ({
                       activateChanged(item, isSplitClick(event));
                     }}
                   >
-                    <span className={styles["sym-main"]}>
+                    <span className={symMainClass}>
                       {renderStatusBadge(item.status)}
-                      <span
-                        className={cx(
-                          styles["sym-name"],
-                          isMovedAway && styles["sym-name-moved-away"],
-                        )}
-                      >
+                      <span className={symNameRecipe({ movedAway: isMovedAway })}>
                         {formatHunkSymbolName(leaf)}
                       </span>
-                      <span className={styles["sym-kind"]} data-testid="symbol-kind">
+                      <span className={symKindClass} data-testid="symbol-kind">
                         {formatSymbolKind(leaf.kind)}
                       </span>
                       {isMovedAway && item.movedTo && (
                         <span
-                          className={styles["sym-note"]}
+                          className={symNoteClass}
                           title={`${item.movedTo.path}:${item.movedTo.line}`}
                           data-testid="symbol-moved-to"
                         >{`→ ${item.movedTo.path}:${item.movedTo.line}`}</span>
                       )}
                       {item.status === "movedHere" && item.movedFrom && (
                         <span
-                          className={styles["sym-note"]}
+                          className={symNoteClass}
                           title={`${item.movedFrom.path}:${item.movedFrom.line}`}
                           data-testid="symbol-moved-from"
                         >{`← ${item.movedFrom.path}:${item.movedFrom.line}`}</span>
                       )}
                       {item.status === "formattingOnly" && (
-                        <span className={styles["sym-note"]}>formatting only</span>
+                        <span className={symNoteClass}>formatting only</span>
                       )}
                     </span>
-                    <span className={styles["sym-right"]}>
+                    <span className={symRightClass}>
                       {left > 0 && (
-                        <span className={styles["sym-left-count"]} data-testid="symbol-left-count">
+                        <span className={symLeftCountClass} data-testid="symbol-left-count">
                           {progressLabel(left)}
                         </span>
                       )}
-                      <span className="churn-widget" aria-label={churnLabel}>
-                        {item.additions > 0 && <span className="plus">+{item.additions}</span>}
+                      <span className={churnWidgetClass} aria-label={churnLabel}>
+                        {item.additions > 0 && (
+                          <span className={churnPlusClass}>+{item.additions}</span>
+                        )}
                         {item.additions > 0 && item.deletions > 0 && " "}
-                        {item.deletions > 0 && <span className="minus">−{item.deletions}</span>}
+                        {item.deletions > 0 && (
+                          <span className={churnMinusClass}>−{item.deletions}</span>
+                        )}
                       </span>
                     </span>
                   </button>
@@ -576,12 +940,14 @@ const ChangedSymbolsOpenPopup = ({
             )}
             {filteredUnchanged.length > 0 && (
               <>
-                <div className={jb["jb-menu-sep"]} />
+                <div className={menuSepWrapClass}>
+                  <div className={menuSepClass} />
+                </div>
                 <button
                   id={optionId(toggleIdx)}
                   type="button"
                   role="option"
-                  className={cx(jb["jb-menu-item"], styles["sym-unchanged-toggle"])}
+                  className={symRowRecipe({ muted: true })}
                   aria-expanded={showUnchangedRows}
                   aria-selected={toggleIdx === activeIdx}
                   data-highlighted={toggleIdx === activeIdx ? "" : undefined}
@@ -594,13 +960,13 @@ const ChangedSymbolsOpenPopup = ({
                     toggleUnchanged();
                   }}
                 >
-                  <span className={styles["sym-unchanged-caret"]} aria-hidden="true">
+                  <span className={symUnchangedCaretClass} aria-hidden="true">
                     {showUnchangedRows ? "▾" : "▸"}
                   </span>
-                  <span className={styles["sym-unchanged-count"]}>
+                  <span className={symUnchangedCountClass}>
                     {`${filteredUnchanged.length} unchanged`}
                   </span>
-                  <span className={styles["sym-unchanged-names"]}>
+                  <span className={symUnchangedNamesClass}>
                     {filteredUnchanged
                       .map((p) => {
                         const l = p[p.length - 1];
@@ -630,7 +996,7 @@ const ChangedSymbolsOpenPopup = ({
                         data-symbol-index={rowIndex}
                         data-symbol-depth={depth}
                         data-symbol-name={leaf.name}
-                        className={cx(jb["jb-menu-item"], styles["sym-row"])}
+                        className={symRowRecipe()}
                         style={depth > 0 ? { paddingLeft: 8 + depth * 14 } : undefined}
                         data-testid="unchanged-symbol-row"
                         onMouseEnter={() => setActiveIndex(rowIndex)}
@@ -639,23 +1005,25 @@ const ChangedSymbolsOpenPopup = ({
                           activateUnchanged(symPath, isSplitClick(event));
                         }}
                       >
-                        <span className={styles["sym-main"]}>
-                          <span className={cx(styles["sym-name"], "muted")}>
+                        <span className={symMainClass}>
+                          <span className={symNameRecipe({ muted: true })}>
                             {formatHunkSymbolName(leaf)}
                           </span>
-                          <span className={styles["sym-kind"]} data-testid="symbol-kind">
+                          <span className={symKindClass} data-testid="symbol-kind">
                             {formatSymbolKind(leaf.kind)}
                           </span>
                         </span>
-                        <span className={styles["sym-menu-count"]}>{`:${leaf.startLine}`}</span>
+                        <span className={symMenuCountClass}>{`:${leaf.startLine}`}</span>
                       </button>
                     );
                   })}
               </>
             )}
           </div>
-          <div className={jb["jb-menu-sep"]} />
-          <div className={jb["jb-menu-hint"]}>↑↓ move · ↵ jump · esc close</div>
+          <div className={menuSepWrapClass}>
+            <div className={menuSepClass} />
+          </div>
+          <div className={menuHintClass}>↑↓ move · ↵ jump · esc close</div>
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

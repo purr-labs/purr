@@ -115,7 +115,7 @@ const renderPane = (
 };
 
 const codeOf = (kind: "add" | "del"): string[] =>
-  [...document.querySelectorAll(`tr.excerpt-${kind} .excerpt-code`)].map(
+  [...document.querySelectorAll(`tr[data-row-kind="${kind}"] [data-excerpt-code]`)].map(
     (cell) => cell.textContent ?? "",
   );
 
@@ -193,7 +193,7 @@ describe("suggestion blocks in the diff view", () => {
         ],
       }),
     );
-    expect(document.querySelector("table.suggestion-diff")).toBeNull();
+    expect(document.querySelector("table[data-suggestion-diff]")).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("const c = 3;");
   });
 
@@ -291,7 +291,7 @@ describe("suggestion blocks in the diff view", () => {
         ],
       }),
     );
-    expect(document.querySelector("table.suggestion-diff")).toBeNull();
+    expect(document.querySelector("table[data-suggestion-diff]")).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("whole file");
   });
 
@@ -344,12 +344,12 @@ describe("suggestion blocks in the diff view", () => {
       },
     );
 
-    const delCode = document.querySelector("tr.excerpt-del .excerpt-code")!;
+    const delCode = document.querySelector('tr[data-row-kind="del"] [data-excerpt-code]')!;
     expect(delCode.querySelector(".hl-keyword")?.textContent).toBe("const");
     expect(delCode.querySelector(".hl-attr")?.textContent).toBe("2");
 
     await waitFor(() => {
-      const addCode = document.querySelector("tr.excerpt-add .excerpt-code")!;
+      const addCode = document.querySelector('tr[data-row-kind="add"] [data-excerpt-code]')!;
       expect(addCode.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(addCode.querySelector(".hl-attr")?.textContent).toBe("3");
     });
@@ -386,7 +386,7 @@ describe("suggestion blocks in the diff view", () => {
 
     expect(codeOf("del")).toEqual([]);
     expect(codeOf("add")).toEqual(["const x = 1;"]);
-    expect(document.querySelector("tr.excerpt-add .hl-keyword")).toBeNull();
+    expect(document.querySelector('tr[data-row-kind="add"] .hl-keyword')).toBeNull();
     expect(snippetRequests).toHaveLength(0);
   });
 });
@@ -469,7 +469,7 @@ describe("the composer's suggest affordance", () => {
       }),
     );
     fireEvent.click(screen.getByText("Reply"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".reply-box textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-reply-box] textarea")!;
     textarea.setSelectionRange(0, 0);
     fireEvent.click(suggestButton());
     expect(textarea.value).toBe("```suggestion\n  const b = 2;\n```\n");
@@ -518,7 +518,7 @@ describe("the composer's suggest affordance", () => {
     fireEvent.change(textarea, { target: { value: "```suggestion\n  const b = 9;\n```" } });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
 
-    const delCode = document.querySelector("tr.excerpt-del .excerpt-code")!;
+    const delCode = document.querySelector('tr[data-row-kind="del"] [data-excerpt-code]')!;
     expect(delCode.querySelector(".hl-keyword")?.textContent).toBe("const");
     expect(delCode.querySelector(".hl-attr")?.textContent).toBe("2");
 
@@ -529,7 +529,7 @@ describe("the composer's suggest affordance", () => {
       await vi.advanceTimersByTimeAsync(10);
     });
 
-    const addCode = document.querySelector("tr.excerpt-add .excerpt-code")!;
+    const addCode = document.querySelector('tr[data-row-kind="add"] [data-excerpt-code]')!;
     expect(addCode.querySelector(".hl-keyword")?.textContent).toBe("const");
     expect(addCode.querySelector(".hl-attr")?.textContent).toBe("9");
     expect(snippetRequests).toEqual([

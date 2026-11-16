@@ -226,9 +226,14 @@ const isFormControl = (el: Element): boolean => {
   );
 };
 
+const isExcludedSubtree = (el: Element): boolean =>
+  el.classList.contains("marker") ||
+  el.hasAttribute("data-chip-cluster") ||
+  el.classList.contains("chip-cluster");
+
 /**
  * Returns the enclosing `td[data-code-cell]` if `node` lies inside a code
- * line's text, rejecting form controls and `.marker` / `.chip-cluster` subtrees.
+ * line's text, rejecting form controls and `.marker` / `[data-chip-cluster]` subtrees.
  */
 export const codeCellOf = (node: Node | null, offset?: number): HTMLElement | null => {
   if (node === null) return null;
@@ -240,11 +245,7 @@ export const codeCellOf = (node: Node | null, offset?: number): HTMLElement | nu
   }
   let el: Element | null = node instanceof Element ? node : node.parentElement;
   while (el !== null) {
-    if (
-      isFormControl(el) ||
-      el.classList.contains("marker") ||
-      el.classList.contains("chip-cluster")
-    ) {
+    if (isFormControl(el) || isExcludedSubtree(el)) {
       return null;
     }
     if (el instanceof HTMLElement && el.tagName === "TD" && el.hasAttribute("data-code-cell")) {
@@ -258,7 +259,7 @@ export const codeCellOf = (node: Node | null, offset?: number): HTMLElement | nu
 const codeTextWalkerFilter: NodeFilter = {
   acceptNode(node: Node): number {
     if (node instanceof Element) {
-      if (node.classList.contains("marker") || node.classList.contains("chip-cluster")) {
+      if (isExcludedSubtree(node)) {
         return NodeFilter.FILTER_REJECT;
       }
       return NodeFilter.FILTER_SKIP;
@@ -333,7 +334,7 @@ const resolveEndpointOffset = (
   if (!cell.contains(node)) return -1;
   let el: Element | null = node instanceof Element ? node : node.parentElement;
   while (el !== null && el !== cell) {
-    if (el.classList.contains("marker") || el.classList.contains("chip-cluster")) {
+    if (isExcludedSubtree(el)) {
       return -1;
     }
     el = el.parentElement;

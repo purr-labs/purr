@@ -196,9 +196,11 @@ describe("split view comment rows sit in their side's half", () => {
     await screen.findByText("left says");
     act(() => openComposer("RIGHT", 2));
     for (const cell of cellsOf(commentRowsUnder("RIGHT:2")[0]!)) {
-      expect(cell.matches(".thread, .comment-card")).toBe(false);
+      expect(cell.matches("[data-thread], [data-comment-card]")).toBe(false);
       expect(
-        Array.from(cell.children).every((child) => child.matches(".thread, .comment-card")),
+        Array.from(cell.children).every((child) =>
+          child.matches("[data-thread], [data-comment-card]"),
+        ),
       ).toBe(true);
     }
   });
@@ -214,10 +216,15 @@ describe("split view comment rows sit in their side's half", () => {
     expect(left!.querySelector("textarea")).toBeTruthy();
     expect(right!.querySelector("textarea")).toBeNull();
     // Today's vertical order, within the half: composer, then threads.
-    expect(Array.from(left!.children).map((child) => child.className)).toEqual([
-      "comment-card draft",
-      "thread",
-    ]);
+    expect(
+      Array.from(left!.children).map((child) =>
+        child.hasAttribute("data-thread")
+          ? "thread"
+          : child.hasAttribute("data-comment-card") && child.getAttribute("data-draft") === "true"
+            ? "comment-card draft"
+            : child.className,
+      ),
+    ).toEqual(["comment-card draft", "thread"]);
     expect(rows[0]!.classList.contains("composer")).toBe(true);
 
     act(() => openComposer("RIGHT", 2));
@@ -287,7 +294,7 @@ describe("split view comment rows sit in their side's half", () => {
 
 /** The location label in each thread card's header, in document order. */
 const threadLocations = (): string[] =>
-  Array.from(document.querySelectorAll(".thread .thread-location")).map(
+  Array.from(document.querySelectorAll("[data-thread] [data-thread-location]")).map(
     (chip) => chip.textContent ?? "",
   );
 

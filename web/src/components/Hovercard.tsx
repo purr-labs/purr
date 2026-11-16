@@ -31,15 +31,140 @@ import {
   type RefCallback,
 } from "react";
 import { createPortal } from "react-dom";
+import { css, cva, cx } from "styled-system/css";
 
 import { useUserProfile } from "../queries.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { placeTooltip, VIEWPORT_MARGIN } from "../lib/useTooltip.ts";
-import { cx } from "../lib/cx.ts";
-import { Surface } from "../ui/Surface/Surface.tsx";
+import { Surface } from "@/ui";
 import { Avatar } from "./Avatar.tsx";
 import { LoadingLine } from "./Spinner.tsx";
-import styles from "./Hovercard.module.css";
+
+export type HoverSurfaceVariant = "user" | "peek" | "selectionToolbar" | "symbol" | "dependency";
+
+export const hoverSurfaceRecipe = cva({
+  base: {
+    zIndex: "hovercard",
+    boxSizing: "border-box",
+    display: "flex",
+    flexDirection: "column",
+    maxHeight: "[calc(100vh - 16px)]",
+    overflowY: "auto",
+    whiteSpace: "normal",
+  },
+  variants: {
+    variant: {
+      user: {
+        minWidth: "[min(220px, calc(100vw - 16px))]",
+        maxWidth: "[min(300px, calc(100vw - 16px))]",
+        paddingBlock: "4.5",
+        paddingInline: "5",
+        gap: "4",
+      },
+      peek: {
+        minWidth: "[min(420px, calc(100vw - 24px))]",
+        maxWidth: "[min(680px, calc(100vw - 24px))]",
+        maxHeight: "[calc(100vh - 24px)]",
+        paddingBlock: "4.5",
+        paddingInline: "5",
+        gap: "3",
+      },
+      selectionToolbar: {
+        minWidth: "[0]",
+        maxWidth: "none",
+        paddingBlock: "1",
+        paddingInline: "1",
+        gap: "0",
+      },
+      symbol: {
+        minWidth: "[min(220px, calc(100vw - 16px))]",
+        maxWidth: "[min(560px, calc(100vw - 16px))]",
+        paddingBlock: "4.5",
+        paddingInline: "5",
+        gap: "2",
+      },
+      dependency: {
+        minWidth: "[min(320px, calc(100vw - 16px))]",
+        maxWidth: "[min(400px, calc(100vw - 16px))]",
+        paddingBlock: "4.5",
+        paddingInline: "5",
+        gap: "4",
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "user",
+  },
+});
+
+const hovercardStatusClass = css({
+  color: "text.muted",
+});
+
+const hovercardHeadClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4.5",
+});
+
+const hovercardAvatarClass = css({
+  width: "[40px]",
+  height: "[40px]",
+});
+
+const hovercardIdentityClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  minWidth: "[0]",
+  overflow: "hidden",
+});
+
+const hovercardNameClass = css({
+  fontWeight: "semibold",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const hovercardLoginClass = css({
+  fontFamily: "mono",
+  color: "text.muted",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const hovercardAppLabelClass = css({
+  fontWeight: "semibold",
+  color: "text.muted",
+  textTransform: "uppercase",
+  fontSize: "small",
+  letterSpacing: "[0.02em]",
+});
+
+const hovercardBioClass = css({
+  color: "text",
+});
+
+const hovercardMetaClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const hoverTriggerClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  cursor: "default",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "dotted",
+  borderBottomColor: "transparent",
+  "&:hover, &:focus-visible": {
+    borderBottomColor: "text.muted",
+  },
+});
 
 /** Delay before a hover opens the card — long enough that a pointer merely
  * passing over a name doesn't pop one up. */
@@ -167,7 +292,7 @@ export function useHoverIntent<T>(): HoverIntent<T> {
 /**
  * The portal + fixed position + `Surface kind="hovercard"` frame; `children` is
  * the card body, which must not draw a frame of its own (the surface is the
- * card). `className` adjusts the surface itself, e.g. a wider card.
+ * card). `variant` selects the surface sizing and padding preset.
  */
 export const HoverSurface = ({
   trigger,
@@ -175,7 +300,7 @@ export const HoverSurface = ({
   id,
   role = "tooltip",
   "aria-label": ariaLabel,
-  className,
+  variant = "user",
   onPointerEnter,
   onPointerLeave,
   children,
@@ -185,7 +310,7 @@ export const HoverSurface = ({
   id?: string;
   role?: string;
   "aria-label"?: string;
-  className?: string;
+  variant?: HoverSurfaceVariant;
   onPointerEnter: () => void;
   onPointerLeave: () => void;
   children: ReactNode;
@@ -238,10 +363,11 @@ export const HoverSurface = ({
       ref={surfaceRef}
       kind="hovercard"
       tone="card"
+      data-variant={variant}
       id={id}
       role={role}
       aria-label={ariaLabel}
-      className={cx(styles["hovercard"], className)}
+      className={hoverSurfaceRecipe({ variant })}
       style={
         position
           ? {
@@ -279,12 +405,15 @@ export const HoverSurface = ({
  * @-mention popup's own fix for it.
  */
 const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => (
-  <div className={styles["hovercard-head"]}>
-    <Avatar login={subject.login} size={40} className={styles["hovercard-avatar"]} />
-    <div className={styles["hovercard-identity"]}>
-      <div className={styles["hovercard-app-label"]}>GitHub App</div>
+  <div className={hovercardHeadClass}>
+    <Avatar login={subject.login} size={40} className={hovercardAvatarClass} />
+    <div className={hovercardIdentityClass}>
+      <div data-hovercard-app-label="" className={hovercardAppLabelClass}>
+        GitHub App
+      </div>
       <a
-        className={styles["hovercard-login"]}
+        data-hovercard-login=""
+        className={hovercardLoginClass}
         href={subject.url ?? `https://github.com/apps/${subject.login}`}
         target="_blank"
         rel="noreferrer"
@@ -311,34 +440,31 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
   // (name/bio/company/location, below) resolves.
   if (isLoading)
     return (
-      <div className={styles["hovercard-head"]}>
-        <Avatar login={login} size={40} className={styles["hovercard-avatar"]} />
-        <LoadingLine
-          text="Loading…"
-          size="sm"
-          className={cx(styles["hovercard-status"], "loading-line-inline")}
-        />
+      <div className={hovercardHeadClass}>
+        <Avatar login={login} size={40} className={hovercardAvatarClass} />
+        <LoadingLine text="Loading…" size="sm" inline />
       </div>
     );
   if (isError || !data)
     return (
-      <div className={styles["hovercard-head"]}>
-        <Avatar login={login} size={40} className={styles["hovercard-avatar"]} />
-        <div className={styles["hovercard-status"]}>@{login}</div>
+      <div className={hovercardHeadClass}>
+        <Avatar login={login} size={40} className={hovercardAvatarClass} />
+        <div className={hovercardStatusClass}>@{login}</div>
       </div>
     );
   return (
     <>
-      <div className={styles["hovercard-head"]}>
+      <div className={hovercardHeadClass}>
         {/* `size=40` off `github.com/<login>.png` — see `Avatar.tsx`'s doc.
             No longer reads the profile's own `avatarUrl` field: that would
             leave the avatar blank until the (separate, `gh`-backed) profile
             fetch resolves, for a picture this needs no fetch to show. */}
-        <Avatar login={data.login} size={40} className={styles["hovercard-avatar"]} />
-        <div className={styles["hovercard-identity"]}>
-          {data.name && <div className={styles["hovercard-name"]}>{data.name}</div>}
+        <Avatar login={data.login} size={40} className={hovercardAvatarClass} />
+        <div className={hovercardIdentityClass}>
+          {data.name && <div className={hovercardNameClass}>{data.name}</div>}
           <a
-            className={styles["hovercard-login"]}
+            data-hovercard-login=""
+            className={hovercardLoginClass}
             href={`https://github.com/${data.login}`}
             target="_blank"
             rel="noreferrer"
@@ -347,11 +473,11 @@ export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode
           </a>
         </div>
       </div>
-      {data.bio && <div className={styles["hovercard-bio"]}>{data.bio}</div>}
+      {data.bio && <div className={hovercardBioClass}>{data.bio}</div>}
       {(data.company || data.location) && (
-        <div className={styles["hovercard-meta"]}>
-          {data.company && <div className={styles["hovercard-meta-row"]}>{data.company}</div>}
-          {data.location && <div className={styles["hovercard-meta-row"]}>{data.location}</div>}
+        <div className={hovercardMetaClass}>
+          {data.company && <div>{data.company}</div>}
+          {data.location && <div>{data.location}</div>}
         </div>
       )}
     </>
@@ -423,7 +549,7 @@ export const UserHoverTrigger = ({
   return (
     <span
       ref={ref}
-      className={className}
+      className={cx(hoverTriggerClass, className)}
       data-hover-user={login}
       tabIndex={0}
       aria-describedby={hover.open ? id : undefined}

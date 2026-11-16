@@ -185,7 +185,7 @@ describe("SettingsModal", () => {
     // popup dismisses via the dialog's outside-press handling instead.
     useUi.setState({ activeModal: "settings" });
     view.rerender(<SettingsModal />);
-    expect(document.querySelector(".sheet-backdrop")).toBeNull();
+    expect(document.querySelector("[data-sheet-backdrop]")).toBeNull();
     fireEvent.pointerDown(document.body);
     fireEvent.click(document.body);
     expect(useUi.getState().activeModal).toBeNull();
@@ -233,13 +233,13 @@ describe("SettingsModal", () => {
     useUi.setState({ activeModal: "settings" });
     render(<SettingsModal />);
     const dialog = screen.getByRole("dialog");
-    const rows = dialog.querySelectorAll(".settings-toggle-row");
+    const rows = dialog.querySelectorAll<HTMLElement>("[data-settings-toggle-row]");
     expect(rows).toHaveLength(3);
-    expect(rows[0]?.querySelector(".segmented-group")).toBeTruthy();
-    expect(rows[1]?.querySelector(".tree-toggle")).toBeTruthy();
-    expect(rows[2]?.querySelector(".tree-toggle")).toBeTruthy();
+    expect(within(rows[0]!).getByRole("group", { name: "Theme" })).toBeTruthy();
+    expect(within(rows[1]!).getByRole("group", { name: "Color vision" })).toBeTruthy();
+    expect(within(rows[2]!).getByRole("group", { name: "Changed words" })).toBeTruthy();
     // The family picker's swatch grids are deliberately outside both rows.
-    expect(dialog.querySelector(".settings-toggle-row .theme-picker")).toBeNull();
+    expect(dialog.querySelector("[data-settings-toggle-row] [data-theme-picker]")).toBeNull();
   });
 
   describe("Tab grouping section", () => {

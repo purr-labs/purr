@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { PrRefPayload } from "@purr/api-types";
+import { css } from "styled-system/css";
 
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { samePrRef } from "../lib/hash.ts";
@@ -19,14 +20,21 @@ import {
   stopFollowingTitle,
   toast,
 } from "../store.ts";
-import { Menu } from "../ui/Menu/Menu.tsx";
-import styles from "./SessionMenuItems.module.css";
+import { Menu } from "@/ui";
+
+const groupColorDotClass = css({
+  width: "[8px]",
+  height: "[8px]",
+  borderRadius: "full",
+  flexShrink: "[0]",
+  background: "[var(--group-dot, {colors.text.muted})]",
+});
 
 export const GroupColorDot = ({ color }: { color: TabGroupColor | undefined }): ReactNode => {
   const dotColor = color ? TAB_GROUP_COLOR_CONFIG[color].dot : "var(--text-muted)";
   return (
     <span
-      className={styles["group-color-dot"]}
+      className={groupColorDotClass}
       data-group-color={color ?? "none"}
       style={{ "--group-dot": dotColor }}
       aria-hidden="true"

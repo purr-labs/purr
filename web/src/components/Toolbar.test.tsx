@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { PrGithubState, PrRefPayload } from "@purr/api-types";
 
 import {
@@ -60,21 +63,21 @@ describe("Toolbar", () => {
     expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
 
     // Churn is in the always-visible capsule summary
-    const capsuleChurn = document.querySelector(".tb-capsule-meta .churn")!;
+    const capsuleChurn = document.querySelector("[data-capsule-meta] [data-churn-indicator]")!;
     expect(capsuleChurn).toBeTruthy();
     expect(capsuleChurn.textContent).toContain("+12");
     expect(capsuleChurn.textContent).toContain("−4");
 
     // Author and Court are in the always-visible capsule
-    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
-    const capsuleCourt = document.querySelector(".tb-capsule-meta .court-chip")!;
+    expect(document.querySelector("[data-capsule] [data-hover-user]")?.textContent).toBe("octocat");
+    const capsuleCourt = document.querySelector("[data-capsule-meta] [data-court-chip]")!;
     expect(capsuleCourt).toBeTruthy();
     expect(capsuleCourt.textContent).toContain("court");
 
     // Hovering churn opens its breakdown tooltip
     fireEvent.mouseEnter(capsuleChurn);
-    expect(document.querySelector(".churn-tooltip")).toBeTruthy();
-    expect(document.querySelector(".churn-tooltip")!.textContent).toContain("Hand-written");
+    expect(document.querySelector("[data-churn-tooltip]")).toBeTruthy();
+    expect(document.querySelector("[data-churn-tooltip]")!.textContent).toContain("Hand-written");
 
     const dialog = openDetails();
     expect(iconText(dialog)).toMatch(/widgets.*\[arrow-right\] main/);
@@ -96,7 +99,7 @@ describe("Toolbar", () => {
   it("hides the pending-count pill when nothing is pending", () => {
     renderWithData(<Toolbar />);
     const submit = screen.getByRole("button", { name: /Review/ });
-    expect(submit.querySelector(".pill")).toBeNull();
+    expect(submit.querySelector("[data-pill]")).toBeNull();
   });
 
   it("shows the pending-count pill for unsubmitted review comments", () => {
@@ -111,7 +114,7 @@ describe("Toolbar", () => {
       }),
     });
     const submit = screen.getByRole("button", { name: /Review/ });
-    expect(submit.querySelector(".pill")?.textContent).toBe("1");
+    expect(submit.querySelector("[data-pill]")?.textContent).toBe("1");
   });
 
   it("has no manual Sync button — implicit sync replaced it", () => {
@@ -140,7 +143,7 @@ describe("Toolbar", () => {
   it("shows no refresh badge while the PR is unchanged", () => {
     renderWithData(<Toolbar />, { status: makeStatus({ changed: false }) });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeNull();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeNull();
     expect(tooltipTextOf(refreshButton)).toBe("Re-fetch the PR");
   });
 
@@ -149,7 +152,7 @@ describe("Toolbar", () => {
       status: makeStatus({ changed: true, headMoved: true }),
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe("New commits upstream — click to refresh");
   });
 
@@ -158,7 +161,7 @@ describe("Toolbar", () => {
       status: makeStatus({ changed: true, headMoved: false }),
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe("PR updated upstream — click to refresh");
   });
 
@@ -167,7 +170,7 @@ describe("Toolbar", () => {
       status: makeStatus({ changed: true, headMoved: false, baseMoved: true }),
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
     expect(tooltipTextOf(refreshButton)).toBe("PR retargeted upstream — click to refresh");
   });
 
@@ -334,14 +337,14 @@ const openDetails = (): HTMLElement => {
 
 /** Opens the reviewer pill's popover (instant on focus) and reads its text. */
 const reviewerPopoverText = (_container: HTMLElement): string | null => {
-  let pill = document.querySelector<HTMLElement>(".reviewer-pill");
+  let pill = document.querySelector<HTMLElement>("[data-reviewer-pill]");
   if (!pill) {
     openDetails();
-    pill = document.querySelector<HTMLElement>(".reviewer-pill");
+    pill = document.querySelector<HTMLElement>("[data-reviewer-pill]");
   }
   if (!pill) throw new Error("no reviewer pill rendered");
   fireEvent.focus(pill);
-  return document.querySelector(".reviewer-popover")?.textContent ?? null;
+  return document.querySelector("[data-reviewer-popover]")?.textContent ?? null;
 };
 
 /** A session whose PR carries the given state/draftness, for the status chip. */
@@ -376,13 +379,13 @@ describe("Toolbar — checks chip and review pill", () => {
         },
       }),
     });
-    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    const capsuleChecks = container.querySelector("[data-capsule-meta] [data-checks-chip]");
     expect(iconText(capsuleChecks!)).toBe("[circle-x]1");
-    expect(capsuleChecks?.classList.contains("checks-chip-failure")).toBe(true);
+    expect(capsuleChecks?.getAttribute("data-status")).toBe("failure");
     openDetails();
-    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
-    expect(detailsChecks?.classList.contains("checks-chip-failure")).toBe(true);
-    const detailsPill = document.querySelector(".pr-details-popover .reviewer-pill");
+    const detailsChecks = document.querySelector("[data-details-popover] [data-checks-chip]");
+    expect(detailsChecks?.getAttribute("data-status")).toBe("failure");
+    const detailsPill = document.querySelector("[data-details-popover] [data-reviewer-pill]");
     expect(iconText(detailsPill!)).toBe("[check]approved by alice");
     expect(reviewerPopoverText(container)).toContain("alice");
   });
@@ -420,13 +423,13 @@ describe("Toolbar — checks chip and review pill", () => {
         }),
       }),
     });
-    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
+    const capsuleChecks = container.querySelector("[data-capsule-meta] [data-checks-chip]");
     expect(iconText(capsuleChecks!)).toBe("[circle-check]1");
-    expect(capsuleChecks?.classList.contains("checks-chip-success")).toBe(true);
+    expect(capsuleChecks?.getAttribute("data-status")).toBe("success");
     openDetails();
-    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
-    expect(detailsChecks?.classList.contains("checks-chip-success")).toBe(true);
-    const detailsPill = document.querySelector(".pr-details-popover .reviewer-pill");
+    const detailsChecks = document.querySelector("[data-details-popover] [data-checks-chip]");
+    expect(detailsChecks?.getAttribute("data-status")).toBe("success");
+    const detailsPill = document.querySelector("[data-details-popover] [data-reviewer-pill]");
     expect(iconText(detailsPill!)).toBe("[circle-dashed]review requested from bob");
     const popover = reviewerPopoverText(container);
     expect(popover).toContain("bob");
@@ -452,18 +455,18 @@ describe("Toolbar — checks chip and review pill", () => {
         },
       }),
     });
-    const capsuleChecks = container.querySelector(".tb-capsule-meta .checks-chip");
-    expect(capsuleChecks?.classList.contains("checks-chip-running")).toBe(true);
+    const capsuleChecks = container.querySelector("[data-capsule-meta] [data-checks-chip]");
+    expect(capsuleChecks?.getAttribute("data-status")).toBe("running");
     openDetails();
-    const detailsChecks = document.querySelector(".pr-details-popover .checks-chip");
-    expect(detailsChecks?.classList.contains("checks-chip-running")).toBe(true);
+    const detailsChecks = document.querySelector("[data-details-popover] [data-checks-chip]");
+    expect(detailsChecks?.getAttribute("data-status")).toBe("running");
   });
 
   it("renders no checks chip when there are no checks, but still a reviewer pill", () => {
     const { container } = renderWithData(<Toolbar />);
-    expect(container.querySelector(".checks-chip")).toBeNull();
+    expect(container.querySelector("[data-checks-chip]")).toBeNull();
     openDetails();
-    expect(document.querySelector(".reviewer-pill")!.textContent).toBe("No reviewers");
+    expect(document.querySelector("[data-reviewer-pill]")!.textContent).toBe("No reviewers");
   });
 
   it("still says 'Add reviewer' when the viewer IS known and the PR is open, for contrast", () => {
@@ -471,7 +474,7 @@ describe("Toolbar — checks chip and review pill", () => {
       session: makeSession({ viewerLogin: "octouser" }),
     });
     openDetails();
-    expect(document.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
+    expect(document.querySelector("[data-reviewer-pill]")!.textContent).toBe("Add reviewer");
   });
 
   it("locks reviewer/assignee add-remove-request on a MERGED PR — GitHub 422s those mutations once it's no longer open", () => {
@@ -490,19 +493,19 @@ describe("Toolbar — checks chip and review pill", () => {
     });
     renderWithData(<Toolbar />, { session });
     openDetails();
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
     expect(reviewerPopover.textContent).toContain("alice");
-    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
-    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+    expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+    expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeNull();
 
-    const assigneePill = document.querySelector<HTMLElement>(".assignee-pill")!;
+    const assigneePill = document.querySelector<HTMLElement>("[data-assignee-pill]")!;
     fireEvent.focus(assigneePill);
-    const assigneePopover = document.querySelector(".assignee-popover")!;
+    const assigneePopover = document.querySelector("[data-assignee-popover]")!;
     expect(assigneePopover.textContent).toContain("bob");
-    expect(assigneePopover.querySelector(".reviewer-remove-btn")).toBeNull();
-    expect(assigneePopover.querySelector(".person-picker-input")).toBeNull();
+    expect(assigneePopover.querySelector('[data-reviewer-action="remove"]')).toBeNull();
+    expect(assigneePopover.querySelector("[data-person-picker-input]")).toBeNull();
   });
 
   it("locks reviewer/assignee add-remove-request while the viewer is unknown (session built offline)", () => {
@@ -520,11 +523,11 @@ describe("Toolbar — checks chip and review pill", () => {
     });
     renderWithData(<Toolbar />, { session });
     openDetails();
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
-    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
-    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
+    expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+    expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeNull();
   });
 
   it("does NOT lock a normal OPEN PR with a known viewer", () => {
@@ -542,11 +545,11 @@ describe("Toolbar — checks chip and review pill", () => {
     });
     renderWithData(<Toolbar />, { session });
     openDetails();
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
-    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeTruthy();
-    expect(reviewerPopover.querySelector(".person-picker-input")).toBeTruthy();
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
+    expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeTruthy();
+    expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeTruthy();
   });
 
   it("excludes the PR author from the reviewer typeahead", () => {
@@ -564,12 +567,12 @@ describe("Toolbar — checks chip and review pill", () => {
       },
     });
     openDetails();
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
-    const input = reviewerPopover.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
+    const input = reviewerPopover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
-    const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+    const logins = [...document.body.querySelectorAll("[data-person-picker-login]")].map(
       (el) => el.textContent,
     );
     expect(logins).toEqual(["@dana"]);
@@ -587,15 +590,15 @@ describe("Toolbar — PR status chip", () => {
     ["MERGED", true, "merged"],
   ] as const)("renders %s (draft: %s) as a '%s' chip", (state, isDraft, label) => {
     const { container } = renderWithData(<Toolbar />, { session: sessionWith(state, isDraft) });
-    const chip = container.querySelector(".pr-state-chip");
+    const chip = container.querySelector("[data-pr-state-chip]");
     expect(chip?.textContent).toBe(label);
-    expect(chip?.className).toContain(`pr-state-${label}`);
+    expect(chip?.getAttribute("data-pr-state")).toBe(label);
   });
 
   it("has no separate draft chip — draftness lives in the status chip", () => {
     const { container } = renderWithData(<Toolbar />, { session: sessionWith("OPEN", true) });
-    expect(container.querySelectorAll(".pr-state-chip")).toHaveLength(1);
-    expect(screen.getByText("draft").className).toContain("pr-state-chip");
+    expect(container.querySelectorAll("[data-pr-state-chip]")).toHaveLength(1);
+    expect(screen.getByText("draft").hasAttribute("data-pr-state-chip")).toBe(true);
   });
 
   it("prefers the poller-refreshed state, so a merge while viewing flips the chip", () => {
@@ -603,7 +606,7 @@ describe("Toolbar — PR status chip", () => {
       session: sessionWith("OPEN"),
       checks: makeChecksPayload({ prState: "MERGED", isDraft: false }),
     });
-    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged");
+    expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("merged");
   });
 
   it("falls back to the session's state while the poller has never reported one", () => {
@@ -611,7 +614,7 @@ describe("Toolbar — PR status chip", () => {
       session: sessionWith("CLOSED"),
       checks: makeChecksPayload({}),
     });
-    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("closed");
+    expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("closed");
   });
 
   it("clicking Refresh flips a stale chip to the rebuilt session's state immediately", async () => {
@@ -647,10 +650,10 @@ describe("Toolbar — PR status chip", () => {
           <Toolbar />
         </QueryClientProvider>,
       );
-      expect(container.querySelector(".pr-state-chip")?.textContent).toBe("open");
+      expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("open");
       fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
       await waitFor(() =>
-        expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged"),
+        expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("merged"),
       );
     } finally {
       vi.unstubAllGlobals();
@@ -692,7 +695,7 @@ describe("Toolbar — status chip tooltip (#9)", () => {
         },
       }),
     });
-    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const chip = container.querySelector<HTMLElement>("[data-pr-state-chip]")!;
     const text = hoverTooltipTextOf(chip);
     expect(text).toContain("Merged by octocat into main");
     const link = screen.getByRole("link", { name: "66fbcf3" });
@@ -727,7 +730,7 @@ describe("Toolbar — status chip tooltip (#9)", () => {
         },
       }),
     });
-    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const chip = container.querySelector<HTMLElement>("[data-pr-state-chip]")!;
     const text = hoverTooltipTextOf(chip);
     expect(text).toContain("Merged by octocat into main");
     expect(text).not.toContain("into layer-1");
@@ -743,13 +746,13 @@ describe("Toolbar — status chip tooltip (#9)", () => {
         },
       }),
     });
-    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const chip = container.querySelector<HTMLElement>("[data-pr-state-chip]")!;
     expect(hoverTooltipTextOf(chip)).toContain("Closed");
   });
 
   it("shows no tooltip for an open or draft PR", () => {
     const { container } = renderWithData(<Toolbar />, { session: sessionWith("OPEN") });
-    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const chip = container.querySelector<HTMLElement>("[data-pr-state-chip]")!;
     expect(hoverTooltipTextOf(chip)).toBeNull();
   });
 
@@ -765,7 +768,7 @@ describe("Toolbar — status chip tooltip (#9)", () => {
         },
       }),
     });
-    const chip = container.querySelector<HTMLElement>(".pr-state-chip")!;
+    const chip = container.querySelector<HTMLElement>("[data-pr-state-chip]")!;
     expect(chip.getAttribute("tabindex")).toBe("0");
     fireEvent.focus(chip);
     expect(screen.getByRole("tooltip").textContent).toContain("Merged by octocat into main");
@@ -788,14 +791,14 @@ describe("Toolbar — court chip held until the review payload loads (F4)", () =
       </QueryClientProvider>,
     );
     openDetails();
-    expect(document.querySelector(".court-chip")).toBeNull();
+    expect(document.querySelector("[data-court-chip]")).toBeNull();
 
     client.setQueryData(
       reviewKey(fixtureRef),
       makeReview({ threads: [makeThread({ comments: [makeComment({ author: "alice" })] })] }),
     );
 
-    await waitFor(() => expect(document.querySelector(".court-chip")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-court-chip]")).toBeTruthy());
   });
 });
 
@@ -859,7 +862,7 @@ describe("headMoved toast", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: "Refresh" }).querySelector(".refresh-dot"),
+        screen.getByRole("button", { name: "Refresh" }).querySelector("[data-refresh-dot]"),
       ).toBeNull();
     });
     expect(tooltipTextOf(screen.getByRole("button", { name: "Refresh" }))).toBe("Re-fetch the PR");
@@ -995,14 +998,14 @@ describe("Toolbar title ellipsis + the settings slot", () => {
 
   it("renders ghost toolbar buttons in HeaderSettingsSlot", () => {
     const { container } = renderWithData(<Toolbar />);
-    const slot = container.querySelector(".header-settings-slot");
+    const slot = container.querySelector<HTMLElement>("[data-header-settings-slot]");
     expect(slot).toBeTruthy();
-    expect(container.querySelector(".segmented-group")).toBeNull();
-    const help = slot?.querySelector('button[aria-label="Keyboard shortcuts"]');
-    const gear = slot?.querySelector('button[aria-label="Settings"]');
-    expect(help?.className).toContain("tb-btn");
-    expect(gear?.className).toContain("tb-btn");
-    fireEvent.click(gear!);
+    expect(within(slot!).queryByRole("group")).toBeNull();
+    const help = within(slot!).getByRole("button", { name: "Keyboard shortcuts" });
+    const gear = within(slot!).getByRole("button", { name: "Settings" });
+    expect(help).toBeTruthy();
+    expect(gear).toBeTruthy();
+    fireEvent.click(gear);
     expect(useUi.getState().activeModal).toBe("settings");
   });
 });
@@ -1023,7 +1026,7 @@ describe("Toolbar trailing controls — Search, Refresh, Inspector, Settings", (
   it("Inspector button reflects conversationOpen state and toggles it on click", () => {
     renderWithData(<Toolbar />);
     const inspectorBtn = screen.getByRole("button", { name: "Conversation" });
-    expect(inspectorBtn.className).toContain("btn-toggle");
+    expect(inspectorBtn.hasAttribute("data-toggle")).toBe(true);
     expect(inspectorBtn.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(inspectorBtn);
     expect(useUi.getState().conversationOpen).toBe(true);
@@ -1037,7 +1040,7 @@ describe("Toolbar trailing controls — Search, Refresh, Inspector, Settings", (
       status: makeStatus({ changed: true, headMoved: true }),
     });
     const refreshButton = screen.getByRole("button", { name: "Refresh" });
-    expect(refreshButton.querySelector(".refresh-dot")).toBeTruthy();
+    expect(refreshButton.querySelector("[data-refresh-dot]")).toBeTruthy();
   });
 });
 
@@ -1104,8 +1107,8 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     expect(screen.getByRole("button", { name: "PR details" })).toBeTruthy();
     expect(screen.getByText("#7")).toBeTruthy();
     expect(screen.getByText("Add widgets")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
-    expect(document.querySelector(".tb-capsule-meta .court-chip")).toBeTruthy();
+    expect(document.querySelector("[data-capsule] [data-hover-user]")?.textContent).toBe("octocat");
+    expect(document.querySelector("[data-capsule-meta] [data-court-chip]")).toBeTruthy();
     expect(screen.getByText("1 / 2")).toBeTruthy();
   });
 
@@ -1135,7 +1138,7 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
       lastSync: null,
     };
     renderWithData(<Toolbar />, { client, connectivity: offlinePayload });
-    const capsuleWarning = document.querySelector(".tb-capsule-meta .offline-chip")!;
+    const capsuleWarning = document.querySelector("[data-capsule-meta] [data-offline-chip]")!;
     expect(capsuleWarning).toBeTruthy();
     expect(capsuleWarning.textContent).toContain("Offline");
     expect(capsuleWarning.textContent).toContain("2 pending");
@@ -1144,8 +1147,8 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     const detailsBtn = screen.getByRole("button", { name: "PR details" });
     fireEvent.click(detailsBtn);
     const dialog = screen.getByRole("dialog", { name: "PR details" });
-    expect(dialog.querySelector(".pr-details-grid")?.textContent).not.toContain("Offline");
-    expect(dialog.querySelector(".pr-details-grid")?.textContent).not.toContain("Connectivity");
+    expect(dialog.querySelector("[data-details-grid]")?.textContent).not.toContain("Offline");
+    expect(dialog.querySelector("[data-details-grid]")?.textContent).not.toContain("Connectivity");
 
     // Reconnect with failed sync toasts reconnect error info
     await act(async () => {
@@ -1176,10 +1179,12 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
     });
     expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
-    const reviewerPill = document.querySelector<HTMLElement>(".pr-details-popover .reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>(
+      "[data-details-popover] [data-reviewer-pill]",
+    )!;
     fireEvent.focus(reviewerPill);
     const input = document.querySelector<HTMLInputElement>(
-      ".reviewer-popover .person-picker-input",
+      "[data-reviewer-popover] [data-person-picker-input]",
     )!;
     expect(input).toBeTruthy();
 
@@ -1189,20 +1194,20 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
       input.focus();
       await Promise.resolve();
     });
-    expect(document.querySelector(".reviewer-popover")).toBeTruthy();
-    expect(document.querySelector(".person-picker-list")).toBeTruthy();
+    expect(document.querySelector("[data-reviewer-popover]")).toBeTruthy();
+    expect(document.querySelector("[data-person-picker-list]")).toBeTruthy();
     // Parent details popover is STILL open
     expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
     // First Escape closes candidate list
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(document.querySelector(".person-picker-list")).toBeNull();
+    expect(document.querySelector("[data-person-picker-list]")).toBeNull();
     // Details still open
     expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
     // Second Escape closes reviewer popover
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(document.querySelector(".reviewer-popover")).toBeNull();
+    expect(document.querySelector("[data-reviewer-popover]")).toBeNull();
     // Details still open
     expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
@@ -1298,7 +1303,7 @@ describe("always-visible files-reviewed progress", () => {
     expect(progressBtn).toBeTruthy();
     expect(progressBtn.textContent).toBe("1 / 2");
 
-    const bar = progressBtn.querySelector(".progress-bar");
+    const bar = progressBtn.querySelector("[data-progress-bar]");
     expect(bar).toBeTruthy();
     const fill = bar!.querySelector("span");
     expect(fill).toBeTruthy();
@@ -1311,7 +1316,7 @@ describe("always-visible files-reviewed progress", () => {
     // Verify the button label updated to percentage and bar remains
     const sizeBtn = screen.getByRole("button", { name: /Share of all changed code reviewed/ });
     expect(sizeBtn).toBeTruthy();
-    expect(sizeBtn.querySelector(".progress-bar span")).toBeTruthy();
+    expect(sizeBtn.querySelector("[data-progress-bar] span")).toBeTruthy();
 
     // Cycle mode from size to size-excl-generated
     fireEvent.click(sizeBtn);
@@ -1320,30 +1325,30 @@ describe("always-visible files-reviewed progress", () => {
       name: /Share of human-written changed code reviewed/,
     });
     expect(exclBtn).toBeTruthy();
-    expect(exclBtn.querySelector(".progress-bar span")).toBeTruthy();
+    expect(exclBtn.querySelector("[data-progress-bar] span")).toBeTruthy();
 
     // Cycle back to files
     fireEvent.click(exclBtn);
     expect(useUi.getState().progressMode).toBe("files");
   });
 
-  it("renders the PR details chevron trigger inside the capsule with tb-details-btn class", () => {
+  it("renders the PR details chevron trigger inside the capsule with data-details-trigger", () => {
     renderWithData(<Toolbar />);
     const detailsBtn = screen.getByRole("button", { name: "PR details" });
     expect(detailsBtn).toBeTruthy();
-    expect(detailsBtn.classList.contains("tb-details-btn")).toBe(true);
+    expect(detailsBtn.hasAttribute("data-details-trigger")).toBe(true);
 
-    const capsule = detailsBtn.closest(".tb-capsule")!;
+    const capsule = detailsBtn.closest("[data-capsule]")!;
     expect(capsule).toBeTruthy();
-    expect(detailsBtn.closest(".tb-capsule-meta")).toBeNull();
+    expect(detailsBtn.closest("[data-capsule-meta]")).toBeNull();
 
     // Details trigger is the first focusable inside the capsule
     const firstFocusable = capsule.querySelector("button, a[href], [tabindex]");
     expect(firstFocusable).toBe(detailsBtn);
 
     // Details trigger precedes the state chip and the title
-    const stateChip = capsule.querySelector(".pr-state-chip")!;
-    const titleLink = capsule.querySelector(".pr-title")!;
+    const stateChip = capsule.querySelector("[data-pr-state-chip]")!;
+    const titleLink = capsule.querySelector("[data-pr-title]")!;
     expect(
       detailsBtn.compareDocumentPosition(stateChip) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1371,15 +1376,15 @@ describe("always-visible files-reviewed progress", () => {
         },
       }),
     });
-    const capsule = document.querySelector(".tb-capsule")!;
+    const capsule = document.querySelector("[data-capsule]")!;
     expect(capsule).toBeTruthy();
-    expect(document.querySelector(".tb-capsule .pr-author")?.textContent).toBe("octocat");
-    expect(document.querySelector(".tb-capsule .pr-repo-muted")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule-meta .court-chip")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule-meta .churn")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule-meta .checks-chip")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule-meta .tb-progress-group")).toBeTruthy();
-    expect(document.querySelector(".tb-capsule .tb-details-btn")).toBeTruthy();
+    expect(document.querySelector("[data-capsule] [data-hover-user]")?.textContent).toBe("octocat");
+    expect(document.querySelector("[data-capsule] [data-pr-repo-muted]")).toBeTruthy();
+    expect(document.querySelector("[data-capsule-meta] [data-court-chip]")).toBeTruthy();
+    expect(document.querySelector("[data-capsule-meta] [data-churn-indicator]")).toBeTruthy();
+    expect(document.querySelector("[data-capsule-meta] [data-checks-chip]")).toBeTruthy();
+    expect(document.querySelector("[data-capsule-meta] [data-progress-group]")).toBeTruthy();
+    expect(document.querySelector("[data-capsule] [data-details-trigger]")).toBeTruthy();
   });
 
   it("omits progress control in Browse mode rather than showing a placeholder", () => {
@@ -1406,18 +1411,18 @@ describe("Sessions dropdown in Toolbar", () => {
       name: "Open pull requests: 2 open",
     });
     expect(browseTrigger).toBeTruthy();
-    expect(browseTrigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
+    expect(browseTrigger.getAttribute("data-sessions-trigger")).toBe("browse");
   });
 
-  it("places sessions trigger in .tb-sessions-slot outside .tb-capsule between .tb-centre and .tb-trail in both modes", () => {
+  it("places sessions trigger in [data-sessions-slot] outside [data-capsule] between [data-centre] and [data-trail] in both modes", () => {
     resetUi({ pr: prA, tabs: [prA, prB], sessionsMenuOpen: false });
     const { unmount } = renderWithData(<Toolbar />);
     const reviewTrigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
-    expect(reviewTrigger.closest(".tb-capsule")).toBeNull();
-    const reviewSlot = reviewTrigger.closest(".tb-sessions-slot")!;
+    expect(reviewTrigger.closest("[data-capsule]")).toBeNull();
+    const reviewSlot = reviewTrigger.closest("[data-sessions-slot]")!;
     expect(reviewSlot).toBeTruthy();
-    const centre = document.querySelector(".tb-centre")!;
-    const trail = document.querySelector(".tb-trail")!;
+    const centre = document.querySelector("[data-centre]")!;
+    const trail = document.querySelector("[data-trail]")!;
     expect(
       centre.compareDocumentPosition(reviewSlot) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1429,11 +1434,11 @@ describe("Sessions dropdown in Toolbar", () => {
     resetUi({ pr: null, tabs: [prA, prB], sessionsMenuOpen: false });
     renderWithData(<Toolbar />);
     const browseTrigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
-    expect(browseTrigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
-    const browseSlot = browseTrigger.closest(".tb-sessions-slot")!;
+    expect(browseTrigger.getAttribute("data-sessions-trigger")).toBe("browse");
+    const browseSlot = browseTrigger.closest("[data-sessions-slot]")!;
     expect(browseSlot).toBeTruthy();
-    const browseLead = document.querySelector(".tb-lead")!;
-    const browseTrail = document.querySelector(".tb-trail")!;
+    const browseLead = document.querySelector("[data-lead]")!;
+    const browseTrail = document.querySelector("[data-trail]")!;
     expect(
       browseLead.compareDocumentPosition(browseSlot) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1548,14 +1553,14 @@ describe("Sessions dropdown in Toolbar", () => {
       const prHeader = screen.getByRole("banner", { name: "Toolbar" });
       expect(prHeader.getAttribute("data-tauri-drag-region")).toBe("deep");
       expect(
-        prHeader.querySelector(".tb-capsule-meta")!.getAttribute("data-tauri-drag-region"),
+        prHeader.querySelector("[data-capsule-meta]")!.getAttribute("data-tauri-drag-region"),
       ).toBe("false");
-      expect(prHeader.querySelector(".pr-state-chip")!.getAttribute("data-tauri-drag-region")).toBe(
-        "false",
-      );
-      expect(prHeader.querySelector(".tb-seg")!.getAttribute("data-tauri-drag-region")).toBe(
-        "false",
-      );
+      expect(
+        prHeader.querySelector("[data-pr-state-chip]")!.getAttribute("data-tauri-drag-region"),
+      ).toBe("false");
+      expect(
+        prHeader.querySelector("[data-view-seg]")!.getAttribute("data-tauri-drag-region"),
+      ).toBe("false");
       unmountPr();
 
       // 2. Browse mode
@@ -1583,11 +1588,11 @@ describe("Sessions dropdown in Toolbar", () => {
       const { unmount: unmountCommit } = renderWithData(<Toolbar />);
       const commitHeader = screen.getByRole("banner", { name: "Toolbar" });
       expect(commitHeader.getAttribute("data-tauri-drag-region")).toBe("deep");
-      expect(commitHeader.querySelector(".tb-centre")).toBeTruthy();
-      expect(commitHeader.querySelector(".tb-capsule-commit")).toBeTruthy();
-      expect(commitHeader.querySelector(".tb-seg")!.getAttribute("data-tauri-drag-region")).toBe(
-        "false",
-      );
+      expect(commitHeader.querySelector("[data-centre]")).toBeTruthy();
+      expect(commitHeader.querySelector('[data-capsule-commit="true"]')).toBeTruthy();
+      expect(
+        commitHeader.querySelector("[data-view-seg]")!.getAttribute("data-tauri-drag-region"),
+      ).toBe("false");
       unmountCommit();
 
       // 4. Signed-out mode
@@ -1612,5 +1617,66 @@ describe("Sessions dropdown in Toolbar", () => {
       delete document.documentElement.dataset.shell;
       delete document.documentElement.dataset.platform;
     }
+  });
+});
+
+describe("Toolbar style contracts (migrated from styles.test.ts)", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const toolbarSrc = readFileSync(join(here, "Toolbar.tsx"), "utf-8");
+  const detailsSrc = readFileSync(join(here, "PrDetailsPopover.tsx"), "utf-8");
+
+  it("shrinks the PR title with an ellipsis on one line at 13px semibold, keeping min-width: 96px and flex: 0 1 auto", () => {
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?minWidth:\s*"\[96px\]"/);
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?flex:\s*"\[0 1 auto\]"/);
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?fontSize:\s*"body"/);
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?fontWeight:\s*"semibold"/);
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?whiteSpace:\s*"nowrap"/);
+    expect(toolbarSrc).toMatch(/prTitleClass\s*=\s*css\(\{[\s\S]*?textOverflow:\s*"ellipsis"/);
+  });
+
+  it("clips capsule content and uses concentric toolbar padding with sticky z-index", () => {
+    expect(toolbarSrc).toMatch(/capsuleRecipe\s*=\s*cva\(\{[\s\S]*?overflow:\s*"hidden"/);
+    expect(toolbarSrc).toMatch(
+      /toolbarClass\s*=\s*css\(\{[\s\S]*?paddingInlineStart:\s*"toolbarStart"/,
+    );
+    expect(toolbarSrc).toMatch(
+      /toolbarClass\s*=\s*css\(\{[\s\S]*?paddingInlineEnd:\s*"toolbarEnd"/,
+    );
+    expect(toolbarSrc).toMatch(/toolbarClass\s*=\s*css\(\{[\s\S]*?zIndex:\s*"sticky"/);
+  });
+
+  it("centers return button and left-aligns details trigger while right-aligning capsule meta", () => {
+    expect(toolbarSrc).toMatch(/returnBtnClass\s*=\s*css\(\{[\s\S]*?justifyContent:\s*"center"/);
+    expect(detailsSrc).toMatch(/detailsTriggerClass\s*=\s*css\(\{[\s\S]*?marginInlineStart:/);
+    expect(detailsSrc).not.toMatch(
+      /detailsTriggerClass\s*=\s*css\(\{[\s\S]*?marginInlineStart:\s*"auto"/,
+    );
+    expect(toolbarSrc).toMatch(/capsuleMetaClass\s*=\s*css\(\{[\s\S]*?marginInlineStart:\s*"auto"/);
+    expect(toolbarSrc).not.toMatch(/capsuleMetaClass[\s\S]*?color:\s*"inherit"/);
+  });
+
+  it("styles progress bar as 40x5 rounded pill with green fill", () => {
+    expect(toolbarSrc).toMatch(/progressBarClass\s*=\s*css\(\{[\s\S]*?width:\s*"\[40px\]"/);
+    expect(toolbarSrc).toMatch(/progressBarClass\s*=\s*css\(\{[\s\S]*?height:\s*"\[5px\]"/);
+    expect(toolbarSrc).toMatch(/progressBarClass\s*=\s*css\(\{[\s\S]*?borderRadius:\s*"full"/);
+    expect(toolbarSrc).toMatch(/progressBarClass\s*=\s*css\(\{[\s\S]*?background:\s*"green"/);
+  });
+
+  it("defines container-type inline-size on centre, tightens capsule spacing below 760px, and enforces ordered removal a > r > c", () => {
+    expect(toolbarSrc).toMatch(/centreClass\s*=\s*css\(\{[\s\S]*?containerType:\s*"inline-size"/);
+    expect(toolbarSrc).toMatch(/centreClass\s*=\s*css\(\{[\s\S]*?containerName:\s*"tb-centre"/);
+    expect(toolbarSrc).toContain("@container tb-centre (max-width: 760px)");
+
+    const authorThreshold = Number(
+      /prAuthorClass[\s\S]*?@container tb-centre \(max-width:\s*(\d+)px\)/.exec(toolbarSrc)?.[1],
+    );
+    const repoThreshold = Number(
+      /prRepoMutedClass[\s\S]*?@container tb-centre \(max-width:\s*(\d+)px\)/.exec(toolbarSrc)?.[1],
+    );
+    const courtThreshold = Number(
+      /capsuleMetaClass[\s\S]*?@container tb-centre \(max-width:\s*(\d+)px\)/.exec(toolbarSrc)?.[1],
+    );
+    expect(authorThreshold).toBeGreaterThan(repoThreshold);
+    expect(repoThreshold).toBeGreaterThan(courtThreshold);
   });
 });

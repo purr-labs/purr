@@ -223,13 +223,13 @@ describe("Diff performance invariants", () => {
     // every row already mounted (measured in Chrome: 32ms at 2 chunks, 112ms at
     // 10); with it, ~11-18ms regardless. The dock sizes the pane, never its
     // content, which is what makes the containment safe.
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../styles/dock.css"),
+    const dockTsx = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "PrDock.tsx"),
       "utf-8",
     );
-    const rule = /\.pr-dock \.diff\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(rule).toMatch(/height:\s*100%/);
-    expect(rule).toMatch(/contain:\s*size\b/);
+    const rule = /"& \.diff":\s*\{([^}]*)\}/.exec(dockTsx)?.[1] ?? "";
+    expect(rule).toMatch(/height:\s*"full"/);
+    expect(rule).toMatch(/contain:\s*"size"/);
   });
 
   it("captureContextAnchors uses binary search with bounded DOM measurements on 3k-row tables", () => {

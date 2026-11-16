@@ -10,17 +10,45 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { css } from "styled-system/css";
 import { isArea } from "../queries/keys.ts";
 
 import { connectivityKey, useConnectivity } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useWaitingForServer } from "../lib/reviewQueue.ts";
-import { Tooltip } from "./Tooltip.tsx";
+import { Tooltip } from "@/ui";
+
+const cloudOffIconClass = css({
+  flex: "none",
+  verticalAlign: "[-1px]",
+});
+
+const offlineChipClass = css({
+  fontFamily: "[inherit]",
+  fontSize: "small",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  height: "[18px]",
+  background: "control.bg",
+  border: "none",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  color: "yellow",
+  whiteSpace: "nowrap",
+  boxSizing: "border-box",
+});
+
+const offlineCountClass = css({
+  color: "text.muted",
+});
 
 /** A small cloud-with-a-slash glyph, shared with the local-comment chips. */
 export const CloudOffIcon = (): ReactNode => (
   <svg
-    className="cloud-off-icon"
+    data-cloud-off-icon=""
+    className={cloudOffIconClass}
     viewBox="0 0 16 16"
     width="12"
     height="12"
@@ -141,7 +169,7 @@ export const OfflineIndicator = ({
 
   if (waitingForServer) {
     return (
-      <span className="chip offline-chip waiting-server-chip" role="status">
+      <span data-offline-chip="" data-waiting-server="" className={offlineChipClass} role="status">
         Waiting for the server…
       </span>
     );
@@ -154,9 +182,9 @@ export const OfflineIndicator = ({
       : "GitHub is unreachable — reviewing keeps working; comments are saved locally and synced when you're back online";
   return (
     <Tooltip content={tooltip}>
-      <span className="chip offline-chip" role="status">
+      <span data-offline-chip="" className={offlineChipClass} role="status">
         <CloudOffIcon /> Offline
-        {outboxCount > 0 && <span className="offline-chip-count">{outboxCount} pending</span>}
+        {outboxCount > 0 && <span className={offlineCountClass}>{outboxCount} pending</span>}
       </span>
     </Tooltip>
   );

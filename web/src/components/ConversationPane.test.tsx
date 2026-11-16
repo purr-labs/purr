@@ -110,7 +110,7 @@ describe("ConversationPane comment affordances", () => {
       ],
     });
     renderPane(review);
-    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    const card = document.querySelector<HTMLElement>("[data-comment-card]")!;
     fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
     await waitFor(() =>
@@ -140,7 +140,7 @@ describe("ConversationPane comment editing", () => {
     });
     renderPane(review);
     expect(screen.getAllByRole("button", { name: "Edit" })).toHaveLength(1);
-    const cards = document.querySelectorAll<HTMLElement>(".comment-card");
+    const cards = document.querySelectorAll<HTMLElement>("[data-comment-card]");
     fireEvent.click(within(cards[0]!).getByRole("button", { name: "Comment actions" }));
     await screen.findByRole("menuitem", { name: "Copy markdown" });
     expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
@@ -153,7 +153,7 @@ describe("ConversationPane comment editing", () => {
     });
     renderPane(review);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea");
     expect(textarea?.value).toBe("a conversation comment");
     fireEvent.change(textarea!, { target: { value: "amended" } });
     fireEvent.click(screen.getByText("Save"));
@@ -177,7 +177,7 @@ describe("ConversationPane comment editing", () => {
     });
     renderPane(review);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
     fireEvent.change(textarea, { target: { value: "a longer, reconsidered reply" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
@@ -192,7 +192,7 @@ describe("ConversationPane comment editing", () => {
       conversation: [makeConversationComment({ id: "IC_gone", viewerCanDelete: true })],
     });
     renderPane(review);
-    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    const card = document.querySelector<HTMLElement>("[data-comment-card]")!;
     fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -439,9 +439,11 @@ describe("ConversationPane timeline events", () => {
       timeline: [makeTimelineReview({ id: "PRR_mid", at: "2026-08-30T02:00:00Z", body: "" })],
     });
     renderPane(review);
-    const rows = document.querySelectorAll(".overview .comment-card, .overview .timeline-event");
+    const rows = document.querySelectorAll(
+      "[data-overview] [data-comment-card], [data-overview] [data-timeline-event]",
+    );
     const order = Array.from(rows).map((row) =>
-      row.classList.contains("timeline-event") ? "event" : "comment",
+      row.hasAttribute("data-timeline-event") ? "event" : "comment",
     );
     expect(order).toEqual(["comment", "event", "comment"]);
   });
@@ -460,7 +462,7 @@ describe("ConversationPane timeline events", () => {
     renderPane(review);
     expect(screen.getByText("Changes requested")).toBeTruthy();
     expect(screen.getByText("please rename this variable")).toBeTruthy();
-    const detail = document.querySelector(".timeline-event-detail")!;
+    const detail = document.querySelector("[data-timeline-detail]")!;
     expect(detail.textContent).toContain("2 inline comments");
     const link = screen.getByRole("link", { name: "view on GitHub" });
     expect(link.getAttribute("href")).toBe(
@@ -482,7 +484,7 @@ describe("ConversationPane timeline events", () => {
       ],
     });
     renderPane(review);
-    const eventRow = document.querySelector<HTMLElement>(".timeline-event")!;
+    const eventRow = document.querySelector<HTMLElement>("[data-timeline-event]")!;
     fireEvent.click(within(eventRow).getByRole("button", { name: "Edit" }));
     const textarea = within(eventRow).getByRole<HTMLTextAreaElement>("textbox");
     expect(textarea.value).toBe("initial summary");
@@ -516,12 +518,12 @@ describe("ConversationPane timeline events", () => {
     });
     renderPane(review);
 
-    const card = document.querySelector<HTMLElement>(".comment-card")!;
+    const card = document.querySelector<HTMLElement>("[data-comment-card]")!;
     fireEvent.click(within(card).getByRole("button", { name: "Comment actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
     expect(conversationTextarea().value).toBe("> first line\n> second line\n\n");
 
-    const eventRow = document.querySelector<HTMLElement>(".timeline-event")!;
+    const eventRow = document.querySelector<HTMLElement>("[data-timeline-event]")!;
     fireEvent.click(within(eventRow).getByRole("button", { name: "Comment actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Quote reply" }));
     await waitFor(() =>
@@ -666,7 +668,7 @@ describe("ConversationPane timeline events", () => {
   it("links the merged row's commit oid to the repo (#9)", () => {
     const review = makeReview({ timeline: [makeTimelineMerged()] });
     renderPane(review);
-    const summary = document.querySelector(".timeline-event-summary")!;
+    const summary = document.querySelector("[data-timeline-summary]")!;
     expect(summary.textContent).toContain("merged");
     expect(summary.textContent).toContain("into main");
     const link = screen.getByRole("link", { name: "66fbcf3" });
@@ -678,7 +680,7 @@ describe("ConversationPane timeline events", () => {
   it("renders the merged row without a commit link when GitHub reports no merge commit", () => {
     const review = makeReview({ timeline: [makeTimelineMerged({ commit: null })] });
     renderPane(review);
-    const summary = document.querySelector(".timeline-event-summary")!;
+    const summary = document.querySelector("[data-timeline-summary]")!;
     expect(summary.textContent).toContain("merged");
     expect(summary.textContent).toContain("into main");
     expect(screen.queryByRole("link", { name: "66fbcf3" })).toBeNull();
@@ -709,7 +711,7 @@ describe("ConversationPane timeline events", () => {
     fireEvent.focus(screen.getByText("merge-queue-bot"));
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("GitHub App");
-    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/merge-queue-bot");
     expect(fetchSpy.mock.calls.every((call) => !call[0].includes("/api/user/"))).toBe(true);
     vi.unstubAllGlobals();
@@ -727,9 +729,9 @@ describe("ConversationPane timeline events", () => {
       ],
     });
     renderPane(review);
-    const cards = [...document.querySelectorAll(".comment-card")];
-    expect(cards[0]!.querySelector(".author-chip")).toBeTruthy();
-    expect(cards[1]!.querySelector(".author-chip")).toBeNull();
+    const cards = [...document.querySelectorAll("[data-comment-card]")];
+    expect(cards[0]!.querySelector("[data-author-chip]")).toBeTruthy();
+    expect(cards[1]!.querySelector("[data-author-chip]")).toBeNull();
   });
 
   it("shows an Author chip on a timeline review submitted by the PR author", () => {
@@ -740,8 +742,8 @@ describe("ConversationPane timeline events", () => {
       timeline: [makeTimelineReview({ id: "PRR_self", actor: "octocat" })],
     });
     renderPane(review);
-    const row = document.querySelector(".timeline-event")!;
-    expect(row.querySelector(".author-chip")).toBeTruthy();
+    const row = document.querySelector("[data-timeline-event]")!;
+    expect(row.querySelector("[data-author-chip]")).toBeTruthy();
   });
 
   it("shows no Author chip on a timeline review from another reviewer", () => {
@@ -749,8 +751,8 @@ describe("ConversationPane timeline events", () => {
       timeline: [makeTimelineReview({ id: "PRR_other", actor: "reviewer1" })],
     });
     renderPane(review);
-    const row = document.querySelector(".timeline-event")!;
-    expect(row.querySelector(".author-chip")).toBeNull();
+    const row = document.querySelector("[data-timeline-event]")!;
+    expect(row.querySelector("[data-author-chip]")).toBeNull();
   });
 });
 
@@ -777,8 +779,8 @@ describe("ConversationPane suggestion fences", () => {
         timeline: [makeTimelineReview()],
       }),
     );
-    expect(document.querySelector(".timeline-event")).toBeTruthy();
-    expect(document.querySelector("table.suggestion-diff")).toBeNull();
+    expect(document.querySelector("[data-timeline-event]")).toBeTruthy();
+    expect(document.querySelector("table[data-suggestion-diff]")).toBeNull();
     expect(screen.queryByText("Suggested change")).toBeNull();
     expect(screen.queryByRole("link", { name: "Apply on github.com" })).toBeNull();
     expect(document.querySelector(".comment-body pre code")?.textContent).toContain("global idea");
@@ -797,19 +799,23 @@ describe("ConversationPane surface", () => {
   it("renders the description, the timeline and the reply box — but not the PR title", () => {
     renderPane(makeReview({ timeline: [makeTimelineReview({ state: "APPROVED", body: "" })] }));
     // The body is markdown-rendered, not printed raw.
-    expect(document.querySelector(".overview .comment-body strong")?.textContent).toBe("widgets");
-    expect(document.querySelector(".timeline-event")).toBeTruthy();
+    expect(document.querySelector("[data-overview] .comment-body strong")?.textContent).toBe(
+      "widgets",
+    );
+    expect(document.querySelector("[data-timeline-event]")).toBeTruthy();
     expect(screen.getByPlaceholderText("Leave a comment on the conversation…")).toBeTruthy();
     // The header names the PR one row above this column, and the pane's own head
     // says "Conversation" — a third copy would just cost the description its
     // space (and make the title ambiguous to anything looking for it).
     expect(screen.queryByText("Add widgets")).toBeNull();
-    expect(document.querySelector(".conversation-head")?.textContent).toContain("Conversation");
+    expect(document.querySelector("[data-conversation-head]")?.textContent).toContain(
+      "Conversation",
+    );
   });
 
   it("is a labelled, focusable column with its own scroller and a hide button", () => {
     renderPane();
-    const pane = document.querySelector<HTMLElement>(".conversation-pane")!;
+    const pane = document.querySelector<HTMLElement>("[data-conversation-pane]")!;
     expect(pane.getAttribute("aria-label")).toBe("Conversation");
     expect(pane.tabIndex).toBe(-1);
     fireEvent.click(screen.getByLabelText("Hide the conversation"));
@@ -841,34 +847,36 @@ describe("ConversationPane surface", () => {
     fireEvent.click(screen.getByText("clickable commit"));
     expect(useUi.getState().scope).toBe("c1oid");
     expect(useUi.getState().conversationOpen).toBe(true);
-    expect(document.querySelector(".conversation-pane")).toBeTruthy();
+    expect(document.querySelector("[data-conversation-pane]")).toBeTruthy();
     // Still showing the conversation it was clicked in.
-    expect(document.querySelector(".overview .comment-body")).toBeTruthy();
+    expect(document.querySelector("[data-overview] .comment-body")).toBeTruthy();
   });
 
   it("takes its width from the handle's current value", () => {
     renderPane();
     // No width prop: the stylesheet's own default width applies.
-    expect(document.querySelector<HTMLElement>(".conversation-pane")!.style.width).toBe("");
+    expect(document.querySelector<HTMLElement>("[data-conversation-pane]")!.style.width).toBe("");
     cleanup();
     renderPane(emptyReview, makeSession(), emptyNotes, 512);
-    expect(document.querySelector<HTMLElement>(".conversation-pane")!.style.width).toBe("512px");
+    expect(document.querySelector<HTMLElement>("[data-conversation-pane]")!.style.width).toBe(
+      "512px",
+    );
   });
 
   it("remembers its scroll position per PR across a close and reopen", () => {
     renderPane();
-    const pane = document.querySelector<HTMLElement>(".conversation-pane")!;
+    const pane = document.querySelector<HTMLElement>("[data-conversation-pane]")!;
     fireEvent.scroll(pane, { target: { scrollTop: 240 } });
     cleanup();
 
     renderPane();
-    expect(document.querySelector<HTMLElement>(".conversation-pane")!.scrollTop).toBe(240);
+    expect(document.querySelector<HTMLElement>("[data-conversation-pane]")!.scrollTop).toBe(240);
 
     // Another PR's pane starts at the top rather than inheriting that offset.
     cleanup();
     act(() => useUi.setState({ pr: { owner: "octo", repo: "widgets", number: 3 } }));
     renderPane();
-    expect(document.querySelector<HTMLElement>(".conversation-pane")!.scrollTop).toBe(0);
+    expect(document.querySelector<HTMLElement>("[data-conversation-pane]")!.scrollTop).toBe(0);
   });
 });
 
@@ -923,7 +931,7 @@ describe("ConversationToggle", () => {
     );
     // The pill is decoration; the name is what assistive tech reads.
     expect(screen.getByRole("button", { name: "Conversation, 2 comments" })).toBeTruthy();
-    expect(document.querySelector(".pill")?.textContent).toBe("2");
+    expect(document.querySelector("[data-pill]")?.textContent).toBe("2");
   });
 
   it("says what its count MEANS in the tooltip — comments, not unresolved threads", () => {
@@ -934,7 +942,7 @@ describe("ConversationToggle", () => {
 
   it("shows no pill at all when the PR has no comments", () => {
     renderToggle();
-    expect(document.querySelector(".pill")).toBeNull();
+    expect(document.querySelector("[data-pill]")).toBeNull();
     expect(screen.getByRole("button", { name: "Conversation" })).toBeTruthy();
   });
 });
@@ -965,7 +973,7 @@ describe("Overview mention resolution", () => {
       conversation: [makeConversationComment({ author: "claude", authorIsBot: false })],
     });
     renderPane(review, session);
-    const mentionLink = document.querySelector(".overview .comment-body a.mention-link");
+    const mentionLink = document.querySelector("[data-overview] .comment-body a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
@@ -987,7 +995,7 @@ describe("PR description editing", () => {
 
     await waitFor(() => {
       const textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
       expect(textarea?.value).toBe("Original description");
@@ -1008,7 +1016,7 @@ describe("PR description editing", () => {
 
     await waitFor(() => {
       const textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
       expect(textarea?.value).toBe("Fresh body from GitHub");
@@ -1050,7 +1058,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1112,7 +1120,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1129,7 +1137,7 @@ describe("PR description editing", () => {
 
     await waitFor(() => {
       // After successful overwrite, editor is closed
-      expect(document.querySelector(".overview-description-editor")).toBeNull();
+      expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
     });
 
     const patchRequests = requests.filter((r) => r.method === "PATCH");
@@ -1183,7 +1191,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1207,7 +1215,7 @@ describe("PR description editing", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
-      expect(document.querySelector(".overview-description-editor")).toBeNull();
+      expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
     });
 
     const patchRequests = requests.filter((r) => r.method === "PATCH");
@@ -1274,7 +1282,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1301,7 +1309,7 @@ describe("PR description editing", () => {
     // 2nd Overwrite -> success with Second concurrent edit as base
     fireEvent.click(screen.getByRole("button", { name: "Overwrite" }));
     await waitFor(() => {
-      expect(document.querySelector(".overview-description-editor")).toBeNull();
+      expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
     });
 
     const patchRequests = requests.filter((r) => r.method === "PATCH");
@@ -1350,7 +1358,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1405,7 +1413,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1417,14 +1425,14 @@ describe("PR description editing", () => {
 
     // 2. Click Cancel -> closes editor
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(document.querySelector(".overview-description-editor")).toBeNull();
+    expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
 
     // 3. Reopen editor -> fetches body again, no conflict message
     currentGetBody = "Body v2";
     fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
       expect(textarea?.value).toBe("Body v2");
@@ -1440,14 +1448,14 @@ describe("PR description editing", () => {
 
     // 5. Press Escape on editor -> closes editor
     fireEvent.keyDown(textarea!, { key: "Escape" });
-    expect(document.querySelector(".overview-description-editor")).toBeNull();
+    expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
 
     // 6. Reopen editor -> fetches body again, no conflict message
     currentGetBody = "Body v3";
     fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
       expect(textarea?.value).toBe("Body v3");
@@ -1471,7 +1479,7 @@ describe("PR description editing", () => {
     let textarea: HTMLTextAreaElement | null = null;
     await waitFor(() => {
       textarea = document.querySelector<HTMLTextAreaElement>(
-        ".overview-description-editor textarea",
+        "[data-overview-description-editor] textarea",
       );
       expect(textarea).not.toBeNull();
     });
@@ -1499,11 +1507,11 @@ describe("PR description editing", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
     await waitFor(() => {
-      expect(document.querySelector(".overview-description-editor")).not.toBeNull();
+      expect(document.querySelector("[data-overview-description-editor]")).not.toBeNull();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(document.querySelector(".overview-description-editor")).toBeNull();
+    expect(document.querySelector("[data-overview-description-editor]")).toBeNull();
     expect(screen.getByRole("button", { name: "Edit description" })).not.toBeNull();
   });
 

@@ -16,6 +16,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { css, cva } from "styled-system/css";
 import type { MentionableUser } from "@purr/api-types";
 import { Combobox } from "@base-ui/react";
 
@@ -23,11 +24,88 @@ import { pushDismissible } from "../lib/dismissStack.ts";
 import { dedupeMentionCandidates, filterMentionCandidates } from "../lib/mentions.ts";
 import { TooltipPortalContext } from "../lib/tooltipNesting.ts";
 import { placeTooltip, type TooltipPosition } from "../lib/useTooltip.ts";
-import { cx } from "../lib/cx.ts";
-import { Surface } from "../ui/Surface/Surface.tsx";
+import { Surface } from "@/ui";
 import { useMentionable } from "../queries.ts";
-import styles from "./PersonPicker.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+const personPickerClass = css({
+  position: "relative",
+});
+
+const personPickerInputClass = css({
+  width: "full",
+  boxSizing: "border-box",
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "control",
+  color: "text",
+  fontFamily: "mono",
+  fontSize: "small",
+  paddingBlock: "1.5",
+  paddingInline: "3",
+  "&:focus": {
+    borderColor: "accent",
+    outline: "[none]",
+  },
+  "&:disabled": {
+    opacity: "[0.5]",
+  },
+});
+
+const personPickerListClass = css({
+  zIndex: "overlay",
+  // Preserve 2px gap below input from PersonPicker.module.css
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginBlockStart: "1",
+  padding: "2",
+  listStyle: "none",
+  borderRadius: "control",
+  maxHeight: "[180px]",
+  overflowY: "auto",
+  boxSizing: "border-box",
+});
+
+const personPickerOptionRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: "3",
+    width: "full",
+    border: "none",
+    background: "transparent",
+    color: "text",
+    cursor: "pointer",
+    fontFamily: "mono",
+    fontSize: "small",
+    paddingBlock: "2",
+    paddingInline: "3",
+    borderRadius: "smAlt",
+    textAlign: "left",
+    "&:hover": {
+      background: "bg.sunken",
+    },
+  },
+  variants: {
+    active: {
+      true: {
+        background: "bg.sunken",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+  },
+});
+
+const personPickerNameClass = css({
+  color: "text.muted",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
 
 export const PersonPicker = ({
   placeholder,
@@ -132,12 +210,13 @@ export const PersonPicker = ({
 
   return (
     <Combobox.Root open={open} onOpenChange={setOpen} inline modal={false}>
-      <div className={styles["person-picker"]}>
+      <div data-person-picker="" className={personPickerClass}>
         <input
           {...NO_AUTOCORRECT}
           ref={inputRef}
           type="text"
-          className={styles["person-picker-input"]}
+          data-person-picker-input=""
+          className={personPickerInputClass}
           placeholder={placeholder}
           value={query}
           aria-busy={pending || undefined}
@@ -174,7 +253,8 @@ export const PersonPicker = ({
               tone="card"
               as="ul"
               ref={setListRef}
-              className={styles["person-picker-list"]}
+              data-person-picker-list=""
+              className={personPickerListClass}
               role="listbox"
               aria-label={placeholder}
               style={{
@@ -189,17 +269,22 @@ export const PersonPicker = ({
                 <li key={user.login} role="option" aria-selected={index === activeIndexClamped}>
                   <button
                     type="button"
-                    className={cx(
-                      styles["person-picker-option"],
-                      index === activeIndexClamped && styles["active"],
-                    )}
+                    data-person-picker-option=""
+                    data-active={index === activeIndexClamped ? "" : undefined}
+                    className={personPickerOptionRecipe({
+                      active: index === activeIndexClamped,
+                    })}
                     onMouseDown={(event) => {
                       event.preventDefault();
                       pick(user);
                     }}
                   >
-                    <span className={styles["person-picker-login"]}>@{user.login}</span>
-                    {user.name && <span className={styles["person-picker-name"]}>{user.name}</span>}
+                    <span data-person-picker-login="">@{user.login}</span>
+                    {user.name && (
+                      <span data-person-picker-name="" className={personPickerNameClass}>
+                        {user.name}
+                      </span>
+                    )}
                   </button>
                 </li>
               ))}

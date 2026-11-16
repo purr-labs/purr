@@ -8,14 +8,35 @@
 import { type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UsagePayload } from "@purr/api-types";
+import { css } from "styled-system/css";
 
+import { Flex, Segmented, Stack, Text } from "@/ui";
 import { send } from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { relativeTime } from "../lib/time.ts";
 import { usageQuery, useUsage } from "../queries/usage.ts";
 import { LoadingLine } from "./Spinner.tsx";
-import styles from "./SettingsModal.module.css";
-import { cx } from "../lib/cx.ts";
+
+const sectionTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const loadingCaptionClass = css({
+  fontSize: "caption",
+});
+
+const linkClass = css({
+  color: "accent",
+});
+
+const payloadPreClass = css({
+  fontFamily: "mono",
+  fontSize: "caption",
+  color: "text.muted",
+  whiteSpace: "pre",
+});
 
 /**
  * The desktop app self-updates, so a newer web bundle can briefly run against
@@ -46,60 +67,56 @@ export const SettingsPrivacy = (): ReactNode => {
 
   if (isLoading || !isUsagePayload(data)) {
     return (
-      <section className={styles["settings-section"]}>
-        <h3>Privacy</h3>
-        <LoadingLine
-          text="Loading…"
-          className={cx(styles["settings-hint"], "loading-line-inline")}
-        />
-      </section>
+      <Stack gap="4">
+        <div role="heading" aria-level={3} className={sectionTitleClass}>
+          Privacy
+        </div>
+        <LoadingLine text="Loading…" inline className={loadingCaptionClass} />
+      </Stack>
     );
   }
 
   const sending = !data.effective.off;
   return (
-    <section className={styles["settings-section"]}>
-      <h3>Privacy</h3>
-      <div className={styles["settings-toggle-row"]}>
-        <div className="tree-toggle" role="group" aria-label="Usage data">
-          <button
-            type="button"
-            className="tree-toggle-btn btn-toggle"
-            aria-pressed={sending}
-            onClick={() => setOptOut(false)}
-          >
-            Send
-          </button>
-          <button
-            type="button"
-            className="tree-toggle-btn btn-toggle"
-            aria-pressed={!sending}
-            onClick={() => setOptOut(true)}
-          >
-            Don't send
-          </button>
-        </div>
+    <Stack gap="4">
+      <div role="heading" aria-level={3} className={sectionTitleClass}>
+        Privacy
       </div>
-      <p className={styles["settings-hint"]}>
+      <Flex>
+        <Segmented
+          aria-label="Usage data"
+          itemRole="button"
+          value={sending ? "send" : "dont-send"}
+          onValueChange={(value) => setOptOut(value === "dont-send")}
+          options={[
+            { value: "send", label: "Send" },
+            { value: "dont-send", label: "Don't send" },
+          ]}
+        />
+      </Flex>
+      <Text as="div" size="caption" tone="muted">
         {/* The reason matters: a GUI launch inherits no shell environment, so
             without it someone fights a toggle that cannot beat DO_NOT_TRACK. */}
         {data.effective.reason ?? "Usage data is being sent."}
-      </p>
-      <p className={styles["settings-hint"]}>
+      </Text>
+      <Text as="div" size="caption" tone="muted">
         {data.endpoint === ""
           ? "No usage endpoint is configured, so nothing is being sent."
           : "Sent once a day, and when you sign in or switch accounts. Never repo names, PR contents, diffs or file paths."}{" "}
-        <a href={data.privacyUrl} target="_blank" rel="noreferrer">
+        <a href={data.privacyUrl} target="_blank" rel="noreferrer" className={linkClass}>
           What this means
         </a>
-      </p>
-      <p className={styles["settings-hint"]}>
-        Install ID: <code>{data.installId ?? "not assigned yet"}</code>
+      </Text>
+      <Text as="div" size="caption" tone="muted">
+        Install ID:{" "}
+        <Text as="code" size="caption" tone="muted" mono>
+          {data.installId ?? "not assigned yet"}
+        </Text>
         {" · "}
         {/* "attempted", never "sent": the stamp is written before the request. */}
         last attempted: {data.lastAttemptAt ? relativeTime(data.lastAttemptAt) : "never"}
-      </p>
-      <pre className={styles["settings-hint"]}>{JSON.stringify(data.payload, null, 2)}</pre>
-    </section>
+      </Text>
+      <div className={payloadPreClass}>{JSON.stringify(data.payload, null, 2)}</div>
+    </Stack>
   );
 };

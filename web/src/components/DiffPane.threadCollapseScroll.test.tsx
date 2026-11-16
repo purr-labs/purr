@@ -77,7 +77,7 @@ const CELL_PADDING = 16;
 const VIEWPORT = new DOMRect(0, 0, 800, 500);
 
 const cardHeight = (card: Element): number =>
-  card.querySelector("button.thread-summary") ? CARD_COLLAPSED : CARD_EXPANDED;
+  card.querySelector("button[data-thread-summary]") ? CARD_COLLAPSED : CARD_EXPANDED;
 
 const rowHeight = (row: HTMLTableRowElement): number => {
   if (!row.classList.contains("comment-row")) return CODE_ROW;
@@ -218,7 +218,7 @@ describe(
 
       act(() => setCommentsMode("collapsed"));
       await settle();
-      expect(document.querySelectorAll("button.thread-summary").length).toBe(2);
+      expect(document.querySelectorAll("button[data-thread-summary]").length).toBe(2);
       expect(topOf('tr[data-right-key="RIGHT:40"]')).toBe(before);
 
       act(() => setCommentsMode("open"));

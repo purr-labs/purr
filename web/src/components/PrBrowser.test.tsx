@@ -5,6 +5,8 @@
 // filter click's refetch and a refinement toggle's NON-refetch are both
 // observable as fetch-call counts, not just rendered text.
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -32,7 +34,9 @@ import {
 } from "../queries.ts";
 import { activityQuery } from "../queries/activity.ts";
 import { useUi } from "../store.ts";
-import { PrBrowser } from "./PrBrowser.tsx";
+import { PrBrowser, labelChipClass, labelsClusterClass, labelsMoreClass } from "./PrBrowser.tsx";
+
+const source = readFileSync(join(dirname(__filename), "PrBrowser.tsx"), "utf-8");
 
 const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   owner: "octo",
@@ -176,7 +180,7 @@ describe("PrBrowser", () => {
     // regardless of what's actually focused, which would pass even if the
     // container had no `tabIndex` at all) is what proves the fix, not just
     // that the handler function itself does the right thing once called.
-    const browser = container.querySelector(".pr-browser");
+    const browser = container.querySelector("[data-pr-browser]");
     expect(browser).not.toBeNull();
     expect(document.activeElement).toBe(browser);
     fireEvent.keyDown(document.activeElement!, { key: "Enter" });
@@ -190,7 +194,7 @@ describe("PrBrowser", () => {
     stubBrowseFetch(() => okPayload([row()]));
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    const browser = container.querySelector(".pr-browser");
+    const browser = container.querySelector("[data-pr-browser]");
     const mountFocus = focusSpy.mock.contexts.findIndex((element) => element === browser);
     expect(mountFocus).toBeGreaterThanOrEqual(0);
     expect(focusSpy.mock.calls[mountFocus]?.[0]).toEqual({ preventScroll: true });
@@ -201,7 +205,7 @@ describe("PrBrowser", () => {
     const { calls } = stubBrowseFetch(() => okPayload([row()]));
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    const browser = container.querySelector(".pr-browser");
+    const browser = container.querySelector("[data-pr-browser]");
 
     // Bare "2" and Ctrl+2 both leave filters untouched now that 1-7 are pruned.
     fireEvent.keyDown(browser!, { key: "2", ctrlKey: true });
@@ -339,7 +343,7 @@ describe("PrBrowser", () => {
     await waitFor(() => expect(screen.getByText("In repo one")).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));
     const headerRow = await waitFor(() => {
-      const found = document.querySelector(".pr-browser-group-header");
+      const found = document.querySelector('[data-browse-part="group-header"]');
       expect(found).not.toBeNull();
       return found!;
     });
@@ -428,14 +432,14 @@ describe("PrBrowser", () => {
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
 
-    const rows = container.querySelectorAll("tr.pr-browser-row");
+    const rows = container.querySelectorAll("tr[data-browse-row]");
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.className).toContain("active");
+    expect(rows[0]?.hasAttribute("data-active")).toBe(true);
 
     fireEvent.mouseEnter(rows[1]!);
     // Still row 0 — hover alone must not have moved the cursor.
-    expect(rows[0]?.className).toContain("active");
-    expect(rows[1]?.className).not.toContain("active");
+    expect(rows[0]?.hasAttribute("data-active")).toBe(true);
+    expect(rows[1]?.hasAttribute("data-active")).toBe(false);
   });
 
   it("shows skeleton rows (not an empty table) while the first page is still in flight", () => {
@@ -458,9 +462,9 @@ describe("PrBrowser", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByRole("status").textContent).toBe("Loading…");
-    expect(container.querySelectorAll(".skeleton-row").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("[data-skeleton-row]").length).toBeGreaterThan(0);
     // No actual `<table>` yet — the skeleton stands in for it, not alongside it.
-    expect(container.querySelector(".pr-browser-table")).toBeNull();
+    expect(container.querySelector("[data-browse-table]")).toBeNull();
     vi.unstubAllGlobals();
   });
 
@@ -502,7 +506,7 @@ describe("PrBrowser", () => {
     fireEvent.click(narrow);
     // The same scope menu the chip's own name button opens elsewhere —
     // "Everywhere" is always in it, a no-op here but proof it's the real menu.
-    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).not.toBeNull();
     expect(screen.getByRole("button", { name: "Everywhere" })).toBeDefined();
   });
 
@@ -539,21 +543,21 @@ describe("PrBrowser", () => {
     const trigger = screen.getByRole("button", { name: "Search in a repo or owner" });
 
     fireEvent.click(trigger);
-    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).not.toBeNull();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(container.querySelector(".pr-scope-menu")).toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).toBeNull();
     expect(document.activeElement).toBe(trigger);
 
     fireEvent.click(trigger);
-    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).not.toBeNull();
     fireEvent.mouseDown(document.body);
-    expect(container.querySelector(".pr-scope-menu")).toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).toBeNull();
 
     // A click on the menu itself does NOT dismiss it (same convention as
     // `PrSelector.tsx`'s own chip menu).
     fireEvent.click(trigger);
     fireEvent.mouseDown(screen.getByRole("list", { name: "Choose a scope" }));
-    expect(container.querySelector(".pr-scope-menu")).not.toBeNull();
+    expect(container.querySelector('[data-scope-menu-part="menu"]')).not.toBeNull();
   });
 
   it("switching filters into a NEW key's degraded fetch does NOT leak the previous key's rows (F5)", async () => {
@@ -651,11 +655,11 @@ describe("PrBrowser", () => {
     const openTabDot = screen
       .getByText("Open tab PR")
       .closest("tr")
-      ?.querySelector(".pr-browser-court");
+      ?.querySelector('[data-browse-part="court-dot"]');
     const otherDot = screen
       .getByText("Not a tab PR")
       .closest("tr")
-      ?.querySelector(".pr-browser-court");
+      ?.querySelector('[data-browse-part="court-dot"]');
 
     // The open tab: full-fidelity R5 (thread data available), never
     // presented as thread-blind.
@@ -702,7 +706,7 @@ describe("PrBrowser", () => {
     expect(mergedRow?.textContent).toContain("merged");
     expect(closedRow?.textContent).toContain("closed");
     // An OPEN row gets no lifecycle badge at all — nothing to say.
-    expect(openRow?.querySelector(".pr-browser-state-badge")).toBeNull();
+    expect(openRow?.querySelector("[data-state]")).toBeNull();
   });
 
   it("a merged/closed row's court dot renders nobody's court, and never as yours (coverage gap)", async () => {
@@ -731,18 +735,18 @@ describe("PrBrowser", () => {
     const mergedDot = screen
       .getByText("Merged one")
       .closest("tr")
-      ?.querySelector(".pr-browser-court");
+      ?.querySelector('[data-browse-part="court-dot"]');
     const closedDot = screen
       .getByText("Closed one")
       .closest("tr")
-      ?.querySelector(".pr-browser-court");
+      ?.querySelector('[data-browse-part="court-dot"]');
 
-    expect(mergedDot?.className).toContain("pr-browser-court-nobody");
-    expect(mergedDot?.className).not.toContain("pr-browser-court-yours");
+    expect(mergedDot?.getAttribute("data-side")).toBe("nobody");
+    expect(mergedDot?.hasAttribute("data-yours")).toBe(false);
     expect(mergedDot?.getAttribute("aria-label")).toContain("Merged by carol");
 
-    expect(closedDot?.className).toContain("pr-browser-court-nobody");
-    expect(closedDot?.className).not.toContain("pr-browser-court-yours");
+    expect(closedDot?.getAttribute("data-side")).toBe("nobody");
+    expect(closedDot?.hasAttribute("data-yours")).toBe(false);
     expect(closedDot?.getAttribute("aria-label")).toContain("Closed");
 
     // "Waiting on you" must never match a nobody's-court row, even though
@@ -873,7 +877,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     const { client } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
 
     // A background refetch of the same key (no click on this button) is
     // exactly what the design's poll does every N seconds — it must not
@@ -881,7 +885,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     // fetch is genuinely in flight, not just once it has already settled.
     const backgroundRefetch = client.refetchQueries({ queryKey: browsePrefix });
     await waitFor(() => expect(calls).toBe(2)); // the poll's fetch actually dispatched, and hanging
-    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
     expect(refreshButton().getAttribute("aria-label")).toBe("Refresh");
 
     resolveBackground?.(new Response(JSON.stringify(okPayload([row()]))));
@@ -892,7 +896,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     // `disabled` (tied to `browse.isFetching`) needs its own `waitFor`
     // rather than being assumed synchronous with the promise above.
     await waitFor(() => expect(refreshButton().hasAttribute("disabled")).toBe(false));
-    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
 
     // Hang the next fetch so the click's OWN refetch is observably in
     // flight — this is the case the icon should visibly spin for.
@@ -901,7 +905,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       vi.fn(() => new Promise(() => {})),
     );
     fireEvent.click(refreshButton());
-    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+    await waitFor(() => expect(refreshButton().hasAttribute("data-spinning")).toBe(true));
     expect(refreshButton().getAttribute("aria-label")).toBe("Refreshing…");
   });
 
@@ -924,10 +928,10 @@ describe("PrBrowser toolbar refresh icon", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     fireEvent.click(refreshButton());
-    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+    await waitFor(() => expect(refreshButton().hasAttribute("data-spinning")).toBe(true));
 
     resolveSecond?.(new Response(JSON.stringify(okPayload([row()]))));
-    await waitFor(() => expect(refreshButton().className).not.toContain("btn-icon-spinning"));
+    await waitFor(() => expect(refreshButton().hasAttribute("data-spinning")).toBe(false));
   });
 
   it("spins while a filter change loads, and stops once its rows land", async () => {
@@ -947,15 +951,15 @@ describe("PrBrowser toolbar refresh icon", () => {
     );
     renderBrowser();
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Recently closed" }));
-    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+    await waitFor(() => expect(refreshButton().hasAttribute("data-spinning")).toBe(true));
     expect(refreshButton().getAttribute("aria-label")).toBe("Refreshing…");
 
     resolveFiltered?.(new Response(JSON.stringify(okPayload([row({ title: "Closed one" })]))));
     await waitFor(() => expect(screen.getByText("Closed one")).toBeDefined());
-    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+    expect(refreshButton().hasAttribute("data-spinning")).toBe(false);
   });
 
   describe("stack chip and grouping (task 5)", () => {
@@ -1006,12 +1010,12 @@ describe("PrBrowser toolbar refresh icon", () => {
       const { container } = renderBrowser();
       await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
 
-      const titles = [...container.querySelectorAll(".pr-browser-title-text")].map(
+      const titles = [...container.querySelectorAll('[data-browse-part="title-text"]')].map(
         (el) => el.textContent,
       );
       expect(titles).toEqual(["Row B", "Row A", "Row X"]);
 
-      const header = container.querySelector(".pr-browser-stack-header");
+      const header = container.querySelector('[data-browse-part="stack-header"]');
       expect(header).not.toBeNull();
       // The header's first cell (Court's slot) is empty and its label lives
       // in the SECOND cell, spanning the rest, so the card's left edge is
@@ -1026,25 +1030,27 @@ describe("PrBrowser toolbar refresh icon", () => {
 
       // The footer closes the card right after the bottom layer (Row A) and
       // names the base branch the stack lands on.
-      const footer = container.querySelector(".pr-browser-stack-footer");
+      const footer = container.querySelector('[data-browse-part="stack-footer"]');
       expect(footer?.previousElementSibling?.textContent).toContain("Row A");
       expect(footer?.textContent).toBe("lands on main");
 
-      // Each member row carries the member class and a layer badge naming
+      // Each member row carries the member attribute and a layer badge naming
       // its own position; the per-row stack chip is gone inside the card.
-      const memberRows = [...container.querySelectorAll(".pr-browser-stack-member")];
+      const memberRows = [...container.querySelectorAll("[data-stack-member]")];
       expect(memberRows).toHaveLength(2);
-      const rowATitleInner = screen.getByText("Row A").closest(".pr-browser-title-inner");
-      const rowBTitleInner = screen.getByText("Row B").closest(".pr-browser-title-inner");
-      expect(rowATitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
-      expect(rowATitleInner?.querySelector(".pr-browser-stack-layer")?.textContent).toBe("1");
-      expect(rowBTitleInner?.closest("tr")?.className).toContain("pr-browser-stack-member");
+      const rowATitleInner = screen.getByText("Row A").closest('[data-browse-part="title-inner"]');
+      const rowBTitleInner = screen.getByText("Row B").closest('[data-browse-part="title-inner"]');
+      expect(rowATitleInner?.closest("tr")?.hasAttribute("data-stack-member")).toBe(true);
+      expect(rowATitleInner?.querySelector('[data-browse-part="stack-layer"]')?.textContent).toBe(
+        "1",
+      );
+      expect(rowBTitleInner?.closest("tr")?.hasAttribute("data-stack-member")).toBe(true);
       expect(screen.getByLabelText("Layer 2")).toBeDefined();
       expect(screen.queryByText(/^Stack #131 · /)).toBeNull();
 
       // Row X isn't stacked at all, so it gets neither treatment.
-      const rowXTitleInner = screen.getByText("Row X").closest(".pr-browser-title-inner");
-      expect(rowXTitleInner?.closest("tr")?.className).not.toContain("pr-browser-stack-member");
+      const rowXTitleInner = screen.getByText("Row X").closest('[data-browse-part="title-inner"]');
+      expect(rowXTitleInner?.closest("tr")?.hasAttribute("data-stack-member")).toBe(false);
       expect(rowXTitleInner?.textContent?.startsWith("Row X")).toBe(true);
     });
 
@@ -1063,8 +1069,10 @@ describe("PrBrowser toolbar refresh icon", () => {
       const { container } = renderBrowser();
       await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
 
-      const header = container.querySelector(".pr-browser-stack-header");
-      const openAllBtn = header?.querySelector<HTMLButtonElement>(".pr-browser-open-all-group-btn");
+      const header = container.querySelector('[data-browse-part="stack-header"]');
+      const openAllBtn = header?.querySelector<HTMLButtonElement>(
+        '[data-browse-part="open-all-group-btn"]',
+      );
       expect(openAllBtn).not.toBeNull();
       fireEvent.click(openAllBtn!);
 
@@ -1073,7 +1081,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(useUi.getState().tabs).toHaveLength(2);
     });
 
-    it("header, members and footer form one contiguous card: every member carries the block class and the footer closes it", async () => {
+    it("header, members and footer form one contiguous card: every member carries the block attribute and the footer closes it", async () => {
       const rowB = row({
         number: 2,
         title: "Row B",
@@ -1090,7 +1098,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       const { container } = renderBrowser();
       await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
 
-      const header = container.querySelector(".pr-browser-stack-header");
+      const header = container.querySelector('[data-browse-part="stack-header"]');
       expect(header).not.toBeNull();
 
       const rowATr = screen.getByText("Row A").closest("tr");
@@ -1098,12 +1106,12 @@ describe("PrBrowser toolbar refresh icon", () => {
       // Header, then Row B (top layer), Row A (bottom layer), then the footer.
       expect(header?.nextElementSibling).toBe(rowBTr);
       expect(rowBTr?.nextElementSibling).toBe(rowATr);
-      expect(rowATr?.nextElementSibling?.className).toBe("pr-browser-stack-footer");
-      expect(rowATr?.className).toContain("pr-browser-stack-member");
-      expect(rowBTr?.className).toContain("pr-browser-stack-member");
+      expect(rowATr?.nextElementSibling?.getAttribute("data-browse-part")).toBe("stack-footer");
+      expect(rowATr?.hasAttribute("data-stack-member")).toBe(true);
+      expect(rowBTr?.hasAttribute("data-stack-member")).toBe(true);
     });
 
-    it("a lone visible stack row (no header) carries none of the block classes", async () => {
+    it("a lone visible stack row (no header) carries none of the block attributes", async () => {
       stubBrowseFetch(() =>
         okPayload([
           row({
@@ -1115,9 +1123,9 @@ describe("PrBrowser toolbar refresh icon", () => {
       const { container } = renderBrowser();
       await waitFor(() => expect(screen.getByText("Lone layer")).toBeDefined());
       const tr = screen.getByText("Lone layer").closest("tr");
-      expect(tr?.className).not.toContain("pr-browser-stack-member");
-      expect(container.querySelector(".pr-browser-stack-header")).toBeNull();
-      expect(container.querySelector(".pr-browser-stack-footer")).toBeNull();
+      expect(tr?.hasAttribute("data-stack-member")).toBe(false);
+      expect(container.querySelector('[data-browse-part="stack-header"]')).toBeNull();
+      expect(container.querySelector('[data-browse-part="stack-footer"]')).toBeNull();
     });
 
     it("a stack with only one VISIBLE row shows the chip but no header", async () => {
@@ -1132,11 +1140,11 @@ describe("PrBrowser toolbar refresh icon", () => {
       const { container } = renderBrowser();
       await waitFor(() => expect(screen.getByText("Lone layer")).toBeDefined());
       expect(screen.getByText("Stack #131 · 2/3")).toBeDefined();
-      expect(container.querySelector(".pr-browser-stack-header")).toBeNull();
+      expect(container.querySelector('[data-browse-part="stack-header"]')).toBeNull();
       // No header to nest under, so no member indentation/prefix either —
       // only a >1-visible-member group gets the SessionsMenu-style nesting.
-      expect(container.querySelector(".pr-browser-stack-member")).toBeNull();
-      const titleInner = screen.getByText("Lone layer").closest(".pr-browser-title-inner");
+      expect(container.querySelector("[data-stack-member]")).toBeNull();
+      const titleInner = screen.getByText("Lone layer").closest('[data-browse-part="title-inner"]');
       expect(titleInner?.textContent?.startsWith("Lone layer")).toBe(true);
     });
 
@@ -1163,7 +1171,8 @@ describe("PrBrowser toolbar refresh icon", () => {
       await waitFor(() => expect(screen.getByText("Row A")).toBeDefined());
 
       const activeTitle = (): string | null | undefined =>
-        container.querySelector("tr.pr-browser-row.active .pr-browser-title-text")?.textContent;
+        container.querySelector('tr[data-browse-row][data-active] [data-browse-part="title-text"]')
+          ?.textContent;
       // Display order is B, A, X (the stack card lists its top layer first;
       // see the grouping test above) — the keyboard cursor defaults to row 0
       // (B), then walks A, then X.
@@ -1184,7 +1193,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(activeTitle()).toBe("Row X");
     });
 
-    it("renders a clear Open session badge and pr-browser-row-open on rows that are already open in a session", async () => {
+    it("renders a clear Open session badge and data-open-tab on rows that are already open in a session", async () => {
       const openRef: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
       resetUi({
         pr: null,
@@ -1197,12 +1206,14 @@ describe("PrBrowser toolbar refresh icon", () => {
       await waitFor(() => expect(screen.getByText("Open PR")).toBeDefined());
 
       const openTr = screen.getByText("Open PR").closest("tr");
-      expect(openTr?.classList.contains("pr-browser-row-open")).toBe(true);
-      expect(openTr?.querySelector(".pr-browser-open-session-chip")?.textContent).toContain("Open");
+      expect(openTr?.hasAttribute("data-open-tab")).toBe(true);
+      expect(
+        openTr?.querySelector('[data-browse-part="open-session-chip"]')?.textContent,
+      ).toContain("Open");
 
       const otherTr = screen.getByText("Other PR").closest("tr");
-      expect(otherTr?.classList.contains("pr-browser-row-open")).toBe(false);
-      expect(otherTr?.querySelector(".pr-browser-open-session-chip")).toBeNull();
+      expect(otherTr?.hasAttribute("data-open-tab")).toBe(false);
+      expect(otherTr?.querySelector('[data-browse-part="open-session-chip"]')).toBeNull();
     });
 
     it("allows adding a PR to a group or creating a new group from the row actions menu without navigating away", async () => {
@@ -1391,8 +1402,8 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     // Sort trigger lives in toolbar-right alongside the refresh button
-    const toolbarRight = container.querySelector(".pr-browser-toolbar-right");
-    expect(toolbarRight?.querySelector(".pr-browser-sort-trigger")).not.toBeNull();
+    const toolbarRight = container.querySelector('[data-browse-part="toolbar-right"]');
+    expect(toolbarRight?.querySelector('[data-browse-part="sort-trigger"]')).not.toBeNull();
 
     // Sort trigger
     const sortTrigger = screen.getByRole("button", { name: "Sort: Updated, descending" });
@@ -1434,7 +1445,7 @@ describe("PrBrowser All filter, grouped controls and menus", () => {
     const { container } = renderBrowser();
     await waitFor(() => expect(screen.getByText("Second")).toBeDefined());
     const activeTitle = (): string | null | undefined =>
-      container.querySelector("tr.active")?.textContent;
+      container.querySelector("tr[data-active]")?.textContent;
     const before = activeTitle();
 
     fireEvent.click(screen.getByRole("button", { name: /Sort: Updated/ }));
@@ -1921,7 +1932,7 @@ describe("PrBrowser author filter and remote typed search", () => {
       expect(screen.getByText("Move pricing lookup behind a service")).toBeDefined(),
     );
     expect(screen.queryByText("Searching GitHub…")).toBeNull();
-    const titles = [...document.querySelectorAll(".pr-browser-title-text")].map(
+    const titles = [...document.querySelectorAll('[data-browse-part="title-text"]')].map(
       (el) => el.textContent,
     );
     expect(titles).toEqual([
@@ -2052,7 +2063,7 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     expect(screen.queryByText("Beta stack L2")).toBeNull();
     // Only the 2 repo headers + 1 collapsed stack header remain; 0 PR data rows!
     expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
-    expect(container.querySelectorAll("tr.pr-browser-row")).toHaveLength(0);
+    expect(container.querySelectorAll("tr[data-browse-row]")).toHaveLength(0);
   });
 
   it("bridges live open-session unseen activity, live state updates, and context-aware row menu actions", async () => {
@@ -2221,5 +2232,21 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     fireEvent.click(openAllBtn);
     expect(useUi.getState().tabGroups).toHaveLength(1);
     expect(useUi.getState().tabGroups[0]?.name).toBe("octo/alpha");
+  });
+
+  it("keeps the label cluster aligned with DiffPane's chip-cluster offset and puts the collapse chip outside it", () => {
+    expect(labelsClusterClass).toBeTruthy();
+    expect(labelsMoreClass).toBeTruthy();
+    expect(labelChipClass).toBeTruthy();
+    expect(source).toContain('data-browse-part="labels-cluster"');
+    expect(source).toContain('data-browse-part="labels-more"');
+    expect(source).toMatch(/flex:\s*"\[0 0 auto\]"/);
+    expect(source).toMatch(/maxWidth:\s*"\[calc\(14ch \+ 18px\)\]"/);
+    expect(source).toMatch(
+      /marginLeft:\s*"\[calc\(var\(--chip-cluster-offset, \{spacing\.4\}\) - \{spacing\.3\}\)\]"/,
+    );
+    expect(source).toMatch(
+      /marginLeft:\s*"\[calc\(var\(--chip-cluster-gap, \{spacing\.2\}\) - \{spacing\.3\}\)\]"/,
+    );
   });
 });

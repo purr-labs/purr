@@ -212,7 +212,7 @@ class TargetSession {
     return res.result?.value;
   }
 
-  async initialize(themeConfig, port) {
+  async initialize(themeConfig, port, scenarioPath = "") {
     await this.send("Page.enable");
     await this.send("Runtime.enable");
     await this.send("Network.enable");
@@ -268,7 +268,7 @@ class TargetSession {
     await this.send("Page.addScriptToEvaluateOnNewDocument", { source: initScript });
 
     // Navigate to server
-    const targetUrl = `http://127.0.0.1:${port}/`;
+    const targetUrl = `http://127.0.0.1:${port}/${scenarioPath}`;
     const loadPromise = new Promise((resolve) => {
       const handler = (msg) => {
         if (msg.sessionId === this.sessionId && msg.method === "Page.loadEventFired") {
@@ -286,8 +286,8 @@ class TargetSession {
     await this.evaluate(`
       new Promise((resolve) => {
         const isReady = () => {
-          const hasContent = Boolean(document.querySelector(".diff-table, .empty, .file-tree, .pr-browser"));
-          const hasLoading = Boolean(document.querySelector(".loading-line, [aria-busy='true']"));
+          const hasContent = Boolean(document.querySelector("[data-ui-gallery], .diff-table, .empty, .file-tree, [data-file-tree], .pr-browser, [data-pr-browser]"));
+          const hasLoading = Boolean(document.querySelector(".loading-line, [data-loading-line], [aria-busy='true']:not(button)"));
           return hasContent && !hasLoading;
         };
         if (isReady()) return resolve();
@@ -333,7 +333,7 @@ class TargetSession {
       const busyStart = Date.now();
       while (Date.now() - busyStart < 5000) {
         const busy = await this.evaluate(`
-          Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"], .loading-line'))
+          Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"], .loading-line, [data-loading-line]'))
         `);
         if (!busy) break;
         await new Promise((r) => setTimeout(r, 50));
@@ -630,6 +630,62 @@ class TargetSession {
     return Buffer.from(data, "base64");
   }
 
+  async getStyleSnapshot() {
+    return await this.evaluate(`
+      (() => {
+        const PROPS = [
+          "display",
+          "fontSize",
+          "fontWeight",
+          "lineHeight",
+          "paddingTop",
+          "paddingRight",
+          "paddingBottom",
+          "paddingLeft",
+          "gap",
+          "borderRadius",
+          "borderTopWidth",
+          "borderTopColor",
+          "color",
+          "backgroundColor",
+          "boxShadow",
+          "opacity",
+        ];
+        const els = [...document.querySelectorAll(
+          "button, input, textarea, kbd, [role], [data-surface], [data-gallery-btn], [data-gallery-surface]"
+        )].filter((el) => {
+          const r = el.getBoundingClientRect();
+          const cs = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && cs.display !== "none" && cs.visibility !== "hidden";
+        });
+        const seen = new Map();
+        const out = {};
+        for (const el of els.slice(0, 120)) {
+          const tag = el.tagName.toLowerCase();
+          const role = el.getAttribute("role");
+          const label =
+            el.getAttribute("data-gallery-btn") ||
+            el.getAttribute("data-gallery-surface") ||
+            el.getAttribute("aria-label") ||
+            el.textContent?.trim().slice(0, 32) ||
+            "";
+          const baseKey = [tag, role, label].filter(Boolean).join(":");
+          const n = (seen.get(baseKey) ?? 0) + 1;
+          seen.set(baseKey, n);
+          const key = n === 1 ? baseKey : baseKey + "#" + n;
+          const r = el.getBoundingClientRect();
+          const cs = window.getComputedStyle(el);
+          const entry = {
+            rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)].join(","),
+          };
+          for (const p of PROPS) entry[p] = cs[p];
+          out[key] = entry;
+        }
+        return out;
+      })()
+    `);
+  }
+
   async getBehaviorRecord(stepIndex, stepInfo) {
     // Read computed styles with motion sheet momentarily emptied
     if (this.motionKillStyleSheetId) {
@@ -782,10 +838,11 @@ async function runCapture(options) {
         fs.mkdirSync(scenarioOutDir, { recursive: true });
 
         const behaviorLog = [];
+        const styleSnapshots = {};
         let shotIndex = 1;
 
         try {
-          await session.initialize(themeConfig, port);
+          await session.initialize(themeConfig, port, scenario.path ?? "");
 
           for (let stepIdx = 0; stepIdx < scenario.steps.length; stepIdx++) {
             const step = scenario.steps[stepIdx];
@@ -827,6 +884,9 @@ async function runCapture(options) {
               const labelStr = typeof label === "string" ? label : JSON.stringify(label);
               const filename = `${String(shotIndex++).padStart(2, "0")}-${labelStr}.png`;
               fs.writeFileSync(path.join(scenarioOutDir, filename), pngBuf);
+              if (options["style-snapshots"]) {
+                styleSnapshots[filename] = await session.getStyleSnapshot();
+              }
             }
 
             const record = await session.getBehaviorRecord(stepIdx, { op, args });
@@ -837,6 +897,12 @@ async function runCapture(options) {
             path.join(scenarioOutDir, "behavior.json"),
             JSON.stringify(behaviorLog, null, 2),
           );
+          if (options["style-snapshots"]) {
+            fs.writeFileSync(
+              path.join(scenarioOutDir, "style-snapshots.json"),
+              JSON.stringify(styleSnapshots, null, 2),
+            );
+          }
         } finally {
           await session.close();
           server.kill("SIGTERM");
@@ -973,6 +1039,38 @@ async function runCompare(beforeDir, afterDir, options = {}) {
   report += `## Detailed Results\n\n| Shot | Pixel Diff | Status |\n|---|---|---|\n`;
   for (const r of results) {
     report += `| \`${r.shot}\` | ${r.pixels} | ${r.pixels === 0 ? "PASSED" : "FAILED"} |\n`;
+  }
+  const failedShots = results.filter((r) => r.pixels > 0);
+  if (failedShots.length > 0) {
+    const styleDeltas = [];
+    for (const f of failedShots) {
+      const shotFile = path.basename(f.shot);
+      const bSnapPath = path.join(
+        path.dirname(path.join(beforeDir, f.shot)),
+        "style-snapshots.json",
+      );
+      const aSnapPath = path.join(
+        path.dirname(path.join(afterDir, f.shot)),
+        "style-snapshots.json",
+      );
+      if (!fs.existsSync(bSnapPath) || !fs.existsSync(aSnapPath)) continue;
+      const bSnap = readJson(bSnapPath)[shotFile] ?? {};
+      const aSnap = readJson(aSnapPath)[shotFile] ?? {};
+      for (const [elKey, bStyles] of Object.entries(bSnap)) {
+        const aStyles = aSnap[elKey];
+        if (!aStyles) continue;
+        for (const [prop, bVal] of Object.entries(bStyles)) {
+          if (aStyles[prop] !== bVal) {
+            styleDeltas.push(
+              `- \`${f.shot}\` → \`${elKey}\` **${prop}**: \`${bVal}\` → \`${aStyles[prop]}\``,
+            );
+          }
+        }
+      }
+    }
+    if (styleDeltas.length > 0) {
+      report += `\n## Computed Style Deltas\n\n${styleDeltas.slice(0, 60).join("\n")}\n`;
+    }
   }
   if (behaviorDiffs.length > 0) {
     report += `\n## Behavior Log Diffs\n\n`;

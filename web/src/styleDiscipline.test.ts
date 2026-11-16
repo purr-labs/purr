@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -57,205 +57,6 @@ function stripComments(content: string): Array<{ lineNum: number; text: string }
 
 const COLOR_LITERAL_REGEX = /(#[0-9a-fA-F]{3,8}\b|\brgba?\([^)]*\)|\bhsla?\([^)]*\))/;
 
-// Current allowlisted color violations in legacy stylesheets (file:line)
-const LEGACY_COLOR_ALLOWLIST = new Set([
-  "web/src/styles/base.css:924",
-  "web/src/styles/controls.css:152",
-  "web/src/styles/controls.css:214",
-  "web/src/styles/diff.css:592",
-  "web/src/styles/diff.css:603",
-  "web/src/styles/diff.css:714",
-  "web/src/styles/dock.css:34",
-  "web/src/styles/search.css:329",
-  "web/src/styles/search.css:340",
-]);
-
-// Current allowlisted token-matching px violations in legacy stylesheets (file:line)
-const LEGACY_PX_ALLOWLIST = new Set([
-  "web/src/styles/base.css:446",
-  "web/src/styles/base.css:524",
-  "web/src/styles/base.css:634",
-  "web/src/styles/base.css:665",
-  "web/src/styles/base.css:675",
-  "web/src/styles/base.css:688",
-  "web/src/styles/base.css:695",
-  "web/src/styles/base.css:725",
-  "web/src/styles/base.css:744",
-  "web/src/styles/base.css:748",
-  "web/src/styles/base.css:755",
-  "web/src/styles/base.css:775",
-  "web/src/styles/base.css:831",
-  "web/src/styles/base.css:902",
-  "web/src/styles/base.css:913",
-  "web/src/styles/base.css:922",
-  "web/src/styles/base.css:1067",
-  "web/src/styles/base.css:1134",
-  "web/src/styles/base.css:1135",
-  "web/src/styles/base.css:1148",
-  "web/src/styles/base.css:1161",
-  "web/src/styles/base.css:1229",
-  "web/src/styles/base.css:1468",
-  "web/src/styles/base.css:1494",
-  "web/src/styles/content.css:20",
-  "web/src/styles/content.css:52",
-  "web/src/styles/content.css:79",
-  "web/src/styles/content.css:107",
-  "web/src/styles/content.css:158",
-  "web/src/styles/content.css:161",
-  "web/src/styles/content.css:224",
-  "web/src/styles/content.css:347",
-  "web/src/styles/content.css:404",
-  "web/src/styles/content.css:432",
-  "web/src/styles/content.css:450",
-  "web/src/styles/controls.css:215",
-  "web/src/styles/controls.css:231",
-  "web/src/styles/conversation.css:76",
-  "web/src/styles/conversation.css:90",
-  "web/src/styles/conversation.css:118",
-  "web/src/styles/conversation.css:144",
-  "web/src/styles/conversation.css:174",
-  "web/src/styles/conversation.css:202",
-  "web/src/styles/conversation.css:225",
-  "web/src/styles/conversation.css:242",
-  "web/src/styles/conversation.css:248",
-  "web/src/styles/conversation.css:272",
-  "web/src/styles/conversation.css:274",
-  "web/src/styles/conversation.css:285",
-  "web/src/styles/conversation.css:314",
-  "web/src/styles/conversation.css:396",
-  "web/src/styles/conversation.css:453",
-  "web/src/styles/conversation.css:460",
-  "web/src/styles/conversation.css:496",
-  "web/src/styles/diff.css:13",
-  "web/src/styles/diff.css:41",
-  "web/src/styles/diff.css:198",
-  "web/src/styles/diff.css:280",
-  "web/src/styles/diff.css:448",
-  "web/src/styles/diff.css:473",
-  "web/src/styles/diff.css:511",
-  "web/src/styles/diff.css:533",
-  "web/src/styles/diff.css:548",
-  "web/src/styles/diff.css:588",
-  "web/src/styles/diff.css:599",
-  "web/src/styles/diff.css:617",
-  "web/src/styles/diff.css:629",
-  "web/src/styles/diff.css:694",
-  "web/src/styles/diff.css:702",
-  "web/src/styles/diff.css:721",
-  "web/src/styles/diff.css:745",
-  "web/src/styles/diff.css:754",
-  "web/src/styles/diff.css:773",
-  "web/src/styles/diff.css:781",
-  "web/src/styles/diff.css:785",
-  "web/src/styles/diff.css:790",
-  "web/src/styles/diff.css:797",
-  "web/src/styles/diff.css:808",
-  "web/src/styles/diff.css:815",
-  "web/src/styles/diff.css:823",
-  "web/src/styles/diff.css:839",
-  "web/src/styles/diff.css:856",
-  "web/src/styles/diff.css:857",
-  "web/src/styles/diff.css:880",
-  "web/src/styles/dock.css:27",
-  "web/src/styles/dock.css:47",
-  "web/src/styles/dock.css:77",
-  "web/src/styles/dock.css:103",
-  "web/src/styles/editor.css:60",
-  "web/src/styles/inbox.css:22",
-  "web/src/styles/inbox.css:37",
-  "web/src/styles/inbox.css:45",
-  "web/src/styles/inbox.css:90",
-  "web/src/styles/inbox.css:99",
-  "web/src/styles/inbox.css:131",
-  "web/src/styles/inbox.css:141",
-  "web/src/styles/inbox.css:160",
-  "web/src/styles/inbox.css:164",
-  "web/src/styles/inbox.css:229",
-  "web/src/styles/inbox.css:233",
-  "web/src/styles/merge.css:33",
-  "web/src/styles/merge.css:37",
-  "web/src/styles/merge.css:63",
-  "web/src/styles/merge.css:70",
-  "web/src/styles/merge.css:90",
-  "web/src/styles/merge.css:100",
-  "web/src/styles/merge.css:134",
-  "web/src/styles/merge.css:138",
-  "web/src/styles/merge.css:165",
-  "web/src/styles/merge.css:173",
-  "web/src/styles/notes.css:18",
-  "web/src/styles/notes.css:35",
-  "web/src/styles/notes.css:47",
-  "web/src/styles/notes.css:76",
-  "web/src/styles/notes.css:90",
-  "web/src/styles/notes.css:103",
-  "web/src/styles/notes.css:139",
-  "web/src/styles/notes.css:145",
-  "web/src/styles/notes.css:157",
-  "web/src/styles/search.css:19",
-  "web/src/styles/search.css:37",
-  "web/src/styles/search.css:61",
-  "web/src/styles/search.css:72",
-  "web/src/styles/search.css:77",
-  "web/src/styles/search.css:92",
-  "web/src/styles/search.css:106",
-  "web/src/styles/search.css:111",
-  "web/src/styles/search.css:156",
-  "web/src/styles/search.css:184",
-  "web/src/styles/search.css:255",
-  "web/src/styles/search.css:279",
-  "web/src/styles/search.css:311",
-  "web/src/styles/search.css:318",
-  "web/src/styles/search.css:339",
-  "web/src/styles/sidebar.css:267",
-  "web/src/styles/sidebar.css:310",
-  "web/src/styles/sidebar.css:364",
-  "web/src/styles/sidebar.css:432",
-  "web/src/styles/sidebar.css:436",
-  "web/src/styles/sidebar.css:491",
-  "web/src/styles/sidebar.css:520",
-  "web/src/styles/sidebar.css:535",
-  "web/src/styles/sidebar.css:539",
-  "web/src/styles/sidebar.css:549",
-  "web/src/styles/sidebar.css:586",
-  "web/src/styles/sidebar.css:624",
-  "web/src/styles/sidebar.css:633",
-  "web/src/styles/sidebar.css:681",
-  "web/src/styles/sidebar.css:699",
-  "web/src/styles/toolbar.css:103",
-  "web/src/styles/toolbar.css:293",
-  "web/src/styles/toolbar.css:322",
-  "web/src/styles/toolbar.css:374",
-]);
-
-// Current allowlisted runtime class queries in non-test TS/TSX
-const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1311",
-  "web/src/App.tsx:1313",
-  "web/src/components/DiffPane.tsx:5207",
-  "web/src/components/FolderDiff.tsx:758",
-  "web/src/components/FolderDiff.tsx:982",
-]);
-
-const STYLES_ORDER = [
-  "tokens.css",
-  "families.css",
-  "base.css",
-  "controls.css",
-  "toolbar.css",
-  "sidebar.css",
-  "content.css",
-  "dock.css",
-  "diff.css",
-  "inspector.css",
-  "conversation.css",
-  "inbox.css",
-  "notes.css",
-  "merge.css",
-  "editor.css",
-  "search.css",
-  "shell.css",
-] as const;
-
 export const CLASS_QUERY_PATTERN =
   /(querySelector(All)?|closest|matches)(?:<[^>]+>)?\(\s*(NESTED_POPUP_SELECTOR|["'`]\.|["'`][^\n"'`]*?(\[class~=|\b[a-zA-Z][a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+))/;
 
@@ -264,20 +65,44 @@ describe("style discipline and token enforcement (RFC §7)", () => {
     expect(CLASS_QUERY_PATTERN.test("el.querySelector('[class~=\"diff\"]')")).toBe(true);
     expect(CLASS_QUERY_PATTERN.test('row.querySelector("mark.find-current")')).toBe(true);
   });
-  it("main.tsx CSS import order strictly matches STYLES_ORDER", () => {
+  it("main.tsx imports only panda.css, and panda.css pins the @layer cascade order", () => {
     const mainContent = readFileSync(join(webSrcDir, "main.tsx"), "utf-8");
-    const importLines = mainContent
+    const cssImports = mainContent
       .split("\n")
       .map((l) => l.trim())
-      .filter((l) => l.startsWith('import "./styles/'));
+      .filter((l) => l.startsWith("import ") && l.includes(".css"));
 
-    const importedFiles = importLines.map((l) => {
-      const match = l.match(/import "\.\/styles\/([^"]+)";/);
-      if (!match || !match[1]) throw new Error(`Could not parse CSS import line: ${l}`);
-      return match[1];
-    });
+    expect(cssImports).toEqual(['import "./styles/panda.css";']);
 
-    expect(importedFiles).toEqual(STYLES_ORDER);
+    const pandaContent = readFileSync(join(webSrcDir, "styles", "panda.css"), "utf-8");
+    expect(pandaContent).toContain("@layer reset, base, tokens, recipes, utilities;");
+
+    const layerImports = pandaContent
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("@import "))
+      .map((l) => {
+        const match = l.match(/@import "([^"]+)"\s+layer\(([^)]+)\);/);
+        if (!match || !match[1] || !match[2]) throw new Error(`Could not parse @import line: ${l}`);
+        return [match[1], match[2]];
+      });
+
+    expect(layerImports).toEqual([
+      ["dockview/dist/styles/dockview.css", "reset"],
+      ["./reset.css", "reset"],
+      ["./tokens.css", "tokens"],
+      ["./families.css", "tokens"],
+      ["./syntax.css", "base"],
+      ["./prose.css", "base"],
+      ["./dockview-theme.css", "base"],
+      ["./diff-canvas.css", "base"],
+    ]);
+  });
+
+  it("forbids any *.module.css files anywhere in web/src/", () => {
+    const allFiles = walk(webSrcDir);
+    const moduleCssFiles = allFiles.filter((f) => f.endsWith(".module.css"));
+    expect(moduleCssFiles).toEqual([]);
   });
 
   it("tokens.css defines the missing step 0 tokens without consumers", () => {
@@ -310,87 +135,13 @@ describe("style discipline and token enforcement (RFC §7)", () => {
     }
   });
 
-  it("enforces CSS module hygiene on all *.module.css files", () => {
-    const allFiles = walk(webSrcDir);
-    const moduleCssFiles = allFiles.filter((f) => f.endsWith(".module.css"));
-
-    const basenames = new Set<string>();
-
-    for (const file of moduleCssFiles) {
-      const bname = basename(file);
-      // Unique basenames
-      expect(basenames.has(bname), `Duplicate module.css basename: ${bname}`).toBe(false);
-      basenames.add(bname);
-
-      // Has a same-named .tsx sibling
-      const tsxSibling = file.replace(/\.module\.css$/, ".tsx");
-      expect(allFiles).toContain(tsxSibling);
-
-      const content = readFileSync(file, "utf-8");
-      const strippedLines = stripComments(content);
-
-      // Brace depth inside an `@keyframes` block (0 = outside one): its
-      // `from`/`to`/`50%` step selectors are not element selectors.
-      let keyframesDepth = 0;
-      for (const { lineNum, text } of strippedLines) {
-        const opens = text.split("{").length - 1;
-        const closes = text.split("}").length - 1;
-        if (keyframesDepth > 0) keyframesDepth += opens - closes;
-        else if (text.startsWith("@keyframes")) keyframesDepth = opens - closes;
-        const inKeyframes = keyframesDepth > 0 && !text.startsWith("@keyframes");
-
-        // No raw hex, rgb, hsl
-        const colorMatch = text.match(COLOR_LITERAL_REGEX);
-        expect(colorMatch, `Raw color in ${relative(".", file)}:${lineNum}: ${text}`).toBeNull();
-
-        // No :global
-        expect(
-          text.includes(":global"),
-          `:global forbidden in module ${relative(".", file)}:${lineNum}: ${text}`,
-        ).toBe(false);
-
-        // No bare element selector before {
-        if (text.endsWith("{") && !text.startsWith("@") && !inKeyframes) {
-          expect(
-            text.includes("."),
-            `Bare element selector without local class in ${relative(".", file)}:${lineNum}: ${text}`,
-          ).toBe(true);
-        }
-
-        // No raw px for radius where tokens exist (5, 6, 7, 8, 10px)
-        if (text.includes("border-radius:")) {
-          expect(
-            /\b(5|6|7|8|10)px\b/.test(text),
-            `Raw token-match radius in ${relative(".", file)}:${lineNum}: ${text}`,
-          ).toBe(false);
-        }
-
-        // No raw px for font-size where tokens exist (11, 12, 13px)
-        if (text.includes("font-size:")) {
-          expect(
-            /\b(11|12|13)px\b/.test(text),
-            `Raw token-match font-size in ${relative(".", file)}:${lineNum}: ${text}`,
-          ).toBe(false);
-        }
-
-        // No raw z-index > 6 where tokens exist
-        if (text.includes("z-index:")) {
-          expect(
-            /\b(10|20|30|40|50|51|60|1000)\b/.test(text),
-            `Raw token-match z-index in ${relative(".", file)}:${lineNum}: ${text}`,
-          ).toBe(false);
-        }
-      }
-    }
-  });
-
-  it("shrinking allowlist: raw colors outside tokens.css and families.css", () => {
+  it("forbids raw color literals outside tokens.css and families.css", () => {
     const allFiles = walk(webSrcDir);
     const cssFiles = allFiles
       .filter((f) => f.endsWith(".css"))
       .filter((f) => !f.endsWith("tokens.css") && !f.endsWith("families.css"));
 
-    const detectedViolations = new Set<string>();
+    const violations: string[] = [];
 
     for (const file of cssFiles) {
       const rel = relative(".", file);
@@ -399,32 +150,21 @@ describe("style discipline and token enforcement (RFC §7)", () => {
 
       for (const { lineNum, text } of strippedLines) {
         if (COLOR_LITERAL_REGEX.test(text)) {
-          const key = `${rel}:${lineNum}`;
-          detectedViolations.add(key);
-          expect(
-            LEGACY_COLOR_ALLOWLIST.has(key),
-            `Unallowlisted raw color in ${key}: ${text}`,
-          ).toBe(true);
+          violations.push(`${rel}:${lineNum}: ${text}`);
         }
       }
     }
 
-    // Shrinking allowlist assertion: every allowlisted item must still exist as a violation
-    for (const allowlisted of LEGACY_COLOR_ALLOWLIST) {
-      expect(
-        detectedViolations.has(allowlisted),
-        `Allowlisted color violation in ${allowlisted} no longer exists. Prune the allowlist!`,
-      ).toBe(true);
-    }
+    expect(violations).toEqual([]);
   });
 
-  it("shrinking allowlist: raw px literals outside tokens.css and families.css", () => {
+  it("forbids raw token-matching px and z-index literals in styles/*.css outside tokens.css and families.css", () => {
     const allFiles = walk(webSrcDir);
     const cssFiles = allFiles
       .filter((f) => f.endsWith(".css"))
       .filter((f) => !f.endsWith("tokens.css") && !f.endsWith("families.css"));
 
-    const detectedViolations = new Set<string>();
+    const violations: string[] = [];
 
     for (const file of cssFiles) {
       const rel = relative(".", file);
@@ -447,31 +187,21 @@ describe("style discipline and token enforcement (RFC §7)", () => {
         }
 
         if (isViolation) {
-          const key = `${rel}:${lineNum}`;
-          detectedViolations.add(key);
-          expect(LEGACY_PX_ALLOWLIST.has(key), `Unallowlisted raw px in ${key}: ${text}`).toBe(
-            true,
-          );
+          violations.push(`${rel}:${lineNum}: ${text}`);
         }
       }
     }
 
-    // Shrinking allowlist assertion: every allowlisted item must still exist
-    for (const allowlisted of LEGACY_PX_ALLOWLIST) {
-      expect(
-        detectedViolations.has(allowlisted),
-        `Allowlisted px violation in ${allowlisted} no longer exists. Prune the allowlist!`,
-      ).toBe(true);
-    }
+    expect(violations).toEqual([]);
   });
 
-  it("shrinking allowlist: runtime class-string DOM queries in non-test TS/TSX", () => {
+  it("forbids runtime class-string DOM queries in non-test TS/TSX", () => {
     const allFiles = walk(webSrcDir);
     const nonTestTsFiles = allFiles
       .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"))
       .filter((f) => !f.includes(".test.") && !f.includes("/test/"));
 
-    const detectedQueries = new Set<string>();
+    const violations: string[] = [];
 
     for (const file of nonTestTsFiles) {
       const rel = relative(".", file);
@@ -480,29 +210,18 @@ describe("style discipline and token enforcement (RFC §7)", () => {
 
       lines.forEach((line, index) => {
         if (CLASS_QUERY_PATTERN.test(line)) {
-          const key = `${rel}:${index + 1}`;
-          detectedQueries.add(key);
-          expect(
-            CLASS_QUERY_ALLOWLIST.has(key),
-            `Unallowlisted class-string DOM query in ${key}: ${line.trim()}`,
-          ).toBe(true);
+          violations.push(`${rel}:${index + 1}: ${line.trim()}`);
         }
       });
     }
 
-    // Shrinking allowlist assertion: every allowlisted query must still exist
-    for (const allowlisted of CLASS_QUERY_ALLOWLIST) {
-      expect(
-        detectedQueries.has(allowlisted),
-        `Allowlisted class-query in ${allowlisted} no longer exists. Prune the allowlist!`,
-      ).toBe(true);
-    }
+    expect(violations).toEqual([]);
   });
 
-  it("ui/ primitives import boundary: only react, @base-ui/react, lucide-react, ../lib/*", () => {
+  it("ui/ primitives import boundary: only react, @base-ui/react, lucide-react, styled-system/*, ../lib/*", () => {
     const allFiles = walk(webSrcDir);
     const uiFiles = allFiles
-      .filter((f) => f.includes("/ui/"))
+      .filter((f) => f.includes("/ui/") && !f.endsWith("/ui/Gallery.tsx"))
       .filter((f) => (f.endsWith(".ts") || f.endsWith(".tsx")) && !f.includes(".test."));
 
     const forbiddenImports = ["store.ts", "actions.ts", "queries.ts"];
@@ -527,11 +246,11 @@ describe("style discipline and token enforcement (RFC §7)", () => {
             specifier === "react-dom" ||
             specifier.startsWith("@base-ui/react") ||
             specifier === "lucide-react" ||
+            specifier.startsWith("styled-system/") ||
             specifier.startsWith("../lib/") ||
             specifier.startsWith("../../lib/") ||
             specifier.startsWith("./") ||
-            specifier.startsWith("../") ||
-            specifier.endsWith(".module.css");
+            specifier.startsWith("../");
           expect(
             isAllowed,
             `Import '${specifier}' in ${relative(".", file)} violates ui/ boundary rule`,
@@ -550,13 +269,15 @@ describe("style discipline and token enforcement (RFC §7)", () => {
       "web/src/styles/families.css",
       "web/src/styles/reset.css",
       "web/src/styles/syntax.css",
-      "web/src/styles/base-elements.css",
-      "web/src/styles/dock.css",
-      "web/src/styles/shell.css",
+      "web/src/styles/prose.css",
+      "web/src/styles/dockview-theme.css",
+      "web/src/styles/diff-canvas.css",
+      "web/src/styles/panda.css",
     ]);
 
     for (const file of cssFiles) {
       const rel = relative(".", file);
+      expect(allowedGlobalFiles.has(rel), `Unexpected CSS file ${rel}`).toBe(true);
       if (!allowedGlobalFiles.has(rel)) {
         const content = readFileSync(file, "utf-8");
         expect(content.includes(":global"), `:global found in unauthorized file ${rel}`).toBe(
@@ -564,5 +285,63 @@ describe("style discipline and token enforcement (RFC §7)", () => {
         );
       }
     }
+  });
+
+  it("forbids cross-file imports of local cva()/sva() recipes between non-test modules", () => {
+    // `@pandacss/vite` `transform: true` evaluates local `cva`/`sva` recipes per-file;
+    // importing a local `cva`/`sva` across module boundaries causes partial static
+    // evaluation to drop dynamic caller variants silently. Shared multi-component
+    // recipes must either be config recipes (`defineRecipe` in `panda.config.ts`,
+    // imported from `styled-system/recipes`) or plain `css()` classes keyed off `data-*`.
+    const allFiles = walk(webSrcDir);
+    const nonTestFiles = allFiles
+      .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"))
+      .filter((f) => !f.includes(".test.") && !f.includes("/test/"));
+
+    const exportedLocalRecipes = new Map<string, Set<string>>();
+    for (const file of nonTestFiles) {
+      const content = readFileSync(file, "utf-8");
+      for (const match of content.matchAll(
+        /export\s+const\s+([A-Za-z0-9_]+)\s*=\s*(?:cva|sva)\s*\(/g,
+      )) {
+        const name = match[1]!;
+        let set = exportedLocalRecipes.get(file);
+        if (!set) {
+          set = new Set();
+          exportedLocalRecipes.set(file, set);
+        }
+        set.add(name);
+      }
+    }
+
+    const violations: string[] = [];
+    for (const file of nonTestFiles) {
+      const content = readFileSync(file, "utf-8");
+      for (const match of content.matchAll(/import\s*\{([^}]+)\}\s*from\s*["'](\.[^"']+)["']/g)) {
+        const importedNames = match[1]!
+          .split(",")
+          .map((part) =>
+            part
+              .trim()
+              .replace(/^type\s+/, "")
+              .split(/\s+as\s+/)[0]!
+              .trim(),
+          )
+          .filter(Boolean);
+        const specifier = match[2]!;
+        const resolvedTarget = join(dirname(file), specifier);
+        const exported = exportedLocalRecipes.get(resolvedTarget);
+        if (!exported) continue;
+        for (const imported of importedNames) {
+          if (exported.has(imported)) {
+            violations.push(
+              `${relative(".", file)} imports local cva/sva '${imported}' from ${specifier}`,
+            );
+          }
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });

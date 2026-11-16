@@ -1,16 +1,175 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { TriangleAlert, X } from "lucide-react";
-import { cx } from "../lib/cx.ts";
+import { css, cva, cx } from "styled-system/css";
+import { button } from "styled-system/recipes";
+import { IconButton, Segmented, type SegmentedOption } from "@/ui";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { closeLightbox, useUi } from "../store.ts";
-import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
-import styles from "./ImageLightbox.module.css";
 
 const ZOOM_OPTIONS: ReadonlyArray<SegmentedOption<"fit" | "actual">> = [
   { value: "fit", label: "Fit" },
   { value: "actual", label: "100%" },
 ];
+
+const backdropClass = css({
+  position: "fixed",
+  inset: "0",
+  background: "backdrop",
+  zIndex: "backdrop",
+  display: "flex",
+  flexDirection: "column",
+});
+
+const headerClass = css({
+  paddingBlock: "2",
+  paddingInline: "4",
+  background: "bg.raised",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "4",
+  flex: "none",
+  zIndex: "raised",
+});
+
+const titleWrapClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  overflow: "hidden",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const titleClass = css({
+  fontWeight: "semibold",
+  color: "text",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  maxWidth: "[400px]",
+});
+
+const dimsClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const actionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  flex: "none",
+});
+
+const openExternalLinkClass = css({
+  textDecoration: "none",
+});
+
+const viewportClass = css({
+  position: "relative",
+  flex: "[1]",
+  minHeight: "[0]",
+  minWidth: "[0]",
+  overflow: "auto",
+  display: "flex",
+  boxSizing: "border-box",
+  padding: "5",
+  backgroundColor: "bg.sunken",
+  backgroundImage:
+    "[linear-gradient(45deg, {colors.border.muted} 25%, transparent 25%), linear-gradient(-45deg, {colors.border.muted} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, {colors.border.muted} 75%), linear-gradient(-45deg, transparent 75%, {colors.border.muted} 75%)]",
+  backgroundSize: "[{spacing.6} {spacing.6}]",
+  backgroundPosition:
+    "[0 0, 0 {spacing.3}, {spacing.3} calc(-1 * {spacing.3}), calc(-1 * {spacing.3}) 0]",
+});
+
+const imageContainerRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  variants: {
+    zoom: {
+      fit: {
+        width: "full",
+        height: "full",
+        minWidth: "[0]",
+        minHeight: "[0]",
+      },
+      actual: {
+        // oxlint-disable-next-line @pandacss/no-margin-properties -- centers oversized 100% image inside scrollable viewport
+        margin: "auto",
+        minWidth: "max-content",
+        minHeight: "max-content",
+      },
+    },
+  },
+});
+
+const lightboxImageRecipe = cva({
+  base: {
+    display: "block",
+    borderRadius: "sm",
+    boxShadow: "pop",
+  },
+  variants: {
+    zoom: {
+      fit: {
+        maxWidth: "full",
+        maxHeight: "full",
+        width: "full",
+        height: "full",
+        objectFit: "contain",
+        cursor: "zoom-in",
+      },
+      actual: {
+        maxWidth: "none",
+        maxHeight: "none",
+        width: "auto",
+        height: "auto",
+        cursor: "zoom-out",
+      },
+    },
+  },
+});
+
+const statusBoxRecipe = cva({
+  base: {
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- centers loading/error message in flex viewport
+    margin: "auto",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "3",
+    color: "text.muted",
+    fontSize: "caption",
+    padding: "6",
+  },
+  variants: {
+    tone: {
+      loading: {},
+      error: {
+        textAlign: "center",
+      },
+    },
+  },
+});
+
+const warningIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- .mark-icon trailing spacing before message
+  marginInlineEnd: "[0.3em]",
+});
 
 export const ImageLightbox = (): ReactNode => {
   const image = useUi((state) => state.lightboxImage);
@@ -32,7 +191,7 @@ export const ImageLightbox = (): ReactNode => {
 
   return (
     <div
-      className={styles["backdrop"]}
+      className={backdropClass}
       role="dialog"
       aria-modal="true"
       aria-label={`Enlarged image: ${displayName}`}
@@ -40,18 +199,18 @@ export const ImageLightbox = (): ReactNode => {
         if (e.target === e.currentTarget) closeLightbox();
       }}
     >
-      <div className={styles["header"]}>
-        <div className={styles["title-wrap"]}>
-          <span className={styles["title"]} title={displayName}>
+      <div className={headerClass}>
+        <div className={titleWrapClass}>
+          <span className={titleClass} title={displayName}>
             {displayName}
           </span>
           {dims && (
-            <span className={styles["dims"]}>
+            <span className={dimsClass}>
               {dims.width} × {dims.height}px
             </span>
           )}
         </div>
-        <div className={styles["actions"]}>
+        <div className={actionsClass}>
           {loaded && !error && (
             <Segmented<"fit" | "actual">
               value={zoom}
@@ -65,46 +224,45 @@ export const ImageLightbox = (): ReactNode => {
             href={image.url}
             target="_blank"
             rel="noreferrer"
-            className="btn btn-ghost btn-sm"
+            className={cx(button({ variant: "ghost", size: "sm" }), openExternalLinkClass)}
             aria-label="Open original image in new tab"
           >
             Open external
           </a>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+          <IconButton
+            variant="ghost"
+            size="sm"
             onClick={closeLightbox}
             aria-label="Close image viewer"
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
+            icon={<X size={14} aria-hidden="true" />}
+          />
         </div>
       </div>
 
       <div
-        className={styles["viewport"]}
+        className={viewportClass}
         onClick={(e) => {
           if (e.target === e.currentTarget) closeLightbox();
         }}
       >
         {!loaded && !error && (
-          <div className={styles["loading"]}>
+          <div className={statusBoxRecipe({ tone: "loading" })}>
             <Spinner size="lg" />
             <span>Loading image…</span>
           </div>
         )}
 
         {error && (
-          <div className={styles["error"]}>
+          <div className={statusBoxRecipe({ tone: "error" })}>
             <span>
-              <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
+              <TriangleAlert size={14} className={warningIconClass} aria-hidden="true" />
               Failed to load image
             </span>
           </div>
         )}
 
         <div
-          className={zoom === "fit" ? styles["image-container"] : styles["image-container-actual"]}
+          className={imageContainerRecipe({ zoom })}
           onClick={(e) => {
             if (e.target === e.currentTarget) closeLightbox();
           }}
@@ -113,7 +271,7 @@ export const ImageLightbox = (): ReactNode => {
             src={image.url}
             alt={image.alt ?? ""}
             title={zoom === "fit" ? "Click to zoom to 100%" : "Click to fit to window"}
-            className={cx(styles["image"], zoom === "fit" ? styles["fit"] : styles["actual"])}
+            className={lightboxImageRecipe({ zoom })}
             style={{
               display: error ? "none" : "block",
               opacity: loaded ? 1 : 0,

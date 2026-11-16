@@ -131,7 +131,7 @@ purr uses a restrained semantic token architecture resolved before first paint v
 
 ### Tertiary
 
-- **Danger & Deletions** (`--red` / `--red-fg`): Diff deletion washes (`--del-bg`, `--del-gutter`, `--del-emph`), closed PR badges, failing checks, destructive `.btn-danger` actions, and admin-bypass warnings (shifts to accessible orange with dark `--red-fg` in dark colorblind mode).
+- **Danger & Deletions** (`--red` / `--red-fg`): Diff deletion washes (`--del-bg`, `--del-gutter`, `--del-emph`), closed PR badges, failing checks, destructive `<Button variant="danger">` actions, and admin-bypass warnings (shifts to accessible orange with dark `--red-fg` in dark colorblind mode).
 - **Caution & Pending Sync** (`--yellow`): Offline outbox indicators, stale comparison notices, warning merge strips, and word-occurrence highlights.
 - **Merged State** (`--purple`): GitHub's canonical "done" hue for merged PR state chips and indicators.
 
@@ -146,7 +146,7 @@ purr uses a restrained semantic token architecture resolved before first paint v
 
 **The Single Interactive Voice Rule.** Every UI submit and primary action (`Review`, `Comment`, `Reply`, `Save`) uses `--primary` with `--primary-fg` (Purr Indigo on Purr defaults), and always-mounted empty secondary composers stay quiet (`--control-bg`) until the user enters text.
 
-**The Verdict Gate Rule.** `--green` as a solid control fill is reserved exclusively for the gated Merge action (`.btn-verdict` / `.merge-box .btn-primary` + its joined method caret), while checkboxes and line review marks wear Purr Indigo (`--comment-pin-bg`). This preserves GitHub's "go live" muscle memory while keeping everyday review actions unified and immune to colorblind diff-hue remapping.
+**The Verdict Gate Rule.** `--green` as a solid control fill is reserved exclusively for the gated Merge action (`<Button variant="verdict">` + `MergeBox`'s joined method caret), while checkboxes and line review marks wear Purr Indigo (`--comment-pin-bg`). This preserves GitHub's "go live" muscle memory while keeping everyday review actions unified and immune to colorblind diff-hue remapping.
 
 **The Quiet Toggle Rule.** Binary toggles (`Wrap`, `Whitespace`, `Hide reviewed`, panel switches) never fill with solid `--accent` when pressed. Active toggles step quietly onto `--control-bg` with `--hairline` framing and `--text` ink so only true primary actions carry saturated fill.
 
@@ -173,7 +173,7 @@ purr uses a restrained semantic token architecture resolved before first paint v
 
 ## Layout
 
-purr uses a fixed-viewport, non-scrolling outer desktop frame (`100vh`, `overflow-x: clip`) divided into a unified top toolbar (`.tb-toolbar`, `44px` in browser / `52px` unified-toolbar height on macOS desktop), a `30px` multi-PR document tab strip, and a resizable three-column flex/dock workspace:
+purr uses a fixed-viewport, non-scrolling outer desktop frame (`100vh`, `overflow-x: clip`) divided into a unified top toolbar (`Toolbar`, `44px` in browser / `52px` unified-toolbar height on macOS desktop), a `30px` multi-PR document tab strip, and a resizable three-column flex/dock workspace:
 
 1. **Left Navigator (`260px` default, `col-resize`):** Split vertically between an upper `Scopes + Commits` rail and a lower `Files` source list, separated by a fixed compact filter bar and pinned bottom search foot.
 2. **Center Diff Dock (`flex: 1`, `min-width: 0`):** Sticky `37px` file/jump bar and `28px` hunk headers above plain (`≤ 5,000` lines) or `IntersectionObserver`-chunked (`> 800` lines) diff tables isolated with `contain: layout paint`.
@@ -210,53 +210,53 @@ Corner geometry stays crisp and compact so dense toolbars and code tables align 
 
 ### Buttons
 
-All buttons share a single crisp silhouette (`6px` `--r-control` radius in forms/panes and `7px` `--r-md` in the `28px` top toolbar, `510`/`590` weight, `aria-busy` single-flight progressive spinner support).
+All buttons share a single crisp silhouette (`6px` `--r-control` radius in forms/panes and `7px` `--r-md` in the `28px` top toolbar, `510`/`590` weight, `aria-busy` single-flight progressive spinner support) via `@/ui` `<Button>` and `<IconButton>` (backed by `buttonRecipe` in `panda.config.ts`).
 
-- **Primary (`Button variant="primary"` / `.btn-primary`):** `--primary` background, `--primary-fg` text, `--shadow-tb-primary` bevel, shifting away from `--primary-fg` on hover via `--primary-hover-bg`. Used for `Review` and active composer submits (`Comment`, `Reply`, `Save`, `Sign in`).
-- **Verdict (`Button variant="verdict"` / `.btn-verdict` / `.merge-box .btn-primary`):** `--green` background, `--green-fg` text, `--shadow-tb-primary`, shifting away from `--green-fg` on hover via `--verdict-hover-bg`. Used exclusively for the two-step Merge split button and Confirm gate in `MergeBox`.
-- **Secondary (`.btn`):** `--bg-sunken` background with `1px solid var(--border)` (`--text-muted` border on hover), or quiet `--control-bg` in idle secondary composers.
-- **Ghost & Quiet (`.btn-ghost`, `.md-editor-toolbar-btn`):** Transparent at rest with `--text-muted` ink, stepping onto `--control-bg` and `--text` on hover. Used for toolbar icons, `Cancel`, and Markdown formatting actions.
-- **Danger (`.btn-danger`):** Transparent with `1px solid var(--red)` and `--red` text at rest; fills solid `--red` with `--red-fg` on hover/focus.
+- **Primary (`<Button variant="primary">`):** `--primary` background, `--primary-fg` text, `--shadow-tb-primary` bevel, shifting away from `--primary-fg` on hover via `--primary-hover-bg`. Used for `Review` and active composer submits (`Comment`, `Reply`, `Save`, `Sign in`).
+- **Verdict (`<Button variant="verdict">`):** `--green` background, `--green-fg` text, `--shadow-tb-primary`, shifting away from `--green-fg` on hover via `--verdict-hover-bg`. Used exclusively for the two-step Merge split button and Confirm gate in `MergeBox`.
+- **Secondary (`<Button>` / `variant="default"`):** `--bg-sunken` background with `1px solid var(--border)` (`--text-muted` border on hover), or `variant="quiet"` (`--control-bg`) in idle secondary composers.
+- **Ghost & Quiet (`<Button variant="ghost">`, `<IconButton variant="ghost">`):** Transparent at rest with `--text-muted` ink, stepping onto `--control-bg` and `--text` on hover. Used for toolbar icons, `Cancel`, and Markdown formatting actions.
+- **Danger (`<Button variant="danger">`):** Transparent with `1px solid var(--red)` and `--red` text at rest; fills solid `--red` with `--red-fg` on hover/focus.
 
 ### Segmented Controls & Toggles
 
 One universal pick-one control across the entire application—never mismatched pill groups or solid-blue tabs.
 
-- **Segmented (`Segmented`, `.tree-toggle`, `.segmented-group`, `.jb-context-seg`):** `--control-bg` recessed track (`--r-md` `7px` outer radius, `1px–2px` padding) holding transparent buttons that lift onto `--control-raised` with `--shadow-seg-active` and `--w-medium` when `aria-pressed="true"`.
-- **Binary Toggle (`Toggle`, `.btn-toggle`):** Quiet button that adopts `--control-bg` fill, `--hairline` border, and `--text` ink when `aria-pressed="true"`.
+- **Segmented (`<Segmented>` from `@/ui`):** `--control-bg` recessed track (`--r-md` `7px` outer radius, `1px` padding) holding transparent buttons that lift onto `--control-raised` with `--shadow-seg-active` and `--w-medium` when `aria-pressed="true"` / `aria-checked="true"`.
+- **Binary Toggle (`<Toggle>` from `@/ui`):** Quiet button that adopts `--control-bg` fill, `--hairline` border, and `--text` ink when `aria-pressed="true"`.
 
-### Chips
+### Chips & Badges
 
-- **Style:** `18px` height, `999px` pill radius, `11px` font, `0 7px` padding, borderless `--control-bg` neutral default.
-- **State:** Semantic PR states mix 16% of `--green` (open), `--purple` (merged), or `--red` (closed) into `transparent` with matching semantic text.
+- **Style (`<Chip>` / `<Badge>` from `@/ui`):** `18px` height, `999px` pill radius, `11px` font, `0 7px` padding, borderless `--control-bg` neutral default on `<Chip>`.
+- **State (`<Badge tone="success" | "done" | "danger" | "warning">`):** Semantic PR states mix `--green` (open), `--purple` (merged), `--red` (closed), or `--yellow` (draft/warning) into `transparent` with matching semantic text.
 
 ### Inputs & Composers
 
-- **Style:** `--bg` field surface inside `--r-control` (`6px`) `1px solid var(--border)` stroke; focus-visible adds a `3px` outer ring of `color-mix(in srgb, var(--accent) 40%, transparent)`.
-- **Composer Discipline:** `Write | Preview` sits left and ghost formatting icons sit right on one wrapping header row. Always-mounted secondary composers (`ConversationReply`) keep their submit button quiet while `:placeholder-shown` is true, promoting to `--accent` as soon as a draft is typed.
+- **Style (`<TextInput>` / `<MarkdownEditor>`):** `--bg` field surface inside `--r-control` (`6px`) `1px solid var(--border-muted)` stroke; focus-visible adds a `3px` outer ring of `color-mix(in srgb, var(--accent) 40%, transparent)`.
+- **Composer Discipline:** `Write | Preview` (`<Segmented size="mini">`) sits left and ghost formatting icons sit right on one wrapping header row. Always-mounted secondary composers (`ConversationReply`) keep their submit button quiet while `:placeholder-shown` / `data-empty="true"` holds, promoting to `--primary` as soon as a draft is typed.
 
 ### Navigation
 
-- **Source List (`.sb-row`):** `26px` single-line / `40px` two-line rows on `--bg-sunken`, `--r-sm` (`5px`) radius, zero transition latency (`transition: none !important`). Selected rows take `--selection-quiet` when unfocused and solid `--accent` (`--accent-fg`) when `.sidebar:focus-within` holds keyboard focus.
-- **Document Tabs (`.doctab`, `.dock-tab`):** `30px` strip on `--bg-sunken`; the active PR tab steps onto `--bg` with a crisp `2px` `--accent` top edge (`inset 0 2px 0 var(--accent)`).
+- **Source List (`[data-sb-row]` in `FilePane` / `CommitRail`):** `26px` single-line / `40px` two-line rows on `--bg-sunken`, `--r-sm` (`5px`) radius, zero transition latency (`transition: "[none]"`). Selected rows take `--selection-quiet` when unfocused and solid `--accent` (`--accent-fg`) when `[data-sidebar]:focus-within` holds keyboard focus.
+- **Document Tabs (`[data-dock-tab]` in `PrDock`):** `30px` strip on `--bg-sunken`; the active PR tab steps onto `--bg` with a crisp `2px` `--accent` top edge (`inset 0 2px 0 var(--accent)`).
 
 ### PR Capsule & Blob Review Marks
 
-- **PR Capsule (`.tb-capsule`):** Centered in the top toolbar, pairing the semantic PR state chip, monospace `owner/repo#number`, truncated bold title, CI rollup, and tabular review progress behind container-query responsive collapsing.
+- **PR Capsule (`[data-capsule]` in `Toolbar`):** Centered in the top toolbar, pairing the semantic PR state `<Badge>`, monospace `owner/repo#number`, truncated bold title, CI rollup, and tabular review progress behind container-query responsive collapsing.
 - **Blob Review Marks:** Tri-state file checkboxes (unreviewed, partial, reviewed at head blob) and gutter mark pills that persist across commits whenever a file's git blob OID is unchanged.
 
 ## Do's and Don'ts
 
 ### Do:
 
-- **Do** route every new color, radius, font size, and z-index through `web/src/styles/tokens.css` so all 15 theme families and both color-vision modes stay contrast-pinned (`web/src/styles.test.ts`).
-- **Do** use `--primary` for primary UI actions (`--accent` for links/focus) and reserve `--green` button fills on Purr themes strictly for the Merge verdict gate.
-- **Do** reuse the single raised-thumb `Segmented` recipe for every mutually exclusive view/mode switch (`Unified|Split`, `Flat|Tree`, `Write|Preview`, `3|12|Full`, Settings toggles).
-- **Do** keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (`Kbd`), and `--accent` focus choreography rather than inventing theme-breaking hard-coded colors.
+- **Do** compose UI from sealed `@/ui` primitives (`web/src/ui/index.ts`, visual matrix at `/#__ui-gallery`) and route every theme-dependent token through `web/src/styles/tokens.css` + `panda.config.ts` (`bun run codegen`) so all 15 theme families and both color-vision modes stay contrast-pinned (`web/src/styles.test.ts`).
+- **Do** use `--primary` (`<Button variant="primary">`) for primary UI actions (`--accent` for links/focus) and reserve `--green` button fills (`<Button variant="verdict">`) on Purr themes strictly for the Merge verdict gate.
+- **Do** reuse the single raised-thumb `<Segmented>` primitive for every mutually exclusive view/mode switch (`Unified|Split`, `Flat|Tree`, `Write|Preview`, `3|12|Full`, Settings toggles).
+- **Do** keep zero-diff surfaces (Landing, PR Finder, Session Ledger) expressive through crisp typography, keyboard caps (`<Kbd>`), and `--accent` focus choreography rather than inventing theme-breaking hard-coded colors.
 
 ### Don't:
 
-- **Don't** write raw hex, `rgb()`, or `hsl()` literals in component or module stylesheets (enforced by `web/src/styleDiscipline.test.ts`).
-- **Don't** fill pressed binary toggles (`.btn-toggle[aria-pressed="true"]`) with solid `--accent` or style segmented controls as `999px` bordered pills.
+- **Don't** create `*.module.css` files, use `!important`, override atomic Panda classes via `cx(base, override)` (add `cva`/`sva` variants instead), or write raw hex / `rgb()` / `hsl()` literals outside `tokens.css` and `families.css` (enforced by `oxlint` and `web/src/styleDiscipline.test.ts`).
+- **Don't** fill pressed binary toggles (`<Toggle pressed>`) with solid `--accent` or style segmented controls as `999px` bordered pills.
 - **Don't** use ALL-CAPS tracked-out kickers/eyebrows above sidebar groups or headings.
-- **Don't** attach CSS transitions to list rows, diff rows, or keyboard selection highlights (`transition: none !important` keeps `j`/`k` and arrow stepping instant).
+- **Don't** attach CSS transitions to list rows, diff rows, or keyboard selection highlights (`transition: "[none]"` keeps `j`/`k` and arrow stepping instant).

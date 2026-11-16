@@ -10,6 +10,8 @@ import {
 } from "react";
 import type { PrRefPayload, SessionPayload } from "@purr/api-types";
 import { LucideProvider } from "lucide-react";
+import { css } from "styled-system/css";
+import { Button } from "@/ui";
 
 import {
   cycleContext,
@@ -1187,6 +1189,49 @@ const CLONE_HINT_DELAY_MS = 5000;
  * exercised directly with fake timers rather than through the full
  * session-build flow, which would need a hanging fetch plus every other
  * query the app boots with just to reach this view. */
+const prLoadingClass = css({
+  display: "flex",
+  flex: "[1]",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "[safe center]",
+  gap: "loadingGap",
+  minHeight: "[0]",
+  overflowY: "auto",
+  padding: "6",
+  color: "text",
+});
+
+const prLoadingHintClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const layoutClass = css({
+  display: "flex",
+  flex: "[1]",
+  minHeight: "[0]",
+  overflowX: "clip",
+});
+
+const contentClass = css({
+  flex: "[1]",
+  display: "flex",
+  flexDirection: "column",
+  minWidth: "[0]",
+});
+
+const colResizeHandleClass = css({
+  flex: "none",
+  width: "[6px]",
+  cursor: "col-resize",
+  background: "transparent",
+  "&:hover, &:active": {
+    background: "accent",
+    opacity: "[0.4]",
+  },
+});
+
 export const SessionLoadingView = ({
   pr,
 }: {
@@ -1210,9 +1255,9 @@ export const SessionLoadingView = ({
   const policy = useBootQuery(true).data?.historyPolicy;
   const shallowFirst = policy !== undefined && policy !== "eager";
   return (
-    <main className="pr-loading" aria-busy="true">
+    <main data-pr-loading="" className={prLoadingClass} aria-busy="true">
       <KrakenLoadingLine text={`Opening ${pr.owner}/${pr.repo}#${pr.number}…`} startAt="bubbles" />
-      <p className="pr-loading-hint">
+      <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {shallowFirst
           ? "Fetching this PR's commits — the repo's full history downloads afterwards."
           : pastDelay
@@ -1308,9 +1353,9 @@ export const App = (): ReactNode => {
   useEffect(() => {
     if (prevPrRef.current !== pr) {
       if (pr === null && prevPrRef.current !== null) {
-        document.querySelector<HTMLElement>(".tb-browse-heading")?.focus();
+        document.querySelector<HTMLElement>("[data-browse-heading]")?.focus();
       } else if (pr !== null && prevPrRef.current === null) {
-        document.querySelector<HTMLElement>(".tb-sessions-trigger")?.focus();
+        document.querySelector<HTMLElement>('[data-focus-fallback="sessions-trigger"]')?.focus();
       }
       prevPrRef.current = pr;
     }
@@ -1339,7 +1384,8 @@ export const App = (): ReactNode => {
     session.isError &&
     !(session.error instanceof DiscardedResponseError) ? (
     <main
-      className="pr-loading"
+      data-pr-loading=""
+      className={prLoadingClass}
       role="alert"
       id={panelId}
       aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
@@ -1347,7 +1393,7 @@ export const App = (): ReactNode => {
       <p>
         Could not open {pr.owner}/{pr.repo}#{pr.number}
       </p>
-      <p className="pr-loading-hint">
+      <p data-pr-loading-hint="" className={prLoadingHintClass}>
         {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
           "purr's local copy of this PR is gone"
         ) : isSnapshotChangedError(session.error) ? (
@@ -1393,15 +1439,15 @@ export const App = (): ReactNode => {
         (session.error.code === "not-found-or-inaccessible" ||
           session.error.code === "forbidden") &&
         typeof session.error.payload.hint === "string" && (
-          <p className="pr-loading-hint">{patHintMessage(session.error.payload.hint)}</p>
+          <p data-pr-loading-hint="" className={prLoadingHintClass}>
+            {patHintMessage(session.error.payload.hint)}
+          </p>
         )}
       {(session.error instanceof ApiError && session.error.code === "local-copy-gone") ||
       isSnapshotChangedError(session.error) ? (
-        <SnapshotRefreshButton className="btn" />
+        <SnapshotRefreshButton variant="default" size="md" />
       ) : (
-        <button type="button" className="btn" onClick={() => void session.refetch()}>
-          Try again
-        </button>
+        <Button onClick={() => void session.refetch()}>Try again</Button>
       )}
       <MergeOperationsWithoutSession />
     </main>
@@ -1411,7 +1457,8 @@ export const App = (): ReactNode => {
     // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
     // working while the build runs.
     <main
-      className="pr-loading"
+      data-pr-loading=""
+      className={prLoadingClass}
       id={panelId}
       aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
     >
@@ -1422,7 +1469,8 @@ export const App = (): ReactNode => {
     </main>
   ) : (
     <main
-      className="layout"
+      data-layout=""
+      className={layoutClass}
       id={panelId}
       aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
     >
@@ -1434,14 +1482,15 @@ export const App = (): ReactNode => {
             splitHandleProps={splitHandle.handleProps}
           />
           <div
-            className="sidebar-resize-handle"
+            data-resize-handle="sidebar"
+            className={colResizeHandleClass}
             aria-label="Resize the sidebar"
             title="Drag to resize (double-click to reset)"
             {...widthHandle.handleProps}
           />
         </>
       )}
-      <section className="content">
+      <section data-content="" className={contentClass}>
         <JumpBar />
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
@@ -1453,7 +1502,8 @@ export const App = (): ReactNode => {
       {inspectorOpen && (
         <>
           <div
-            className="inspector-resize-handle conversation-resize-handle"
+            data-resize-handle="inspector"
+            className={colResizeHandleClass}
             aria-label="Resize the inspector"
             title="Drag to resize (double-click to reset)"
             {...inspectorHandle.handleProps}

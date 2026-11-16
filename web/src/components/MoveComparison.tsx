@@ -69,11 +69,547 @@ import {
   useSession,
 } from "../queries.ts";
 import { useUi } from "../store.ts";
+import { css, cva, cx, sva } from "styled-system/css";
+import { Button, IconButton, Spacer } from "@/ui";
 import { Spinner } from "./Spinner.tsx";
 import { formatSymbolMoveBadge } from "./MoveMarkers.tsx";
-import styles from "./MoveComparison.module.css";
 
 const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in the file diff.";
+
+const backdropClass = css({
+  position: "fixed",
+  inset: "0",
+  background: "backdrop",
+  zIndex: "sheet",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: "7",
+});
+
+const dialogClass = css({
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "lg",
+  boxShadow: "pop",
+  width: "[min(1100px, 95vw)]",
+  maxHeight: "[85vh]",
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+  fontFamily: "sans",
+});
+
+const headerClass = css({
+  paddingBlock: "5",
+  paddingInline: "6",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline",
+  background: "bg.sunken",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const titleRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "5",
+});
+
+const titleGroupClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "5",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+});
+
+const titleClass = css({
+  flex: "none",
+  whiteSpace: "nowrap",
+  fontSize: "title",
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const titlePathClass = css({
+  minWidth: "[0]",
+  fontFamily: "mono",
+  fontWeight: "semibold",
+  color: "text.muted",
+  textOverflow: "ellipsis",
+  overflow: "hidden",
+  whiteSpace: "nowrap",
+});
+
+const moveBadgeRecipe = cva({
+  base: {
+    display: "inline-flex",
+    flex: "none",
+    whiteSpace: "nowrap",
+    alignItems: "center",
+    paddingBlock: "px",
+    paddingInline: "3",
+    borderRadius: "full",
+    fontSize: "xs",
+    textTransform: "uppercase",
+    fontWeight: "semibold",
+    letterSpacing: "[0.04em]",
+    lineHeight: "[14px]",
+    borderWidth: "1px",
+    borderStyle: "solid",
+  },
+  variants: {
+    kind: {
+      exact: {
+        background: "[color-mix(in srgb, {colors.green} 15%, transparent)]",
+        color: "green",
+        borderColor: "[color-mix(in srgb, {colors.green} 30%, transparent)]",
+      },
+      edited: {
+        background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+        color: "yellow",
+        borderColor: "[color-mix(in srgb, {colors.yellow} 30%, transparent)]",
+      },
+    },
+  },
+});
+
+const headerActionsClass = css({
+  display: "flex",
+  flex: "none",
+  alignItems: "center",
+  gap: "3",
+  whiteSpace: "nowrap",
+});
+
+const contextControlsClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+});
+
+const contextSegRecipe = sva({
+  slots: ["root", "item"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      background: "control.bg",
+      borderRadius: "md",
+      padding: "px",
+      gap: "px",
+      height: "[20px]",
+      border: "none",
+    },
+    item: {
+      background: "transparent",
+      border: "none",
+      fontFamily: "[inherit]",
+      fontSize: "caption",
+      paddingBlock: "0",
+      paddingInline: "2",
+      height: "[18px]",
+      borderRadius: "sm",
+      color: "text.quiet",
+      cursor: "pointer",
+      display: "inline-flex",
+      alignItems: "center",
+      userSelect: "none",
+      "&:hover:not(:disabled)": {
+        color: "text",
+      },
+      "&:disabled": {
+        opacity: "[0.4]",
+        cursor: "not-allowed",
+      },
+      "&[aria-pressed='true']": {
+        background: "control.raised",
+        color: "text",
+        boxShadow: "segActive",
+        fontWeight: "medium",
+      },
+    },
+  },
+});
+
+const contextSegClasses = contextSegRecipe();
+
+const contextBadgeClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  paddingBlock: "0",
+  paddingInline: "1",
+});
+
+const contextLoadingClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const markBothRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    fontSize: "body",
+    fontWeight: "normal",
+    color: "text",
+    userSelect: "none",
+    cursor: "pointer",
+    paddingBlock: "1",
+    paddingInline: "2",
+    borderRadius: "sm",
+    "&:hover": {
+      background: "control.bg",
+    },
+    "& input[type='checkbox']": {
+      cursor: "pointer",
+      // oxlint-disable-next-line @pandacss/no-margin-properties -- reset UA checkbox margin
+      margin: "0",
+      width: "[12px]",
+      height: "[12px]",
+    },
+  },
+  variants: {
+    disabled: {
+      true: {
+        opacity: "[0.5]",
+        cursor: "not-allowed",
+        "& input[type='checkbox']": {
+          cursor: "not-allowed",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    disabled: false,
+  },
+});
+
+const errorBannerClass = css({
+  paddingBlock: "2",
+  paddingInline: "4",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- alert inset inside header
+  marginTop: "2",
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInline: "6",
+  background: "[color-mix(in srgb, {colors.red} 15%, {colors.bg.raised})]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "red",
+  borderRadius: "sm",
+  color: "text",
+  fontSize: "caption",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "2",
+});
+
+const subheadClass = css({
+  display: "grid",
+  gridTemplateColumns: "[1fr 1fr]",
+  gap: "6",
+  alignItems: "start",
+  fontSize: "caption",
+});
+
+const endpointColumnClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  minWidth: "[0]",
+});
+
+const endpointRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  overflow: "hidden",
+});
+
+const endpointLabelClass = css({
+  color: "text.muted",
+  fontWeight: "medium",
+  flexShrink: "[0]",
+});
+
+const endpointPathClass = css({
+  fontFamily: "mono",
+  fontWeight: "semibold",
+  textOverflow: "ellipsis",
+  overflow: "hidden",
+  whiteSpace: "nowrap",
+});
+
+const endpointRangeClass = css({
+  color: "text.muted",
+  flexShrink: "[0]",
+});
+
+const oldPlaceStatusRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const bodyClass = css({
+  flex: "[1]",
+  overflow: "auto",
+  minHeight: "[200px]",
+  maxHeight: "[calc(85vh - 120px)]",
+});
+
+const statusRecipe = cva({
+  base: {
+    // oxlint-disable-next-line @pandacss/prefer-token -- 40px status padding matches .move-comparison-status
+    paddingBlock: "[40px]",
+    paddingInline: "7",
+    textAlign: "center",
+    color: "text.muted",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "4",
+  },
+  variants: {
+    error: {
+      true: { color: "red" },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    error: false,
+  },
+});
+
+const tableWrapClass = css({
+  overflow: "auto",
+  width: "full",
+});
+
+const comparisonTableClass = css({
+  width: "full",
+  borderCollapse: "separate",
+  borderSpacing: "[0]",
+  tableLayout: "fixed",
+  fontFamily: "mono",
+  fontSize: "code",
+  lineHeight: "[20px]",
+});
+
+const numColClass = css({
+  width: "[48px]",
+});
+
+const tableHeadClass = css({
+  paddingBlock: "2",
+  paddingInline: "4",
+  fontSize: "small",
+  fontWeight: "semibold",
+  background: "bg.sunken",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+  textAlign: "left",
+});
+
+const boundaryRowClass = css({
+  userSelect: "none",
+});
+
+const boundaryCellRecipe = cva({
+  base: {
+    paddingBlock: "1",
+    paddingInline: "3",
+    background: "[color-mix(in srgb, {colors.accent} 9%, {colors.bg.raised})]",
+    boxShadow: "[inset 2px 0 0 {colors.accent}, inset -2px 0 0 {colors.accent}]",
+    color: "accent",
+    fontSize: "caption",
+    fontWeight: "semibold",
+    lineHeight: "[20px]",
+    letterSpacing: "[0.02em]",
+    textAlign: "left",
+  },
+  variants: {
+    edge: {
+      start: {
+        borderTopWidth: "2px",
+        borderTopStyle: "solid",
+        borderTopColor: "accent",
+        borderBottomWidth: "1px",
+        borderBottomStyle: "solid",
+        borderBottomColor: "[color-mix(in srgb, {colors.accent} 30%, transparent)]",
+      },
+      end: {
+        borderTopWidth: "1px",
+        borderTopStyle: "solid",
+        borderTopColor: "[color-mix(in srgb, {colors.accent} 30%, transparent)]",
+        borderBottomWidth: "2px",
+        borderBottomStyle: "solid",
+        borderBottomColor: "accent",
+      },
+    },
+  },
+});
+
+const boundaryContentClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  verticalAlign: "middle",
+});
+
+const boundaryLabelClass = css({
+  fontWeight: "semibold",
+  fontSize: "caption",
+});
+
+const boundaryDetailClass = css({
+  fontWeight: "normal",
+  opacity: "[0.75]",
+  fontSize: "caption",
+});
+
+const movedNumLeftClass = css({
+  boxShadow: "[inset 2px 0 0 {colors.accent}]",
+});
+
+const movedCodeRightClass = css({
+  boxShadow: "[inset -2px 0 0 {colors.accent}]",
+});
+
+const rangeSelectedClass = css({
+  "table.diff-table td.num&": {
+    background: "[color-mix(in srgb, {colors.accent} 28%, {colors.bg.raised})]",
+    color: "text",
+    opacity: "[1]",
+  },
+});
+
+const survivingCodeClass = css({
+  opacity: "[0.55]",
+  fontStyle: "italic",
+  color: "text.muted",
+});
+
+const movedSliceRecipe = cva({
+  base: {
+    position: "relative",
+    display: "inline",
+    boxShadow: "[inset 0 0 0 1px {colors.accent}]",
+    borderRadius: "sm",
+    background: "[color-mix(in srgb, {colors.accent} 12%, transparent)]",
+  },
+  variants: {
+    startPartial: {
+      true: {},
+      false: {},
+    },
+    endPartial: {
+      true: {},
+      false: {},
+    },
+  },
+  compoundVariants: [
+    {
+      startPartial: true,
+      endPartial: false,
+      css: {
+        boxShadow: "[inset 2px 0 0 {colors.accent}, inset 0 0 0 1px {colors.accent}]",
+      },
+    },
+    {
+      startPartial: false,
+      endPartial: true,
+      css: {
+        boxShadow: "[inset -2px 0 0 {colors.accent}, inset 0 0 0 1px {colors.accent}]",
+      },
+    },
+    {
+      startPartial: true,
+      endPartial: true,
+      css: {
+        boxShadow:
+          "[inset 2px 0 0 {colors.accent}, inset -2px 0 0 {colors.accent}, inset 0 0 0 1px {colors.accent}]",
+      },
+    },
+  ],
+  defaultVariants: {
+    startPartial: false,
+    endPartial: false,
+  },
+});
+
+const notReviewedChipClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  paddingBlock: "px",
+  paddingInline: "2",
+  borderRadius: "sm",
+  fontSize: "small",
+  fontWeight: "medium",
+  lineHeight: "[16px]",
+  userSelect: "none",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+  color: "yellow",
+  borderColor: "[color-mix(in srgb, {colors.yellow} 30%, transparent)]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- trailing space after code line text
+  marginInlineStart: "2",
+});
+
+const collapsedRowClass = css({
+  background: "bg.sunken",
+});
+
+const collapsedCellClass = css({
+  textAlign: "center",
+  paddingBlock: "2",
+  paddingInline: "4",
+  background: "bg.sunken",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "border.muted",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+});
+
+const collapsedBtnClass = css({
+  cursor: "pointer",
+  width: "full",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "2",
+  fontFamily: "sans",
+  fontSize: "caption",
+  color: "text.muted",
+  background: "transparent",
+  border: "none",
+  paddingBlock: "1",
+  paddingInline: "3",
+  borderRadius: "sm",
+  "&:hover": {
+    background: "control.bg",
+    color: "text",
+  },
+});
 
 const stopNonGutterMouseEnter = (e: React.MouseEvent): void => {
   const target = e.target instanceof HTMLElement ? e.target : null;
@@ -113,9 +649,16 @@ const MoveComparisonGutterCell = ({
 
   return (
     <td
-      className={`num ${tone} ${line === null ? "empty" : ""} ${hasMovedNumLeft ? styles.movedNumLeft : ""} ${selected ? `${styles.rangeSelected} range-selected` : ""}`}
+      className={cx(
+        "num",
+        tone,
+        line === null && "empty",
+        hasMovedNumLeft && movedNumLeftClass,
+        selected && cx(rangeSelectedClass, "range-selected"),
+      )}
       data-side={side}
       data-reviewed={isCovered ? "true" : undefined}
+      data-moved-num-left={hasMovedNumLeft ? "true" : undefined}
       data-line-key={line !== null ? `${side}:${line}` : undefined}
       {...gutterProps}
     >
@@ -726,16 +1269,16 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       return (
         <>
           <span>Review the removal in Since my review</span>
-          <button
-            type="button"
-            className="btn btn-sm move-jump-btn"
+          <Spacer />
+          <Button
+            size="sm"
             onClick={() => {
               handleClose();
               actions.openChangedSince(matchingGroup, matchingGroup.path);
             }}
           >
             Open
-          </button>
+          </Button>
         </>
       );
     }
@@ -743,13 +1286,10 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       return (
         <>
           <span>Removal not yet reviewed</span>
-          <button
-            type="button"
-            className="btn btn-sm move-jump-btn"
-            onClick={() => void handleMarkOldPlaceReviewed()}
-          >
+          <Spacer />
+          <Button size="sm" onClick={() => void handleMarkOldPlaceReviewed()}>
             Mark reviewed
-          </button>
+          </Button>
         </>
       );
     }
@@ -792,9 +1332,10 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     }
   };
 
+  const moveBadgeKind = effectiveMove.symbol ? "edited" : effectiveMove.kind;
   const dialogContent = (
     <div
-      className="move-comparison-backdrop"
+      className={backdropClass}
       onClick={handleClose}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseOver={(e) => e.stopPropagation()}
@@ -802,7 +1343,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     >
       <div
         ref={dialogRef}
-        className="move-comparison-dialog"
+        className={dialogClass}
+        data-move-comparison-dialog=""
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -811,19 +1353,20 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
         onMouseOver={(e) => e.stopPropagation()}
         onMouseEnter={stopNonGutterMouseEnter}
       >
-        <header className="move-comparison-header">
-          <div className="move-comparison-title-row">
-            <div className="move-comparison-title-group">
-              <h3 id={titleId} className="move-comparison-title">
+        <header className={headerClass}>
+          <div className={titleRowClass}>
+            <div className={titleGroupClass} data-move-comparison-title-group="">
+              <h3 id={titleId} className={titleClass}>
                 Code Move Comparison
               </h3>
               {isSameFile && (
-                <span className={styles.titlePath} title={effectiveMove.source.path}>
+                <span className={titlePathClass} title={effectiveMove.source.path}>
                   {effectiveMove.source.path}
                 </span>
               )}
               <span
-                className={`move-badge move-badge-${effectiveMove.symbol ? "edited" : effectiveMove.kind}`}
+                className={moveBadgeRecipe({ kind: moveBadgeKind })}
+                data-move-badge={moveBadgeKind}
               >
                 {effectiveMove.symbol
                   ? formatSymbolMoveBadge(effectiveMove.symbol.changes)
@@ -833,7 +1376,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
               </span>
               {isSinceReview && (
                 <span
-                  className={`move-badge ${isFullyReviewed ? "move-badge-exact" : "move-badge-edited"}`}
+                  className={moveBadgeRecipe({ kind: isFullyReviewed ? "exact" : "edited" })}
+                  data-move-badge={isFullyReviewed ? "exact" : "edited"}
                 >
                   {isFullyReviewed
                     ? `Reviewed at ${shortR}`
@@ -841,12 +1385,16 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 </span>
               )}
             </div>
-            <div className={styles.headerActions}>
-              <div className={styles.contextControls}>
-                <span className={styles.contextSeg} role="group" aria-label="Surrounding context">
+            <div className={headerActionsClass}>
+              <div className={contextControlsClass}>
+                <span
+                  className={contextSegClasses.root}
+                  role="group"
+                  aria-label="Surrounding context"
+                >
                   <button
                     type="button"
-                    className={contextLines === 0 ? styles.on : ""}
+                    className={contextSegClasses.item}
                     aria-pressed={contextLines === 0}
                     onClick={() => handleSetContext(0)}
                   >
@@ -854,7 +1402,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   </button>
                   <button
                     type="button"
-                    className={contextLines === 3 ? styles.on : ""}
+                    className={contextSegClasses.item}
                     aria-pressed={contextLines === 3}
                     onClick={() => handleSetContext(3)}
                   >
@@ -862,16 +1410,17 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   </button>
                   <button
                     type="button"
-                    className={contextLines === 12 ? styles.on : ""}
+                    className={contextSegClasses.item}
                     aria-pressed={contextLines === 12}
                     onClick={() => handleSetContext(12)}
                   >
                     12 lines
                   </button>
                 </span>
-                <span className={styles.contextSeg} role="group" aria-label="Adjust context">
+                <span className={contextSegClasses.root} role="group" aria-label="Adjust context">
                   <button
                     type="button"
+                    className={contextSegClasses.item}
                     disabled={contextLines === 0}
                     onClick={() =>
                       handleSetContext(
@@ -891,6 +1440,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   </button>
                   <button
                     type="button"
+                    className={contextSegClasses.item}
                     disabled={contextLines >= 100}
                     onClick={() =>
                       handleSetContext(
@@ -908,10 +1458,10 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   </button>
                 </span>
                 {contextLines > 12 && (
-                  <span className={styles.contextBadge}>{contextLines} lines</span>
+                  <span className={contextBadgeClass}>{contextLines} lines</span>
                 )}
                 {contextStatus.isLoading && (
-                  <span className={styles.contextLoading} role="status">
+                  <span className={contextLoadingClass} role="status">
                     <Spinner />
                   </span>
                 )}
@@ -933,7 +1483,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                         : "Mark all copies reviewed";
                     return (
                       <label
-                        className={`${styles.markBoth} ${isMarkBothDisabled ? styles.markBothDisabled : ""}`}
+                        className={markBothRecipe({ disabled: isMarkBothDisabled })}
                         title={markBothReason}
                         onMouseDown={(e) => e.stopPropagation()}
                       >
@@ -957,7 +1507,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   })()
                 ) : (
                   <label
-                    className={`${styles.markBoth} ${isMarkNewPlaceDisabled ? styles.markBothDisabled : ""}`}
+                    className={markBothRecipe({ disabled: isMarkNewPlaceDisabled })}
                     title={isChangedEmpty ? "Nothing to review here in All changes" : undefined}
                     onMouseDown={(e) => e.stopPropagation()}
                   >
@@ -979,37 +1529,34 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                     <span>Mark new place reviewed</span>
                   </label>
                 ))}
-              <button
-                type="button"
-                className="move-comparison-close-btn"
+              <IconButton
+                variant="ghost"
+                size="sm"
                 aria-label="Close"
                 onClick={handleClose}
                 onMouseDown={(e) => e.stopPropagation()}
                 onMouseEnter={(e) => e.stopPropagation()}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
+                icon={<X size={14} aria-hidden="true" />}
+              />
             </div>
           </div>
           {mutationError && (
-            <div className={styles.errorBanner} role="alert">
+            <div className={errorBannerClass} role="alert">
               <span>{mutationError}</span>
-              <button
-                type="button"
-                className="move-comparison-close-btn"
+              <IconButton
+                variant="ghost"
+                size="sm"
                 aria-label="Dismiss error"
                 onClick={() => setMutationError(null)}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
+                icon={<X size={14} aria-hidden="true" />}
+              />
             </div>
           )}
           {contextStatus.hasError && (
-            <div className={styles.contextErrorBanner} role="alert">
+            <div className={errorBannerClass} role="alert">
               <span>Failed to load surrounding context.</span>
-              <button
-                type="button"
-                className="btn btn-sm"
+              <Button
+                size="sm"
                 onClick={() => {
                   void client.resetQueries({
                     predicate: (candidate) =>
@@ -1018,24 +1565,28 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 }}
               >
                 Retry
-              </button>
+              </Button>
             </div>
           )}
-          <div className="move-comparison-subhead">
-            <div className={styles.endpointColumn}>
-              <div className="move-comparison-endpoint">
-                <span className="endpoint-label">Source:</span>
+          <div className={subheadClass}>
+            <div className={endpointColumnClass}>
+              <div className={endpointRowClass}>
+                <span className={endpointLabelClass}>Source:</span>
                 {!isSameFile && (
-                  <span className="endpoint-path" title={effectiveMove.source.path}>
+                  <span
+                    className={endpointPathClass}
+                    data-endpoint-path=""
+                    title={effectiveMove.source.path}
+                  >
                     {effectiveMove.source.path}
                   </span>
                 )}
-                <span className="endpoint-range">
+                <span className={endpointRangeClass}>
                   L{effectiveMove.source.startLine}–L{effectiveMove.source.endLine}
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-sm move-jump-btn"
+                <Spacer />
+                <Button
+                  size="sm"
                   onClick={() => {
                     openerRef.current = null;
                     if (isSinceReview && witnessData) {
@@ -1049,25 +1600,29 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   onMouseEnter={(e) => e.stopPropagation()}
                 >
                   Go to source
-                </button>
+                </Button>
               </div>
               {isSinceReview && oldPlaceStatusNode && (
-                <div className={styles.oldPlaceStatusRow}>{oldPlaceStatusNode}</div>
+                <div className={oldPlaceStatusRowClass}>{oldPlaceStatusNode}</div>
               )}
             </div>
-            <div className="move-comparison-endpoint">
-              <span className="endpoint-label">Destination:</span>
+            <div className={endpointRowClass}>
+              <span className={endpointLabelClass}>Destination:</span>
               {!isSameFile && (
-                <span className="endpoint-path" title={effectiveMove.target.path}>
+                <span
+                  className={endpointPathClass}
+                  data-endpoint-path=""
+                  title={effectiveMove.target.path}
+                >
                   {effectiveMove.target.path}
                 </span>
               )}
-              <span className="endpoint-range">
+              <span className={endpointRangeClass}>
                 L{effectiveMove.target.startLine}–L{effectiveMove.target.endLine}
               </span>
-              <button
-                type="button"
-                className="btn btn-sm move-jump-btn"
+              <Spacer />
+              <Button
+                size="sm"
                 onClick={() => {
                   openerRef.current = null;
                   jumpToMoveLocation(effectiveMove.target, "RIGHT");
@@ -1077,40 +1632,40 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 onMouseEnter={(e) => e.stopPropagation()}
               >
                 Go to destination
-              </button>
+              </Button>
             </div>
           </div>
         </header>
 
-        <div ref={bodyRef} className="move-comparison-body">
+        <div ref={bodyRef} className={bodyClass} data-move-comparison-body="">
           {query.isPending && (
-            <div className="move-comparison-status" role="status">
+            <div className={statusRecipe({ error: false })} role="status">
               <Spinner /> Loading comparison…
             </div>
           )}
           {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
-            <div className="move-comparison-status error" role="alert">
+            <div className={statusRecipe({ error: true })} role="alert">
               {isSnapshotChangedError(query.error)
                 ? SNAPSHOT_CHANGED_NOTICE
                 : "Comparison is stale (revisions changed) or unavailable. Please refresh or close."}
             </div>
           )}
           {(!query.isError || isSnapshotChangedError(query.error)) && query.data && (
-            <div className="move-comparison-table-wrap">
-              <table className="diff-table split move-comparison-table">
+            <div className={tableWrapClass}>
+              <table className={cx("diff-table split", comparisonTableClass)}>
                 <colgroup>
-                  <col className={styles.numCol} />
+                  <col className={numColClass} />
                   <col />
-                  <col className={styles.numCol} />
+                  <col className={numColClass} />
                   <col />
                 </colgroup>
                 <thead>
                   <tr>
-                    <th colSpan={2} className="move-table-head source">
+                    <th colSpan={2} className={tableHeadClass}>
                       {isSameFile ? "Source" : effectiveMove.source.path} (L
                       {effectiveMove.source.startLine}–L{effectiveMove.source.endLine})
                     </th>
-                    <th colSpan={2} className="move-table-head target">
+                    <th colSpan={2} className={tableHeadClass}>
                       {isSameFile ? "Destination" : effectiveMove.target.path} (L
                       {effectiveMove.target.startLine}–L{effectiveMove.target.endLine})
                     </th>
@@ -1140,7 +1695,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                     return (
                       <tr
                         key={`ctx-lead-${index}`}
-                        className="move-compare-row context"
+                        data-move-row="context"
+                        data-move-context="true"
                         data-left-key={
                           pair.sourceLineNumber !== null
                             ? `LEFT:${pair.sourceLineNumber}`
@@ -1153,7 +1709,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                         }
                       >
                         <td
-                          className={`num ${pair.sourceLineNumber === null ? "empty" : ""}`}
+                          className={cx("num", pair.sourceLineNumber === null && "empty")}
                           data-side="LEFT"
                           data-line-key={
                             pair.sourceLineNumber !== null
@@ -1164,7 +1720,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           {pair.sourceLineNumber !== null && pair.sourceLineNumber}
                         </td>
                         <td
-                          className={`code ${pair.sourceText === null ? "empty" : ""}`}
+                          className={cx("code", pair.sourceText === null && "empty")}
                           data-side="LEFT"
                         >
                           {leftHtml !== null && (
@@ -1174,7 +1730,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           )}
                         </td>
                         <td
-                          className={`num ${pair.targetLineNumber === null ? "empty" : ""}`}
+                          className={cx("num", pair.targetLineNumber === null && "empty")}
                           data-side="RIGHT"
                           data-line-key={
                             pair.targetLineNumber !== null
@@ -1185,7 +1741,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           {pair.targetLineNumber !== null && pair.targetLineNumber}
                         </td>
                         <td
-                          className={`code ${pair.targetText === null ? "empty" : ""}`}
+                          className={cx("code", pair.targetText === null && "empty")}
                           data-side="RIGHT"
                         >
                           {rightHtml !== null && (
@@ -1200,14 +1756,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                   {movedRows.length > 0 && (
                     <tr
                       key="move-boundary-start"
-                      className={`${styles.boundaryRow} move-boundary-row move-boundary-start`}
+                      className={boundaryRowClass}
                       data-boundary="start"
                     >
-                      <td colSpan={4} className={styles.boundaryStartCell}>
-                        <div className={styles.boundaryContent}>
+                      <td colSpan={4} className={boundaryCellRecipe({ edge: "start" })}>
+                        <div className={boundaryContentClass}>
                           <ArrowRightLeft size={12} strokeWidth={2.2} aria-hidden="true" />
-                          <span className={styles.boundaryLabel}>Moved block</span>
-                          <span className={styles.boundaryDetail}>
+                          <span className={boundaryLabelClass}>Moved block</span>
+                          <span className={boundaryDetailClass}>
                             ({effectiveMove.kind === "exact" ? "unchanged" : "with changes"})
                           </span>
                         </div>
@@ -1393,7 +1949,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                       return (
                         <tr
                           key={`move-${pair.sourceLineNumber ?? "s"}-${pair.targetLineNumber ?? "t"}`}
-                          className={`move-compare-row ${pair.status}${isSinceReview && !isFullyReviewed && !isLineReviewed ? " not-previously-reviewed" : ""}`}
+                          data-move-row={pair.status}
                           data-not-previously-reviewed={
                             isSinceReview && !isFullyReviewed && !isLineReviewed
                               ? "true"
@@ -1427,7 +1983,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             gutterProps={sourceGutterProps}
                           />
                           <td
-                            className={`code ${leftTone} ${pair.sourceText === null ? "empty" : ""}`}
+                            className={cx("code", leftTone, pair.sourceText === null && "empty")}
                             data-side="LEFT"
                             data-reviewed={isSourceCovered ? "true" : undefined}
                           >
@@ -1437,7 +1993,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                                   <span dangerouslySetInnerHTML={{ __html: movedLeftHtml }} />
                                   {isSinceReview && !isFullyReviewed && !isLineReviewed && (
                                     <span
-                                      className={`move-review-chip move-review-chip-partial ${styles.notReviewedChip}`}
+                                      className={notReviewedChipClass}
+                                      data-move-review-chip="partial"
                                       title="Not previously reviewed"
                                     >
                                       Not previously reviewed
@@ -1449,28 +2006,32 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                               <div className="code-body">
                                 {srcPrefixHtml && (
                                   <span
-                                    className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
+                                    className={survivingCodeClass}
                                     data-surviving-text="prefix"
                                     dangerouslySetInnerHTML={{ __html: srcPrefixHtml }}
                                   />
                                 )}
                                 {movedLeftHtml !== null && (
                                   <span
-                                    className={`${styles.movedSlice} move-slice${srcSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${srcSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
+                                    className={movedSliceRecipe({
+                                      startPartial: srcSplit.isStartPartial,
+                                      endPartial: srcSplit.isEndPartial,
+                                    })}
                                     data-moved-slice=""
                                     dangerouslySetInnerHTML={{ __html: movedLeftHtml }}
                                   />
                                 )}
                                 {srcSuffixHtml && (
                                   <span
-                                    className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
+                                    className={survivingCodeClass}
                                     data-surviving-text="suffix"
                                     dangerouslySetInnerHTML={{ __html: srcSuffixHtml }}
                                   />
                                 )}
                                 {isSinceReview && !isFullyReviewed && !isLineReviewed && (
                                   <span
-                                    className={`move-review-chip move-review-chip-partial ${styles.notReviewedChip}`}
+                                    className={notReviewedChipClass}
+                                    data-move-review-chip="partial"
                                     title="Not previously reviewed"
                                   >
                                     Not previously reviewed
@@ -1495,8 +2056,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             gutterProps={targetGutterProps}
                           />
                           <td
-                            className={`code ${rightTone} ${pair.targetText === null ? "empty" : ""} ${hasMovedCodeRight ? styles.movedCodeRight : ""}`}
+                            className={cx(
+                              "code",
+                              rightTone,
+                              pair.targetText === null && "empty",
+                              hasMovedCodeRight && movedCodeRightClass,
+                            )}
                             data-side="RIGHT"
+                            data-moved-code-right={hasMovedCodeRight ? "true" : undefined}
                             data-reviewed={isTargetCovered ? "true" : undefined}
                           >
                             {!tgtSplit?.isPartial ? (
@@ -1509,21 +2076,24 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                               <div className="code-body">
                                 {tgtPrefixHtml && (
                                   <span
-                                    className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
+                                    className={survivingCodeClass}
                                     data-surviving-text="prefix"
                                     dangerouslySetInnerHTML={{ __html: tgtPrefixHtml }}
                                   />
                                 )}
                                 {movedRightHtml !== null && (
                                   <span
-                                    className={`${styles.movedSlice} move-slice${tgtSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${tgtSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
+                                    className={movedSliceRecipe({
+                                      startPartial: tgtSplit.isStartPartial,
+                                      endPartial: tgtSplit.isEndPartial,
+                                    })}
                                     data-moved-slice=""
                                     dangerouslySetInnerHTML={{ __html: movedRightHtml }}
                                   />
                                 )}
                                 {tgtSuffixHtml && (
                                   <span
-                                    className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
+                                    className={survivingCodeClass}
                                     data-surviving-text="suffix"
                                     dangerouslySetInnerHTML={{ __html: tgtSuffixHtml }}
                                   />
@@ -1547,12 +2117,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             {renderRow(movedRows[0]!)}
                             <tr
                               key="move-collapsed-unchanged"
-                              className={`move-compare-row collapse-row ${styles.collapsedRow}`}
+                              data-move-row="collapsed"
+                              className={collapsedRowClass}
                             >
-                              <td colSpan={4} className={styles.collapsedCell}>
+                              <td colSpan={4} className={collapsedCellClass}>
                                 <button
                                   type="button"
-                                  className={`btn btn-sm btn-ghost ${styles.collapsedBtn}`}
+                                  className={collapsedBtnClass}
                                   onClick={() => setIsBodyExpanded(true)}
                                   aria-expanded={false}
                                 >
@@ -1570,12 +2141,13 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           {renderRow(movedRows[0]!)}
                           <tr
                             key="move-collapsed-unchanged"
-                            className={`move-compare-row collapse-row ${styles.collapsedRow}`}
+                            data-move-row="collapsed"
+                            className={collapsedRowClass}
                           >
-                            <td colSpan={4} className={styles.collapsedCell}>
+                            <td colSpan={4} className={collapsedCellClass}>
                               <button
                                 type="button"
-                                className={`btn btn-sm btn-ghost ${styles.collapsedBtn}`}
+                                className={collapsedBtnClass}
                                 onClick={() => setIsBodyExpanded(false)}
                                 aria-expanded={true}
                               >
@@ -1592,14 +2164,10 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                     return movedRows.map(renderRow);
                   })()}
                   {movedRows.length > 0 && (
-                    <tr
-                      key="move-boundary-end"
-                      className={`${styles.boundaryRow} move-boundary-row move-boundary-end`}
-                      data-boundary="end"
-                    >
-                      <td colSpan={4} className={styles.boundaryEndCell}>
-                        <div className={styles.boundaryContent}>
-                          <span className={styles.boundaryLabel}>End of moved block</span>
+                    <tr key="move-boundary-end" className={boundaryRowClass} data-boundary="end">
+                      <td colSpan={4} className={boundaryCellRecipe({ edge: "end" })}>
+                        <div className={boundaryContentClass}>
+                          <span className={boundaryLabelClass}>End of moved block</span>
                         </div>
                       </td>
                     </tr>
@@ -1627,7 +2195,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                     return (
                       <tr
                         key={`ctx-trail-${index}`}
-                        className="move-compare-row context"
+                        data-move-row="context"
+                        data-move-context="true"
                         data-left-key={
                           pair.sourceLineNumber !== null
                             ? `LEFT:${pair.sourceLineNumber}`
@@ -1640,7 +2209,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                         }
                       >
                         <td
-                          className={`num ${pair.sourceLineNumber === null ? "empty" : ""}`}
+                          className={cx("num", pair.sourceLineNumber === null && "empty")}
                           data-side="LEFT"
                           data-line-key={
                             pair.sourceLineNumber !== null
@@ -1651,7 +2220,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           {pair.sourceLineNumber !== null && pair.sourceLineNumber}
                         </td>
                         <td
-                          className={`code ${pair.sourceText === null ? "empty" : ""}`}
+                          className={cx("code", pair.sourceText === null && "empty")}
                           data-side="LEFT"
                         >
                           {leftHtml !== null && (
@@ -1661,7 +2230,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           )}
                         </td>
                         <td
-                          className={`num ${pair.targetLineNumber === null ? "empty" : ""}`}
+                          className={cx("num", pair.targetLineNumber === null && "empty")}
                           data-side="RIGHT"
                           data-line-key={
                             pair.targetLineNumber !== null
@@ -1672,7 +2241,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                           {pair.targetLineNumber !== null && pair.targetLineNumber}
                         </td>
                         <td
-                          className={`code ${pair.targetText === null ? "empty" : ""}`}
+                          className={cx("code", pair.targetText === null && "empty")}
                           data-side="RIGHT"
                         >
                           {rightHtml !== null && (

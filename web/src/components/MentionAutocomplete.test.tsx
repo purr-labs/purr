@@ -64,7 +64,7 @@ const typeAt = (textarea: HTMLTextAreaElement, value: string, caret: number): vo
 };
 
 const loginOf = (option: HTMLElement): string =>
-  option.querySelector(".mention-login")?.textContent?.replace(/^@/, "") ?? "";
+  option.querySelector("[data-mention-login]")?.textContent?.replace(/^@/, "") ?? "";
 
 const optionLogins = (): string[] => screen.getAllByRole("option").map(loginOf);
 
@@ -95,8 +95,8 @@ describe("useMentionAutocomplete", () => {
     const options = screen.getAllByRole("option");
     const copilotOption = options.find((option) => loginOf(option) === "copilot")!;
     const aliceOption = options.find((option) => loginOf(option) === "alice")!;
-    expect(copilotOption.querySelector(".mention-badge")?.textContent).toBe("bot");
-    expect(aliceOption.querySelector(".mention-badge")).toBeNull();
+    expect(copilotOption.querySelector("[data-mention-badge]")?.textContent).toBe("bot");
+    expect(aliceOption.querySelector("[data-mention-badge]")).toBeNull();
   });
 
   it('shows a "bot?" hint with a title for an unconfirmed well-known bot, plain "bot" for a confirmed participant', () => {
@@ -113,10 +113,10 @@ describe("useMentionAutocomplete", () => {
     const options = screen.getAllByRole("option");
     const codecovBadge = options
       .find((option) => loginOf(option) === "codecov")!
-      .querySelector(".mention-badge")!;
+      .querySelector("[data-mention-badge]")!;
     const copilotBadge = options
       .find((option) => loginOf(option) === "copilot-pull-request-reviewer")!
-      .querySelector(".mention-badge")!;
+      .querySelector("[data-mention-badge]")!;
     expect(codecovBadge.textContent).toBe("bot?");
     expect(codecovBadge.getAttribute("title")).toMatch(/may not be installed/i);
     expect(copilotBadge.textContent).toBe("bot");
@@ -139,7 +139,7 @@ describe("useMentionAutocomplete", () => {
   it("renders the popup on the document body, outside a transformed comment card", () => {
     resetUi();
     renderWithData(
-      <div className="comment-card" style={{ transform: "translate(0)" }}>
+      <div data-transformed-card="" style={{ transform: "translate(0)" }}>
         <Harness onEnter={vi.fn()} />
       </div>,
       { mentionable: CANDIDATES },
@@ -147,7 +147,7 @@ describe("useMentionAutocomplete", () => {
     typeAt(getTextarea(), "hi @", 4);
     const listbox = screen.getByRole("listbox");
     expect(listbox.parentElement).toBe(document.body);
-    expect(listbox.closest(".comment-card")).toBeNull();
+    expect(listbox.closest("[data-transformed-card]")).toBeNull();
   });
 
   it("filters candidates as the fragment narrows", () => {

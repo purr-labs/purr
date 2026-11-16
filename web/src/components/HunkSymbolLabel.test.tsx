@@ -355,18 +355,21 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     expect(label.textContent).toBe("ReviewScheduler › pump, nextRunnable");
     expect(container.querySelector("tr.hunk-head td")?.textContent).not.toContain("export class");
 
-    const segs = label.querySelectorAll(".hunk-symbol-seg");
+    const segs = label.querySelectorAll("[data-symbol-seg]");
     expect(segs).toHaveLength(3);
     expect(segs[0]?.textContent).toBe("ReviewScheduler");
-    expect(segs[0]?.classList.contains("muted")).toBe(false);
+    expect(segs[0]?.hasAttribute("data-symbol-muted")).toBe(false);
     expect(segs[1]?.textContent).toBe("pump");
-    expect(segs[1]?.classList.contains("muted")).toBe(true);
+    expect(segs[1]?.getAttribute("data-symbol-muted")).toBe("true");
     expect(segs[2]?.textContent).toBe("nextRunnable");
-    expect(segs[2]?.classList.contains("muted")).toBe(false);
+    expect(segs[2]?.hasAttribute("data-symbol-muted")).toBe(false);
   });
 
   it("clips hunk headers on the cell in wrap mode and split mode while keeping nowrap unified cells unclipped for sticky .hunk-lead, and caps sibling leaves at 3 with '+k more'", async () => {
-    const diffCss = readFileSync(join(dirname(__filename), "..", "styles", "diff.css"), "utf-8");
+    const diffCss = readFileSync(
+      join(dirname(__filename), "..", "styles", "diff-canvas.css"),
+      "utf-8",
+    );
     const tdRuleMatch = /^tr\.hunk-head\s+td\s*\{([^}]*)\}/m.exec(diffCss);
     expect(tdRuleMatch?.[1]).toMatch(/white-space:\s*nowrap/);
     expect(tdRuleMatch?.[1]).not.toMatch(/overflow:\s*(hidden|clip|auto|scroll)/);
@@ -384,9 +387,10 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     expect(nowrapHeadTextMatch?.[1]).toMatch(/overflow:\s*hidden/);
     expect(nowrapHeadTextMatch?.[1]).toMatch(/text-overflow:\s*ellipsis/);
 
-    const labelRuleMatch = /\.hunk-symbol-label\s*\{([^}]*)\}/.exec(diffCss);
-    expect(labelRuleMatch?.[1]).toMatch(/display:\s*inline/);
-    expect(labelRuleMatch?.[1]).not.toMatch(/overflow:\s*hidden/);
+    const labelTsx = readFileSync(join(dirname(__filename), "HunkSymbolLabel.tsx"), "utf-8");
+    const labelRuleMatch = /const symbolLabelClass = css\(\{([^}]*)\}\);/.exec(labelTsx);
+    expect(labelRuleMatch?.[1]).toMatch(/display:\s*"inline"/);
+    expect(labelRuleMatch?.[1]).not.toMatch(/overflow/);
 
     const methods = Array.from({ length: 12 }, (_, i) =>
       sym("method", `method${i + 1}`, (i + 1) * 5, (i + 1) * 5 + 3),
@@ -480,10 +484,10 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
       expect(screen.getByText("Inside")).toBeTruthy();
     });
     const item1 = screen.getByText('"ReviewScheduler"');
-    expect(item1.classList.contains("content-path")).toBe(true);
+    expect(item1.getAttribute("data-mono")).toBe("");
     expect(screen.getByText(":6")).toBeTruthy();
     const item2 = screen.getByText('"retries"');
-    expect(item2.classList.contains("content-path")).toBe(true);
+    expect(item2.getAttribute("data-mono")).toBe("");
     expect(screen.getByText(":7")).toBeTruthy();
 
     // Clicking an ancestor in the narrow-pane menu expands that symbol
@@ -878,7 +882,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
       const pumpSeg = screen.getByText("pump");
       expect(pumpSeg.tagName).toBe("SPAN");
-      expect(pumpSeg.classList.contains("muted")).toBe(true);
+      expect(pumpSeg.getAttribute("data-symbol-muted")).toBe("true");
       fireEvent.click(pumpSeg);
       expect(useUi.getState().symbolView["src/review/scheduler.ts"]).toBeUndefined();
 
@@ -1010,8 +1014,8 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
       expect(screen.queryByRole("button", { name: "retryPolicy" })).toBeNull();
       const retrySpan = screen.getByText("retryPolicy");
       expect(retrySpan.tagName).toBe("SPAN");
-      expect(retrySpan.classList.contains("hunk-symbol-seg")).toBe(true);
-      expect(retrySpan.classList.contains("clickable")).toBe(false);
+      expect(retrySpan.hasAttribute("data-symbol-seg")).toBe(true);
+      expect(retrySpan.hasAttribute("data-symbol-clickable")).toBe(false);
 
       // Hovering fully visible function: hovercard shows sig and "Shown in full", no action button
       fireEvent.mouseEnter(retrySpan);
@@ -1052,7 +1056,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
       // Partially visible function: IS a button
       const cacheBtn = screen.getByRole("button", { name: "cachePolicy" });
-      expect(cacheBtn.classList.contains("clickable")).toBe(true);
+      expect(cacheBtn.getAttribute("data-symbol-clickable")).toBe("true");
 
       // Render Hunk 3 (fully visible class with unchanged members)
       rerender(
@@ -1077,7 +1081,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
       // Fully visible class with unchanged constructor: IS a button (stays interactive for folding)
       const settingsBtn = screen.getByRole("button", { name: "Settings" });
-      expect(settingsBtn.classList.contains("clickable")).toBe(true);
+      expect(settingsBtn.getAttribute("data-symbol-clickable")).toBe("true");
     } finally {
       vi.useRealTimers();
     }
@@ -1132,7 +1136,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
     expect(screen.queryByRole("button", { name: "Settings" })).toBeNull();
     const settingsSpan = screen.getByText("Settings");
     expect(settingsSpan.tagName).toBe("SPAN");
-    expect(settingsSpan.classList.contains("clickable")).toBe(false);
+    expect(settingsSpan.hasAttribute("data-symbol-clickable")).toBe(false);
   });
 
   it("renders expanded symbol names in 'context expanded to A, B' as interactive buttons with hovercards, and offers Collapse in +N more and … crumb menus", async () => {
@@ -1180,16 +1184,18 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
     const collapseClsBtn = screen.getByRole("button", { name: "Collapse JobScheduler" });
     const collapseM4Btn = screen.getByRole("button", { name: "Collapse method4()" });
-    expect(collapseClsBtn.classList.contains("hunk-symbol-seg")).toBe(true);
-    expect(collapseClsBtn.classList.contains("clickable")).toBe(true);
-    expect(collapseClsBtn.classList.contains("expanded")).toBe(true);
+    expect(collapseClsBtn.hasAttribute("data-symbol-seg")).toBe(true);
+    expect(collapseClsBtn.getAttribute("data-symbol-clickable")).toBe("true");
+    expect(collapseClsBtn.getAttribute("data-expanded")).toBe("true");
     expect(collapseClsBtn.getAttribute("aria-pressed")).toBe("true");
     expect(collapseM4Btn.getAttribute("aria-pressed")).toBe("true");
 
     // Keyboard focus on the note button opens the hovercard offering "Collapse JobScheduler"
     fireEvent.focus(collapseClsBtn);
     const hoverAction = await screen.findByText("Collapse JobScheduler");
-    expect(hoverAction.closest("button")?.className).toContain("hunk-symbol-hovercard-action");
+    expect(hoverAction.closest("button")?.getAttribute("data-testid")).toBe(
+      "hunk-symbol-hovercard-action",
+    );
     fireEvent.blur(collapseClsBtn);
 
     // +3 more menu offers Collapse for expanded method4
@@ -1353,7 +1359,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
     // First hunk (snapshot): every changed row (79..82 -> 86) falls in formattingOnlyRuns
     const firstHead = heads[0]!;
-    expect(firstHead.querySelector(".hunk-symbol-label")?.textContent).toBe(
+    expect(firstHead.querySelector('[data-testid="hunk-symbol-label"]')?.textContent).toBe(
       "ReviewScheduler › snapshot",
     );
     const firstNote = firstHead.querySelector(".hunk-head-note");
@@ -1362,7 +1368,7 @@ describe("HunkHead symbol labels and narrow-pane folding (§1.4)", () => {
 
     // Second hunk (isRetryable): changed rows (93 -> 97) are outside formattingOnlyRuns
     const secondHead = heads[1]!;
-    expect(secondHead.querySelector(".hunk-symbol-label")?.textContent).toBe(
+    expect(secondHead.querySelector('[data-testid="hunk-symbol-label"]')?.textContent).toBe(
       "ReviewScheduler › isRetryable",
     );
     expect(secondHead.querySelector(".hunk-head-note")).toBeNull();

@@ -151,12 +151,12 @@ describe("BaselineNote rendering", () => {
   it("the range banner shows the spinner and the downloading note while deepening", () => {
     renderBanner({ scope: RANGE, reason: "shallow", clone: { managed: true, state: "deepening" } });
     expect(screen.getByText("Downloading history. This view may update")).toBeTruthy();
-    expect(document.querySelector(".scope-context-banner .spinner")).not.toBeNull();
+    expect(document.querySelector("[data-scope-context-banner] [data-spinner]")).not.toBeNull();
   });
 
   it("the merge commit's rail note uses the same copy", () => {
     renderRail({ mergeReason: "shallow", clone: { managed: false, state: "shallow" } });
     expect(screen.getByText("may include changes from the base")).toBeTruthy();
-    expect(document.querySelector(".commit-approximate-note .spinner")).toBeNull();
+    expect(document.querySelector(".commit-approximate-note [data-spinner]")).toBeNull();
   });
 });

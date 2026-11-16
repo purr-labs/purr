@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
+import { css } from "styled-system/css";
 import type { ChurnPayload } from "@purr/api-types";
 
 import {
@@ -13,6 +14,26 @@ import {
   TooltipAncestorsContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
+
+const churnIndicatorClass = css({
+  position: "relative",
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  cursor: "default",
+});
+
+const churnPlusClass = css({
+  color: "green",
+});
+
+const churnMinusClass = css({
+  color: "red",
+});
+
+const churnGenClass = css({
+  color: "text.muted",
+});
 
 /**
  * The header's +/- churn indicator. The always-visible number is the
@@ -38,7 +59,8 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
       <span
         ref={triggerRef}
-        className="churn"
+        data-churn-indicator=""
+        className={churnIndicatorClass}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         // The gap to the trigger is bridged with padding (not margin) on the
@@ -46,9 +68,13 @@ export const ChurnIndicator = ({ churn }: { churn: ChurnPayload }): ReactNode =>
         // the tooltip never crosses a dead strip that would otherwise fire
         // `mouseleave` before the pointer arrives.
       >
-        <span className="plus">+{handwritten.additions}</span>{" "}
-        <span className="minus">−{handwritten.deletions}</span>
-        {hasGenerated && <span className="churn-gen"> ({compact(genTotal)} gen)</span>}
+        <span data-churn-plus="" className={churnPlusClass}>
+          +{handwritten.additions}
+        </span>{" "}
+        <span data-churn-minus="" className={churnMinusClass}>
+          −{handwritten.deletions}
+        </span>
+        {hasGenerated && <span className={churnGenClass}> ({compact(genTotal)} gen)</span>}
         {open &&
           createPortal(
             <span {...churnTooltipProps(id, position, tooltipRef)}>

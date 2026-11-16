@@ -1067,7 +1067,7 @@ describe("PrSelector", () => {
 });
 
 const remoteStatus = (): HTMLElement => {
-  const el = document.querySelector<HTMLElement>(".pr-selector-remote-status");
+  const el = document.querySelector<HTMLElement>("[data-pr-selector-remote-status]");
   if (!el) throw new Error("remote-tier status slot not rendered");
   return el;
 };
@@ -1105,7 +1105,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
 
     const idleNode = remoteStatus();
     expect(idleNode.getAttribute("aria-hidden")).toBe("true");
-    expect(idleNode.className).toContain("pr-selector-remote-status-idle");
+    expect(idleNode.hasAttribute("data-idle")).toBe(true);
 
     // Typing makes `query !== debouncedQuery` true immediately — searching,
     // before the debounce even fires.
@@ -1113,7 +1113,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     const searchingNode = remoteStatus();
     expect(searchingNode).toBe(idleNode); // same element — no mount/unmount
     expect(searchingNode.getAttribute("aria-hidden")).toBe("false");
-    expect(searchingNode.className).not.toContain("pr-selector-remote-status-idle");
+    expect(searchingNode.hasAttribute("data-idle")).toBe(false);
     expect(searchingNode.textContent).toBe("Searching…");
 
     // Past the debounce: back to idle, still the same node.
@@ -1121,7 +1121,7 @@ describe("PrSelector remote-tier status slot (reserved height)", () => {
     const settledNode = remoteStatus();
     expect(settledNode).toBe(idleNode);
     expect(settledNode.getAttribute("aria-hidden")).toBe("true");
-    expect(settledNode.className).toContain("pr-selector-remote-status-idle");
+    expect(settledNode.hasAttribute("data-idle")).toBe(true);
   });
 
   it("reserves the same layout box idle and searching — the listbox's own position in the DOM never moves relative to it", () => {

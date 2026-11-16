@@ -62,7 +62,7 @@ describe("OfflineIndicator", () => {
     renderIndicator(makeConnectivity({ online: false }));
     const chip = screen.getByRole("status");
     expect(chip.textContent).toContain("Offline");
-    expect(chip.querySelector("svg.cloud-off-icon")).toBeTruthy();
+    expect(chip.querySelector("svg[data-cloud-off-icon]")).toBeTruthy();
   });
 
   it("counts queued outbox comments on the chip", () => {

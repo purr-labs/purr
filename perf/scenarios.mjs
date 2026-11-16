@@ -445,7 +445,7 @@ export const SCENARIOS = [
           location.hash = "";
           await wait(300);
           location.hash = "#pr=octo%2Fsmoke%2F42";
-          await until(() => document.querySelector(".pr-number"), 15000);
+          await until(() => document.querySelector("[data-pr-number], .pr-number"), 15000);
           await wait(300);
         }
 
@@ -469,7 +469,7 @@ export const SCENARIOS = [
       })()`);
 
       // Warmup on #42 and close initial tab via SessionsMenu real close control
-      await cdpClick(".tb-sessions-trigger");
+      await cdpClick("[data-sessions-trigger], .tb-sessions-trigger");
       await evaluate(`(async () => {
         ${HELPERS}
         await until(() => document.querySelectorAll('[data-sessions-part="close"]').length > 0, 5000);
@@ -483,10 +483,10 @@ export const SCENARIOS = [
       // Warm up background tab Ctrl-click on landing row #42
       await evaluate(`(async () => {
         ${HELPERS}
-        await until(() => document.querySelectorAll(".pr-browser-row").length > 0, 15000);
+        await until(() => document.querySelectorAll("[data-browse-row], .pr-browser-row").length > 0, 15000);
       })()`);
       const pos42 = await evaluate(`(() => {
-        const row = [...document.querySelectorAll(".pr-browser-row")].find((r) =>
+        const row = [...document.querySelectorAll("[data-browse-row], .pr-browser-row")].find((r) =>
           r.innerText.includes("#42"),
         );
         if (!row) return null;
@@ -515,7 +515,7 @@ export const SCENARIOS = [
         await new Promise((r) => setTimeout(r, 200));
 
         // Close #42 background tab via SessionsMenu
-        await cdpClick(".tb-sessions-trigger");
+        await cdpClick("[data-sessions-trigger], .tb-sessions-trigger");
         await evaluate(`(async () => {
           ${HELPERS}
           await until(() => document.querySelectorAll('[data-sessions-part="close"]').length > 0, 5000);
@@ -544,12 +544,12 @@ export const SCENARIOS = [
         await evaluate(`(async () => {
           ${HELPERS}
           if (location.hash !== "") location.hash = "";
-          await until(() => document.querySelectorAll(".pr-browser-row").length > 0, 15000);
+          await until(() => document.querySelectorAll("[data-browse-row], .pr-browser-row").length > 0, 15000);
         })()`);
 
         for (const p of [107, 108]) {
           const pos = await evaluate(`(() => {
-            const row = [...document.querySelectorAll(".pr-browser-row")].find((r) =>
+            const row = [...document.querySelectorAll("[data-browse-row], .pr-browser-row")].find((r) =>
               r.innerText.includes("#" + ${p}),
             );
             if (!row) throw new Error("Row for PR #" + ${p} + " not found in PrBrowser");
@@ -583,7 +583,7 @@ export const SCENARIOS = [
           // View #101 and wait for full-context idle prefetch
           location.hash = "#pr=octo%2Fsmoke%2F101";
           await until(() => {
-            const el = document.querySelector(".pr-number");
+            const el = document.querySelector("[data-pr-number], .pr-number");
             return el && el.textContent.includes("#101") && pane() && rows() > 0;
           }, 15000);
 
@@ -602,7 +602,7 @@ export const SCENARIOS = [
           for (let p = 102; p <= 106; p++) {
             location.hash = "#pr=octo%2Fsmoke%2F" + p;
             await until(() => {
-              const el = document.querySelector(".pr-number");
+              const el = document.querySelector("[data-pr-number], .pr-number");
               return el && el.textContent.includes("#" + p) && pane() && rows() > 0;
             }, 15000);
             await waitForObservationWindow(1000);
@@ -611,7 +611,7 @@ export const SCENARIOS = [
         })()`);
 
         // Close all tabs via SessionsMenu real close controls
-        await cdpClick(".tb-sessions-trigger");
+        await cdpClick("[data-sessions-trigger], .tb-sessions-trigger");
         await new Promise((r) => setTimeout(r, 500));
         await evaluate(`(async () => {
           ${HELPERS}
@@ -619,8 +619,13 @@ export const SCENARIOS = [
           // Close inactive tabs first while SessionsMenu remains open
           const allCloseBtns = [...document.querySelectorAll('[data-sessions-part="close"]')];
           for (const b of allCloseBtns) {
-            const row = b.closest("li");
-            if (!row || (!row.classList.contains("active") && !row.querySelector('[aria-current="true"]'))) {
+            const row = b.closest("li, [data-session-row]");
+            if (
+              !row ||
+              (!row.classList.contains("active") &&
+                !row.hasAttribute("data-active") &&
+                !row.querySelector('[aria-current="true"]'))
+            ) {
               b.click();
               await wait(50);
             }
@@ -868,8 +873,8 @@ export const SCENARIOS = [
       // Close second panel group via its real tab close button in Dockview
       await evaluate(`(async () => {
         ${HELPERS}
-        await until(() => document.querySelectorAll(".dock-tab-close, .doctab-close").length > 1, 25000);
-        const closeBtns = document.querySelectorAll(".dock-tab-close, .doctab-close");
+        await until(() => document.querySelectorAll("[data-dock-tab-close], .dock-tab-close, .doctab-close").length > 1, 25000);
+        const closeBtns = document.querySelectorAll("[data-dock-tab-close], .dock-tab-close, .doctab-close");
         const closeBtn = closeBtns[closeBtns.length - 1];
         if (closeBtn) closeBtn.click();
         await waitForObservationWindow(2000, 25000);

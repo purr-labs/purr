@@ -1,0 +1,14 @@
+/*
+ * Single canonical native CSS @layer cascade for Purr + Panda CSS 2.5 (`polyfill: false`).
+ * Layer precedence: reset < base < tokens < recipes < utilities.
+ */
+@layer reset, base, tokens, recipes, utilities;
+
+@import "dockview/dist/styles/dockview.css" layer(reset);
+@import "./reset.css" layer(reset);
+@import "./tokens.css" layer(tokens);
+@import "./families.css" layer(tokens);
+@import "./syntax.css" layer(base);
+@import "./prose.css" layer(base);
+@import "./dockview-theme.css" layer(base);
+@import "./diff-canvas.css" layer(base);

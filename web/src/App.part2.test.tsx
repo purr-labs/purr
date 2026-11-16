@@ -14,14 +14,14 @@ import { useUi } from "./store.ts";
 import { App, columnBudget, resyncViewportWidth, settleViewportWidth } from "./App.tsx";
 
 const sidebarWidthVar = (): string =>
-  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-width");
+  document.querySelector<HTMLElement>("[data-sidebar]")!.style.getPropertyValue("--sidebar-width");
 
 const sidebarSplitVar = (): string =>
-  document.querySelector<HTMLElement>(".sidebar")!.style.getPropertyValue("--sidebar-split");
+  document.querySelector<HTMLElement>("[data-sidebar]")!.style.getPropertyValue("--sidebar-split");
 
-/** `.sidebar.getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
+/** `[data-sidebar].getBoundingClientRect()` is unmocked-zero in jsdom; stub a fixed layout. */
 const stubSidebarRect = (): void => {
-  const sidebar = document.querySelector<HTMLElement>(".sidebar")!;
+  const sidebar = document.querySelector<HTMLElement>("[data-sidebar]")!;
   vi.spyOn(sidebar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 260, 600));
 };
 
@@ -34,7 +34,8 @@ const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
  * tab strip's label now carries the same title (tab-identity design §6), which
  * makes a bare `getByText("Add widgets")` ambiguous.
  */
-const prTitle = (): HTMLElement => screen.getByText("Add widgets", { selector: ".pr-title-text" });
+const prTitle = (): HTMLElement =>
+  screen.getByText("Add widgets", { selector: "[data-pr-title-text]" });
 
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
@@ -80,7 +81,7 @@ describe("sidebar resize handles", () => {
     stubSidebarRect();
     expect(sidebarWidthVar()).toBe("260px");
 
-    const handle = document.querySelector(".sidebar-resize-handle")!;
+    const handle = document.querySelector('[data-resize-handle="sidebar"]')!;
     fireEvent.pointerDown(handle, { clientX: 260, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 420 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
@@ -94,7 +95,7 @@ describe("sidebar resize handles", () => {
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
-    const handle = document.querySelector(".sidebar-resize-handle")!;
+    const handle = document.querySelector('[data-resize-handle="sidebar"]')!;
     fireEvent.pointerDown(handle, { clientX: 260, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 500 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
@@ -119,7 +120,7 @@ describe("sidebar resize handles", () => {
     stubSidebarRect();
     expect(sidebarSplitVar()).toBe("40%");
 
-    const handle = document.querySelector(".sidebar-split-handle")!;
+    const handle = document.querySelector('[data-resize-handle="sidebar-split"]')!;
     expect(handle.getAttribute("role")).toBe("separator");
     expect(handle.getAttribute("aria-orientation")).toBe("horizontal");
 
@@ -135,7 +136,7 @@ describe("sidebar resize handles", () => {
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
-    const handle = document.querySelector(".sidebar-split-handle")!;
+    const handle = document.querySelector('[data-resize-handle="sidebar-split"]')!;
     fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
     fireEvent(
       document,
@@ -163,7 +164,7 @@ describe("sidebar resize handles", () => {
     stubSidebarRect();
     expect(sidebarSplitVar()).toBe("55%");
 
-    const handle = document.querySelector(".sidebar-split-handle")!;
+    const handle = document.querySelector('[data-resize-handle="sidebar-split"]')!;
     fireEvent.pointerDown(handle, { clientY: 240, pointerId: 1 });
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientY: 30 }));
     fireEvent(document, new PointerEvent("pointerup", { pointerId: 1 }));
@@ -174,7 +175,7 @@ describe("sidebar resize handles", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(prTitle()).toBeDefined());
 
-    const widthHandle = document.querySelector(".sidebar-resize-handle")!;
+    const widthHandle = document.querySelector('[data-resize-handle="sidebar"]')!;
     fireEvent.keyDown(widthHandle, { key: "ArrowRight" });
     expect(sidebarWidthVar()).toBe("276px"); // default 260 + 16px step
   });
@@ -184,7 +185,7 @@ describe("sidebar resize handles", () => {
     await waitFor(() => expect(prTitle()).toBeDefined());
     stubSidebarRect();
 
-    fireEvent.pointerDown(document.querySelector(".sidebar-resize-handle")!, {
+    fireEvent.pointerDown(document.querySelector('[data-resize-handle="sidebar"]')!, {
       clientX: 260,
       pointerId: 1,
     });
@@ -208,7 +209,7 @@ describe("sidebar resize handles", () => {
 // each PR tab remembers its own choice. The pane renders the PR title too, so
 // its presence is asserted through `.conversation-pane` rather than by text.
 /** The Conversation column, when it is up. */
-const conversationPane = (): HTMLElement | null => document.querySelector(".conversation-pane");
+const conversationPane = (): HTMLElement | null => document.querySelector("[data-inspector]");
 
 /** Resizes the (jsdom) window, as a user dragging the window edge would. */
 const setViewportWidth = (width: number): void => {
@@ -340,7 +341,7 @@ describe("conversation pane", () => {
       new DOMRect(680, 0, 320, 600),
     );
 
-    const handle = document.querySelector(".conversation-resize-handle")!;
+    const handle = document.querySelector('[data-resize-handle="inspector"]')!;
     fireEvent.pointerDown(handle, { clientX: 680, pointerId: 1 });
     // The handle is on the LEFT edge: dragging left widens the column.
     fireEvent(document, new PointerEvent("pointermove", { pointerId: 1, clientX: 500 }));
@@ -395,8 +396,10 @@ describe("side-column budgets", () => {
       await waitFor(() => expect(conversationPane()).not.toBeNull());
 
       // "End" asks each separator for the widest its own column may be.
-      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
-      fireEvent.keyDown(document.querySelector(".conversation-resize-handle")!, { key: "End" });
+      fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
+      fireEvent.keyDown(document.querySelector('[data-resize-handle="inspector"]')!, {
+        key: "End",
+      });
 
       const used = sidebarWidthPx() + conversationWidthPx() + HANDLES;
       expect(used).toBeLessThanOrEqual(viewport - DOCK_MIN);
@@ -407,7 +410,7 @@ describe("side-column budgets", () => {
     setViewportWidth(1600);
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
-    fireEvent.keyDown(document.querySelector(".conversation-resize-handle")!, { key: "End" });
+    fireEvent.keyDown(document.querySelector('[data-resize-handle="inspector"]')!, { key: "End" });
     expect(conversationWidthPx()).toBe(720);
 
     // 840 − 320 dock − 12 handles − 260 sidebar = 248, under the pane's own
@@ -425,7 +428,7 @@ describe("side-column budgets", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(useUi.getState().booted).toBe(true));
     // With no pane, the sidebar may take everything but the dock: 1024 − 320 − 6.
-    fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+    fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
     expect(sidebarWidthPx()).toBe(600);
 
     fireEvent.keyDown(document.body, { key: "d" });
@@ -447,7 +450,7 @@ describe("side-column budgets", () => {
     try {
       renderApp({ initialPr: fixtureRef });
       await waitFor(() => expect(conversationPane()).not.toBeNull());
-      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+      fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
       // 1009 − 320 dock − 12 handles − 280 pane minimum = 397, not 412.
       expect(sidebarWidthPx()).toBe(397);
       expect(sidebarWidthPx() + conversationWidthPx() + HANDLES).toBe(1009 - DOCK_MIN);
@@ -460,7 +463,7 @@ describe("side-column budgets", () => {
     setViewportWidth(1600);
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
-    const handle = document.querySelector(".conversation-resize-handle")!;
+    const handle = document.querySelector('[data-resize-handle="inspector"]')!;
     // The pane's handle is on its LEFT edge, so ArrowRight moves that edge
     // right — narrowing it. (ArrowRight on the sidebar's right-edge handle
     // widens the sidebar; both move the separator rightwards.)
@@ -624,7 +627,7 @@ describe("viewport width flip guard (#11)", () => {
       resetUi({ pr: fixtureRef, booted: true, conversationOpen: true });
       renderApp({ initialPr: fixtureRef });
       await waitFor(() => expect(conversationPane()).not.toBeNull());
-      fireEvent.keyDown(document.querySelector(".sidebar-resize-handle")!, { key: "End" });
+      fireEvent.keyDown(document.querySelector('[data-resize-handle="sidebar"]')!, { key: "End" });
       const widthAt1024 = sidebarWidthPx();
 
       // Scrollbar appears (the Conversation pane closing, say, laid the

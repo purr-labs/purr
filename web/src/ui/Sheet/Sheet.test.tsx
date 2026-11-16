@@ -1,10 +1,10 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { Sheet, SheetHead, SheetKeys } from "./Sheet.tsx";
+import { Sheet, SheetHead, SheetKeys, sheetRecipe } from "./Sheet.tsx";
 
 describe("Sheet primitive", () => {
-  it("renders with data-surface='sheet' and variant classes when open", () => {
-    render(
+  it("renders with data-surface='sheet' and data-variant across all variants when open", () => {
+    const { rerender } = render(
       <Sheet open onOpenChange={() => {}} variant="help" aria-label="Help">
         <SheetHead title="Help Modal" />
         <div>Sheet body</div>
@@ -13,9 +13,32 @@ describe("Sheet primitive", () => {
 
     const dialog = screen.getByRole("dialog", { name: "Help" });
     expect(dialog.getAttribute("data-surface")).toBe("sheet");
-    expect(dialog.classList.contains("sheet")).toBe(true);
-    expect(dialog.classList.contains("help")).toBe(true);
-    expect(screen.getByText("Help Modal")).toBeDefined();
+    expect(dialog.getAttribute("data-variant")).toBe("help");
+    expect(dialog.className).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: "Help Modal" })).toBeDefined();
+
+    for (const variant of ["drop", "help", "settings", "review"] as const) {
+      rerender(
+        <Sheet open onOpenChange={() => {}} variant={variant} aria-label="Help">
+          <div>Sheet body</div>
+        </Sheet>,
+      );
+      expect(dialog.getAttribute("data-variant")).toBe(variant);
+    }
+  });
+
+  it("renders backdrop when backdrop={true} and dismisses on backdrop click", () => {
+    const handleOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={handleOpenChange} backdrop aria-label="Modal">
+        <div>Body</div>
+      </Sheet>,
+    );
+
+    const backdrop = document.querySelector("[data-sheet-backdrop]");
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop!);
+    expect(handleOpenChange).toHaveBeenCalledWith(false);
   });
 
   it("integrates with dismiss stack on Escape", () => {
@@ -73,16 +96,42 @@ describe("Sheet primitive", () => {
 });
 
 describe("Sheet variant surfaces", () => {
-  it("settings variant leaves no top padding for the sticky header to pin flush", async () => {
-    const { readFileSync } = await import("node:fs");
-    const { dirname, join } = await import("node:path");
-    const { fileURLToPath } = await import("node:url");
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "Sheet.module.css"),
-      "utf-8",
+  it("settings variant leaves no top padding for the sticky header to pin flush", () => {
+    render(
+      <Sheet open onOpenChange={() => {}} variant="settings" aria-label="Settings">
+        <div>Body</div>
+      </Sheet>,
     );
-    const block = /\.settings\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
-    expect(block).toMatch(/padding:\s*0 16px 16px/);
-    expect(block).toMatch(/overflow-y:\s*auto/);
+    expect(screen.getByRole("dialog", { name: "Settings" }).getAttribute("data-variant")).toBe(
+      "settings",
+    );
+
+    const raw = sheetRecipe.raw({ variant: "settings" });
+    expect(raw.popup).toMatchObject({
+      paddingTop: "0",
+      paddingBottom: "6",
+      paddingInline: "6",
+      overflowY: "auto",
+      minHeight: "[0]",
+      borderTopWidth: "1px",
+    });
+  });
+
+  it("review variant locks horizontal overflow while scrolling vertically", () => {
+    render(
+      <Sheet open onOpenChange={() => {}} variant="review" aria-label="Review">
+        <div>Body</div>
+      </Sheet>,
+    );
+    expect(screen.getByRole("dialog", { name: "Review" }).getAttribute("data-variant")).toBe(
+      "review",
+    );
+
+    const raw = sheetRecipe.raw({ variant: "review" });
+    expect(raw.popup).toMatchObject({
+      overflowY: "auto",
+      overflowX: "hidden",
+      minHeight: "[0]",
+    });
   });
 });

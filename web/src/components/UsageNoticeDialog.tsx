@@ -8,14 +8,38 @@
 import { useId, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { UsagePayload } from "@purr/api-types";
+import { css } from "styled-system/css";
 
+import { Button, Flex, Sheet, SheetHead, Stack, Text } from "@/ui";
 import { post } from "../api.ts";
 import { failureToast } from "../actions.ts";
-import { Button } from "../ui/Button/Button.tsx";
-import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
-import styles from "./SettingsModal.module.css";
 import { usageQuery, useUsage } from "../queries/usage.ts";
 import { isUsagePayload } from "./SettingsPrivacy.tsx";
+
+const noticeSheetClass = css({
+  "&[data-surface='sheet']": {
+    paddingInline: "0",
+  },
+});
+
+const noticeHeadClass = css({
+  "[data-surface='sheet'] > &": {
+    position: "sticky",
+    top: "0",
+    paddingInline: "6",
+    background: "bg.raised",
+    zIndex: "raised",
+  },
+});
+
+const dialogTitleClass = css({
+  fontSize: "body",
+  fontWeight: "semibold",
+});
+
+const linkClass = css({
+  color: "accent",
+});
 
 export const UsageNoticeDialog = (): ReactNode => {
   const client = useQueryClient();
@@ -47,32 +71,42 @@ export const UsageNoticeDialog = (): ReactNode => {
       aria-labelledby={titleId}
       aria-modal="true"
       initialFocus={declineRef}
+      className={noticeSheetClass}
     >
       <SheetHead
-        title={<h2 id={titleId}>Usage data</h2>}
-        className={styles["settings-dialog-header"]}
+        title={
+          <div id={titleId} role="heading" aria-level={2} className={dialogTitleClass}>
+            Usage data
+          </div>
+        }
+        className={noticeHeadClass}
       />
-      <section className={styles["settings-section"]}>
-        {/* The served text, not a copy: src/usage.ts owns the disclosure and
-            its version, and the same words go to stderr for CLI users. Two
-            copies of a legal notice is the one drift you cannot afford. */}
-        <p>{data?.notice}</p>
-        <p className={styles["settings-hint"]}>
-          You can change this at any time in Settings → Privacy, or with{" "}
-          <code>purr telemetry off</code>.{" "}
-          <a href={data?.privacyUrl} target="_blank" rel="noreferrer">
-            Details
-          </a>
-        </p>
-      </section>
-      <div className="btn-row">
-        <Button ref={declineRef} onClick={() => answer(true)}>
-          Don't send
-        </Button>
-        <Button variant="primary" onClick={() => answer(false)}>
-          OK
-        </Button>
-      </div>
+      <Stack gap="6" css={{ paddingInline: "6" }}>
+        <Stack gap="4">
+          {/* The served text, not a copy: src/usage.ts owns the disclosure and
+              its version, and the same words go to stderr for CLI users. Two
+              copies of a legal notice is the one drift you cannot afford. */}
+          <Text as="div">{data?.notice}</Text>
+          <Text as="div" size="caption" tone="muted">
+            You can change this at any time in Settings → Privacy, or with{" "}
+            <Text as="code" size="caption" tone="muted" mono>
+              purr telemetry off
+            </Text>
+            .{" "}
+            <a href={data?.privacyUrl} target="_blank" rel="noreferrer" className={linkClass}>
+              Details
+            </a>
+          </Text>
+        </Stack>
+        <Flex align="center" justify="flex-end" wrap="wrap" css={{ gap: "4" }}>
+          <Button ref={declineRef} onClick={() => answer(true)}>
+            Don't send
+          </Button>
+          <Button variant="primary" onClick={() => answer(false)}>
+            OK
+          </Button>
+        </Flex>
+      </Stack>
     </Sheet>
   );
 };

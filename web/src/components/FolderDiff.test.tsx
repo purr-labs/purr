@@ -426,7 +426,7 @@ describe("FolderDiff", () => {
   // no tooltip trigger at all.
   it("renders no tooltip trigger for a section header's churn widget", () => {
     renderFolder();
-    const widget = sectionFor("src/widget.ts").querySelector<HTMLElement>(".churn-widget");
+    const widget = sectionFor("src/widget.ts").querySelector<HTMLElement>("[data-churn-widget]");
     expect(widget).toBeTruthy();
     fireEvent.mouseEnter(widget!);
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -576,7 +576,7 @@ describe("FolderDiff", () => {
       }),
     );
     const other = sectionFor("src/other.ts");
-    const block = other.querySelector(".file-threads-block");
+    const block = other.querySelector("[data-file-threads-block]");
     expect(block?.textContent).toContain("whole-file note in a folder section");
     // It's not inside the diff table (that's for line-anchored threads).
     expect(other.querySelector(".diff-table")?.textContent).not.toContain(
@@ -589,7 +589,9 @@ describe("FolderDiff", () => {
 
   it("a section's file-comment button opens that section's file composer, not another section's", () => {
     renderFolder();
-    fireEvent.click(sectionFor("src/other.ts").querySelector<HTMLElement>(".file-comment-button")!);
+    fireEvent.click(
+      sectionFor("src/other.ts").querySelector<HTMLElement>("[data-file-comment-button]")!,
+    );
     expect(useUi.getState().fileComposerPath).toBe("src/other.ts");
     expect(sectionFor("src/other.ts").textContent).toContain("New comment on this file");
     expect(sectionFor("src/widget.ts").textContent).not.toContain("New comment on this file");
@@ -922,7 +924,7 @@ describe("FolderDiff pinned sections", () => {
     const tail = sectionFor("src/tail.ts");
     expect(tail.querySelector(".file-section-placeholder")).toBeNull();
     expect(tail.querySelector(".diff-table")).toBeTruthy();
-    expect(tail.querySelector(".reply-box textarea")).toBeTruthy();
+    expect(tail.querySelector("[data-reply-box] textarea")).toBeTruthy();
     // The middle section, pinned by nothing, stays a placeholder.
     expect(sectionFor("src/widget.ts").querySelector(".file-section-placeholder")).toBeTruthy();
   });
@@ -954,7 +956,7 @@ describe("FolderDiff pinned sections", () => {
     // Open the editor (its draft is an uncontrolled textarea) and type.
     const widget = sectionFor("src/widget.ts");
     fireEvent.click(screen.getByText("Edit"));
-    const editor = widget.querySelector<HTMLTextAreaElement>(".comment-card textarea");
+    const editor = widget.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea");
     expect(editor).toBeTruthy();
     fireEvent.change(editor!, { target: { value: "half-typed edit" } });
     expect(useUi.getState().editingPaths.get("src/widget.ts")).toBe(1);
@@ -965,7 +967,7 @@ describe("FolderDiff pinned sections", () => {
     expect(useUi.getState().path).toBe("src/huge.ts");
     const after = sectionFor("src/widget.ts");
     expect(after.querySelector(".file-section-placeholder")).toBeNull();
-    expect(after.querySelector<HTMLTextAreaElement>(".comment-card textarea")?.value).toBe(
+    expect(after.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")?.value).toBe(
       "half-typed edit",
     );
 
@@ -1577,7 +1579,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     const { unmount } = render(<DiffPane />, { wrapper });
 
-    const banners = document.querySelectorAll(".move-index-status.move-limited");
+    const banners = document.querySelectorAll('[data-move-status="limited"]');
     expect(banners.length).toBe(1);
     expect(banners[0]?.textContent).toContain(
       "Move analysis stopped early — src/generated/schema.ts wasn't scanned",
@@ -1587,7 +1589,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const folderDiff = document.querySelector(".folder-diff");
     // (inside its place-keeper host, which stays while the banner is absent)
     expect(folderDiff?.firstElementChild?.firstElementChild).toBe(banners[0]);
-    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+    expect(document.querySelectorAll(".file-section [data-move-status]").length).toBe(0);
 
     unmount();
 
@@ -1602,7 +1604,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     render(<DiffPane />, { wrapper });
 
-    const singleBanners = document.querySelectorAll(".move-index-status.move-limited");
+    const singleBanners = document.querySelectorAll('[data-move-status="limited"]');
     expect(singleBanners.length).toBe(1);
     expect(singleBanners[0]?.textContent).toContain(
       "Move analysis stopped early — src/generated/schema.ts wasn't scanned",
@@ -1640,10 +1642,10 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     render(<DiffPane />, { wrapper });
 
-    const loadingBanners = document.querySelectorAll(".move-index-status.move-loading");
+    const loadingBanners = document.querySelectorAll('[data-move-status="loading"]');
     expect(loadingBanners.length).toBe(1);
     expect(loadingBanners[0]?.textContent).toContain("Checking for moved code…");
-    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+    expect(document.querySelectorAll(".file-section [data-move-status]").length).toBe(0);
   });
 
   it("folder view renders the error state exactly once", async () => {
@@ -1681,13 +1683,13 @@ describe("FolderDiff position preservation on display preference changes", () =>
     render(<DiffPane />, { wrapper });
 
     await waitFor(() => {
-      const errorBanners = document.querySelectorAll(".move-index-status.move-error");
+      const errorBanners = document.querySelectorAll('[data-move-status="error"]');
       expect(errorBanners.length).toBe(1);
       expect(errorBanners[0]?.textContent).toContain(
         "Moved code detection unavailable: moves daemon disconnected",
       );
     });
-    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+    expect(document.querySelectorAll(".file-section [data-move-status]").length).toBe(0);
   });
 
   it("folder view renders the in-progress complete: false state exactly once", () => {
@@ -1721,7 +1723,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     render(<DiffPane />, { wrapper });
 
-    const banners = document.querySelectorAll(".move-index-status.move-loading");
+    const banners = document.querySelectorAll('[data-move-status="loading"]');
     expect(banners.length).toBe(1);
     expect(banners[0]?.textContent).toContain("Move analysis is still running…");
 
@@ -1729,7 +1731,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const folderDiff = document.querySelector(".folder-diff");
     // (inside its place-keeper host, which stays while the banner is absent)
     expect(folderDiff?.firstElementChild?.firstElementChild).toBe(banners[0]);
-    expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
+    expect(document.querySelectorAll(".file-section [data-move-status]").length).toBe(0);
   });
 
   it("renders the neutral state and no checkbox in the file header for a nothingToReview file", () => {
@@ -1756,7 +1758,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const header = document.querySelector(".file-section-head");
     expect(header).not.toBeNull();
     expect(header!.querySelector("input[type='checkbox']")).toBeNull();
-    const neutral = header!.querySelector(".sb-nothing-to-review");
+    const neutral = header!.querySelector("[data-nothing-to-review]");
     expect(neutral).not.toBeNull();
     expect(neutral!.getAttribute("title")).toBe(
       "Only whitespace changed. Show whitespace to review it.",

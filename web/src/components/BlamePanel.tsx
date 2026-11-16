@@ -40,8 +40,263 @@ import { useUi } from "../store.ts";
 import { deepenLabel, useCloneHistory } from "./HistoryIndicator.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { cx } from "../lib/cx.ts";
-import styles from "./BlamePanel.module.css";
+import { css, cva } from "styled-system/css";
+import { Button, IconButton } from "@/ui";
+
+export const blamePopoverClass = css({
+  minWidth: "[380px]",
+  maxWidth: "[min(560px, calc(100vw - 32px))]",
+  maxHeight: "[min(70vh, 560px)]",
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+  boxSizing: "border-box",
+});
+
+const blamePanelClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  width: "[480px]",
+  maxWidth: "[calc(100vw - 32px)]",
+  maxHeight: "[420px]",
+  minHeight: "[0]",
+  minWidth: "[0]",
+  overflowY: "auto",
+  boxSizing: "border-box",
+  fontSize: "small",
+  paddingBlock: "5",
+  paddingInline: "5.5",
+  "& [data-excerpt-table]": {
+    display: "block",
+    maxWidth: "full",
+    overflowX: "auto",
+  },
+});
+
+const blameHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+});
+
+const blameHeadingClass = css({
+  fontSize: "body",
+  fontWeight: "semibold",
+});
+
+const blamePathClass = css({
+  fontFamily: "mono",
+  fontSize: "caption",
+  color: "text.muted",
+  paddingBlockEnd: "2",
+  wordBreak: "break-all",
+});
+
+const cloneBannerRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "4",
+    flexWrap: "wrap",
+    paddingBlock: "3",
+    paddingInline: "4",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    borderRadius: "control",
+    fontSize: "small",
+    color: "text.muted",
+  },
+  variants: {
+    failed: {
+      true: {
+        color: "yellow",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    failed: false,
+  },
+});
+
+const cloneProgressClass = css({
+  fontVariantNumeric: "tabular-nums",
+  color: "text.muted",
+});
+
+const blameEmptyStateClass = css({
+  display: "grid",
+  placeItems: "center",
+  height: "full",
+  color: "text.muted",
+});
+
+const blameLineEmptyClass = css({
+  color: "text.muted",
+  fontSize: "body",
+  paddingBlockEnd: "5",
+});
+
+const blameButtonSampleClass = css({
+  display: "inline-block",
+  width: "[16px]",
+  height: "[16px]",
+  lineHeight: "[16px]",
+  textAlign: "center",
+  borderRadius: "smAlt",
+  background: "text.muted",
+  color: "bg",
+  fontWeight: "semibold",
+  fontSize: "xs",
+});
+
+const blameLineInfoClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "card",
+  paddingBlock: "4",
+  paddingInline: "4.5",
+});
+
+const blameLineCommitClass = css({
+  display: "flex",
+  alignItems: "baseline",
+  gap: "4",
+  flexWrap: "wrap",
+});
+
+const blameCommitLinkClass = css({
+  fontFamily: "mono",
+  background: "transparent",
+  border: "none",
+  color: "accent",
+  fontWeight: "semibold",
+  cursor: "pointer",
+  padding: "0",
+  font: "[inherit]",
+});
+
+const blameShallowShaClass = css({
+  fontFamily: "mono",
+  whiteSpace: "nowrap",
+});
+
+const blameLineAuthorClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const blameLineSummaryClass = css({});
+
+const blameLineActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  paddingBlockStart: "1",
+  flexWrap: "wrap",
+});
+
+const blameIgnoringClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  flexWrap: "wrap",
+  paddingBlockStart: "1",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const blameHistoryTitleClass = css({
+  fontSize: "body",
+  fontWeight: "semibold",
+  paddingBlockStart: "4.5",
+});
+
+const blameHistoryListClass = css({
+  listStyle: "none",
+  padding: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const blameHistoryRowClass = css({
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "card",
+  paddingBlock: "3",
+  paddingInline: "4",
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+});
+
+const blameHistoryHeaderClass = css({
+  display: "flex",
+  alignItems: "baseline",
+  justifyContent: "space-between",
+  gap: "4",
+});
+
+const blameHistorySubjectClass = css({
+  fontSize: "body",
+});
+
+const blameHistoryLabelClass = css({
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const blameHistoryMetaClass = css({
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const blameHistoryRenameClass = css({
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const blameHistoryActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+});
+
+const blameHistoryRunClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const blameHistoryMoreClass = css({
+  display: "block",
+  paddingBlockStart: "1",
+  fontSize: "caption",
+});
+
+const blameHistoryEndClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  flexWrap: "wrap",
+  color: "text.muted",
+  paddingBlockStart: "1",
+  fontSize: "caption",
+});
+
+const blameHistoryShallowClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  paddingBlockStart: "1",
+});
 
 /**
  * The panel's one banner slot, above the results: what the clone's own state
@@ -65,7 +320,7 @@ const CloneBanner = (): ReactNode => {
 
   if (state === "deepening" && data) {
     return (
-      <div className="blame-clone-banner">
+      <div className={cloneBannerRecipe({ failed: false })} data-blame-clone-banner="">
         {/* The live region says the STATE, and only the state: `LoadingLine` is
             `role="status" aria-live="polite"`, so putting the percentage in its
             text announced a new sentence to a screen reader on every poll —
@@ -81,13 +336,13 @@ const CloneBanner = (): ReactNode => {
           }
         />
         {!data.finishing && (
-          <span className="blame-clone-progress" aria-hidden="true">
+          <span className={cloneProgressClass} data-blame-clone-progress="" aria-hidden="true">
             {deepenLabel(data)}
           </span>
         )}
-        <button type="button" className="btn btn-ghost" onClick={cancel}>
+        <Button variant="ghost" onClick={cancel}>
           Stop
-        </button>
+        </Button>
       </div>
     );
   }
@@ -95,34 +350,34 @@ const CloneBanner = (): ReactNode => {
   // failure.
   if (state === "large" && data) {
     return (
-      <div className="blame-clone-banner">
+      <div className={cloneBannerRecipe({ failed: false })} data-blame-clone-banner="">
         <span>{data.error}</span>
         {clone.managed && (
-          <button type="button" className="btn btn-ghost" onClick={download}>
+          <Button variant="ghost" onClick={download}>
             Download full history
             {data.remoteBytes === null ? "" : ` (~${formatBytes(data.remoteBytes)})`}
-          </button>
+          </Button>
         )}
       </div>
     );
   }
   if (state === "failed" && data) {
     return (
-      <div className="blame-clone-banner blame-clone-failed">
+      <div className={cloneBannerRecipe({ failed: true })} data-blame-clone-banner="">
         <span>{data.error}</span>
-        <button type="button" className="btn btn-ghost" onClick={download}>
+        <Button variant="ghost" onClick={download}>
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
   return (
-    <div className="blame-clone-banner">
+    <div className={cloneBannerRecipe({ failed: false })} data-blame-clone-banner="">
       <span>Only this PR's commits are downloaded — blame may point at an older commit.</span>
       {clone.managed && (
-        <button type="button" className="btn btn-ghost" onClick={download}>
+        <Button variant="ghost" onClick={download}>
           Download full history
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -164,14 +419,20 @@ const CommitRef = ({
 }): ReactNode =>
   inPr ? (
     <Tooltip content={tooltip ?? "Select this commit in the rail"}>
-      <button className="blame-commit-link" onClick={() => jumpToBlameCommit(oid)}>
+      <button
+        type="button"
+        className={blameCommitLinkClass}
+        data-blame-commit-link=""
+        onClick={() => jumpToBlameCommit(oid)}
+      >
         {label ?? short}
       </button>
     </Tooltip>
   ) : (
     <Tooltip content={tooltip ?? "Outside this PR — open on GitHub (no diff rendered here)"}>
       <a
-        className="blame-commit-link"
+        className={blameCommitLinkClass}
+        data-blame-commit-link=""
         href={`https://github.com/${repo}/commit/${oid}`}
         target="_blank"
         rel="noreferrer"
@@ -197,7 +458,7 @@ const CommitLine = ({
   repo: string;
   shallow?: boolean;
 }): ReactNode => (
-  <div className="blame-line-commit">
+  <div className={blameLineCommitClass}>
     <CommitRef
       oid={commit.oid}
       short={commit.short}
@@ -207,12 +468,12 @@ const CommitLine = ({
       inPr={commit.inPr}
       {...(shallow
         ? {
-            label: <span className="blame-shallow-sha">≤ {commit.short}</span>,
+            label: <span className={blameShallowShaClass}>≤ {commit.short}</span>,
             tooltip: SHALLOW_LINE_TOOLTIP,
           }
         : {})}
     />
-    <span className="blame-line-author">{commit.author}</span>
+    <span className={blameLineAuthorClass}>{commit.author}</span>
     <Timestamp iso={commit.authorTime} />
   </div>
 );
@@ -242,11 +503,11 @@ const EntryActions = ({
   const [owner, name] = repo.split("/");
   const { before, after } = entry;
   return (
-    <div className="blame-line-actions">
+    <div className={blameLineActionsClass}>
       {owner && name && (
-        <button
-          type="button"
-          className="btn btn-sm btn-ghost"
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => {
             openCommitSession(owner, name, entry.commit.oid, after.path, {
               ...(entry.parent ? { parent: entry.parent } : {}),
@@ -260,12 +521,12 @@ const EntryActions = ({
           title="Inspect all files changed by this commit"
         >
           Open commit
-        </button>
+        </Button>
       )}
       {before?.exists && (
-        <button
-          type="button"
-          className="btn btn-sm btn-ghost"
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => {
             viewFileAtCommit(before.path, before.oid, before.focusLine);
             closeBlame();
@@ -273,11 +534,11 @@ const EntryActions = ({
           title="The file as it was before this change"
         >
           File before
-        </button>
+        </Button>
       )}
-      <button
-        type="button"
-        className="btn btn-sm btn-ghost"
+      <Button
+        variant="ghost"
+        size="sm"
         onClick={() => {
           viewFileAtCommit(after.path, after.oid, after.focusLine);
           closeBlame();
@@ -285,7 +546,7 @@ const EntryActions = ({
         title="The file as this change left it"
       >
         File after
-      </button>
+      </Button>
     </div>
   );
 };
@@ -315,14 +576,14 @@ const BlameTop = ({
   // label (a move, a likely match) shows here.
   const topLabel = top.entry ? entryLabel(top.entry) : null;
   return (
-    <div className="blame-line-info">
+    <div className={blameLineInfoClass}>
       <CommitLine commit={commit} repo={repo} shallow={blame.shallow === true} />
-      <div className="blame-line-summary">{blame.summary}</div>
-      {topLabel && <span className="blame-history-label">{topLabel}</span>}
+      <div className={blameLineSummaryClass}>{blame.summary}</div>
+      {topLabel && <span className={blameHistoryLabelClass}>{topLabel}</span>}
       {top.entry && <EntryRows entry={top.entry} />}
       {top.entry && <EntryActions entry={top.entry} repo={repo} />}
       {ignoring && (
-        <div className="blame-ignoring">
+        <div className={blameIgnoringClass}>
           {showIgnored ? (
             <span>Showing changes ignored by .git-blame-ignore-revs</span>
           ) : (
@@ -333,9 +594,9 @@ const BlameTop = ({
                 ` (${top.ignoredUnavailable} not downloaded, so not ignored)`}
             </span>
           )}
-          <button type="button" className="btn btn-xs btn-ghost" onClick={onToggleIgnored}>
+          <Button variant="ghost" size="sm" onClick={onToggleIgnored}>
             {showIgnored ? "Hide ignored changes" : "Show ignored changes"}
-          </button>
+          </Button>
         </div>
       )}
     </div>
@@ -357,12 +618,12 @@ const HistoryEntryRow = ({
 }): ReactNode => {
   const label = entryLabel(entry);
   return (
-    <li className="blame-history-row">
-      <div className="blame-history-header">
+    <li className={blameHistoryRowClass}>
+      <div className={blameHistoryHeaderClass}>
         <CommitLine commit={entry.commit} repo={repo} shallow={entry.kind === "snapshot"} />
       </div>
-      <span className="blame-history-subject">{entry.commit.summary}</span>
-      {label && <span className="blame-history-label">{label}</span>}
+      <span className={blameHistorySubjectClass}>{entry.commit.summary}</span>
+      {label && <span className={blameHistoryLabelClass}>{label}</span>}
       <EntryRows entry={entry} />
       <EntryActions
         entry={entry}
@@ -385,18 +646,13 @@ const CollapsedRun = ({
 }): ReactNode => {
   const [open, setOpen] = useState(false);
   return (
-    <li className="blame-history-run">
-      <button
-        type="button"
-        className="btn btn-xs btn-ghost"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
+    <li className={blameHistoryRunClass}>
+      <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Ellipsis size={12} aria-hidden="true" />
         {runLabel(item.reason, item.entries.length)}
-      </button>
+      </Button>
       {open && (
-        <ul className="blame-history-list">
+        <ul className={blameHistoryListClass}>
           {item.entries.map((entry) => (
             <HistoryEntryRow key={entry.index} entry={entry} repo={repo} walk={walk} />
           ))}
@@ -421,40 +677,40 @@ const HistoryEnd = ({
   const end = history.pages.at(-1)?.end ?? null;
   if (history.error) {
     return (
-      <div className="blame-history-more">
+      <div className={blameHistoryMoreClass}>
         Couldn't load more history — {history.error.message} —{" "}
-        <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+        <Button variant="ghost" size="sm" onClick={history.retry}>
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
   if (!end) return history.loading ? <LoadingLine text="Loading history…" size="sm" /> : null;
   if (isRetryable(end.reason)) {
     return (
-      <div className="blame-history-more">
+      <div className={blameHistoryMoreClass}>
         {retryText(end.reason, end.message)} —{" "}
-        <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+        <Button variant="ghost" size="sm" onClick={history.retry}>
           Retry
-        </button>
+        </Button>
       </div>
     );
   }
   if (end.reason === "more") {
     return (
-      <button type="button" className="btn btn-sm btn-ghost" onClick={history.showOlder}>
+      <Button variant="ghost" size="sm" onClick={history.showOlder}>
         Show older
-      </button>
+      </Button>
     );
   }
   const text = endingText(end.reason, last?.commit.short ?? "");
   return (
-    <div className="blame-history-more blame-history-end">
+    <div className={blameHistoryEndClass}>
       <span>{text}</span>
       {offersDeepSearch(end.reason, last, deep) && (
-        <button type="button" className="btn btn-xs btn-ghost" onClick={onDeepSearch}>
+        <Button variant="ghost" size="sm" onClick={onDeepSearch}>
           Search more files for copies
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -503,9 +759,9 @@ export const LineBlame = ({
 
   if (line === null) {
     return (
-      <div className="blame-line-empty">
-        Click a line's <span className="blame-button-sample">B</span> gutter icon to see who wrote
-        it.
+      <div className={blameLineEmptyClass}>
+        Click a line's <span className={blameButtonSampleClass}>B</span> gutter icon to see who
+        wrote it.
       </div>
     );
   }
@@ -513,22 +769,22 @@ export const LineBlame = ({
     // Which commit holds the left side is only known once the view (and
     // with it the baseline) has loaded; until then it is not "no blame".
     if (rowRevs === null && (revs?.base ?? null) === null)
-      return <LoadingLine text="Loading…" className="empty" />;
-    return <div className="blame-line-empty">No commit holds this side, so it has no blame</div>;
+      return <LoadingLine text="Loading…" className={blameEmptyStateClass} />;
+    return <div className={blameLineEmptyClass}>No commit holds this side, so it has no blame</div>;
   }
   const top = history.pages[0]?.top ?? null;
   if (!top) {
     if (history.error) {
       return (
-        <div className="empty">
+        <div className={blameEmptyStateClass}>
           {isSnapshotChangedError(history.error) ? (
             <SnapshotNoticeContent action />
           ) : (
             <>
               Couldn't load blame — {history.error.message}.{" "}
-              <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+              <Button variant="ghost" size="sm" onClick={history.retry}>
                 Retry
-              </button>
+              </Button>
             </>
           )}
         </div>
@@ -537,15 +793,15 @@ export const LineBlame = ({
     const end = history.pages[0]?.end;
     if (end && end.reason !== "more") {
       return (
-        <div className="empty">
+        <div className={blameEmptyStateClass}>
           Couldn't load blame — {end.message ?? end.reason}.{" "}
-          <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+          <Button variant="ghost" size="sm" onClick={history.retry}>
             Retry
-          </button>
+          </Button>
         </div>
       );
     }
-    return <LoadingLine text="Loading…" className="empty" />;
+    return <LoadingLine text="Loading…" className={blameEmptyStateClass} />;
   }
   const items = displayItems(history.pages);
   const walkRecord = history.pages[0]?.walk ?? null;
@@ -560,8 +816,8 @@ export const LineBlame = ({
         showIgnored={showIgnored}
         onToggleIgnored={() => setShowIgnored(!showIgnored)}
       />
-      <h4 className="blame-history-title">How this line got here</h4>
-      <ul className="blame-history-list">
+      <h4 className={blameHistoryTitleClass}>How this line got here</h4>
+      <ul className={blameHistoryListClass}>
         {items.map((item) =>
           item.kind === "entry" ? (
             <HistoryEntryRow key={item.entry.index} entry={item.entry} repo={repo} walk={walk} />
@@ -596,26 +852,26 @@ const HistoryRow = ({
 }): ReactNode => {
   const [owner, name] = repo.split("/");
   return (
-    <li className="blame-history-row">
-      <div className="blame-history-header">
+    <li className={blameHistoryRowClass}>
+      <div className={blameHistoryHeaderClass}>
         <CommitRef
           oid={entry.oid}
           short={entry.short}
           repo={repo}
           inPr={prCommitOids.has(entry.oid)}
         />
-        <span className="blame-history-meta">
+        <span className={blameHistoryMetaClass}>
           {entry.author} · <Timestamp iso={entry.date} />
         </span>
       </div>
-      <span className="blame-history-subject">{entry.subject}</span>
+      <span className={blameHistorySubjectClass}>{entry.subject}</span>
       {entry.previousPath && (
-        <span className="blame-history-rename">renamed from {entry.previousPath}</span>
+        <span className={blameHistoryRenameClass}>renamed from {entry.previousPath}</span>
       )}
-      <div className="blame-history-actions">
-        <button
-          type="button"
-          className="btn btn-xs btn-ghost"
+      <div className={blameHistoryActionsClass}>
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={() => {
             viewFileAtCommit(entry.path, entry.oid);
             closeBlame();
@@ -623,11 +879,11 @@ const HistoryRow = ({
           title={`All of ${entry.path} just after ${entry.oid.slice(0, 7)}, in a panel beside the diff`}
         >
           File after
-        </button>
+        </Button>
         {owner && name && (
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => {
               openCommitSession(owner, name, entry.oid, entry.path);
               closeBlame();
@@ -635,7 +891,7 @@ const HistoryRow = ({
             title="This commit's changes, in a commit tab"
           >
             Open commit
-          </button>
+          </Button>
         )}
       </div>
     </li>
@@ -661,10 +917,11 @@ export const HistorySection = ({
   const session = useSession().data;
   const rev = commitTarget ? commitTarget.oid : session ? scopeRevs(session, scope).head : null;
   const query = useHistory(path, rev, rev !== null);
-  if (query.isPending) return <LoadingLine text="Loading history…" className="empty" />;
+  if (query.isPending)
+    return <LoadingLine text="Loading history…" className={blameEmptyStateClass} />;
   if (query.isError && (!isSnapshotChangedError(query.error) || !query.data)) {
     return (
-      <div className="empty">
+      <div className={blameEmptyStateClass}>
         {isSnapshotChangedError(query.error)
           ? SNAPSHOT_CHANGED_NOTICE
           : `Couldn't load file history${query.error instanceof Error ? ` — ${query.error.message}` : ""}.`}
@@ -672,22 +929,21 @@ export const HistorySection = ({
     );
   }
   const commits = query.data?.commits ?? [];
-  if (commits.length === 0) return <div className="empty">No history for this file.</div>;
+  if (commits.length === 0)
+    return <div className={blameEmptyStateClass}>No history for this file.</div>;
   return (
     <>
-      <ul className="blame-history-list">
+      <ul className={blameHistoryListClass}>
         {commits.map((entry) => (
           <HistoryRow key={entry.oid} entry={entry} repo={repo} prCommitOids={prCommitOids} />
         ))}
       </ul>
       {query.data?.history === "shallow" && (
-        <div className="blame-history-more blame-history-shallow">
-          Older history not downloaded yet
-        </div>
+        <div className={blameHistoryShallowClass}>Older history not downloaded yet</div>
       )}
       {query.data?.truncated && (
         <a
-          className="blame-history-more"
+          className={blameHistoryMoreClass}
           href={`https://github.com/${repo}/commits/${query.data.commits[0]?.oid ?? "HEAD"}/${path}`}
           target="_blank"
           rel="noreferrer"
@@ -713,19 +969,18 @@ export const HistoryPopoverContent = ({
   const repo = commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? "");
   const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
-    <div className={cx(styles["blame-panel"], "blame-popover-content")}>
-      <header className="blame-header">
-        <h3>History</h3>
-        <button
-          type="button"
-          className="btn btn-icon-btn btn-ghost blame-close-btn"
+    <div className={blamePanelClass} data-blame-panel="">
+      <header className={blameHeaderClass}>
+        <h3 className={blameHeadingClass}>History</h3>
+        <IconButton
+          variant="ghost"
+          size="sm"
           aria-label="Close"
           onClick={onClose}
-        >
-          <X size={14} />
-        </button>
+          icon={<X size={14} aria-hidden="true" />}
+        />
       </header>
-      <div className="blame-path">{path}</div>
+      <div className={blamePathClass}>{path}</div>
       <CloneBanner />
       <HistorySection path={path} repo={repo} prCommitOids={prCommitOids} />
     </div>
@@ -749,19 +1004,18 @@ export const BlamePanelContent = ({
   const session = useSession().data;
   const repo = commitTarget ? `${commitTarget.owner}/${commitTarget.repo}` : (session?.repo ?? "");
   return (
-    <div className={cx(styles["blame-panel"], "blame-popover-content")}>
-      <header className="blame-header">
-        <h3>Blame</h3>
-        <button
-          type="button"
-          className="btn btn-icon-btn btn-ghost blame-close-btn"
+    <div className={blamePanelClass} data-blame-panel="">
+      <header className={blameHeaderClass}>
+        <h3 className={blameHeadingClass}>Blame</h3>
+        <IconButton
+          variant="ghost"
+          size="sm"
           aria-label="Close"
           onClick={onClose}
-        >
-          <X size={14} />
-        </button>
+          icon={<X size={14} aria-hidden="true" />}
+        />
       </header>
-      <div className="blame-path">{path}</div>
+      <div className={blamePathClass}>{path}</div>
       <CloneBanner />
       <LineBlame path={path} side={side} line={line} repo={repo} />
     </div>

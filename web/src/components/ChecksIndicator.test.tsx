@@ -36,7 +36,7 @@ const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload 
 
 /** The chip itself (not its text), for hover/focus events. */
 const findChip = (container: HTMLElement): HTMLElement => {
-  const chip = container.querySelector<HTMLElement>(".checks-chip");
+  const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
   if (!chip) throw new Error("checks chip not found");
   return chip;
 };
@@ -45,7 +45,7 @@ describe("ChecksIndicator", () => {
   it("renders nothing for an empty rollup ('none')", () => {
     const rollup: ChecksRollupPayload = { overall: "none", checks: [] };
     const { container } = render(<ChecksIndicator rollup={rollup} />);
-    expect(container.querySelector(".checks-chip")).toBeNull();
+    expect(container.querySelector("[data-checks-chip]")).toBeNull();
   });
 
   it("shows a green check-mark with the total count when everything passed", () => {
@@ -56,7 +56,7 @@ describe("ChecksIndicator", () => {
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
     expect(iconText(chip)).toBe("[circle-check]2");
-    expect(chip.className).toContain("checks-chip-success");
+    expect(chip.getAttribute("data-status")).toBe("success");
   });
 
   it("shows a red X with the failing count when any check failed", () => {
@@ -67,7 +67,7 @@ describe("ChecksIndicator", () => {
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
     expect(iconText(chip)).toBe("[circle-x]1");
-    expect(chip.className).toContain("checks-chip-failure");
+    expect(chip.getAttribute("data-status")).toBe("failure");
   });
 
   it("shows a running dot with the in-progress count while nothing has failed yet", () => {
@@ -81,7 +81,7 @@ describe("ChecksIndicator", () => {
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     const chip = findChip(container);
     expect(iconText(chip)).toBe("[loader-circle]1");
-    expect(chip.className).toContain("checks-chip-running");
+    expect(chip.getAttribute("data-status")).toBe("running");
   });
 
   it("does not render the popover until hovered or focused", () => {
@@ -98,7 +98,7 @@ describe("ChecksIndicator", () => {
     const { container } = render(<ChecksIndicator rollup={rollup} />);
     fireEvent.mouseEnter(findChip(container));
     const popover = screen.getByRole("tooltip");
-    const links = popover.querySelectorAll<HTMLAnchorElement>("a.checks-popover-name");
+    const links = popover.querySelectorAll<HTMLAnchorElement>("a[data-check-name]");
     expect(links).toHaveLength(2);
     expect(links[0]!.textContent).toBe("build");
     expect(links[0]!.href).toBe("https://github.com/octo/widgets/actions/runs/1");

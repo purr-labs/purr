@@ -71,6 +71,8 @@ import {
   SquareStack,
   X,
 } from "lucide-react";
+import { css, cva, sva } from "styled-system/css";
+import { Chip, Kbd, Menu, Tooltip } from "@/ui";
 
 import { openPr, openPrBackground } from "../actions.ts";
 import { api, ApiError } from "../api.ts";
@@ -89,11 +91,7 @@ import {
 } from "./SessionLedger.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { STATUS_MARK_ICON, StatusLineView } from "./statusIcons.tsx";
-import { Tooltip } from "./Tooltip.tsx";
-import { Kbd } from "../ui/Kbd/Kbd.tsx";
-import { Menu } from "../ui/Menu/Menu.tsx";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
-import { cx } from "../lib/cx.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import {
   canRunShortcutScope,
@@ -178,7 +176,1065 @@ import {
 } from "../store.ts";
 import { AddToGroupItems, SessionRowMenuItems } from "./SessionMenuItems.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
-import styles from "./PrBrowser.module.css";
+
+const rootClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4.5",
+  "&:focus": {
+    outline: "[none]",
+  },
+});
+
+const toolbarClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "4",
+  width: "full",
+});
+
+const toolbarLeftClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  flexWrap: "wrap",
+});
+
+const toolbarRightClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
+  gap: "4.5",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- keep Sort/Refresh right-aligned on wrapped line
+  marginLeft: "auto",
+});
+
+const scopeChipClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+  maxWidth: "[45%]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "bg.sunken",
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const scopeChipNameClass = css({
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  cursor: "pointer",
+  paddingBlock: "1",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "2",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const scopeChipWidenClass = css({
+  border: "none",
+  background: "transparent",
+  color: "text.muted",
+  font: "[inherit]",
+  cursor: "pointer",
+  paddingBlock: "1",
+  paddingInlineStart: "2",
+  paddingInlineEnd: "3.5",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const scopeChipSearchClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+  maxWidth: "[45%]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "bg.sunken",
+  fontFamily: "mono",
+  fontSize: "small",
+  paddingBlock: "1.5",
+  paddingInline: "4.5",
+  color: "text.muted",
+  cursor: "pointer",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const segmentedRecipe = sva({
+  slots: ["root", "item"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      height: "controlSm",
+      background: "control.bg",
+      border: "none",
+      borderRadius: "md",
+      paddingBlock: "px",
+      paddingInline: "px",
+      gap: "px",
+      flex: "none",
+      boxSizing: "border-box",
+      "& > span": {
+        display: "inline-flex",
+        alignItems: "center",
+      },
+    },
+    item: {
+      font: "[inherit]",
+      fontSize: "caption",
+      height: "iconXs",
+      paddingBlock: "0",
+      // oxlint-disable-next-line @pandacss/prefer-token -- 9px horizontal padding preserves base.css .segmented-btn
+      paddingInline: "[9px]",
+      border: "none",
+      borderRadius: "control",
+      background: "transparent",
+      color: "text.quiet",
+      cursor: "pointer",
+      lineHeight: "[22px]",
+      whiteSpace: "nowrap",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      "&:hover": {
+        color: "text",
+      },
+      '&[aria-pressed="true"], &[aria-pressed="true"]:hover': {
+        background: "control.raised",
+        color: "text",
+        borderColor: "transparent",
+        boxShadow: "segActive",
+        fontWeight: "medium",
+      },
+      "&:disabled": {
+        opacity: "[0.55]",
+        cursor: "default",
+      },
+    },
+  },
+});
+
+const segmentedClasses = segmentedRecipe();
+
+const smallToggleRecipe = cva({
+  base: {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2",
+    whiteSpace: "nowrap",
+    font: "[inherit]",
+    height: "controlSm",
+    paddingBlock: "0",
+    paddingInlineStart: "4",
+    paddingInlineEnd: "4",
+    fontSize: "caption",
+    lineHeight: "[22px]",
+    borderTopLeftRadius: "sm",
+    borderTopRightRadius: "sm",
+    borderBottomLeftRadius: "sm",
+    borderBottomRightRadius: "sm",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    background: "bg.sunken",
+    color: "text",
+    cursor: "pointer",
+    "&:hover": {
+      borderColor: "text.muted",
+    },
+    '&:disabled:not([aria-busy="true"])': {
+      opacity: "[0.55]",
+      cursor: "default",
+    },
+    '&[aria-busy="true"], &:disabled[aria-busy="true"]': {
+      opacity: "[1]",
+      cursor: "default",
+    },
+    "&:disabled:hover": {
+      borderColor: "border",
+    },
+    '&[aria-pressed="true"], &[aria-pressed="true"]:hover': {
+      background: "control.bg",
+      borderColor: "hairline",
+      color: "text",
+      fontWeight: "medium",
+    },
+  },
+  variants: {
+    attached: {
+      none: {},
+      left: {
+        borderTopRightRadius: "none",
+        borderBottomRightRadius: "none",
+      },
+      right: {
+        borderTopLeftRadius: "none",
+        borderBottomLeftRadius: "none",
+        borderLeftWidth: "0",
+        paddingInlineStart: "2",
+        paddingInlineEnd: "3",
+      },
+    },
+    iconOnly: {
+      true: {
+        flex: "none",
+        paddingInlineStart: "3",
+        paddingInlineEnd: "3",
+      },
+      false: {},
+    },
+    spinning: {
+      true: {
+        "& svg": {
+          transformOrigin: "[50% 50%]",
+          animationName: "spinnerSpin",
+          animationDuration: "[0.85s]",
+          animationTimingFunction: "[linear]",
+          animationIterationCount: "[infinite]",
+          "@media (prefers-reduced-motion: reduce)": {
+            animationName: "spinnerPulse",
+            animationDuration: "[1.4s]",
+            animationTimingFunction: "[ease-in-out]",
+            animationIterationCount: "[infinite]",
+          },
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    attached: "none",
+    iconOnly: false,
+    spinning: false,
+  },
+});
+
+const attachedGroupClass = css({
+  display: "inline-flex",
+  alignItems: "stretch",
+});
+
+const authorPopupClass = css({
+  minWidth: "[240px]",
+});
+
+const authorSearchClass = css({
+  padding: "2",
+});
+
+const authorInputClass = css({
+  width: "full",
+  boxSizing: "border-box",
+  paddingBlock: "2",
+  paddingInline: "4",
+  font: "[inherit]",
+  fontSize: "small",
+  color: "text",
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "sm",
+  "&:focus": {
+    outline: "[none]",
+    borderColor: "accent",
+  },
+});
+
+const searchbarClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  paddingBlock: "1",
+  paddingInline: "4",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  background: "bg",
+  "&:focus-within": {
+    borderColor: "accent",
+  },
+});
+
+const searchInputClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  font: "[inherit]",
+  paddingBlock: "1",
+  paddingInline: "2",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  "&:focus": {
+    outline: "[none]",
+  },
+});
+
+const searchStatusClass = css({
+  fontSize: "caption",
+});
+
+const refineClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "3",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const dividerClass = css({
+  width: "[1px]",
+  height: "[18px]",
+  background: "border.muted",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- inline spacing around refine divider
+  marginInline: "1",
+  flex: "none",
+});
+
+const refineLabelClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- trailing spacing before review group
+  marginInlineEnd: "1",
+  userSelect: "none",
+});
+
+const footerClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- top spacing preserves base.css .pr-browser-footer
+  marginTop: "2",
+});
+
+const linkBtnClass = css({
+  border: "none",
+  background: "transparent",
+  color: "accent",
+  cursor: "pointer",
+  font: "[inherit]",
+  padding: "0",
+  "&:disabled": {
+    color: "text.muted",
+    cursor: "default",
+  },
+});
+
+const bannerRecipe = cva({
+  base: {
+    paddingBlock: "3",
+    paddingInline: "4.5",
+    borderRadius: "control",
+    fontSize: "caption",
+  },
+  variants: {
+    tone: {
+      warn: {
+        color: "yellow",
+        background: "[color-mix(in srgb, {colors.yellow} 12%, transparent)]",
+      },
+      error: {
+        color: "red",
+        background: "[color-mix(in srgb, {colors.red} 12%, transparent)]",
+      },
+    },
+  },
+});
+
+const statusClass = css({
+  color: "text.muted",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- vertical spacing preserves base.css .pr-browser-status
+  marginBlock: "2",
+  paddingInline: "4",
+});
+
+const loadingClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4.5",
+  paddingBlockStart: "2",
+});
+
+const editorShellClass = css({
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- bottom spacing preserves PrBrowser.module.css .editor-shell
+  marginBottom: "2",
+  paddingBlock: "2",
+  paddingInline: "3",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  background: "bg.raised",
+});
+
+export const tableScrollClass = css({
+  overflowX: "auto",
+});
+
+export const tableClass = css({
+  width: "full",
+  borderCollapse: "separate",
+  borderSpacing: "[0]",
+  fontSize: "body",
+  tableLayout: "fixed",
+  minWidth: "[848px]",
+  "& :where(th, td)": {
+    paddingInline: "4",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "border.muted",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  "& :where(td)": {
+    paddingBlock: "3",
+    height: "browseRowH",
+    verticalAlign: "middle",
+  },
+});
+
+const theadRowClass = css({
+  "& th": {
+    textAlign: "left",
+    // oxlint-disable-next-line @pandacss/prefer-token -- 500 weight preserves base.css .pr-browser-table th
+    fontWeight: "[500]",
+    color: "text.muted",
+    fontSize: "small",
+    paddingBlock: "2",
+    "& svg": {
+      verticalAlign: "[-2px]",
+    },
+  },
+});
+
+export const colWidthRecipe = cva({
+  variants: {
+    col: {
+      court: { width: "[26px]" },
+      repo: { width: "[168px]" },
+      number: { width: "[72px]" },
+      title: {},
+      author: { width: "[132px]" },
+      role: { width: "[40px]" },
+      rev: { width: "[40px]" },
+      checks: { width: "[40px]" },
+      comments: { width: "[46px]" },
+      created: { width: "[76px]" },
+      updated: { width: "[76px]" },
+      actions: { width: "[92px]" },
+    },
+  },
+});
+
+const thTitleInnerClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+});
+
+const checkboxRecipe = cva({
+  base: {
+    flex: "none",
+    width: "[12px]",
+    height: "[12px]",
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- reset global checkbox margin
+    margin: "0",
+    cursor: "pointer",
+    opacity: "[0.45]",
+    transition: "[opacity 150ms ease-out]",
+    "&:hover, &:focus-visible, &:checked, &[data-indeterminate]": {
+      opacity: "[1]",
+    },
+  },
+  variants: {
+    visible: {
+      true: {
+        opacity: "[1]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    visible: false,
+  },
+});
+
+export const rowRecipe = cva({
+  base: {
+    cursor: "pointer",
+    "&:hover": {
+      background: "bg.sunken",
+    },
+    "&:not([data-selected]):not([data-has-selection]):hover [data-row-checkbox], &:not([data-selected]):not([data-has-selection]):focus-within [data-row-checkbox]":
+      {
+        opacity: "[0.9]",
+      },
+    "&:hover [data-browse-part='row-actions'] button, &:focus-within [data-browse-part='row-actions'] button, &[data-active] [data-browse-part='row-actions'] button":
+      {
+        opacity: "[1]",
+      },
+  },
+  variants: {
+    open: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 4%, transparent)]",
+        "&:hover": {
+          background: "[color-mix(in srgb, {colors.accent} 8%, {colors.control.hover})]",
+        },
+      },
+      false: {},
+    },
+    selected: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 8%, transparent)]",
+        "&:hover": {
+          background: "[color-mix(in srgb, {colors.accent} 12%, {colors.control.hover})]",
+        },
+      },
+      false: {},
+    },
+    active: {
+      true: {
+        background: "bg.sunken",
+        outline: "[1px solid {colors.accent}]",
+        // oxlint-disable-next-line @pandacss/prefer-token -- 1px inset outline offset preserves base.css .pr-browser-row.active
+        outlineOffset: "[-1px]",
+      },
+      false: {},
+    },
+    stackMember: {
+      true: {
+        "& td": {
+          borderBottomColor: "hairline.soft",
+        },
+        "& td:first-child": {
+          // oxlint-disable-next-line @pandacss/prefer-token -- 1px inset stack edge preserves base.css .pr-browser-stack-member
+          boxShadow: "[inset 1px 0 0 {colors.stack.edge}]",
+        },
+        "& td:last-child": {
+          // oxlint-disable-next-line @pandacss/prefer-token -- 1px inset stack edge preserves base.css .pr-browser-stack-member
+          boxShadow: "[inset -1px 0 0 {colors.stack.edge}]",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    open: false,
+    selected: false,
+    active: false,
+    stackMember: false,
+  },
+});
+
+const courtDotRecipe = cva({
+  base: {
+    display: "inline-block",
+    width: "[8px]",
+    height: "[8px]",
+    borderRadius: "full",
+    background: "current",
+    verticalAlign: "middle",
+    fontSize: "xs",
+    color: "border.muted",
+  },
+  variants: {
+    side: {
+      author: { color: "text.muted" },
+      reviewers: { color: "text.muted" },
+      nobody: { color: "border.muted" },
+    },
+    yours: {
+      true: { color: "accent" },
+      false: {},
+    },
+  },
+});
+
+const checksToneRecipe = cva({
+  variants: {
+    tone: {
+      success: { color: "green" },
+      failing: { color: "red" },
+      pending: { color: "yellow" },
+      unknown: { color: "border.muted" },
+    },
+  },
+});
+
+const mutedNowrapCellClass = css({
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const repoTextClass = css({
+  display: "block",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const numberCellClass = css({
+  fontFamily: "mono",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+export const titleCellClass = css({
+  minWidth: "[0]",
+});
+
+export const titleInnerClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  minWidth: "[0]",
+});
+
+export const titleTextClass = css({
+  flex: "[0 1 auto]",
+  minWidth: "[3em]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const openTabGlyphClass = css({
+  display: "inline-block",
+  width: "[6px]",
+  height: "[6px]",
+  borderRadius: "full",
+  background: "current",
+  verticalAlign: "middle",
+  color: "accent",
+  flex: "none",
+});
+
+const stackLayerClass = css({
+  flex: "none",
+  display: "inline-grid",
+  placeItems: "center",
+  minWidth: "[18px]",
+  height: "[18px]",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "smAlt",
+  fontSize: "caption",
+  fontWeight: "semibold",
+  fontVariantNumeric: "tabular-nums",
+  color: "purple",
+  background: "[color-mix(in srgb, {colors.purple} 14%, transparent)]",
+});
+
+const targetBranchClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1.5",
+  height: "[18px]",
+  lineHeight: "[18px]",
+  paddingBlock: "0",
+  paddingInline: "3",
+  borderRadius: "full",
+  fontFamily: "mono",
+  fontSize: "caption",
+  color: "text.muted",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline.soft",
+  maxWidth: "[140px]",
+});
+
+const targetBranchTextClass = css({
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+export const labelsClusterClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "[var(--chip-cluster-gap, {spacing.2})]",
+  verticalAlign: "middle",
+  flex: "[0 0 auto]",
+  overflow: "hidden",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- cancels title line gap to match --chip-cluster-offset
+  marginLeft: "[calc(var(--chip-cluster-offset, {spacing.4}) - {spacing.3})]",
+  "&[data-measuring]": {
+    visibility: "hidden",
+  },
+});
+
+export const labelChipClass = css({
+  flex: "none",
+  display: "inline-block",
+  height: "[18px]",
+  lineHeight: "[16px]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "transparent",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  fontSize: "small",
+  color: "text.muted",
+  background: "control.bg",
+  boxSizing: "border-box",
+  maxWidth: "[calc(14ch + 18px)]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+export const labelsMoreClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  height: "[18px]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "transparent",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  fontSize: "small",
+  color: "text.muted",
+  background: "control.bg",
+  boxSizing: "border-box",
+  whiteSpace: "nowrap",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- matches --chip-cluster-offset when no real chips precede it
+  marginLeft: "[calc(var(--chip-cluster-offset, {spacing.4}) - {spacing.3})]",
+  "[data-browse-part='labels-cluster'] + &": {
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- matches --chip-cluster-gap when following real chips
+    marginLeft: "[calc(var(--chip-cluster-gap, {spacing.2}) - {spacing.3})]",
+  },
+  "&[data-measuring]": {
+    visibility: "hidden",
+  },
+});
+
+const authorCellClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+  maxWidth: "full",
+  verticalAlign: "middle",
+});
+
+const authorAvatarClass = css({
+  flex: "none",
+});
+
+const authorLoginClass = css({
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const revCellClass = css({
+  textAlign: "center",
+});
+
+const commentsCellRecipe = cva({
+  variants: {
+    unresolved: {
+      true: { fontWeight: "semibold" },
+      false: {},
+    },
+  },
+});
+
+const dateCellClass = css({
+  color: "text.muted",
+  whiteSpace: "nowrap",
+  fontSize: "caption",
+});
+
+export const rowActionsCellClass = css({
+  textAlign: "right",
+  whiteSpace: "nowrap",
+});
+
+export const rowActionsInnerClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  "& button": {
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    background: "transparent",
+    color: "text.muted",
+    borderRadius: "smAlt",
+    fontFamily: "mono",
+    fontSize: "small",
+    paddingBlock: "px",
+    paddingInline: "2.5",
+    cursor: "pointer",
+    opacity: "[0.5]",
+    "& kbd": {
+      font: "[inherit]",
+      color: "inherit",
+    },
+    "&:hover, &:focus-visible": {
+      opacity: "[1]",
+      color: "text",
+      borderColor: "text.muted",
+    },
+  },
+});
+
+const titleTipClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1.5",
+  maxWidth: "[360px]",
+});
+
+const titleTipHeadClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  flexWrap: "wrap",
+});
+
+const titleTipRefClass = css({
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const titleTipBranchesClass = css({
+  fontFamily: "mono",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const titleTipTextClass = css({
+  color: "text",
+});
+
+const titleTipEventsClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- top spacing preserves PrBrowser.module.css .title-tip-events
+  marginTop: "1",
+  paddingTop: "2",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline.soft",
+  fontSize: "caption",
+});
+
+const groupHeaderRowClass = css({
+  "& td": {
+    paddingTop: "5",
+    fontWeight: "semibold",
+    color: "text.muted",
+    borderBottom: "none",
+  },
+});
+
+const groupBarClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  minWidth: "[0]",
+});
+
+const groupToggleClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+  paddingTop: "1",
+  paddingBottom: "1",
+  paddingInlineEnd: "3",
+  paddingInlineStart: "2",
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- negative indent aligns toggle text with table edge
+  marginLeft: "[-4px]",
+  border: "none",
+  borderRadius: "sm",
+  background: "transparent",
+  font: "[inherit]",
+  color: "inherit",
+  cursor: "pointer",
+  minWidth: "[0]",
+  "&:hover, &:focus-visible": {
+    background: "control.hover",
+    color: "text",
+  },
+});
+
+const groupChevronClass = css({
+  flex: "none",
+  color: "text.muted",
+});
+
+const groupStackIconClass = css({
+  flex: "none",
+  color: "purple",
+});
+
+const groupRepoNameClass = css({
+  fontWeight: "semibold",
+  color: "text",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const groupCountClass = css({
+  flex: "none",
+  fontSize: "caption",
+  fontWeight: "normal",
+  fontVariantNumeric: "tabular-nums",
+  color: "text.muted",
+});
+
+const openAllGroupBtnClass = css({
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- right-align group action inside flex bar
+  marginLeft: "auto",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2.5",
+  height: "iconXs",
+  paddingBlock: "0",
+  paddingInline: "4",
+  font: "[inherit]",
+  fontSize: "caption",
+  color: "text.muted",
+  background: "transparent",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "transparent",
+  borderRadius: "sm",
+  cursor: "pointer",
+  "&:hover, &:focus-visible": {
+    color: "text",
+    background: "control.bg",
+    borderColor: "hairline",
+  },
+});
+
+const stackHeaderRowClass = css({
+  "& td": {
+    height: "auto",
+    paddingBlock: "3",
+    paddingInline: "4",
+    fontSize: "caption",
+    background: "stack.tint",
+    borderTopWidth: "1px",
+    borderTopStyle: "solid",
+    borderTopColor: "stack.edge",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "hairline.soft",
+  },
+  "& td:first-child": {
+    borderLeftWidth: "1px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "stack.edge",
+    borderTopLeftRadius: "md",
+  },
+  "& td:last-child": {
+    borderRightWidth: "1px",
+    borderRightStyle: "solid",
+    borderRightColor: "stack.edge",
+    borderTopRightRadius: "md",
+  },
+});
+
+const stackHeaderCollapsedClass = css({
+  borderBottomLeftRadius: "md",
+});
+
+const stackHeaderCollapsedEndClass = css({
+  borderBottomRightRadius: "md",
+});
+
+const stackLabelClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  "& > svg": {
+    color: "purple",
+  },
+});
+
+const stackNameClass = css({
+  color: "text",
+  fontWeight: "semibold",
+});
+
+const stackCountClass = css({
+  color: "text.muted",
+});
+
+const stackFooterRowClass = css({
+  "& td": {
+    height: "auto",
+    paddingTop: "2",
+    paddingBottom: "2.5",
+    paddingInline: "4",
+    fontSize: "caption",
+    color: "text.muted",
+    background: "stack.tint",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "stack.edge",
+  },
+  "& td:first-child": {
+    borderLeftWidth: "1px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "stack.edge",
+    borderBottomLeftRadius: "md",
+  },
+  "& td:last-child": {
+    borderRightWidth: "1px",
+    borderRightStyle: "solid",
+    borderRightColor: "stack.edge",
+    borderBottomRightRadius: "md",
+  },
+});
+
+const stackBaseClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2.5",
+  "& code": {
+    fontFamily: "mono",
+    fontSize: "caption",
+    color: "text",
+  },
+});
+
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
 
 const prUrl = (pr: BrowsePrRow): string =>
   `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -231,7 +1287,7 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   if (limited) {
     const seconds = secondsUntil(remote.resetAt, nowMs);
     return (
-      <p className="pr-browser-banner pr-browser-banner-warn" role="status">
+      <p className={bannerRecipe({ tone: "warn" })} role="status">
         GitHub rate-limited{seconds === null ? "" : ` — retry in ${seconds}s`}. Showing what purr
         already has.
       </p>
@@ -239,14 +1295,14 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   }
   if (remote.status === "offline") {
     return (
-      <p className="pr-browser-banner pr-browser-banner-warn" role="status">
+      <p className={bannerRecipe({ tone: "warn" })} role="status">
         Offline — showing what purr already has.
       </p>
     );
   }
   if (remote.code === "sso-required" && remote.url) {
     return (
-      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+      <p className={bannerRecipe({ tone: "error" })} role="alert">
         <a href={remote.url} target="_blank" rel="noreferrer">
           {remote.message ?? "Search failed"}
         </a>
@@ -256,7 +1312,7 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   }
   if (remote.code === "org-restricted" && remote.url) {
     return (
-      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+      <p className={bannerRecipe({ tone: "error" })} role="alert">
         {remote.message ?? "Search failed"}{" "}
         <a href={remote.url} target="_blank" rel="noreferrer">
           Request approval
@@ -267,7 +1323,7 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
   }
   if ((remote.code === "not-found-or-inaccessible" || remote.code === "forbidden") && remote.hint) {
     return (
-      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+      <p className={bannerRecipe({ tone: "error" })} role="alert">
         {remote.message ?? "Search failed"} — showing what purr already has.
         <br />
         {patHintMessage(remote.hint)}
@@ -275,7 +1331,7 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
     );
   }
   return (
-    <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+    <p className={bannerRecipe({ tone: "error" })} role="alert">
       {remote.message ?? "Search failed"} — showing what purr already has.
     </p>
   );
@@ -328,7 +1384,7 @@ const onRowClick = (
 // The shared status icons (`statusIcons.tsx`), so a review state looks the
 // same here as in the review pill and the tab card. "No review" has no
 // status of its own there, so it gets a muted dash here.
-const NO_REVIEW_ICON = <Minus size={12} className="inline-icon" aria-hidden="true" />;
+const NO_REVIEW_ICON = <Minus size={12} className={inlineIconClass} aria-hidden="true" />;
 const REV_ICON: Record<ReturnType<typeof effectiveReviewDecision>, ReactElement> = {
   APPROVED: STATUS_MARK_ICON.approved,
   CHANGES_REQUESTED: STATUS_MARK_ICON.changes_requested,
@@ -359,30 +1415,33 @@ const revTitle = (pr: BrowsePrRow): string =>
  * payload the search API doesn't return, only the head commit's aggregate
  * state, so this is a small dedicated mapping (deviation #4's sibling: same
  * color tokens, not the same component). */
-const CHECKS_GLYPH: Record<string, { icon: ReactElement; className: string; label: string }> = {
+const CHECKS_GLYPH: Record<
+  string,
+  { icon: ReactElement; tone: "success" | "failing" | "pending"; label: string }
+> = {
   SUCCESS: {
     icon: STATUS_MARK_ICON.checks_success,
-    className: "pr-browser-checks-success",
+    tone: "success",
     label: "Checks passing",
   },
   FAILURE: {
     icon: STATUS_MARK_ICON.checks_failure,
-    className: "pr-browser-checks-failing",
+    tone: "failing",
     label: "Checks failing",
   },
   ERROR: {
     icon: STATUS_MARK_ICON.checks_failure,
-    className: "pr-browser-checks-failing",
+    tone: "failing",
     label: "Checks errored",
   },
   PENDING: {
     icon: STATUS_MARK_ICON.checks_running,
-    className: "pr-browser-checks-pending",
+    tone: "pending",
     label: "Checks running",
   },
   EXPECTED: {
     icon: STATUS_MARK_ICON.checks_queued,
-    className: "pr-browser-checks-pending",
+    tone: "pending",
     label: "Checks expected",
   },
 };
@@ -390,7 +1449,7 @@ const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode =
   const entry = checks === null ? null : CHECKS_GLYPH[checks];
   if (!entry) {
     return (
-      <span className="pr-browser-checks-unknown" aria-label="No checks" role="img">
+      <span className={checksToneRecipe({ tone: "unknown" })} aria-label="No checks" role="img">
         {NO_REVIEW_ICON}
       </span>
     );
@@ -399,7 +1458,7 @@ const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode =
     // The repo convention is the rich `Tooltip`, not a native `title` —
     // see the README's "no browser titles".
     <Tooltip content={entry.label}>
-      <span className={entry.className} aria-label={entry.label} role="img">
+      <span className={checksToneRecipe({ tone: entry.tone })} aria-label={entry.label} role="img">
         {entry.icon}
       </span>
     </Tooltip>
@@ -407,8 +1466,8 @@ const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode =
 };
 
 /** Filled when it's the viewer's own move (`verdict.yours`), hollow
- * otherwise; the class also carries `side` for author/reviewers/nobody
- * styling. Tooltip is `deriveCourt`'s own `headline`+`why` — the real
+ * otherwise; `data-side` carries author/reviewers/nobody for styling.
+ * Tooltip is `deriveCourt`'s own `headline`+`why` — the real
  * heuristic's prose, not a re-derived string. `threadBlind` (item 6,
  * final-batch review) says so explicitly when this verdict came from
  * `browseCourt.ts`'s adapter (no per-row thread data) rather than the
@@ -433,7 +1492,10 @@ const CourtDot = ({
     // carries the same text to a screen reader without needing focus.
     <Tooltip content={tooltip}>
       <span
-        className={`pr-browser-court pr-browser-court-${verdict.side}${verdict.yours ? " pr-browser-court-yours" : ""}`}
+        data-browse-part="court-dot"
+        data-side={verdict.side}
+        data-yours={verdict.yours ? "" : undefined}
+        className={courtDotRecipe({ side: verdict.side, yours: verdict.yours })}
         aria-label={tooltip}
       />
     </Tooltip>
@@ -547,18 +1609,18 @@ const PrRowTitleTip = ({
   pr: BrowsePrRow;
   act: ReturnType<typeof tabActivity> | null;
 }): ReactNode => (
-  <div className={styles["title-tip"]}>
-    <div className={styles["title-tip-head"]}>
-      <span className={styles["title-tip-ref"]}>{refText}</span>
+  <div className={titleTipClass}>
+    <div className={titleTipHeadClass}>
+      <span className={titleTipRefClass}>{refText}</span>
       {(pr.baseRefName || pr.headRefName) && (
-        <span className={styles["title-tip-branches"]}>
+        <span className={titleTipBranchesClass}>
           {pr.baseRefName || "base"} ← {pr.headRefName || "head"}
         </span>
       )}
     </div>
-    <span className={styles["title-tip-text"]}>{pr.title}</span>
+    <span className={titleTipTextClass}>{pr.title}</span>
     {act && act.tooltipLines.length > 0 && (
-      <div className={styles["title-tip-events"]}>
+      <div className={titleTipEventsClass}>
         {act.tooltipLines.map((line, idx) => (
           // Unseen events, newest first, rebuilt on render: position is identity.
           // oxlint-disable-next-line no-array-index-key -- see above
@@ -736,7 +1798,7 @@ const useFittedChipCount = (
           Math.min(...of.map((each) => each.rect.left));
     const extent = extentOf(items);
     const sansCollapse = items.filter(
-      (each) => !each.item.classList.contains("pr-browser-labels-more"),
+      (each) => each.item.getAttribute("data-browse-part") !== "labels-more",
     );
     const spare = line ? line.getBoundingClientRect().width - extent : 0;
     // What the collapse chip costs the line: its width, the gap before it and
@@ -812,12 +1874,18 @@ const LabelChips = ({
       {chipCount > 0 && (
         <Tooltip content={allNames}>
           <span
-            className="chip-cluster pr-browser-labels"
+            className={labelsClusterClass}
+            data-browse-part="labels-cluster"
             ref={clusterRef}
             data-measuring={measuring || undefined}
           >
             {labels.slice(0, chipCount).map((label) => (
-              <span key={label.name} className="chip" style={{ background: `#${label.color}22` }}>
+              <span
+                key={label.name}
+                data-browse-chip=""
+                className={labelChipClass}
+                style={{ background: `#${label.color}22` }}
+              >
                 {label.name}
               </span>
             ))}
@@ -829,9 +1897,14 @@ const LabelChips = ({
        * width the real chip can never exceed once k is known. */}
       {(measuring || hidden > 0) && (
         // A SIBLING of the cluster, not its last child — see
-        // `.pr-browser-labels` in styles.css for why.
+        // `labelsClusterClass` above for why.
         <Tooltip content={allNames}>
-          <span className="chip pr-browser-labels-more" data-measuring={measuring || undefined}>
+          <span
+            className={labelsMoreClass}
+            data-browse-part="labels-more"
+            data-browse-chip=""
+            data-measuring={measuring || undefined}
+          >
             {measuring ? `+${labels.length}` : browseLabelSummary(hidden, chipCount)}
           </span>
         </Tooltip>
@@ -962,37 +2035,38 @@ const Row = ({
   // hand-ordered JSX list. See `lib/browseColumns.ts` for why.
   const cells: Record<BrowseColumnId, ReactNode> = {
     court: (
-      <td key="court" className="pr-browser-court-cell">
+      <td key="court">
         <CourtDot verdict={verdict} threadBlind={fullFidelityVerdict === undefined} />
       </td>
     ),
     repo: (
-      <td key="repo" className="pr-browser-repo">
+      <td key="repo" className={mutedNowrapCellClass}>
         {/* Truncation (the shared cell rule clips every fixed-width column —
-         * see `.pr-browser-table td`) would otherwise silently eat the tail
+         * see `tableClass`) would otherwise silently eat the tail
          * of a long `owner/repo`, so the full ref is one hover away, the
          * same treatment the title gets. */}
         <Tooltip content={`${pr.owner}/${pr.repo}`}>
-          <span className="pr-browser-repo-text">
+          <span className={repoTextClass}>
             {pr.owner}/{pr.repo}
           </span>
         </Tooltip>
       </td>
     ),
     number: (
-      <td key="number" className="pr-browser-number">
+      <td key="number" data-browse-part="number" className={numberCellClass}>
         #{pr.number}
       </td>
     ),
     title: (
-      <td key="title" className="pr-browser-title">
+      <td key="title" className={titleCellClass}>
         {/* The flex line lives on this wrapper, not on the `<td>` — see
-         * `.pr-browser-title-inner`/`.pr-browser-row-actions` in styles.css
+         * `titleInnerClass`/`rowActionsCellClass` above
          * for what `display: flex` on a table cell costs. */}
-        <span className="pr-browser-title-inner">
+        <span data-browse-part="title-inner" className={titleInnerClass}>
           <input
             type="checkbox"
-            className={styles["row-checkbox"]}
+            data-row-checkbox=""
+            className={checkboxRecipe({ visible: selected || hasSelection })}
             aria-label={`Select ${ref}`}
             checked={selected}
             onClick={(event) => event.stopPropagation()}
@@ -1004,10 +2078,10 @@ const Row = ({
           />
           {isOpenTab && (
             <Tooltip content="Open in a review session">
-              <span className="chip pr-browser-open-session-chip">
-                <span className="pr-browser-open-tab-glyph" aria-hidden="true" />
+              <Chip data-browse-part="open-session-chip" tone="tint">
+                <span className={openTabGlyphClass} aria-hidden="true" />
                 <span>Open</span>
-              </span>
+              </Chip>
             </Tooltip>
           )}
           {/* Mirrors `SessionsMenu`'s `positionLabel` prefix ("23 · ") — a
@@ -1015,7 +2089,11 @@ const Row = ({
            * long title still ellipsizes on its own and the position stays
            * fully visible regardless. */}
           {member && (
-            <span className="pr-browser-stack-layer" aria-label={`Layer ${member.position}`}>
+            <span
+              data-browse-part="stack-layer"
+              className={stackLayerClass}
+              aria-label={`Layer ${member.position}`}
+            >
               {member.position}
             </span>
           )}
@@ -1024,25 +2102,23 @@ const Row = ({
            * title is, rather than the whole cell (and everything in it)
            * getting clipped together. */}
           <Tooltip content={<PrRowTitleTip refText={ref} pr={pr} act={act} />}>
-            <span className="pr-browser-title-text">{pr.title}</span>
+            <span data-browse-part="title-text" className={titleTextClass}>
+              {pr.title}
+            </span>
           </Tooltip>
           {/* Inside a stack card the card's header already names the stack and
            * the badge gives the layer, so the chip only shows on a stack row
            * that stands alone. */}
-          {pr.stack && !member && (
-            <span className="chip stack-chip">{stackChipLabel(pr.stack)}</span>
-          )}
+          {pr.stack && !member && <Chip size="inherit">{stackChipLabel(pr.stack)}</Chip>}
           <SessionStateBadge
             state={rowState}
-            className={
-              rowState === "merged" || rowState === "closed" ? "pr-browser-state-badge" : undefined
-            }
+            size={rowState === "merged" || rowState === "closed" ? "xs" : "sm"}
           />
           {targetBase && (
             <Tooltip content={`Targets branch ${targetBase}`}>
-              <span className={styles["target-branch"]}>
+              <span className={targetBranchClass}>
                 <GitBranch size={10} aria-hidden="true" />
-                <span className={styles["target-branch-text"]}>{targetBase}</span>
+                <span className={targetBranchTextClass}>{targetBase}</span>
               </span>
             </Tooltip>
           )}
@@ -1052,12 +2128,12 @@ const Row = ({
       </td>
     ),
     author: (
-      <td key="author" className="pr-browser-author">
+      <td key="author" className={mutedNowrapCellClass}>
         {pr.author ? (
           <Tooltip content={pr.author}>
-            <span className={styles["author-cell"]}>
-              <Avatar login={pr.author} size={16} className={styles["author-avatar"]} />
-              <span className={styles["author-login"]}>{pr.author}</span>
+            <span className={authorCellClass}>
+              <Avatar login={pr.author} size={16} className={authorAvatarClass} />
+              <span className={authorLoginClass}>{pr.author}</span>
             </span>
           </Tooltip>
         ) : (
@@ -1067,44 +2143,44 @@ const Row = ({
     ),
     role: role ? (
       <Tooltip key="role" content={roleTitle(role)}>
-        <td className="pr-browser-role">{role}</td>
+        <td className={mutedNowrapCellClass}>{role}</td>
       </Tooltip>
     ) : (
-      <td key="role" className="pr-browser-role" />
+      <td key="role" className={mutedNowrapCellClass} />
     ),
     rev: (
       <Tooltip key="rev" content={revTitle(pr)}>
-        <td className="pr-browser-rev" aria-label={revTitle(pr)}>
+        <td className={revCellClass} aria-label={revTitle(pr)}>
           {revIcon(pr)}
         </td>
       </Tooltip>
     ),
     checks: (
-      <td key="checks" className="pr-browser-checks">
+      <td key="checks">
         <ChecksGlyph checks={pr.checks} />
       </td>
     ),
     comments: (
       <td
         key="comments"
-        className={pr.unresolvedThreads ? "pr-browser-comments unresolved" : "pr-browser-comments"}
+        className={commentsCellRecipe({ unresolved: Boolean(pr.unresolvedThreads) })}
       >
         {pr.commentsCount}
       </td>
     ),
     created: (
-      <td key="created" className="pr-browser-created">
+      <td key="created" className={dateCellClass}>
         {relativeTime(pr.createdAt)}
       </td>
     ),
     updated: (
-      <td key="updated" className="pr-browser-updated">
+      <td key="updated" className={dateCellClass}>
         {relativeTime(pr.updatedAt)}
       </td>
     ),
     actions: (
-      <td key="actions" className="pr-browser-row-actions">
-        <span className="pr-browser-row-actions-inner">
+      <td key="actions" data-browse-part="row-actions" className={rowActionsCellClass}>
+        <span data-browse-part="row-actions-inner" className={rowActionsInnerClass}>
           <Tooltip
             content={
               <KeyHintTip label={`Copy link to ${ref}`} hint={shortcutText("browse.copyLink")} />
@@ -1118,7 +2194,7 @@ const Row = ({
                 copyPrUrl(pr);
               }}
             >
-              <kbd>{shortcutText("browse.copyLink")}</kbd>
+              <Kbd variant="plain">{shortcutText("browse.copyLink")}</Kbd>
             </button>
           </Tooltip>
           <Tooltip content="Open on GitHub">
@@ -1136,7 +2212,6 @@ const Row = ({
           <Menu.Root>
             <Menu.Trigger
               type="button"
-              className="pr-browser-row-menu-btn"
               aria-label={`Actions for ${ref}`}
               onClick={(event) => event.stopPropagation()}
             >
@@ -1165,19 +2240,22 @@ const Row = ({
       </td>
     ),
   };
+  const isActive = index === activeIndex;
   return (
     <tr
-      className={cx(
-        "pr-browser-row",
-        styles["row-hover-reveal"],
-        index === activeIndex && "active",
-        isOpenTab && "pr-browser-row-open",
-        selected && styles["row-selected"],
-        hasSelection && styles["has-selection"],
-        member && "pr-browser-stack-member",
-      )}
+      data-browse-row=""
+      className={rowRecipe({
+        open: isOpenTab,
+        selected,
+        active: isActive,
+        stackMember: Boolean(member),
+      })}
+      {...(isActive ? { "data-active": "" } : {})}
+      {...(isOpenTab ? { "data-open-tab": "" } : {})}
       {...(selected ? { "data-selected": "" } : {})}
-      aria-selected={index === activeIndex}
+      {...(hasSelection ? { "data-has-selection": "" } : {})}
+      {...(member ? { "data-stack-member": "" } : {})}
+      aria-selected={isActive}
       onClick={(event) => {
         onSelect(key);
         onRowClick(pr, rowsAt, event);
@@ -1971,38 +3049,34 @@ export const PrBrowser = (): ReactNode => {
       return (
         <Fragment key={bucket.repoKey ?? `__all-${bucketIndex}`}>
           {bucket.repoKey !== null && repoCollapseKey !== null && (
-            <tr key={`${bucket.repoKey}-header`} className="pr-browser-group-header">
+            <tr
+              key={`${bucket.repoKey}-header`}
+              data-browse-part="group-header"
+              className={groupHeaderRowClass}
+            >
               <td colSpan={columns.length}>
-                <div className={styles["group-bar"]}>
+                <div className={groupBarClass}>
                   <button
                     type="button"
-                    className={styles["group-toggle"]}
+                    className={groupToggleClass}
                     aria-expanded={!repoCollapsed}
                     aria-label={`${bucket.repoKey} (${bucket.allRows.length})`}
                     onClick={() => toggleGroupCollapsed(repoCollapseKey)}
                   >
                     {repoCollapsed ? (
-                      <ChevronRight
-                        size={14}
-                        className={styles["group-chevron"]}
-                        aria-hidden="true"
-                      />
+                      <ChevronRight size={14} className={groupChevronClass} aria-hidden="true" />
                     ) : (
-                      <ChevronDown
-                        size={14}
-                        className={styles["group-chevron"]}
-                        aria-hidden="true"
-                      />
+                      <ChevronDown size={14} className={groupChevronClass} aria-hidden="true" />
                     )}
-                    <span className={styles["group-repo-name"]} data-browse-part="repo-group-name">
+                    <span className={groupRepoNameClass} data-browse-part="repo-group-name">
                       {bucket.repoKey}
                     </span>
-                    <span className={styles["group-count"]}>{bucket.allRows.length}</span>
+                    <span className={groupCountClass}>{bucket.allRows.length}</span>
                   </button>
                   {repoCounts && <GroupStatusPills counts={repoCounts} />}
                   <button
                     type="button"
-                    className="pr-browser-open-all-group-btn"
+                    className={openAllGroupBtnClass}
                     onClick={() =>
                       openRowsAsNamedGroup(
                         bucket.allRows,
@@ -2033,41 +3107,41 @@ export const PrBrowser = (): ReactNode => {
                    * "these rows are one stack", which a single row doesn't need
                    * saying about itself. */}
                   {group.stack && group.items.length > 1 && (
-                    <tr key={`${group.key}-header`} className="pr-browser-stack-header">
+                    <tr
+                      key={`${group.key}-header`}
+                      data-browse-part="stack-header"
+                      className={stackHeaderRowClass}
+                    >
                       {/* Court's slot stays its own cell so the card's left edge
                        * lines up with every row's first cell. */}
-                      <td className={cx(stackCollapsed && styles["stack-header-collapsed"])}></td>
+                      <td className={stackCollapsed ? stackHeaderCollapsedClass : undefined}></td>
                       <td
                         colSpan={columns.length - 1}
-                        className={cx(stackCollapsed && styles["stack-header-collapsed-end"])}
+                        className={stackCollapsed ? stackHeaderCollapsedEndClass : undefined}
                       >
-                        <div className="pr-browser-stack-label">
+                        <div className={stackLabelClass}>
                           <button
                             type="button"
-                            className={styles["group-toggle"]}
+                            className={groupToggleClass}
                             aria-expanded={!stackCollapsed}
                             onClick={() => toggleGroupCollapsed(stackCollapseKey)}
                           >
                             {stackCollapsed ? (
                               <ChevronRight
                                 size={13}
-                                className={styles["group-chevron"]}
+                                className={groupChevronClass}
                                 aria-hidden="true"
                               />
                             ) : (
                               <ChevronDown
                                 size={13}
-                                className={styles["group-chevron"]}
+                                className={groupChevronClass}
                                 aria-hidden="true"
                               />
                             )}
-                            <Layers2
-                              size={14}
-                              className={styles["group-stack-icon"]}
-                              aria-hidden="true"
-                            />
-                            <span className="pr-browser-stack-name">{`Stack #${group.stack.number}`}</span>
-                            <span className="pr-browser-stack-count">
+                            <Layers2 size={14} className={groupStackIconClass} aria-hidden="true" />
+                            <span className={stackNameClass}>{`Stack #${group.stack.number}`}</span>
+                            <span className={stackCountClass}>
                               {group.items.length === 1
                                 ? "1 layer"
                                 : `${group.items.length} layers`}
@@ -2076,7 +3150,8 @@ export const PrBrowser = (): ReactNode => {
                           {stackCounts && <GroupStatusPills counts={stackCounts} />}
                           <button
                             type="button"
-                            className="pr-browser-open-all-group-btn"
+                            data-browse-part="open-all-group-btn"
+                            className={openAllGroupBtnClass}
                             onClick={() =>
                               openRowsAsNamedGroup(
                                 group.items,
@@ -2104,10 +3179,14 @@ export const PrBrowser = (): ReactNode => {
                       return renderRow(pr, rowIndex, member);
                     })}
                   {group.stack && group.items.length > 1 && !stackCollapsed && (
-                    <tr key={`${group.key}-footer`} className="pr-browser-stack-footer">
+                    <tr
+                      key={`${group.key}-footer`}
+                      data-browse-part="stack-footer"
+                      className={stackFooterRowClass}
+                    >
                       <td></td>
                       <td colSpan={columns.length - 1}>
-                        <span className="pr-browser-stack-base">
+                        <span className={stackBaseClass}>
                           <GitBranch size={12} aria-hidden="true" />
                           lands on <code>{group.stack.baseRefName}</code>
                         </span>
@@ -2143,7 +3222,7 @@ export const PrBrowser = (): ReactNode => {
     return (
       <>
         {" "}
-        <button type="button" className="pr-browser-widen-link" onClick={() => chooseScope(next)}>
+        <button type="button" className={linkBtnClass} onClick={() => chooseScope(next)}>
           Widen to {label}
         </button>
       </>
@@ -2151,21 +3230,21 @@ export const PrBrowser = (): ReactNode => {
   };
 
   return (
-    <div className="pr-browser" ref={containerRef} tabIndex={-1}>
+    <div data-pr-browser="" className={rootClass} ref={containerRef} tabIndex={-1}>
       {/* The toolbar (design §3, consistent with the PR header's row 2): the
           ONE scope chip and the involvement filter group on the left — the
           chip is `landingScope`'s, the same store a `PrSelector` dialog
           opened from here would read if it chose to (it keeps its own local
           scope by design, see that file's own doc) — the search icon, the
           settings cogwheel, and the fetch/refresh state on the right. */}
-      <div className="pr-browser-toolbar">
-        <div className="pr-browser-toolbar-left">
+      <div className={toolbarClass}>
+        <div className={toolbarLeftClass}>
           {scopeLabelText !== null ? (
-            <span className="pr-scope-chip" data-scope-menu-part="trigger">
+            <span className={scopeChipClass} data-scope-menu-part="trigger">
               <button
                 type="button"
                 ref={scopeTriggerRef}
-                className="pr-scope-chip-name"
+                className={scopeChipNameClass}
                 aria-label={`Scope: ${scopeLabelText}. Change scope`}
                 aria-expanded={menuOpen}
                 onClick={toggleScopeMenu}
@@ -2174,7 +3253,7 @@ export const PrBrowser = (): ReactNode => {
               </button>
               <button
                 type="button"
-                className="pr-scope-chip-widen"
+                className={scopeChipWidenClass}
                 aria-label={`Widen scope from ${scopeLabelText}`}
                 onClick={() => chooseScope(widen(scope))}
               >
@@ -2193,7 +3272,7 @@ export const PrBrowser = (): ReactNode => {
             <button
               type="button"
               ref={scopeTriggerRef}
-              className="pr-scope-chip pr-scope-chip-search"
+              className={scopeChipSearchClass}
               data-scope-menu-part="trigger"
               aria-label="Search in a repo or owner"
               aria-expanded={menuOpen}
@@ -2202,14 +3281,14 @@ export const PrBrowser = (): ReactNode => {
               Search in owner/repo…
             </button>
           )}
-          <div className="segmented-group segmented-sm" role="group" aria-label="Involvement">
+          <div className={segmentedClasses.root} role="group" aria-label="Involvement">
             {INVOLVEMENT_BUTTONS.map((button) => {
               const disabled = button.id === "all" && scope.kind === "global";
               const btn = (
                 <button
                   key={button.id}
                   type="button"
-                  className="segmented-btn btn-toggle"
+                  className={segmentedClasses.item}
                   aria-pressed={prefs.filter === button.id}
                   disabled={disabled}
                   onClick={() => setFilter(button.id)}
@@ -2227,13 +3306,13 @@ export const PrBrowser = (): ReactNode => {
               return btn;
             })}
           </div>
-          <div className="pr-browser-author-group">
+          <div className={attachedGroupClass}>
             {authorFilterDisabled ? (
               <Tooltip content="Created already means your own PRs">
                 <button
                   type="button"
                   ref={authorTriggerRef}
-                  className="btn btn-sm btn-toggle pr-browser-author-trigger"
+                  className={smallToggleRecipe()}
                   aria-pressed={false}
                   disabled
                 >
@@ -2251,10 +3330,9 @@ export const PrBrowser = (): ReactNode => {
                   <Menu.Trigger
                     type="button"
                     ref={authorTriggerRef}
-                    className={cx(
-                      "btn btn-sm btn-toggle pr-browser-author-trigger",
-                      effectiveAuthors.length > 0 && "pr-browser-stale-attached",
-                    )}
+                    className={smallToggleRecipe({
+                      attached: effectiveAuthors.length > 0 ? "left" : "none",
+                    })}
                     aria-pressed={effectiveAuthors.length > 0}
                   >
                     {effectiveAuthors.length === 0 ? (
@@ -2268,12 +3346,12 @@ export const PrBrowser = (): ReactNode => {
                   </Menu.Trigger>
                   <Menu.Portal>
                     <Menu.Positioner align="start" side="bottom" sideOffset={4}>
-                      <Menu.Popup tone="pop" className="pr-browser-author-popup">
-                        <div className="pr-browser-author-search">
+                      <Menu.Popup tone="pop" className={authorPopupClass}>
+                        <div className={authorSearchClass}>
                           <input
                             {...NO_AUTOCORRECT}
                             type="text"
-                            className="pr-browser-author-input"
+                            className={authorInputClass}
                             placeholder="Filter or type a GitHub username…"
                             aria-label="Filter or type a GitHub username"
                             value={authorQuery}
@@ -2327,7 +3405,7 @@ export const PrBrowser = (): ReactNode => {
                 {effectiveAuthors.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-toggle pr-browser-author-clear pr-browser-stale-trigger"
+                    className={smallToggleRecipe({ attached: "right" })}
                     aria-label="Clear author filter"
                     onClick={() => {
                       setAuthors([]);
@@ -2342,11 +3420,12 @@ export const PrBrowser = (): ReactNode => {
           </div>
           <OfflineIndicator variant="landing" />
         </div>
-        <div className="pr-browser-toolbar-right">
+        <div data-browse-part="toolbar-right" className={toolbarRightClass}>
           <Menu.Root>
             <Menu.Trigger
               type="button"
-              className="btn btn-sm btn-toggle pr-browser-sort-trigger"
+              data-browse-part="sort-trigger"
+              className={smallToggleRecipe()}
               aria-label={`Sort: ${SORT_FIELD_LABELS[prefs.sortField]}, ${prefs.sortDirection === "desc" ? "descending" : "ascending"}`}
             >
               Sort: {SORT_FIELD_LABELS[prefs.sortField]}
@@ -2396,7 +3475,8 @@ export const PrBrowser = (): ReactNode => {
           >
             <button
               type="button"
-              className={`btn btn-sm btn-icon-btn${refreshing ? " btn-icon-spinning" : ""}`}
+              data-spinning={refreshing ? "" : undefined}
+              className={smallToggleRecipe({ iconOnly: true, spinning: refreshing })}
               disabled={degraded || browse.isFetching}
               aria-busy={refreshing || undefined}
               aria-label={refreshing ? "Refreshing…" : "Refresh"}
@@ -2429,11 +3509,12 @@ export const PrBrowser = (): ReactNode => {
           debounce and merges matches into the single table. No Backspace-widens-
           the-scope coupling here (the finder's own convention) — the chip lives
           in the toolbar, not beside this box. */}
-      <div className="pr-browser-searchbar">
+      <div className={searchbarClass}>
         <input
           {...NO_AUTOCORRECT}
           ref={inputRef}
           type="text"
+          className={searchInputClass}
           aria-label="Filter visible pull requests"
           placeholder="Filter…"
           value={searchText}
@@ -2444,17 +3525,19 @@ export const PrBrowser = (): ReactNode => {
         <LoadingLine
           text="Searching GitHub…"
           size="sm"
-          className="pr-browser-search-status loading-line-inline"
+          inline
+          inset="sm"
+          className={searchStatusClass}
         />
       ) : textRemoteDegraded && textRemote ? (
         <RemoteSearchStatus remote={textRemote} variant="browse" />
       ) : null}
 
-      <div className="pr-browser-refine" role="group" aria-label="Refine">
-        <div className="segmented-group segmented-sm" role="group" aria-label="State">
+      <div className={refineClass} role="group" aria-label="Refine">
+        <div className={segmentedClasses.root} role="group" aria-label="State">
           <button
             type="button"
-            className="segmented-btn btn-toggle"
+            className={segmentedClasses.item}
             aria-pressed={prefs.state === "open"}
             onClick={() => setBrowseState("open")}
           >
@@ -2462,7 +3545,7 @@ export const PrBrowser = (): ReactNode => {
           </button>
           <button
             type="button"
-            className="segmented-btn btn-toggle"
+            className={segmentedClasses.item}
             aria-pressed={prefs.state === "closed"}
             onClick={() => setBrowseState("closed")}
           >
@@ -2470,15 +3553,15 @@ export const PrBrowser = (): ReactNode => {
           </button>
         </div>
 
-        <span className="pr-browser-divider" aria-hidden="true" />
+        <span className={dividerClass} aria-hidden="true" />
 
-        <span className="pr-browser-refine-label">Review</span>
-        <div className="segmented-group segmented-sm" role="group" aria-label="Review">
+        <span className={refineLabelClass}>Review</span>
+        <div className={segmentedClasses.root} role="group" aria-label="Review">
           {BROWSE_REVIEWS.map((review) => (
             <button
               key={review.id}
               type="button"
-              className="segmented-btn btn-toggle"
+              className={segmentedClasses.item}
               aria-pressed={prefs.review === review.id}
               onClick={() => setReview(review.id)}
             >
@@ -2487,7 +3570,7 @@ export const PrBrowser = (): ReactNode => {
           ))}
         </div>
 
-        <span className="pr-browser-divider" aria-hidden="true" />
+        <span className={dividerClass} aria-hidden="true" />
 
         {REFINEMENTS.map((refinement) => {
           const disabled =
@@ -2505,10 +3588,7 @@ export const PrBrowser = (): ReactNode => {
             const staleBtn = (
               <button
                 type="button"
-                className={cx(
-                  "btn btn-sm btn-toggle pr-browser-stale-btn",
-                  isStaleActive && "pr-browser-stale-attached",
-                )}
+                className={smallToggleRecipe({ attached: isStaleActive ? "left" : "none" })}
                 aria-pressed={isStaleActive}
                 onClick={() => toggleRefinement("stale")}
               >
@@ -2516,13 +3596,13 @@ export const PrBrowser = (): ReactNode => {
               </button>
             );
             return (
-              <div key="stale" className="pr-browser-stale-group">
+              <div key="stale" className={attachedGroupClass}>
                 {staleBtn}
                 {isStaleActive && (
                   <Menu.Root>
                     <Menu.Trigger
                       type="button"
-                      className="btn btn-sm btn-toggle pr-browser-stale-trigger"
+                      className={smallToggleRecipe({ attached: "right" })}
                       aria-label="Stale threshold"
                     >
                       {prefs.staleDays}d
@@ -2557,7 +3637,7 @@ export const PrBrowser = (): ReactNode => {
           const button = (
             <button
               type="button"
-              className="btn btn-sm btn-toggle"
+              className={smallToggleRecipe()}
               aria-pressed={prefs.refinements.has(refinement.id)}
               disabled={disabled}
               onClick={() => toggleRefinement(refinement.id)}
@@ -2577,7 +3657,7 @@ export const PrBrowser = (): ReactNode => {
         {scope.kind !== "repo" && (
           <button
             type="button"
-            className="btn btn-sm btn-toggle"
+            className={smallToggleRecipe()}
             aria-pressed={prefs.groupByRepoOn}
             onClick={() => setGroupByRepoOn(!prefs.groupByRepoOn)}
           >
@@ -2587,7 +3667,7 @@ export const PrBrowser = (): ReactNode => {
       </div>
 
       {browse.data && browse.data.total > rows.length && !degraded && (
-        <p className="pr-browser-footer">
+        <p className={footerClass}>
           Showing the {rows.length}{" "}
           {fetchSort === "created-desc" ? "newest" : "most recently updated"} of {browse.data.total}{" "}
           {prefs.state === "closed" ? "recently closed" : "open"} PRs
@@ -2596,7 +3676,7 @@ export const PrBrowser = (): ReactNode => {
             <>
               <button
                 type="button"
-                className="pr-browser-load-more"
+                className={linkBtnClass}
                 disabled={loadingMore}
                 aria-busy={loadingMore || undefined}
                 onClick={loadMore}
@@ -2634,16 +3714,12 @@ export const PrBrowser = (): ReactNode => {
       ) : null}
 
       {browse.isPending ? (
-        <div className="pr-browser-loading">
-          <LoadingLine
-            text="Loading…"
-            size="sm"
-            className="pr-browser-status loading-line-inline"
-          />
-          <SkeletonRows count={8} widths={[40, 10, 14, 10, 10]} />
+        <div className={loadingClass}>
+          <LoadingLine text="Loading…" size="sm" inline inset="sm" />
+          <SkeletonRows count={8} widths={[40, 10, 14, 10, 10]} inset="sm" />
         </div>
       ) : sorted.length === 0 ? (
-        <p className="pr-browser-status">
+        <p className={statusClass}>
           {(() => {
             // F12: this used to always blame "refinements" (with a `clear`
             // that only ever cleared REFINEMENTS) whenever `rows.length` was
@@ -2660,7 +3736,7 @@ export const PrBrowser = (): ReactNode => {
               return (
                 <button
                   type="button"
-                  className="pr-browser-widen-link"
+                  className={linkBtnClass}
                   data-scope-menu-part="trigger"
                   aria-expanded={menuOpen}
                   onClick={toggleScopeMenu}
@@ -2681,11 +3757,7 @@ export const PrBrowser = (): ReactNode => {
               return (
                 <>
                   No pull requests match “{searchText}”.{" "}
-                  <button
-                    type="button"
-                    className="pr-browser-clear-refinements"
-                    onClick={() => setSearchText("")}
-                  >
+                  <button type="button" className={linkBtnClass} onClick={() => setSearchText("")}>
                     clear search
                   </button>
                 </>
@@ -2696,7 +3768,7 @@ export const PrBrowser = (): ReactNode => {
                 {pluralPr(textFiltered.length)} hidden by refinements —{" "}
                 <button
                   type="button"
-                  className="pr-browser-clear-refinements"
+                  className={linkBtnClass}
                   onClick={() => {
                     setPrefs((prev) => ({ ...prev, refinements: new Set(), review: "any" }));
                     persistGlobal({ browseRefinements: [], browseReview: "any" });
@@ -2777,7 +3849,7 @@ export const PrBrowser = (): ReactNode => {
           )}
 
           {groupingOpen && activeSelectedKeys.size > 0 && (
-            <div className={styles["editor-shell"]}>
+            <div className={editorShellClass}>
               <GroupEditor
                 ariaLabel="Group selected pull requests"
                 initialName=""
@@ -2797,8 +3869,8 @@ export const PrBrowser = (): ReactNode => {
             </div>
           )}
 
-          <div className="pr-browser-table-scroll">
-            <table className="pr-browser-table">
+          <div className={tableScrollClass}>
+            <table data-browse-table="" className={tableClass}>
               {/* F15: `table-layout: fixed` (below) sizes columns off the
                * FIRST row of cells, which for a table with no per-`<th>`
                * width would just split evenly — a `<colgroup>` gives every
@@ -2807,21 +3879,25 @@ export const PrBrowser = (): ReactNode => {
                * `<thead>` come off `columns`, the same list the rows do. */}
               <colgroup>
                 {columns.map((column) => (
-                  <col key={column.id} className={column.colClass ?? undefined} />
+                  <col
+                    key={column.id}
+                    data-browse-col={column.id}
+                    className={colWidthRecipe({ col: column.id }) || undefined}
+                  />
                 ))}
               </colgroup>
               <thead>
-                <tr>
+                <tr className={theadRowClass}>
                   {columns.map((column) =>
                     column.id === "title" ? (
                       <th key="title">
-                        <span className={styles["th-title-inner"]}>
+                        <span className={thTitleInnerClass}>
                           <input
                             type="checkbox"
-                            className={cx(
-                              styles["row-checkbox"],
-                              activeSelectedKeys.size > 0 && styles["has-selection"],
-                            )}
+                            data-row-checkbox=""
+                            className={checkboxRecipe({
+                              visible: activeSelectedKeys.size > 0,
+                            })}
                             {...(someVisibleSelected ? { "data-indeterminate": "" } : {})}
                             aria-label="Select all visible pull requests"
                             checked={allVisibleSelected}

@@ -42,6 +42,8 @@ import {
   type RemoteSearchState,
   type SearchResultPr,
 } from "@purr/api-types";
+import { css, cva } from "styled-system/css";
+import { Box, Chip, Menu } from "@/ui";
 
 import { openPr, openPrBackground, openPrFromText } from "../actions.ts";
 import {
@@ -72,9 +74,249 @@ import { AddToGroupMenuSection } from "./SessionMenuItems.tsx";
 import { RemoteSearchStatus } from "./RemoteSearchStatus.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
-import { Menu } from "../ui/Menu/Menu.tsx";
 import { prRefKey } from "../lib/prRef.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+const overlayClass = css({
+  position: "fixed",
+  inset: "0",
+  zIndex: "backdrop",
+  display: "flex",
+  justifyContent: "center",
+  alignItems: "flex-start",
+  // oxlint-disable-next-line @pandacss/prefer-token -- viewport-relative top offset (14vh) is not a spacing token
+  paddingTop: "[14vh]",
+});
+
+const backdropClass = css({
+  position: "absolute",
+  inset: "0",
+  border: "none",
+  padding: "0",
+  background: "backdrop",
+  cursor: "default",
+});
+
+const selectorRecipe = cva({
+  base: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "4",
+  },
+  variants: {
+    variant: {
+      inline: {},
+      dialog: {
+        position: "relative",
+        width: "[640px]",
+        maxWidth: "[calc(100vw - 48px)]",
+        background: "bg.raised",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "border",
+        borderRadius: "lg",
+        boxShadow: "pop",
+        padding: "5",
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "dialog",
+  },
+});
+
+const fieldClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  paddingBlock: "2",
+  paddingInline: "4",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  background: "bg",
+  "&:focus-within": {
+    borderColor: "accent",
+  },
+});
+
+const inputClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  font: "[inherit]",
+  padding: "2",
+  border: "none",
+  background: "transparent",
+  color: "text",
+  "&:focus": {
+    outline: "[none]",
+  },
+});
+
+const scopeChipClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+  maxWidth: "[45%]",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "bg.sunken",
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const scopeChipNameClass = css({
+  border: "none",
+  background: "transparent",
+  color: "text",
+  font: "[inherit]",
+  cursor: "pointer",
+  paddingBlock: "1",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "2",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const scopeChipWidenClass = css({
+  border: "none",
+  background: "transparent",
+  color: "text.muted",
+  font: "[inherit]",
+  cursor: "pointer",
+  paddingBlock: "1",
+  paddingInlineStart: "2",
+  paddingInlineEnd: "3.5",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const statusClass = css({
+  color: "text.muted",
+  paddingInline: "5",
+});
+
+const statusErrorClass = css({
+  color: "red",
+  paddingInline: "5",
+});
+
+const remoteStatusClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "flex-start",
+  gap: "loadingGap",
+  color: "text.muted",
+  paddingInline: "5",
+  "&[data-idle]": {
+    visibility: "hidden",
+  },
+});
+
+const listClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  maxHeight: "[48vh]",
+  overflow: "auto",
+});
+
+const resultRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "baseline",
+    gap: "4",
+    paddingBlock: "3.5",
+    paddingInline: "5",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    borderRadius: "control",
+    cursor: "pointer",
+  },
+  variants: {
+    active: {
+      true: {
+        borderColor: "accent",
+        background: "bg.sunken",
+      },
+      false: {},
+    },
+    kind: {
+      default: {},
+      ref: {
+        fontWeight: "semibold",
+      },
+      scope: {
+        fontStyle: "italic",
+      },
+    },
+  },
+  defaultVariants: {
+    active: false,
+    kind: "default",
+  },
+});
+
+const resultRepoClass = css({
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const resultNumberClass = css({
+  fontFamily: "mono",
+  color: "text.muted",
+});
+
+const resultTitleClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const resultUpdatedClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  whiteSpace: "nowrap",
+});
+
+const rowActionsClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+});
+
+const rowMenuBtnClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  background: "transparent",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "transparent",
+  borderRadius: "sm",
+  color: "text.muted",
+  cursor: "pointer",
+  paddingBlock: "0",
+  paddingInline: "2",
+  fontSize: "title",
+  lineHeight: "[1]",
+  "&:hover, &:focus-visible": {
+    background: "control.hover",
+    color: "text",
+    borderColor: "hairline",
+  },
+});
 
 // Built once: every result row renders one.
 const ROW_MENU_ICON = <Ellipsis size={14} aria-hidden="true" />;
@@ -127,15 +369,15 @@ const Row = ({ pr, scope }: { pr: SearchResultPr; scope: FinderScope }): ReactNo
     {/* Under a repo chip every row is in that repo: repeating it 20 times is
         noise, and the chip already says it. */}
     {scope.kind !== "repo" && (
-      <span className="pr-result-repo">
+      <span className={resultRepoClass}>
         {pr.owner}/{pr.repo}
       </span>
     )}
-    <span className="pr-result-number">#{pr.number}</span>
-    <span className="pr-result-title">{pr.title ?? ""}</span>
-    {pr.branch && <span className="chip">{pr.branch}</span>}
-    {pr.source === "session" && <span className="chip">saved session</span>}
-    {pr.updatedAt && <span className="pr-result-updated">{relativeTime(pr.updatedAt)}</span>}
+    <span className={resultNumberClass}>#{pr.number}</span>
+    <span className={resultTitleClass}>{pr.title ?? ""}</span>
+    {pr.branch && <Chip>{pr.branch}</Chip>}
+    {pr.source === "session" && <Chip>saved session</Chip>}
+    {pr.updatedAt && <span className={resultUpdatedClass}>{relativeTime(pr.updatedAt)}</span>}
   </>
 );
 
@@ -144,7 +386,7 @@ interface ActionRow {
   key: string;
   label: string;
   run: () => void;
-  className: string;
+  kind: "ref" | "scope";
 }
 
 export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): ReactNode => {
@@ -259,7 +501,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       key: `open-ref:${owner}/${repo}#${number}`,
       label: `Open ${owner}/${repo}#${number}`,
       run: () => openPr(pasted),
-      className: "pr-result pr-result-ref",
+      kind: "ref",
     };
   }, [pasted]);
 
@@ -318,7 +560,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       key: `scope:${label}`,
       label: `Search in ${label}`,
       run: () => chooseScope(typed, { clearQuery: true }),
-      className: "pr-result pr-result-scope",
+      kind: "scope",
     };
   }, [scope, query, candidates.merged]);
 
@@ -488,67 +730,48 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   const status = ((): ReactNode => {
     if (opening)
-      return (
-        <LoadingLine
-          text={`Opening ${query.trim()}…`}
-          size="sm"
-          className="pr-selector-status loading-line-inline"
-        />
-      );
+      return <LoadingLine text={`Opening ${query.trim()}…`} size="sm" inline inset="md" />;
     if (openError)
       return (
-        <p className="pr-selector-status pr-selector-error" role="alert">
+        <div className={statusErrorClass} role="alert">
           Could not open: {openError}
-        </p>
+        </div>
       );
     if (DEGRADED_REMOTE_STATUSES.has(remote.status)) return <RemoteSearchStatus remote={remote} />;
     if (recents.isError)
       return (
-        <p className="pr-selector-status pr-selector-error" role="alert">
+        <div className={statusErrorClass} role="alert">
           Search failed ({recents.error.message}) — showing what purr knows locally.
-        </p>
+        </div>
       );
     if (!rowCount) {
       if (searching || recents.isPending || (search.isFetching && search.data === undefined))
-        return (
-          <LoadingLine
-            text="Searching…"
-            size="sm"
-            className="pr-selector-status loading-line-inline"
-          />
-        );
+        return <LoadingLine text="Searching…" size="sm" inline inset="md" />;
       if (query.trim())
         return (
-          <p className="pr-selector-status">
+          <div className={statusClass}>
             No matches{chipLabel ? ` in ${chipLabel}` : ""}. Backspace widens the scope; Enter opens
             owner/repo#42, a PR URL, or a bare number.
-          </p>
+          </div>
         );
       return (
-        <p className="pr-selector-status">
+        <div className={statusClass}>
           {chipLabel
             ? `No open pull requests in ${chipLabel}. Backspace widens the scope.`
             : "No recent pull requests. Type to search everything gh can see."}
-        </p>
+        </div>
       );
     }
     // Rows already rendered (the local tiers, instant) live right below this
     // slot — mounting/unmounting it as `searching` flips the remote tier on
     // and off shifted every row under whatever the pointer happened to be
-    // resting on. Always mount it; `aria-hidden` plus the CSS visibility it
-    // drives (`.pr-selector-remote-status-idle`) hide it — WITHOUT dropping
-    // its layout box — the instant there is nothing to report.
-    // `loading-line` (not just `loading-line-inline`): this is a hand-rolled
-    // `LoadingLine` — same glyph, same live region — because it must stay
-    // MOUNTED while idle, which the component itself has no prop for. Omitting
-    // the base class cost it the only thing that spaces a spinner from its
-    // text (`gap: var(--loading-gap)`), so this one line rendered with the
-    // glyph touching "Searching…" while every other loader in the app had 8px.
+    // resting on. Always mount it; `aria-hidden` plus `[data-idle]` hide it —
+    // WITHOUT dropping its layout box — the instant there is nothing to report.
     return (
       <div
-        className={`pr-selector-status loading-line loading-line-inline pr-selector-remote-status${
-          searching ? "" : " pr-selector-remote-status-idle"
-        }`}
+        className={remoteStatusClass}
+        data-pr-selector-remote-status=""
+        data-idle={searching ? undefined : ""}
         role="status"
         aria-live="polite"
         aria-hidden={!searching}
@@ -575,7 +798,8 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
 
   const box = (
     <div
-      className={`pr-selector pr-selector-${variant}`}
+      className={selectorRecipe({ variant })}
+      data-pr-selector={variant}
       ref={boxRef}
       // `role="dialog"`/`aria-modal`/`aria-label` only for the overlay
       // variant — `inline` is a plain page section, not a dialog, same
@@ -592,12 +816,12 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           } as const)
         : {})}
     >
-      <div className="pr-selector-field">
+      <div className={fieldClass}>
         {chipLabel !== null && (
-          <span className="pr-scope-chip" data-scope-menu-part="trigger">
+          <span className={scopeChipClass} data-scope-menu-part="trigger">
             <button
               type="button"
-              className="pr-scope-chip-name"
+              className={scopeChipNameClass}
               aria-label={`Scope: ${chipLabel}. Change scope`}
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen(!menuOpen)}
@@ -606,7 +830,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
             </button>
             <button
               type="button"
-              className="pr-scope-chip-widen"
+              className={scopeChipWidenClass}
               aria-label={`Widen scope from ${chipLabel}`}
               onClick={() => chooseScope(widen(scope))}
             >
@@ -622,6 +846,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
           autoFocus
           type="text"
           role="combobox"
+          className={inputClass}
           aria-expanded={rowCount > 0}
           aria-controls={listId}
           aria-activedescendant={rowCount ? `${listId}-${activeIndex}` : undefined}
@@ -653,111 +878,119 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
         />
       )}
       {status}
-      <ul role="listbox" id={listId} aria-label="Pull requests" className="pr-selector-list">
-        {actionRows.map((row, index) => (
-          <li
-            key={row.key}
-            id={`${listId}-${index}`}
-            role="option"
-            aria-selected={activeIndex === index}
-            className={activeIndex === index ? `${row.className} active` : row.className}
-            onMouseEnter={() => setActiveKey(row.key)}
-            onMouseDown={(event) => {
-              // mousedown, not click: the input keeps focus and blur never races the open.
-              event.preventDefault();
-              row.run();
-            }}
-          >
-            <span className="pr-result-title">{row.label}</span>
-          </li>
-        ))}
-        {results.map((pr, index) => (
-          <li
-            key={keyOf(pr)}
-            id={`${listId}-${index + resultOffset}`}
-            role="option"
-            aria-selected={index + resultOffset === activeIndex}
-            className={index + resultOffset === activeIndex ? "pr-result active" : "pr-result"}
-            onMouseEnter={() => setActiveKey(keyOf(pr))}
-            onMouseDown={(event) => {
-              // mousedown, not click: the input keeps focus and blur never races the open.
-              event.preventDefault();
-              open(pr);
-            }}
-          >
-            <Row pr={pr} scope={scope} />
-            <span
-              className="pr-selector-row-actions"
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={(event) => event.stopPropagation()}
+      <div role="listbox" id={listId} aria-label="Pull requests" className={listClass}>
+        {actionRows.map((row, index) => {
+          const isActive = activeIndex === index;
+          return (
+            <div
+              key={row.key}
+              id={`${listId}-${index}`}
+              role="option"
+              aria-selected={isActive}
+              data-active={isActive ? "" : undefined}
+              className={resultRecipe({ active: isActive, kind: row.kind })}
+              onMouseEnter={() => setActiveKey(row.key)}
+              onMouseDown={(event) => {
+                // mousedown, not click: the input keeps focus and blur never races the open.
+                event.preventDefault();
+                row.run();
+              }}
             >
-              <Menu.Root>
-                <Menu.Trigger
-                  type="button"
-                  tabIndex={-1}
-                  className="pr-selector-row-menu-btn"
-                  aria-label={`Actions for #${pr.number}`}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  {ROW_MENU_ICON}
-                </Menu.Trigger>
-                <Menu.Portal>
-                  <Menu.Positioner align="end" side="bottom" sideOffset={4}>
-                    <Menu.Popup tone="pop">
-                      {tabGroups && tabGroups.length > 0 && (
-                        <>
-                          <AddToGroupMenuSection
-                            groups={tabGroups}
-                            onSelect={(g, event) => {
-                              event.stopPropagation();
-                              const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
-                              const identity: PrIdentity = {
-                                title: pr.title ?? "",
-                                headRefName: pr.branch,
-                                asOf: new Date().toISOString(),
-                              };
-                              openPrBackground(ref, identity);
-                              addTabsToGroup(g.id, [prRefKey(ref)]);
-                              toast(`Added to ${g.name}`);
-                            }}
-                          />
-                          <Menu.Separator />
-                        </>
-                      )}
-                      <Menu.Item
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
-                          const identity: PrIdentity = {
-                            title: pr.title ?? "",
-                            headRefName: pr.branch,
-                            asOf: new Date().toISOString(),
-                          };
-                          openPrBackground(ref, identity);
-                          createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
-                          toast("Created group");
-                        }}
-                      >
-                        New group with this PR
-                      </Menu.Item>
-                    </Menu.Popup>
-                  </Menu.Positioner>
-                </Menu.Portal>
-              </Menu.Root>
-            </span>
-          </li>
-        ))}
-      </ul>
+              <span className={resultTitleClass}>{row.label}</span>
+            </div>
+          );
+        })}
+        {results.map((pr, index) => {
+          const isActive = index + resultOffset === activeIndex;
+          return (
+            <div
+              key={keyOf(pr)}
+              id={`${listId}-${index + resultOffset}`}
+              role="option"
+              aria-selected={isActive}
+              data-active={isActive ? "" : undefined}
+              className={resultRecipe({ active: isActive, kind: "default" })}
+              onMouseEnter={() => setActiveKey(keyOf(pr))}
+              onMouseDown={(event) => {
+                // mousedown, not click: the input keeps focus and blur never races the open.
+                event.preventDefault();
+                open(pr);
+              }}
+            >
+              <Row pr={pr} scope={scope} />
+              <span
+                className={rowActionsClass}
+                onMouseDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <Menu.Root>
+                  <Menu.Trigger
+                    type="button"
+                    tabIndex={-1}
+                    className={rowMenuBtnClass}
+                    aria-label={`Actions for #${pr.number}`}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {ROW_MENU_ICON}
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner align="end" side="bottom" sideOffset={4}>
+                      <Menu.Popup tone="pop">
+                        {tabGroups && tabGroups.length > 0 && (
+                          <>
+                            <AddToGroupMenuSection
+                              groups={tabGroups}
+                              onSelect={(g, event) => {
+                                event.stopPropagation();
+                                const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                                const identity: PrIdentity = {
+                                  title: pr.title ?? "",
+                                  headRefName: pr.branch,
+                                  asOf: new Date().toISOString(),
+                                };
+                                openPrBackground(ref, identity);
+                                addTabsToGroup(g.id, [prRefKey(ref)]);
+                                toast(`Added to ${g.name}`);
+                              }}
+                            />
+                            <Menu.Separator />
+                          </>
+                        )}
+                        <Menu.Item
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const ref = { owner: pr.owner, repo: pr.repo, number: pr.number };
+                            const identity: PrIdentity = {
+                              title: pr.title ?? "",
+                              headRefName: pr.branch,
+                              asOf: new Date().toISOString(),
+                            };
+                            openPrBackground(ref, identity);
+                            createTabGroup([prRefKey(ref)], pr.title ?? `#${pr.number}`);
+                            toast("Created group");
+                          }}
+                        >
+                          New group with this PR
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
+              </span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 
-  if (variant === "inline") return box;
+  if (variant === "inline") return <Box css={{ paddingTop: "6" }}>{box}</Box>;
   return (
-    <div className="pr-selector-overlay">
+    <div data-pr-selector-overlay="" className={overlayClass}>
       <button
         type="button"
-        className="pr-selector-backdrop"
+        className={backdropClass}
         aria-label="Close the PR selector"
         onClick={closeActiveModal}
       />

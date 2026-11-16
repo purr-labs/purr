@@ -12,13 +12,12 @@ import {
   KRAKEN_RISE_MS,
   KrakenLoader,
   KrakenSplash,
+  krakenRecipe,
 } from "./KrakenLoader.tsx";
 
 const here = dirname(__filename);
 const sprite = readFileSync(join(here, "../assets/kraken-loader.svg"), "utf-8");
-// vitest does not process CSS, so the animation and its reduced-motion branch
-// are verified by reading the module's source, same as Spinner.test.tsx does.
-const css = readFileSync(join(here, "KrakenLoader.module.css"), "utf-8");
+const pandaConfig = readFileSync(join(here, "../../../panda.config.ts"), "utf-8");
 
 const loader = (container: HTMLElement): HTMLElement => {
   const el = container.firstElementChild;
@@ -41,9 +40,12 @@ describe("KrakenLoader", () => {
     const { container } = render(<KrakenLoader />);
     const style = loader(container).style;
     expect(style.getPropertyValue("--kraken-sprite")).toMatch(/^url\(".*kraken-loader\.svg"\)$/);
-    expect(style.getPropertyValue("--kraken-frames")).toBe(String(KRAKEN_FRAMES));
-    expect(style.getPropertyValue("--kraken-loop")).toBe(`${KRAKEN_LOOP_MS}ms`);
-    expect(style.getPropertyValue("--kraken-rest")).toBe(String(KRAKEN_REST_FRAME));
+    const raw = krakenRecipe.raw();
+    expect(raw.strip).toMatchObject({
+      width: `[calc(var(--kraken-size) * ${KRAKEN_FRAMES})]`,
+      animationDuration: `[${KRAKEN_LOOP_MS}ms]`,
+      animationTimingFunction: `[steps(${KRAKEN_FRAMES})]`,
+    });
   });
 
   // The sprite is generated (design/loader/gen-kraken-loader.mjs); the frame
@@ -58,17 +60,29 @@ describe("KrakenLoader", () => {
   });
 
   it("plays by stepping a transform (compositor-only), not by repainting", () => {
-    expect(css).toMatch(
-      /animation:\s*kraken-strip\s+var\(--kraken-loop\)\s+steps\(var\(--kraken-frames\)\)/,
+    const raw = krakenRecipe.raw();
+    expect(raw.strip).toMatchObject({
+      animationName: "krakenStrip",
+      animationDuration: `[${KRAKEN_LOOP_MS}ms]`,
+      animationTimingFunction: `[steps(${KRAKEN_FRAMES})]`,
+      animationDelay: "[var(--kraken-delay)]",
+      animationIterationCount: "[infinite]",
+    });
+    expect(pandaConfig).toMatch(
+      /krakenStrip:\s*\{\s*to:\s*\{\s*transform:\s*"translateX\(-100%\)"\s*\}/,
     );
-    expect(css).toMatch(/@keyframes kraken-strip\s*{\s*to\s*{\s*transform:\s*translateX\(-100%\)/);
   });
 
   it("holds the icon pose under prefers-reduced-motion instead of slithering", () => {
-    const block = /@media \(prefers-reduced-motion: reduce\)\s*{([\s\S]*?)\n}/.exec(css)?.[1];
-    expect(block).toBeTruthy();
-    expect(block).toMatch(/animation:\s*none/);
-    expect(block).toMatch(/var\(--kraken-rest\)/);
+    const raw = krakenRecipe.raw();
+    expect(raw.strip["@media (prefers-reduced-motion: reduce)"]).toMatchObject({
+      animationName: "[none]",
+      transform: `[translateX(calc(-100% * ${KRAKEN_REST_FRAME} / ${KRAKEN_FRAMES}))]`,
+    });
+    expect(raw.loader["@media (prefers-reduced-motion: reduce)"]).toMatchObject({
+      animationName: "spinnerPulse",
+    });
+    expect(pandaConfig).toContain("spinnerPulse:");
   });
 });
 
@@ -90,7 +104,12 @@ describe("KrakenLoader timing", () => {
   it("fades in only after a beat, so a load that finishes quickly never flashes it", () => {
     const { container } = render(<KrakenLoader />);
     expect(prop(container, "--kraken-appear")).toBe(`${KRAKEN_APPEAR_MS}ms`);
-    expect(css).toMatch(/animation:\s*kraken-appear\s[^;]*var\(--kraken-appear\)\s+both/);
+    const raw = krakenRecipe.raw();
+    expect(raw.loader).toMatchObject({
+      animationName: "krakenAppear",
+      animationDelay: "[var(--kraken-appear)]",
+      animationFillMode: "[both]",
+    });
   });
 
   // A loader that replaces another mid-wait (the boot splash, handed from

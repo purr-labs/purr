@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
-import { Button, IconButton } from "../ui/Button/Button.tsx";
+import { css } from "styled-system/css";
+import { Button, IconButton } from "@/ui";
 import { matchesShortcut, useDocumentShortcuts, withShortcut } from "../lib/shortcuts.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -16,8 +17,59 @@ import {
   subscribeFindSurfaces,
 } from "../lib/findSources.ts";
 import { useUi } from "../store.ts";
-import styles from "./FindBar.module.css";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
+
+const findBarClass = css({
+  position: "absolute",
+  right: "[calc(var(--find-inset-right, 14px) + {spacing.4})]",
+  bottom: "[calc(var(--find-inset-bottom, 0px) + {spacing.4})]",
+  zIndex: "popoverLayer",
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+  boxShadow: "pop",
+  paddingBlock: "3",
+  paddingInline: "4",
+  boxSizing: "border-box",
+  fontSize: "caption",
+  color: "text",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+});
+
+const findRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+});
+
+const findInputClass = css({
+  background: "bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "sm",
+  color: "text",
+  fontSize: "caption",
+  paddingBlock: "1.5",
+  paddingInline: "3",
+  outline: "[none]",
+  minWidth: "[140px]",
+  "&:focus": {
+    borderColor: "accent",
+  },
+});
+
+const findCountClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  whiteSpace: "nowrap",
+  paddingBlock: "0",
+  paddingInline: "2",
+});
 
 export interface FindBarProps {
   panelId: string;
@@ -134,7 +186,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
       role="search"
       data-find-bar={panelId}
       aria-label={path ? `Find in ${path}` : "Find in pane"}
-      className={styles.bar}
+      className={findBarClass}
       ref={barRef}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.nativeEvent.isComposing && !composing) {
@@ -144,14 +196,14 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
         }
       }}
     >
-      <div className={styles.row}>
+      <div className={findRowClass}>
         <input
           {...NO_AUTOCORRECT}
           ref={inputRef}
           aria-label="Find in pane"
           placeholder="Find — /regex/ for a regex"
           aria-invalid={problem !== null}
-          className={styles.input}
+          className={findInputClass}
           value={draft}
           onChange={(e) => controller.typed(e.target.value)}
           onCompositionStart={() => controller.compositionStart()}
@@ -170,7 +222,7 @@ export function FindBar({ panelId }: FindBarProps): ReactNode {
         <span
           role="status"
           aria-live="polite"
-          className={styles.count}
+          className={findCountClass}
           title={problemText?.sentence}
         >
           {countText()}

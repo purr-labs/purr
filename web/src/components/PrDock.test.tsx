@@ -659,7 +659,7 @@ describe("PrDockTab component", () => {
 
     expect(screen.getByText("first.ts")).toBeDefined();
     const tab = screen.getByRole("tab");
-    expect(tab.classList.contains("active")).toBe(false);
+    expect(tab.getAttribute("data-active")).toBeNull();
 
     act(() => {
       api.setTitle("renamed.ts");
@@ -667,6 +667,6 @@ describe("PrDockTab component", () => {
     });
 
     expect(screen.getByText("renamed.ts")).toBeDefined();
-    expect(tab.classList.contains("active")).toBe(true);
+    expect(tab.getAttribute("data-active")).toBe("true");
   });
 });

@@ -34,6 +34,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { MentionableUser } from "@purr/api-types";
+import { sva } from "styled-system/css";
 
 import {
   dedupeMentionCandidates,
@@ -50,6 +51,75 @@ const REMOTE_SEARCH_DEBOUNCE_MS = 250;
 /** Below this many local matches, a server-side search narrows further (large repos). */
 const REMOTE_SEARCH_THRESHOLD = 5;
 
+const mentionRecipe = sva({
+  slots: ["popup", "option", "identity", "login", "name", "badge"],
+  base: {
+    popup: {
+      position: "fixed",
+      zIndex: "popoverLayer",
+      listStyle: "none",
+      padding: "2",
+      minWidth: "[200px]",
+      maxWidth: "[320px]",
+      maxHeight: "[220px]",
+      overflow: "auto",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "control",
+      background: "bg",
+      // oxlint-disable-next-line @pandacss/prefer-token -- legacy 0 4px 16px rgba(0,0,0,0.2) drop shadow for mention popup
+      boxShadow: "[0 4px 16px rgba(0, 0, 0, 0.2)]",
+    },
+    option: {
+      display: "flex",
+      alignItems: "baseline",
+      gap: "4",
+      paddingBlock: "2.5",
+      paddingInline: "4",
+      borderRadius: "smAlt",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      overflow: "hidden",
+      '&[aria-selected="true"]': {
+        background: "bg.sunken",
+      },
+    },
+    identity: {
+      display: "flex",
+      alignItems: "baseline",
+      gap: "4",
+      flex: "[1 1 auto]",
+      minWidth: "[0]",
+      overflow: "hidden",
+    },
+    login: {
+      fontFamily: "mono",
+      flex: "none",
+    },
+    name: {
+      color: "text.muted",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+    },
+    badge: {
+      flexShrink: "0",
+      paddingBlock: "px",
+      paddingInline: "2.5",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      borderRadius: "xs",
+      color: "text.muted",
+      textTransform: "uppercase",
+      fontSize: "2xs",
+      letterSpacing: "[0.02em]",
+    },
+  },
+});
+
+const mentionClasses = mentionRecipe();
+
 interface Position {
   top: number;
   left: number;
@@ -57,7 +127,7 @@ interface Position {
 
 const popupPosition = (node: HTMLTextAreaElement): Position => {
   const rect = node.getBoundingClientRect();
-  return { top: rect.bottom, left: rect.left };
+  return { top: rect.bottom + 4, left: rect.left };
 };
 
 const MentionPopup = ({
@@ -74,17 +144,17 @@ const MentionPopup = ({
   if (candidates.length === 0) return null;
   return (
     <ul
-      className="mention-popup"
+      className={mentionClasses.popup}
       role="listbox"
       aria-label="Mention a user"
-      style={{ position: "fixed", top: position.top, left: position.left }}
+      style={{ top: position.top, left: position.left }}
     >
       {candidates.map((user, index) => (
         <li
           key={user.login}
           role="option"
           aria-selected={index === activeIndex}
-          className={index === activeIndex ? "mention-option active" : "mention-option"}
+          className={mentionClasses.option}
           // mousedown, not click: keeps the textarea focused so the popup
           // never races its own blur-close against the pick (same pattern as
           // the PR selector's result rows).
@@ -93,11 +163,16 @@ const MentionPopup = ({
             onPick(user);
           }}
         >
-          <span className="mention-login">@{user.login}</span>
-          {user.name && <span className="mention-name">{user.name}</span>}
+          <span className={mentionClasses.identity}>
+            <span data-mention-login="" className={mentionClasses.login}>
+              @{user.login}
+            </span>
+            {user.name && <span className={mentionClasses.name}>{user.name}</span>}
+          </span>
           {user.kind === "bot" && (
             <span
-              className="mention-badge"
+              data-mention-badge=""
+              className={mentionClasses.badge}
               // A native `title` rather than the app's own `<Tooltip>`:
               // cheap, and avoids a hover/focus-managed popup layered
               // inside a `role="option"` row whose own mousedown already

@@ -62,8 +62,9 @@ import type { DraftPlacements, PlacedLineDraft } from "../lib/drafts.ts";
 import { inSelection } from "../lib/lineSelection.ts";
 import { focusOn, lineDraftKey, useUi, type RenderedDiffViewMode } from "../store.ts";
 import { useTheme } from "../theme.ts";
-import { Notice } from "../styles/notice.tsx";
-import { Segmented } from "../ui/Segmented/Segmented.tsx";
+import { css, cva } from "styled-system/css";
+import { Button, Segmented } from "@/ui";
+import { Notice } from "@/ui";
 import {
   AnnotationRows,
   AnnotationsContext,
@@ -137,15 +138,82 @@ export interface TableScrollStore {
   peerWrites: number;
 }
 
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+
+const renderedRawToolbarClass = css({
+  position: "sticky",
+  top: "0",
+  zIndex: "sectionHead",
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  height: "renderedRawToolbarH",
+  boxSizing: "border-box",
+  paddingBlock: "2",
+  paddingInline: "4",
+  background: "bg.raised",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+  ".file-section &": {
+    top: "fileSectionHeadH",
+  },
+});
+
+const formBadgeClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "sm",
+  fontFamily: "mono",
+  fontSize: "small",
+  background: "control.bg",
+  color: "text.muted",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  flex: "none",
+});
+
+const splitColHeaderRecipe = cva({
+  base: {
+    paddingBlock: "2",
+    paddingInline: "4",
+    fontSize: "small",
+    fontWeight: "semibold",
+    color: "text.muted",
+    textAlign: "left",
+    background: "bg.sunken",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "border.muted",
+  },
+  variants: {
+    side: {
+      left: {
+        borderRightWidth: "1px",
+        borderRightStyle: "solid",
+        borderRightColor: "border.muted",
+      },
+      right: {},
+    },
+  },
+});
+
 // A bulleted item's marker by nesting depth — filled disc, open circle, then
 // filled square, the browser's own `disc`/`circle`/`square` sequence. Built
 // once: every list line of a rendered markdown diff renders one.
 const BULLET_DISC = (
-  <Circle size={6} fill="currentColor" className="inline-icon" aria-hidden="true" />
+  <Circle size={6} fill="currentColor" className={inlineIconClass} aria-hidden="true" />
 );
-const BULLET_CIRCLE = <Circle size={6} className="inline-icon" aria-hidden="true" />;
+const BULLET_CIRCLE = <Circle size={6} className={inlineIconClass} aria-hidden="true" />;
 const BULLET_SQUARE = (
-  <Square size={6} fill="currentColor" className="inline-icon" aria-hidden="true" />
+  <Square size={6} fill="currentColor" className={inlineIconClass} aria-hidden="true" />
 );
 const bulletFor = (depth: number): ReactNode =>
   depth === 0 ? BULLET_DISC : depth === 1 ? BULLET_CIRCLE : BULLET_SQUARE;
@@ -925,7 +993,7 @@ const RenderedUnifiedRow = memo(function RenderedUnifiedRow({
             ) : (
               <CodeHtml html={html} />
             )}
-            {line.formChange && <span className="md-form-badge">{line.formChange}</span>}
+            {line.formChange && <span className={formBadgeClass}>{line.formChange}</span>}
             {hasOccurrenceMark(marksKey) && (
               <RestoreSelection
                 cell={{ kind: "diff", pane, path, side, line: number }}
@@ -1281,7 +1349,7 @@ const RenderedSplitSideCells = memo(function RenderedSplitSideCells({
           ) : (
             <CodeHtml html={html} />
           )}
-          {line.formChange && <span className="md-form-badge">{line.formChange}</span>}
+          {line.formChange && <span className={formBadgeClass}>{line.formChange}</span>}
           {hasOccurrenceMark(marksKey) && (
             <RestoreSelection cell={{ kind: "diff", pane, path, side, line: number }} html={html} />
           )}
@@ -2288,16 +2356,16 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
           <span>
             Couldn&apos;t load markdown file: {err instanceof Error ? err.message : "unknown error"}
           </span>{" "}
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => {
               if (hasBefore) void beforeBlob.refetch();
               if (hasAfter) void afterBlob.refetch();
             }}
           >
             Retry
-          </button>
+          </Button>
         </Notice>
       </PlacementsProvider>
     );
@@ -2321,7 +2389,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
             {modeChangedNote}
             {moveStatusBanner}
             {fileThreads}
-            <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+            <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
               <Segmented<RenderedDiffViewMode>
                 value="rendered"
                 onValueChange={onRenderedModeChange}
@@ -2330,11 +2398,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                 aria-label="Markdown diff view"
               />
             </div>
-            <div
-              className="diff-table-wrap md-diff-wrap"
-              ref={setCombinedWrapRef}
-              onClick={handleTableClick}
-            >
+            <div className="diff-table-wrap" ref={setCombinedWrapRef} onClick={handleTableClick}>
               <DiffTableWithMarks
                 shown={shownForMarks}
                 scope={scope}
@@ -2362,11 +2426,11 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                         blameOpen={false}
                         colgroupRef={colgroupRef}
                       />
-                      <thead className="md-split-head">
-                        <tr className="md-split-header-row">
+                      <thead>
+                        <tr>
                           <th
                             colSpan={2}
-                            className="md-split-col-header left"
+                            className={splitColHeaderRecipe({ side: "left" })}
                             scope="col"
                             data-side="LEFT"
                           >
@@ -2374,7 +2438,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                           </th>
                           <th
                             colSpan={2}
-                            className="md-split-col-header right"
+                            className={splitColHeaderRecipe({ side: "right" })}
                             scope="col"
                             data-side="RIGHT"
                           >
@@ -2396,7 +2460,7 @@ export const MarkdownDiffView = memo(function MarkdownDiffView({
                   ) : (
                     <>
                       <colgroup>
-                        <col className="col-num" style={{ width: 64 }} />
+                        <col style={{ width: 64 }} />
                         <col style={{ width: "calc(100% - 64px)" }} />
                       </colgroup>
                       <RenderedUnifiedRows

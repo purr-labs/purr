@@ -8,7 +8,7 @@ import type {
 
 import { queryClient } from "../queryClient.ts";
 import { highlightKey, highlightSnippetKey } from "../queries/keys.ts";
-import { SuggestionBody, SuggestionDiff } from "./SuggestionDiff.tsx";
+import { SuggestionBody, SuggestionDiff, suggestionRecipe } from "./SuggestionDiff.tsx";
 import {
   fixtureRef,
   makeConversationComment,
@@ -20,7 +20,7 @@ import {
 afterEach(cleanup);
 
 const rowsOf = (kind: "add" | "del"): string[] =>
-  [...document.querySelectorAll(`tr.excerpt-${kind} .excerpt-code`)].map(
+  [...document.querySelectorAll(`tr[data-row-kind="${kind}"] [data-excerpt-code]`)].map(
     (cell) => cell.textContent ?? "",
   );
 
@@ -41,12 +41,14 @@ describe("SuggestionDiff", () => {
     renderWithData(
       <SuggestionDiff anchor={{ lines: ["a", "b", "c"], firstLine: 10 }} added={["z"]} />,
     );
-    const numbers = [...document.querySelectorAll("tr.excerpt-del .excerpt-num")].map(
-      (cell) => cell.textContent,
-    );
+    const numbers = [
+      ...document.querySelectorAll('tr[data-row-kind="del"] [data-excerpt-num]'),
+    ].map((cell) => cell.textContent);
     expect(numbers).toEqual(["10", "11", "12"]);
     // Added lines exist in no revision yet — no number to show.
-    expect(document.querySelector("tr.excerpt-add .excerpt-num")?.textContent).toBe("");
+    expect(document.querySelector('tr[data-row-kind="add"] [data-excerpt-num]')?.textContent).toBe(
+      "",
+    );
   });
 
   it("renders every line of a multi-line suggestion, in order", () => {
@@ -103,8 +105,15 @@ describe("SuggestionDiff", () => {
     const hostile = '<img src=x onerror="alert(1)"> **not bold**';
     renderWithData(<SuggestionDiff anchor={{ lines: ["safe"], firstLine: 1 }} added={[hostile]} />);
     expect(rowsOf("add")).toEqual([hostile]);
-    expect(document.querySelector("tr.excerpt-add img")).toBeNull();
-    expect(document.querySelector("tr.excerpt-add strong")).toBeNull();
+    expect(document.querySelector('tr[data-row-kind="add"] img')).toBeNull();
+    expect(document.querySelector('tr[data-row-kind="add"] strong')).toBeNull();
+  });
+
+  it("uses zero-specificity :where(td) in table cell defaults so sign keeps paddingInline: 1", () => {
+    const raw = suggestionRecipe.raw();
+    expect(raw.table["& :where(td)"]).toMatchObject({ paddingInline: "3" });
+    expect(raw.table).not.toHaveProperty("& td");
+    expect(raw.sign).toMatchObject({ paddingInline: "1" });
   });
 });
 
@@ -116,14 +125,22 @@ describe("SuggestionBody", () => {
         anchor={{ lines: ["const worse = 1;"], firstLine: 1 }}
       />,
     );
-    const body = document.querySelector(".comment-body")!;
-    const prose = [...body.querySelectorAll(".comment-prose")].map((node) => node.textContent);
+    const body = document.querySelector("[data-suggestion-body]")!;
+    const prose = [...body.querySelectorAll("[data-suggestion-prose]")].map(
+      (node) => node.textContent,
+    );
     expect(prose).toEqual(["nit: rename it", "thanks!"]);
     expect(rowsOf("del")).toEqual(["const worse = 1;"]);
     expect(rowsOf("add")).toEqual(["const better = 1;"]);
     // Order: prose, table, prose.
-    const kinds = [...body.children].map((node) => node.className);
-    expect(kinds).toEqual(["comment-prose", "suggestion", "comment-prose"]);
+    const kinds = [...body.children].map((node) =>
+      node.hasAttribute("data-suggestion-prose")
+        ? "prose"
+        : node.hasAttribute("data-suggestion")
+          ? "suggestion"
+          : "other",
+    );
+    expect(kinds).toEqual(["prose", "suggestion", "prose"]);
   });
 
   it("renders a CRLF body (github.com's own) the same as an LF one", () => {
@@ -136,7 +153,7 @@ describe("SuggestionBody", () => {
     expect(rowsOf("del")).toEqual(["const worse = 1;"]);
     expect(rowsOf("add")).toEqual(["const better = 1;"]);
     expect(
-      [...document.querySelectorAll(".comment-prose")].map((node) => node.textContent),
+      [...document.querySelectorAll("[data-suggestion-prose]")].map((node) => node.textContent),
     ).toEqual(["nit: rename it"]);
   });
 
@@ -147,7 +164,7 @@ describe("SuggestionBody", () => {
         anchor={{ lines: ["current"], firstLine: 1 }}
       />,
     );
-    expect(document.querySelectorAll("table.suggestion-diff").length).toBe(2);
+    expect(document.querySelectorAll("table[data-suggestion-diff]").length).toBe(2);
     expect(rowsOf("del")).toEqual(["current", "current"]);
     expect(rowsOf("add")).toEqual(["one", "two"]);
   });
@@ -159,7 +176,7 @@ describe("SuggestionBody", () => {
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
     );
-    expect(document.querySelector(".comment-prose strong")?.textContent).toBe("this");
+    expect(document.querySelector("[data-suggestion-prose] strong")?.textContent).toBe("this");
   });
 
   it("renders an image in the prose beside a suggestion, and NOT inside one", () => {
@@ -172,9 +189,9 @@ describe("SuggestionBody", () => {
         anchor={{ lines: ["y"], firstLine: 1 }}
       />,
     );
-    const image = document.querySelector(".comment-prose img");
+    const image = document.querySelector("[data-suggestion-prose] img");
     expect(image?.getAttribute("src")).toBe("https://example.com/a.png");
-    expect(document.querySelector("table.suggestion-diff img")).toBeNull();
+    expect(document.querySelector("table[data-suggestion-diff] img")).toBeNull();
     expect(rowsOf("add")).toEqual(["![not an image](x.png)"]);
   });
 
@@ -202,7 +219,7 @@ describe("SuggestionBody", () => {
       />,
       { client: queryClient },
     );
-    const fence = document.querySelector(".comment-prose pre > code.hl-fence")!;
+    const fence = document.querySelector("[data-suggestion-prose] pre > code.hl-fence")!;
     expect(fence).not.toBeNull();
     expect(fence.textContent).toBe("const x = 1;\n");
     await waitFor(() => {
@@ -232,7 +249,7 @@ describe("SuggestionBody", () => {
         }),
       },
     );
-    const mentionLink = document.querySelector(".comment-prose a.mention-link");
+    const mentionLink = document.querySelector("[data-suggestion-prose] a.mention-link");
     expect(mentionLink?.textContent).toBe("@claude");
     expect(mentionLink?.getAttribute("href")).toBe("https://github.com/claude");
   });
@@ -275,7 +292,7 @@ describe("SuggestionDiff syntax highlighting", () => {
       { client: queryClient },
     );
 
-    const delCells = [...document.querySelectorAll("tr.excerpt-del .excerpt-code")];
+    const delCells = [...document.querySelectorAll('tr[data-row-kind="del"] [data-excerpt-code]')];
     expect(delCells).toHaveLength(2);
     expect(delCells[0]?.innerHTML).toBe("const a = 1 &lt; 2;");
     expect(delCells[1]?.innerHTML).toBe("return &lt;Panel /&gt;;");
@@ -331,7 +348,7 @@ describe("SuggestionDiff syntax highlighting", () => {
       { client: queryClient },
     );
 
-    const addCells = [...document.querySelectorAll("tr.excerpt-add .excerpt-code")];
+    const addCells = [...document.querySelectorAll('tr[data-row-kind="add"] [data-excerpt-code]')];
     expect(addCells).toHaveLength(2);
     expect(addCells[0]?.innerHTML).toBe("const nextVal = 1 &lt; 2;");
     expect(addCells[1]?.innerHTML).toBe("return &lt;Panel /&gt;;");
@@ -399,10 +416,10 @@ describe("SuggestionDiff syntax highlighting", () => {
       { client: queryClient },
     );
     expect(snippetCalls).toHaveLength(0);
-    expect(document.querySelector("tr.excerpt-del .excerpt-code")?.innerHTML).toBe(
+    expect(document.querySelector('tr[data-row-kind="del"] [data-excerpt-code]')?.innerHTML).toBe(
       "const a = 1 &lt; 2;",
     );
-    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+    expect(document.querySelector('tr[data-row-kind="add"] [data-excerpt-code]')?.innerHTML).toBe(
       "const b = 2 &gt; 1;",
     );
   });
@@ -431,7 +448,7 @@ describe("SuggestionDiff syntax highlighting", () => {
     await waitFor(() => {
       expect(snippetCalls).toHaveLength(1);
     });
-    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+    expect(document.querySelector('tr[data-row-kind="add"] [data-excerpt-code]')?.innerHTML).toBe(
       "const plainCode = 1 &lt; 2;",
     );
   });
@@ -459,7 +476,7 @@ describe("SuggestionDiff syntax highlighting", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
     });
-    expect(document.querySelector("tr.excerpt-add .excerpt-code")?.innerHTML).toBe(
+    expect(document.querySelector('tr[data-row-kind="add"] [data-excerpt-code]')?.innerHTML).toBe(
       "const busyCode = 1 &lt; 2;",
     );
     vi.useRealTimers();
@@ -501,13 +518,13 @@ describe("SuggestionDiff syntax highlighting", () => {
       { client: queryClient },
     );
 
-    const table = document.querySelector("table.suggestion-diff")!;
+    const table = document.querySelector("table[data-suggestion-diff]")!;
     expect(table.querySelector("script")).toBeNull();
     expect(table.querySelector("[onerror]")).toBeNull();
     expect(table.querySelector("[onclick]")).toBeNull();
     expect(table.querySelector(".toolbar-btn")).toBeNull();
     expect(table.querySelector(".danger-zone")).toBeNull();
-    expect(table.querySelector("tr.excerpt-del .hl-keyword")?.textContent).toBe("const");
-    expect(table.querySelector("tr.excerpt-add .hl-keyword")?.textContent).toBe("const");
+    expect(table.querySelector('tr[data-row-kind="del"] .hl-keyword')?.textContent).toBe("const");
+    expect(table.querySelector('tr[data-row-kind="add"] .hl-keyword')?.textContent).toBe("const");
   });
 });

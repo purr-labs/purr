@@ -6,7 +6,6 @@ import type { DependencyChangeItem, DependencyInsightPayload } from "@purr/api-t
 import { dependencyInsightKey } from "../queries.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { DependencyChip } from "./DependencyChip.tsx";
-import styles from "./DependencyChip.module.css";
 
 const lookup = { ecosystem: "npm", name: "left-pad", version: "1.3.0", range: "^1.3.0" };
 const item: DependencyChangeItem = {
@@ -134,9 +133,9 @@ describe("DependencyChip", () => {
     renderChip(noMatchInsight);
     const chip = screen.getByRole("button", { name: /No matching version/ });
     expect(chip).toBeTruthy();
-    expect(chip.className).toContain("caution");
+    expect(chip.getAttribute("data-level")).toBe("caution");
     act(() => chip.focus());
-    const cardLine = document.querySelector(".no-matching-version");
+    const cardLine = document.querySelector("[data-no-matching-version]");
     expect(cardLine).not.toBeNull();
     expect(cardLine!.textContent).toContain("No published version matches");
   });
@@ -172,7 +171,7 @@ describe("DependencyChip", () => {
     renderChip(fixedInsight);
     const chip = screen.getByRole("button", { name: /Fixes 2 vulnerabilities/ });
     expect(chip).toBeTruthy();
-    expect(chip.className).toContain("good");
+    expect(chip.getAttribute("data-level")).toBe("good");
     act(() => chip.focus());
     expect(screen.getByText("Fixed by this change")).toBeTruthy();
     expect(screen.getByText("GHSA-35jh-r3h4-6jhm")).toBeTruthy();
@@ -223,7 +222,7 @@ describe("DependencyChip", () => {
     const chip = screen.getByRole("button", { name: /Deprecated/ });
     act(() => chip.focus());
 
-    const titles = Array.from(document.querySelectorAll(".advisory-header a")).map(
+    const titles = Array.from(document.querySelectorAll("[data-advisory-header] a")).map(
       (el) => el.textContent,
     );
     expect(titles).toEqual(["CVE-2", "CVE-1", "GHSA-c"]);
@@ -232,7 +231,7 @@ describe("DependencyChip", () => {
     expect(screen.getByText("MODERATE 5.3")).toBeTruthy();
     expect(screen.getByText("Not rated")).toBeTruthy();
 
-    const footerOsvLinks = Array.from(document.querySelectorAll(`.${styles.footer} a`)).filter(
+    const footerOsvLinks = Array.from(document.querySelectorAll("[data-dep-footer] a")).filter(
       (el) => el.textContent === "OSV",
     );
     expect(footerOsvLinks).toHaveLength(1);
@@ -424,7 +423,7 @@ describe("DependencyChip", () => {
     // Accessible name uses item.displayName: "node: rebuilt 3d ago · not scanned"
     const chip = screen.getByRole("button", { name: "node: rebuilt 3d ago · not scanned" });
     expect(chip).toBeTruthy();
-    expect(chip.className).toContain("fact");
+    expect(chip.getAttribute("data-level")).toBe("fact");
 
     act(() => chip.focus());
 

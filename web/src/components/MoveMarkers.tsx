@@ -1,6 +1,7 @@
 import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
 import type { CodeMove, CodeMoveSymbolChange, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check, ChevronDown, Redo2 } from "lucide-react";
+import { css, cva, sva } from "styled-system/css";
 import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
 import { SNAPSHOT_CHANGED_NOTICE, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
@@ -11,8 +12,249 @@ import { scopeRevs } from "../lib/scope.ts";
 import { useConsumerSession } from "../queries.ts";
 import { FolderMovesContext } from "./DiffPane.tsx";
 import { useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
+
+const markerRowRecipe = cva({
+  variants: {
+    split: {
+      false: { background: "bg.sunken" },
+      true: { background: "transparent" },
+    },
+  },
+  defaultVariants: {
+    split: false,
+  },
+});
+
+const markerFrameRecipe = sva({
+  slots: ["cell", "content", "icon", "text", "actions"],
+  base: {
+    cell: {
+      paddingBlock: "2",
+      paddingInline: "4",
+      background: "bg.sunken",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border.muted",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "border.muted",
+    },
+    content: {
+      display: "flex",
+      alignItems: "center",
+      columnGap: "4",
+      rowGap: "4",
+      fontSize: "small",
+      color: "text",
+      fontFamily: "sans",
+      lineHeight: "[20px]",
+    },
+    icon: {
+      color: "text.muted",
+      fontSize: "body",
+      userSelect: "none",
+    },
+    text: {
+      fontWeight: "medium",
+      "& code": {
+        fontFamily: "mono",
+        fontSize: "small",
+      },
+    },
+    actions: {
+      display: "flex",
+      gap: "3",
+      flex: "[1 0 auto]",
+      justifyContent: "flex-end",
+    },
+  },
+  variants: {
+    split: {
+      false: {},
+      true: {
+        content: {
+          flexWrap: "wrap",
+          rowGap: "2",
+        },
+        text: {
+          minWidth: "[0]",
+          overflowWrap: "anywhere",
+        },
+      },
+    },
+    splitSecond: {
+      false: {},
+      true: {
+        cell: {
+          borderLeftWidth: "1px",
+          borderLeftStyle: "solid",
+          borderLeftColor: "border.muted",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    split: false,
+    splitSecond: false,
+  },
+});
+
+const moveEmptyCellRecipe = cva({
+  base: {
+    display: "table-cell",
+  },
+  variants: {
+    bare: {
+      true: {
+        background: "bg.sunken",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    bare: false,
+  },
+});
+
+const moveBadgeRecipe = cva({
+  base: {
+    display: "inline-flex",
+    flex: "none",
+    whiteSpace: "nowrap",
+    alignItems: "center",
+    // oxlint-disable-next-line @pandacss/prefer-token -- 1px vertical padding preserves diff.css .move-badge geometry
+    paddingBlock: "[1px]",
+    paddingInline: "3",
+    borderRadius: "full",
+    // oxlint-disable-next-line @pandacss/prefer-token -- 10px font size preserves diff.css .move-badge geometry
+    fontSize: "[10px]",
+    textTransform: "uppercase",
+    fontWeight: "semibold",
+    letterSpacing: "[0.04em]",
+    lineHeight: "[14px]",
+    borderWidth: "1px",
+    borderStyle: "solid",
+  },
+  variants: {
+    kind: {
+      exact: {
+        background: "[color-mix(in srgb, {colors.green} 15%, transparent)]",
+        color: "green",
+        borderColor: "[color-mix(in srgb, {colors.green} 30%, transparent)]",
+      },
+      edited: {
+        background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+        color: "yellow",
+        borderColor: "[color-mix(in srgb, {colors.yellow} 30%, transparent)]",
+      },
+    },
+  },
+});
+
+const moveReviewChipRecipe = sva({
+  slots: ["root", "icon", "text"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "1",
+      // oxlint-disable-next-line @pandacss/prefer-token -- 1px vertical padding preserves diff.css .move-review-chip geometry
+      paddingBlock: "[1px]",
+      paddingInline: "2",
+      borderRadius: "sm",
+      fontSize: "small",
+      fontWeight: "medium",
+      lineHeight: "[16px]",
+      userSelect: "none",
+      borderWidth: "1px",
+      borderStyle: "solid",
+    },
+    icon: {
+      display: "inline-flex",
+      alignItems: "center",
+    },
+    text: {},
+  },
+  variants: {
+    tone: {
+      reviewed: {
+        root: {
+          background: "[color-mix(in srgb, {colors.green} 15%, transparent)]",
+          color: "green",
+          borderColor: "[color-mix(in srgb, {colors.green} 30%, transparent)]",
+        },
+      },
+      "other-reviewed": {
+        root: {
+          background: "[color-mix(in srgb, {colors.accent} 15%, transparent)]",
+          color: "accent",
+          borderColor: "[color-mix(in srgb, {colors.accent} 30%, transparent)]",
+        },
+      },
+      "this-reviewed": {
+        root: {
+          background: "[color-mix(in srgb, {colors.accent} 15%, transparent)]",
+          color: "accent",
+          borderColor: "[color-mix(in srgb, {colors.accent} 30%, transparent)]",
+        },
+      },
+      partial: {
+        root: {
+          background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+          color: "yellow",
+          borderColor: "[color-mix(in srgb, {colors.yellow} 30%, transparent)]",
+        },
+      },
+    },
+  },
+});
+
+const moveStatusBannerRecipe = cva({
+  base: {
+    paddingBlock: "3",
+    paddingInline: "5",
+    fontSize: "caption",
+    borderRadius: "sm",
+    display: "flex",
+    alignItems: "center",
+    gap: "4",
+  },
+  variants: {
+    status: {
+      loading: {
+        background: "bg.sunken",
+        color: "text.muted",
+      },
+      error: {
+        background: "[color-mix(in srgb, {colors.red} 15%, transparent)]",
+        color: "red",
+      },
+      limited: {
+        background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+        color: "yellow",
+        overflowWrap: "anywhere",
+        wordBreak: "break-word",
+        lineHeight: "[1.4]",
+      },
+    },
+  },
+});
+
+const markerSymbolClass = css({
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+
+const markerActionsClass = markerFrameRecipe().actions;
 
 export interface MoveContextValue {
   fileMoves: FileMoves;
@@ -191,7 +433,8 @@ export const MoveMarkerRow = ({
   groupMoves,
 }: MoveMarkerRowProps): ReactNode => (
   <PlaceRow
-    className={`move-marker-row move-${role}`}
+    className={markerRowRecipe({ split: false })}
+    data-move-marker-row=""
     data-move-id={move.id}
     data-move-role={role}
     onClick={stopGesture}
@@ -214,6 +457,8 @@ interface MoveMarkerCellProps {
   colSpan: number;
   onCompare: (move: CodeMove, opener: HTMLElement | null) => void;
   groupMoves?: CodeMove[];
+  split?: boolean;
+  splitSecond?: boolean;
 }
 
 const SYMBOL_CHANGE_LABELS: Record<CodeMoveSymbolChange, string> = {
@@ -231,6 +476,8 @@ export const formatSymbolMoveBadge = (changes: readonly CodeMoveSymbolChange[]):
 
 interface MarkerCellFrameProps {
   colSpan: number;
+  split?: boolean;
+  splitSecond?: boolean;
   dataAttributes?: Record<string, string | undefined>;
   infoText: ReactNode;
   chips?: ReactNode;
@@ -238,27 +485,34 @@ interface MarkerCellFrameProps {
 }
 
 // Built once: a move marker renders in every moved block's diff rows.
-const MOVE_MARKER_ICON = <Redo2 size={14} className="inline-icon" aria-hidden="true" />;
+const MOVE_MARKER_ICON = <Redo2 size={14} className={inlineIconClass} aria-hidden="true" />;
 const MENU_CARET = <ChevronDown size={12} aria-hidden="true" />;
 
 const MarkerCellFrame = ({
   colSpan,
+  split = false,
+  splitSecond = false,
   dataAttributes,
   infoText,
   chips,
   actions,
-}: MarkerCellFrameProps): ReactNode => (
-  <td colSpan={colSpan} className="move-marker-cell" {...dataAttributes}>
-    <div className="move-marker-content">
-      <span className="move-marker-icon" aria-hidden="true">
-        {MOVE_MARKER_ICON}
-      </span>
-      <span className="move-marker-text">{infoText}</span>
-      {chips}
-      {actions}
-    </div>
-  </td>
-);
+}: MarkerCellFrameProps): ReactNode => {
+  const frameClasses = markerFrameRecipe({ split, splitSecond });
+  return (
+    <td colSpan={colSpan} className={frameClasses.cell} {...dataAttributes}>
+      <div className={frameClasses.content}>
+        <span className={frameClasses.icon} aria-hidden="true">
+          {MOVE_MARKER_ICON}
+        </span>
+        <span data-move-marker-text="" className={frameClasses.text}>
+          {infoText}
+        </span>
+        {chips}
+        {actions}
+      </div>
+    </td>
+  );
+};
 
 const MoveMarkerCell = ({
   move,
@@ -266,6 +520,8 @@ const MoveMarkerCell = ({
   colSpan,
   onCompare,
   groupMoves,
+  split = false,
+  splitSecond = false,
 }: MoveMarkerCellProps): ReactNode => {
   const isSource = role === "source";
   const inPath = isSource ? move.source.path : move.target.path;
@@ -293,11 +549,17 @@ const MoveMarkerCell = ({
     if (isRenamed) {
       infoText = isSource ? (
         <>
-          Moved to {loc}, now <code className="move-marker-symbol">{move.symbol.newName}</code>
+          Moved to {loc}, now{" "}
+          <code data-move-marker-symbol="" className={markerSymbolClass}>
+            {move.symbol.newName}
+          </code>
         </>
       ) : (
         <>
-          Moved from {loc}, was <code className="move-marker-symbol">{move.symbol.oldName}</code>
+          Moved from {loc}, was{" "}
+          <code data-move-marker-symbol="" className={markerSymbolClass}>
+            {move.symbol.oldName}
+          </code>
         </>
       );
     } else {
@@ -366,7 +628,7 @@ const MoveMarkerCell = ({
 
       if (hasSomeCoverage) {
         let chipText = "";
-        let chipModifier = "";
+        let chipModifier: "reviewed" | "other-reviewed" | "this-reviewed" | "partial" = "partial";
         let icon: ReactNode = null;
 
         if (isThisComplete && isOtherComplete) {
@@ -388,10 +650,12 @@ const MoveMarkerCell = ({
         }
 
         const accessibleLabel = `${thisCoverage.coveredCount} of ${thisCoverage.totalLines} moved lines reviewed here, ${otherCoverage.coveredCount} of ${otherCoverage.totalLines} at ${otherNoun}`;
+        const chipClasses = moveReviewChipRecipe({ tone: chipModifier });
 
         chip = (
           <span
-            className={`move-review-chip move-review-chip-${chipModifier}`}
+            data-move-review-chip={chipModifier}
+            className={chipClasses.root}
             title={accessibleLabel}
             aria-label={accessibleLabel}
             role="status"
@@ -399,10 +663,12 @@ const MoveMarkerCell = ({
             onMouseDown={stopGesture}
             onMouseEnter={stopGesture}
           >
-            <span className="move-review-chip-icon" aria-hidden="true">
+            <span className={chipClasses.icon} aria-hidden="true">
               {icon}
             </span>
-            <span className="move-review-chip-text">{chipText}</span>
+            <span data-move-review-chip-text="" className={chipClasses.text}>
+              {chipText}
+            </span>
           </span>
         );
       }
@@ -410,7 +676,7 @@ const MoveMarkerCell = ({
       // Group-level review status
       if (coverage.totalCovered > 0) {
         let chipText = "";
-        let chipModifier = "";
+        let chipModifier: "reviewed" | "partial" = "partial";
         let icon: ReactNode = null;
 
         if (coverage.state === "checked") {
@@ -425,10 +691,12 @@ const MoveMarkerCell = ({
 
         const verb = isFanIn ? "consolidated" : "copied";
         const accessibleLabel = `${coverage.totalCovered} of ${coverage.totalLines} ${verb} lines reviewed across all endpoints`;
+        const chipClasses = moveReviewChipRecipe({ tone: chipModifier });
 
         chip = (
           <span
-            className={`move-review-chip move-review-chip-${chipModifier}`}
+            data-move-review-chip={chipModifier}
+            className={chipClasses.root}
             title={accessibleLabel}
             aria-label={accessibleLabel}
             role="status"
@@ -436,10 +704,12 @@ const MoveMarkerCell = ({
             onMouseDown={stopGesture}
             onMouseEnter={stopGesture}
           >
-            <span className="move-review-chip-icon" aria-hidden="true">
+            <span className={chipClasses.icon} aria-hidden="true">
               {icon}
             </span>
-            <span className="move-review-chip-text">{chipText}</span>
+            <span data-move-review-chip-text="" className={chipClasses.text}>
+              {chipText}
+            </span>
           </span>
         );
       }
@@ -450,10 +720,9 @@ const MoveMarkerCell = ({
 
   if (!isCopyGroup) {
     actionsNode = (
-      <div className="move-marker-actions">
-        <button
-          type="button"
-          className="btn btn-sm move-action-btn"
+      <div className={markerActionsClass}>
+        <Button
+          size="sm"
           onClick={(e) => {
             stopGesture(e);
             onCompare(move, e.currentTarget);
@@ -462,10 +731,9 @@ const MoveMarkerCell = ({
           onMouseEnter={stopGesture}
         >
           Compare
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm move-action-btn"
+        </Button>
+        <Button
+          size="sm"
           onClick={(e) => {
             stopGesture(e);
             jumpToMoveLocation(otherEndpoint, otherSide);
@@ -474,7 +742,7 @@ const MoveMarkerCell = ({
           onMouseEnter={stopGesture}
         >
           {navLabel}
-        </button>
+        </Button>
       </div>
     );
   } else if (!isFanIn) {
@@ -482,10 +750,10 @@ const MoveMarkerCell = ({
     if (isSource) {
       // Choice of destination for Compare and Go-to
       actionsNode = (
-        <div className="move-marker-actions">
+        <div className={markerActionsClass}>
           <Menu.Root>
             <Menu.Trigger
-              className="btn btn-sm move-action-btn"
+              render={<Button size="sm" />}
               onClick={stopGesture}
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
@@ -511,7 +779,7 @@ const MoveMarkerCell = ({
           </Menu.Root>
           <Menu.Root>
             <Menu.Trigger
-              className="btn btn-sm move-action-btn"
+              render={<Button size="sm" />}
               onClick={stopGesture}
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
@@ -540,10 +808,9 @@ const MoveMarkerCell = ({
     } else {
       // Destination navigation stays pairwise back to the source
       actionsNode = (
-        <div className="move-marker-actions">
-          <button
-            type="button"
-            className="btn btn-sm move-action-btn"
+        <div className={markerActionsClass}>
+          <Button
+            size="sm"
             onClick={(e) => {
               stopGesture(e);
               onCompare(move, e.currentTarget);
@@ -552,10 +819,9 @@ const MoveMarkerCell = ({
             onMouseEnter={stopGesture}
           >
             Compare
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm move-action-btn"
+          </Button>
+          <Button
+            size="sm"
             onClick={(e) => {
               stopGesture(e);
               jumpToMoveLocation(move.source, "LEFT");
@@ -564,7 +830,7 @@ const MoveMarkerCell = ({
             onMouseEnter={stopGesture}
           >
             Go to source
-          </button>
+          </Button>
         </div>
       );
     }
@@ -573,10 +839,10 @@ const MoveMarkerCell = ({
     if (role === "target") {
       // Choice of source for Compare and Go-to
       actionsNode = (
-        <div className="move-marker-actions">
+        <div className={markerActionsClass}>
           <Menu.Root>
             <Menu.Trigger
-              className="btn btn-sm move-action-btn"
+              render={<Button size="sm" />}
               onClick={stopGesture}
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
@@ -602,7 +868,7 @@ const MoveMarkerCell = ({
           </Menu.Root>
           <Menu.Root>
             <Menu.Trigger
-              className="btn btn-sm move-action-btn"
+              render={<Button size="sm" />}
               onClick={stopGesture}
               onMouseDown={stopGesture}
               onMouseEnter={stopGesture}
@@ -631,10 +897,9 @@ const MoveMarkerCell = ({
     } else {
       // Source navigation in fan-in goes to destination
       actionsNode = (
-        <div className="move-marker-actions">
-          <button
-            type="button"
-            className="btn btn-sm move-action-btn"
+        <div className={markerActionsClass}>
+          <Button
+            size="sm"
             onClick={(e) => {
               stopGesture(e);
               onCompare(move, e.currentTarget);
@@ -643,10 +908,9 @@ const MoveMarkerCell = ({
             onMouseEnter={stopGesture}
           >
             Compare
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm move-action-btn"
+          </Button>
+          <Button
+            size="sm"
             onClick={(e) => {
               stopGesture(e);
               jumpToMoveLocation(move.target, "RIGHT");
@@ -655,7 +919,7 @@ const MoveMarkerCell = ({
             onMouseEnter={stopGesture}
           >
             Go to destination
-          </button>
+          </Button>
         </div>
       );
     }
@@ -664,6 +928,8 @@ const MoveMarkerCell = ({
   return (
     <MarkerCellFrame
       colSpan={colSpan}
+      split={split}
+      splitSecond={splitSecond}
       dataAttributes={{
         "data-move-id": move.id,
         "data-move-role": role,
@@ -671,7 +937,9 @@ const MoveMarkerCell = ({
       infoText={infoText}
       chips={
         <>
-          <span className={`move-badge move-badge-${badgeKind}`}>{badgeText}</span>
+          <span data-move-badge={badgeKind} className={moveBadgeRecipe({ kind: badgeKind })}>
+            {badgeText}
+          </span>
           {chip}
         </>
       }
@@ -685,6 +953,8 @@ export interface SinceReviewMarkerCellProps {
   colSpan: number;
   onCompare?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
   onOpenSource?: (witness: MovedSinceReview) => void;
+  split?: boolean;
+  splitSecond?: boolean;
 }
 
 export const SinceReviewMarkerCell = ({
@@ -692,6 +962,8 @@ export const SinceReviewMarkerCell = ({
   colSpan,
   onCompare,
   onOpenSource,
+  split = false,
+  splitSecond = false,
 }: SinceReviewMarkerCellProps): ReactNode => {
   const session = useConsumerSession();
   const shortR =
@@ -703,20 +975,25 @@ export const SinceReviewMarkerCell = ({
   const isFullyReviewed = reviewedCount >= totalLines;
   const infoText = `Moved from ${formatLocation(witness.source, witness.target.path)}`;
 
-  const kindChip = <span className="move-badge move-badge-exact">Moved unchanged</span>;
+  const kindChip = (
+    <span data-move-badge="exact" className={moveBadgeRecipe({ kind: "exact" })}>
+      Moved unchanged
+    </span>
+  );
   const reviewChip = isFullyReviewed ? (
-    <span className="move-badge move-badge-exact">Reviewed at {shortR}</span>
+    <span data-move-badge="exact" className={moveBadgeRecipe({ kind: "exact" })}>
+      Reviewed at {shortR}
+    </span>
   ) : (
-    <span className="move-badge move-badge-edited">
+    <span data-move-badge="edited" className={moveBadgeRecipe({ kind: "edited" })}>
       Partly reviewed · {reviewedCount} of {totalLines}
     </span>
   );
 
   const actionsNode = (
-    <div className="move-marker-actions">
-      <button
-        type="button"
-        className="btn btn-sm move-action-btn"
+    <div className={markerActionsClass}>
+      <Button
+        size="sm"
         onClick={(e) => {
           stopGesture(e);
           onCompare?.(witness, e.currentTarget);
@@ -725,10 +1002,9 @@ export const SinceReviewMarkerCell = ({
         onMouseEnter={stopGesture}
       >
         Compare
-      </button>
-      <button
-        type="button"
-        className="btn btn-sm move-action-btn"
+      </Button>
+      <Button
+        size="sm"
         onClick={(e) => {
           stopGesture(e);
           if (onOpenSource) {
@@ -741,13 +1017,15 @@ export const SinceReviewMarkerCell = ({
         onMouseEnter={stopGesture}
       >
         Go to source
-      </button>
+      </Button>
     </div>
   );
 
   return (
     <MarkerCellFrame
       colSpan={colSpan}
+      split={split}
+      splitSecond={splitSecond}
       dataAttributes={{
         "data-witness-id": witness.id,
         "data-move-role": "target",
@@ -778,7 +1056,8 @@ export const SinceReviewMarkerRow = ({
   onOpenSource,
 }: SinceReviewMarkerRowProps): ReactNode => (
   <PlaceRow
-    className="move-marker-row move-target"
+    className={markerRowRecipe({ split: false })}
+    data-move-marker-row=""
     data-witness-id={witness.id}
     data-move-role="target"
     onClick={stopGesture}
@@ -932,7 +1211,9 @@ export const SplitMoveMarkers = ({
         return (
           <PlaceRow
             key={`src-${sourceKey}|tgt-${targetKey}`}
-            className="move-marker-row move-marker-row-split"
+            data-move-marker-row=""
+            data-move-marker-split=""
+            className={markerRowRecipe({ split: true })}
             onClick={stopGesture}
             onMouseDown={stopGesture}
             onMouseEnter={stopGesture}
@@ -944,11 +1225,13 @@ export const SplitMoveMarkers = ({
                 role="source"
                 colSpan={leftColumns}
                 onCompare={moveContext.onCompare}
+                split
               />
             ) : (
               <td
                 colSpan={leftColumns}
-                className={left ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+                data-move-empty={left ? "plain" : "bare"}
+                className={moveEmptyCellRecipe({ bare: !left })}
               />
             )}
             {target ? (
@@ -958,11 +1241,14 @@ export const SplitMoveMarkers = ({
                 role="target"
                 colSpan={rightColumns}
                 onCompare={moveContext.onCompare}
+                split
+                splitSecond={Boolean(source)}
               />
             ) : (
               <td
                 colSpan={rightColumns}
-                className={right ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+                data-move-empty={right ? "plain" : "bare"}
+                className={moveEmptyCellRecipe({ bare: !right })}
               />
             )}
           </PlaceRow>
@@ -971,20 +1257,24 @@ export const SplitMoveMarkers = ({
       {rightSinceWitnesses.map((witness) => (
         <PlaceRow
           key={`since-split-${witness.id}`}
-          className="move-marker-row move-marker-row-split"
+          data-move-marker-row=""
+          data-move-marker-split=""
+          className={markerRowRecipe({ split: true })}
           onClick={stopGesture}
           onMouseDown={stopGesture}
           onMouseEnter={stopGesture}
         >
           <td
             colSpan={leftColumns}
-            className={left ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+            data-move-empty={left ? "plain" : "bare"}
+            className={moveEmptyCellRecipe({ bare: !left })}
           />
           <SinceReviewMarkerCell
             witness={witness}
             colSpan={rightColumns}
             onCompare={moveContext.onCompareSinceReview}
             onOpenSource={moveContext.onOpenSinceSource}
+            split
           />
         </PlaceRow>
       ))}
@@ -1062,7 +1352,11 @@ export const MoveIndexStatusBanner = ({
 }: MoveIndexStatusBannerProps): ReactNode => {
   if (isLoading && !isError) {
     return (
-      <div className="move-index-status move-loading" role="status">
+      <div
+        data-move-status="loading"
+        className={moveStatusBannerRecipe({ status: "loading" })}
+        role="status"
+      >
         <Spinner /> Checking for moved code…
       </div>
     );
@@ -1071,18 +1365,22 @@ export const MoveIndexStatusBanner = ({
   if (isError) {
     const isSnapshot = isSnapshotChangedError(error);
     return (
-      <div className="move-index-status move-error" role="status">
+      <div
+        data-move-status="error"
+        className={moveStatusBannerRecipe({ status: "error" })}
+        role="status"
+      >
         <span>
           {isSnapshot
             ? SNAPSHOT_CHANGED_NOTICE
             : `Moved code detection unavailable${errorMessage ? `: ${errorMessage}` : ""}`}
         </span>
         {isSnapshot ? (
-          <SnapshotRefreshButton className="btn btn-sm move-action-btn" onClick={onRefresh} />
+          <SnapshotRefreshButton variant="default" size="sm" onClick={onRefresh} />
         ) : onRetry ? (
-          <button type="button" className="btn btn-sm move-action-btn" onClick={onRetry}>
+          <Button size="sm" onClick={onRetry}>
             Retry
-          </button>
+          </Button>
         ) : null}
       </div>
     );
@@ -1090,7 +1388,11 @@ export const MoveIndexStatusBanner = ({
 
   if (complete === false) {
     return (
-      <div className="move-index-status move-loading" role="status">
+      <div
+        data-move-status="loading"
+        className={moveStatusBannerRecipe({ status: "loading" })}
+        role="status"
+      >
         <Spinner /> Move analysis is still running…
       </div>
     );
@@ -1098,7 +1400,11 @@ export const MoveIndexStatusBanner = ({
 
   if (limited) {
     return (
-      <div className="move-index-status move-limited" role="status">
+      <div
+        data-move-status="limited"
+        className={moveStatusBannerRecipe({ status: "limited" })}
+        role="status"
+      >
         {formatLimitedMessage(skippedPaths, skippedFiles)}
       </div>
     );

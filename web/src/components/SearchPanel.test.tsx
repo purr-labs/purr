@@ -29,7 +29,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { openFindUses, openSearchSheet, useUi } from "../store.ts";
-import { resultLineHtml, SearchPanel } from "./SearchPanel.tsx";
+import { resultLineHtml, SearchPanel, searchResultRecipe } from "./SearchPanel.tsx";
 
 /**
  * Mirrors the app-wide singleton into a fresh, render-local client: `useSearch`
@@ -114,7 +114,7 @@ describe("SearchPanel", () => {
       vi.runOnlyPendingTimers();
     });
     const tip = screen.getByRole("tooltip");
-    expect(tip.classList.contains("tooltip-layer-popover")).toBe(true);
+    expect(tip.getAttribute("data-layer")).toBe("popover");
   });
 
   it("opens with the view's scope and path (test 1)", () => {
@@ -651,7 +651,7 @@ describe("SearchPanel", () => {
     settle();
     fireEvent.keyDown(input(), { key: "ArrowDown" });
     const buttons = screen.getAllByRole("button", { name: /x (one|two)/ });
-    expect(buttons[1]?.className).toContain("active");
+    expect(buttons[1]?.hasAttribute("data-active")).toBe(true);
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(useUi.getState().path).toBe("b.ts");
   });
@@ -1638,9 +1638,9 @@ describe("SearchPanel", () => {
       const resultButtons = Array.from(
         document.querySelectorAll<HTMLButtonElement>("button[data-kind]"),
       );
-      expect(resultButtons[0]?.className).toContain("active");
+      expect(resultButtons[0]?.hasAttribute("data-active")).toBe(true);
       fireEvent.keyDown(input(), { key: "ArrowDown" });
-      expect(resultButtons[1]?.className).toContain("active");
+      expect(resultButtons[1]?.hasAttribute("data-active")).toBe(true);
     });
 
     it("highlights a del result in a renamed file using oldPath at revs.left while grouping under path", () => {
@@ -1758,7 +1758,7 @@ describe("SearchPanel", () => {
       type("a < b");
       settle();
 
-      const firstTextSpan = document.querySelector<HTMLElement>(".search-result-text")!;
+      const firstTextSpan = document.querySelector<HTMLElement>("[data-search-result-text]")!;
       // Before server highlight arrives: escaped text with <mark> around "a < b"
       expect(firstTextSpan.querySelector('[class*="hl-"]')).toBeNull();
       expect(firstTextSpan.querySelector("mark")?.textContent).toBe("a < b");
@@ -1776,7 +1776,7 @@ describe("SearchPanel", () => {
         vi.advanceTimersByTime(1);
       });
 
-      const updatedTextSpan = document.querySelector<HTMLElement>(".search-result-text")!;
+      const updatedTextSpan = document.querySelector<HTMLElement>("[data-search-result-text]")!;
       expect(updatedTextSpan.querySelector(".hl-keyword")?.textContent).toBe("const");
       const marks = Array.from(updatedTextSpan.querySelectorAll("mark"));
       expect(marks.map((m) => m.textContent).join("")).toBe("a < b");
@@ -1828,23 +1828,32 @@ describe("SearchPanel", () => {
       const rows = Array.from(document.querySelectorAll<HTMLButtonElement>("button[data-kind]"));
       expect(rows).toHaveLength(4);
 
-      expect(rows[0]!.className).toContain("search-result-add");
-      expect(rows[0]!.className).toContain("add");
+      expect(rows[0]!.getAttribute("data-kind")).toBe("add");
+      expect(rows[0]!.className).toBe(searchResultRecipe({ kind: "add", active: true }).row);
       expect(rows[0]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("+");
 
-      expect(rows[1]!.className).toContain("search-result-del");
-      expect(rows[1]!.className).toContain("del");
+      expect(rows[1]!.getAttribute("data-kind")).toBe("del");
+      expect(rows[1]!.className).toBe(searchResultRecipe({ kind: "del", active: false }).row);
       expect(rows[1]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("−");
 
-      expect(rows[2]!.className).toContain("search-result-context");
-      expect(rows[2]!.className).not.toContain("search-result-add");
-      expect(rows[2]!.className).not.toContain("search-result-del");
+      expect(rows[2]!.getAttribute("data-kind")).toBe("context");
+      expect(rows[2]!.className).toBe(searchResultRecipe({ kind: "context", active: false }).row);
       expect(rows[2]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("");
 
-      expect(rows[3]!.className).toContain("search-result-repo");
-      expect(rows[3]!.className).not.toContain("search-result-add");
-      expect(rows[3]!.className).not.toContain("search-result-del");
+      expect(rows[3]!.getAttribute("data-kind")).toBe("repo");
+      expect(rows[3]!.className).toBe(searchResultRecipe({ kind: "repo", active: false }).row);
       expect(rows[3]!.querySelector('[aria-hidden="true"]')?.textContent).toBe("");
+
+      expect(searchResultRecipe.raw({ kind: "add" })).toMatchObject({
+        row: { background: "add.bg" },
+        line: { background: "add.gutter" },
+        sign: { background: "add.gutter" },
+      });
+      expect(searchResultRecipe.raw({ kind: "del" })).toMatchObject({
+        row: { background: "del.bg" },
+        line: { background: "del.gutter" },
+        sign: { background: "del.gutter" },
+      });
     });
 
     it("falls back to plain text without issuing a highlight request for unsupported languages or generated files", () => {
@@ -1981,7 +1990,7 @@ describe("SearchPanel", () => {
       settle();
 
       expect(requestedUrls.filter((u) => u.includes("/highlight"))).toEqual([]);
-      const texts = Array.from(document.querySelectorAll<HTMLElement>(".search-result-text"));
+      const texts = Array.from(document.querySelectorAll<HTMLElement>("[data-search-result-text]"));
       expect(texts).toHaveLength(2);
       expect(texts[0]!.querySelector('[class*="hl-"]')).toBeNull();
       expect(texts[0]!.textContent).toBe("const noblob = 0;");
@@ -2360,7 +2369,7 @@ describe("SearchPanel", () => {
       );
 
       await vi.waitFor(() => {
-        const textEl = document.querySelector(".search-result-text");
+        const textEl = document.querySelector("[data-search-result-text]");
         expect(textEl?.querySelector(".hl-fn")?.innerHTML).toBe("<mark>shared</mark>");
         expect(screen.getByTestId("diff-probe").textContent).toContain("shared");
       });
@@ -2441,7 +2450,7 @@ describe("SearchPanel", () => {
       type("const");
       settle();
 
-      const textEl = document.querySelector<HTMLElement>(".search-result-text")!;
+      const textEl = document.querySelector<HTMLElement>("[data-search-result-text]")!;
       expect(textEl.querySelector("script")).toBeNull();
       expect(textEl.querySelector("[onclick]")).toBeNull();
       expect(textEl.querySelector(".toolbar-btn")).toBeNull();

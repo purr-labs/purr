@@ -59,15 +59,15 @@ describe("PersonPicker", () => {
         onPick={() => {}}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     // Portaled to `document.body` (see PersonPicker.tsx's module doc) — the
     // whole point of the fix is that it's NOT a descendant of `container`
     // any more (that's what let an ancestor `overflow: auto` popover clip
     // it), so these assertions read from `document.body` instead.
-    expect(document.body.querySelector(".person-picker-list")).toBeNull();
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeNull();
     fireEvent.focus(input);
-    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
-    expect(document.body.querySelector(".person-picker-login")!.textContent).toBe("@dana");
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
+    expect(document.body.querySelector("[data-person-picker-login]")!.textContent).toBe("@dana");
   });
 
   it("Enter picks the top candidate", () => {
@@ -80,7 +80,7 @@ describe("PersonPicker", () => {
         onPick={onPick}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onPick).toHaveBeenCalledWith("dana");
@@ -103,10 +103,10 @@ describe("PersonPicker", () => {
         onPick={() => {}}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
     // Portaled to `document.body` — see "shows candidates on focus" above.
-    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
 
     escape();
 
@@ -117,7 +117,7 @@ describe("PersonPicker", () => {
     // thing that could react to the very first Escape was whatever was
     // ALREADY on the stack — the popover — closing it in one press instead
     // of peeling the list off first.
-    expect(document.body.querySelector(".person-picker-list")).toBeNull();
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeNull();
     expect(closePopover).not.toHaveBeenCalled();
 
     // The picker unregistered itself when its list closed — a second
@@ -140,9 +140,9 @@ describe("PersonPicker", () => {
         onPick={() => {}}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
-    expect(container.querySelector(".person-picker-list")).toBeNull();
+    expect(container.querySelector("[data-person-picker-list]")).toBeNull();
 
     escape();
     expect(closePopover).toHaveBeenCalledOnce();
@@ -164,13 +164,13 @@ describe("PersonPicker", () => {
         onPick={onPick}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "da" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onPick).toHaveBeenCalledWith("dana");
     expect(input.value).toBe("");
-    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
 
     rerender(
       <PersonPicker
@@ -180,7 +180,7 @@ describe("PersonPicker", () => {
         onPick={onPick}
       />,
     );
-    const logins = Array.from(document.body.querySelectorAll(".person-picker-login")).map(
+    const logins = Array.from(document.body.querySelectorAll("[data-person-picker-login]")).map(
       (el) => el.textContent,
     );
     expect(logins).toEqual(["@eli"]);
@@ -202,12 +202,12 @@ describe("PersonPicker", () => {
         onPick={onPick}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     fireEvent.focus(input);
-    const option = document.body.querySelector<HTMLButtonElement>(".person-picker-option")!;
+    const option = document.body.querySelector<HTMLButtonElement>("[data-person-picker-option]")!;
     fireEvent.mouseDown(option);
     expect(onPick).toHaveBeenCalledWith("dana");
-    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+    expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
   });
 
   it("the input stays enabled while a pick is pending", () => {
@@ -225,7 +225,7 @@ describe("PersonPicker", () => {
         onPick={() => {}}
       />,
     );
-    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
     expect(input.disabled).toBe(false);
     expect(input.getAttribute("aria-busy")).toBe("true");
   });

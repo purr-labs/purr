@@ -47,7 +47,7 @@ import {
 } from "../test/fixtures.tsx";
 
 /** The document's move-marker rows. */
-const markers = (): Element[] => [...document.querySelectorAll(".move-marker-row")];
+const markers = (): Element[] => [...document.querySelectorAll("[data-move-marker-row]")];
 
 describe("DiffPane moved code markers & comparison integration", () => {
   beforeEach(() => {
@@ -207,7 +207,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     // leaves from the former, editedMove lands on the latter.
     renderDiffPaneWithMoves([exactMove, editedMove], "split");
 
-    const rows = document.querySelectorAll("tr.move-marker-row");
+    const rows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(rows.length).toBe(1);
     // A place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
     expect(rows[0]!.hasAttribute("data-place-block")).toBe(true);
@@ -224,7 +224,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       useUi.setState({ blameGutterOpen: true });
     });
 
-    const markerRow = document.querySelector("tr.move-marker-row")!;
+    const markerRow = document.querySelector("tr[data-move-marker-row]")!;
     const spans = Array.from(markerRow.querySelectorAll<HTMLTableCellElement>(":scope > td")).map(
       (c) => c.colSpan,
     );
@@ -586,12 +586,12 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     const client = renderDiffPaneWithMoves([exactMove], "unified", session, emptyMarks);
 
-    const row = document.querySelector('tr.move-marker-row[data-move-id="m-exact"]');
+    const row = document.querySelector('tr[data-move-marker-row][data-move-id="m-exact"]');
     expect(row).toBeTruthy();
     // A place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
     expect(row?.hasAttribute("data-place-block")).toBe(true);
     // Initially no coverage -> no chip
-    expect(row?.querySelector(".move-review-chip")).toBeNull();
+    expect(row?.querySelector("[data-move-review-chip]")).toBeNull();
 
     // Cause a state update while marks are unchanged, populating the cache
     act(() => {
@@ -616,10 +616,10 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // In the committed render pass from the marks update, the chip must show "Reviewed"
     await waitFor(() => {
-      const updatedRow = document.querySelector('tr.move-marker-row[data-move-id="m-exact"]');
-      const chip = updatedRow?.querySelector(".move-review-chip");
+      const updatedRow = document.querySelector('tr[data-move-marker-row][data-move-id="m-exact"]');
+      const chip = updatedRow?.querySelector("[data-move-review-chip]");
       expect(chip).toBeTruthy();
-      expect(chip?.querySelector(".move-review-chip-text")?.textContent).toBe("Reviewed");
+      expect(chip?.querySelector("[data-move-review-chip-text]")?.textContent).toBe("Reviewed");
     });
   });
 
@@ -651,7 +651,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
 
     // 3. Hover over a row inside the modal dialog with mouse button pressed
-    const dialogRow = document.querySelector(".move-comparison-dialog tr.move-compare-row")!;
+    const dialogRow = document.querySelector("[data-move-comparison-dialog] tr[data-move-row]")!;
     expect(dialogRow).toBeTruthy();
     fireEvent.mouseOver(dialogRow);
     fireEvent.mouseEnter(dialogRow, { buttons: 1 });
@@ -696,7 +696,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       function (this: Element) {
         if (this === scroller) return new DOMRect(0, 200, 800, 400);
         if (this === chunk) return new DOMRect(0, 100, 800, 300 + markers().length * 32);
-        if (this.classList.contains("move-marker-row")) return new DOMRect(0, 150, 800, 32);
+        if (this.hasAttribute("data-move-marker-row")) return new DOMRect(0, 150, 800, 32);
         return new DOMRect(0, 1000, 800, 0);
       },
     );
@@ -770,7 +770,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     );
 
     const client = renderDiffPaneWithMoves(newerMovesPayload, "unified", session);
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
     expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
 
     // Stale/older response (seq 1) with exactMove resolves late
@@ -794,7 +794,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     // Older response must be ignored: only newerMove displayed, exactMove not resurrected
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
     expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
     expect(screen.queryByText(/Moved to src\/other\.ts:10–11/)).toBeNull();
   });
@@ -816,7 +816,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     );
 
     const client = renderDiffPaneWithMoves(curtailedPayload, "unified", session);
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(2);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(2);
     expect(screen.getByText(/Moved to src\/other\.ts:10–11/)).toBeTruthy();
     expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
 
@@ -841,7 +841,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     // Newer response replaces wholesale: orphan exactMove is dropped, only editedMove remains
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
     expect(screen.queryByText(/Moved to src\/other\.ts:10–11/)).toBeNull();
     expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
   });
@@ -862,7 +862,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       5,
     );
     const client = renderDiffPaneWithMoves(scope1Moves, "unified", session);
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(1);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(1);
 
     // Switch scope to a specific commit
     resetUi({ scope: commitOid, path: "src/widget.ts", hideWhitespace: false, booted: true });
@@ -895,7 +895,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     client.rerender(<DiffPane />);
 
     await waitFor(() => {
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(0);
     });
   });
 
@@ -908,7 +908,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     // Every marker count the document shows on its way: one application goes 0 → 2.
     const counts: number[] = [0];
     const watch = new MutationObserver(() => {
-      const count = document.querySelectorAll(".move-marker-row").length;
+      const count = document.querySelectorAll("[data-move-marker-row]").length;
       if (counts.at(-1) !== count) counts.push(count);
     });
     watch.observe(scroller, { subtree: true, childList: true });
@@ -937,7 +937,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     await waitFor(() => {
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(2);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(2);
     });
     watch.disconnect();
     // The burst coalesced: the document never showed the first checkpoint's one marker.
@@ -948,7 +948,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const session = makeSession();
     const client = renderDiffPaneWithMoves([], "unified", session);
 
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(0);
 
     // 1. Begin a drag gesture
     fireEvent(document, new PointerEvent("pointerdown", { pointerId: 1, bubbles: true }));
@@ -987,7 +987,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     // 3. New markers must NOT be applied while gesture is in flight
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(0);
 
     // 4. End the gesture
     act(() => {
@@ -997,7 +997,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // 5. Markers are applied once after gesture ends
     await waitFor(() => {
-      expect(document.querySelectorAll(".move-marker-row").length).toBe(2);
+      expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(2);
       expect(screen.getByText(/Moved to src\/other\.ts:10–11/)).toBeTruthy();
       expect(screen.getByText(/Moved from src\/prev\.ts:20–22/)).toBeTruthy();
     });
@@ -1036,34 +1036,35 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(markerRows.length).toBe(2);
 
     // 1. Renamed source marker includes ", now backoffDelay"
-    const srcTextEl = markerRows[0]!.querySelector(".move-marker-text")!;
+    const srcTextEl = markerRows[0]!.querySelector("[data-move-marker-text]")!;
     expect(srcTextEl.textContent).toBe("Moved to src/review/retry.ts:2–6, now backoffDelay");
-    expect(srcTextEl.querySelector("code.move-marker-symbol")?.textContent).toBe("backoffDelay");
+    expect(srcTextEl.querySelector("code[data-move-marker-symbol]")?.textContent).toBe(
+      "backoffDelay",
+    );
 
-    const srcBadges = markerRows[0]!.querySelectorAll(".move-badge");
+    const srcBadges = markerRows[0]!.querySelectorAll("[data-move-badge]");
     expect(srcBadges.length).toBe(1);
-    expect(srcBadges[0]!.classList.contains("move-badge-edited")).toBe(true);
-    expect(srcBadges[0]!.classList.contains("move-badge-exact")).toBe(false);
+    expect(srcBadges[0]!.getAttribute("data-move-badge")).toBe("edited");
     expect(srcBadges[0]!.textContent).toBe("Renamed, signature changed");
 
     // 2. Non-renamed same-file destination marker omits "was ..." and uses short "lines 20–22"
-    const tgtTextEl = markerRows[1]!.querySelector(".move-marker-text")!;
+    const tgtTextEl = markerRows[1]!.querySelector("[data-move-marker-text]")!;
     expect(tgtTextEl.textContent).toBe("Moved from lines 20–22");
-    expect(tgtTextEl.querySelector("code.move-marker-symbol")).toBeNull();
+    expect(tgtTextEl.querySelector("code[data-move-marker-symbol]")).toBeNull();
 
-    const tgtBadges = markerRows[1]!.querySelectorAll(".move-badge");
+    const tgtBadges = markerRows[1]!.querySelectorAll("[data-move-badge]");
     expect(tgtBadges.length).toBe(1);
-    expect(tgtBadges[0]!.classList.contains("move-badge-edited")).toBe(true);
-    expect(tgtBadges[0]!.classList.contains("move-badge-exact")).toBe(false);
+    expect(tgtBadges[0]!.getAttribute("data-move-badge")).toBe("edited");
     expect(tgtBadges[0]!.textContent).toBe("Body changed");
 
     // 3. Compare dialog header badge matches the symbol marker (yellow, never green or "unchanged")
     const compareButtons = screen.getAllByRole("button", { name: /compare/i });
     fireEvent.click(compareButtons[1]!);
     const dialog = screen.getByRole("dialog");
-    const dialogBadge = dialog.querySelector(".move-comparison-title-group .move-badge")!;
-    expect(dialogBadge.classList.contains("move-badge-edited")).toBe(true);
-    expect(dialogBadge.classList.contains("move-badge-exact")).toBe(false);
+    const dialogBadge = dialog.querySelector(
+      "[data-move-comparison-title-group] [data-move-badge]",
+    )!;
+    expect(dialogBadge.getAttribute("data-move-badge")).toBe("edited");
     expect(dialogBadge.textContent).toBe("Body changed");
     fireEvent.keyDown(document, { key: "Escape" });
 
@@ -1117,11 +1118,15 @@ describe("DiffPane moved code markers & comparison integration", () => {
       "unified",
     );
 
-    const unifiedSrcMarker = document.querySelector('tr.move-marker-row[data-move-id="m-ctx-src"]');
-    const unifiedTgtMarker = document.querySelector('tr.move-marker-row[data-move-id="m-ctx-tgt"]');
+    const unifiedSrcMarker = document.querySelector(
+      'tr[data-move-marker-row][data-move-id="m-ctx-src"]',
+    );
+    const unifiedTgtMarker = document.querySelector(
+      'tr[data-move-marker-row][data-move-id="m-ctx-tgt"]',
+    );
     expect(unifiedSrcMarker).toBeTruthy();
     expect(unifiedTgtMarker).toBeTruthy();
-    expect(document.querySelector('tr.move-marker-row[data-move-id="m-outside"]')).toBeNull();
+    expect(document.querySelector('tr[data-move-marker-row][data-move-id="m-outside"]')).toBeNull();
 
     const firstDelRow = document.querySelector('tr[data-left-key="LEFT:2"]');
     const firstAddRow = document.querySelector('tr[data-right-key="RIGHT:5"]');
@@ -1136,7 +1141,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       "split",
     );
 
-    const splitMarkerRows = document.querySelectorAll("tr.move-marker-row");
+    const splitMarkerRows = document.querySelectorAll("tr[data-move-marker-row]");
     expect(splitMarkerRows.length).toBe(1);
     const splitCells = Array.from(
       splitMarkerRows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"),
@@ -1160,14 +1165,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
     };
 
     renderDiffPaneWithMoves([contextOnlyMove], "unified");
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(0);
     expect(document.querySelectorAll(".moved-code-source-line").length).toBe(0);
     expect(document.querySelectorAll(".moved-code-target-line").length).toBe(0);
 
     cleanup();
 
     renderDiffPaneWithMoves([contextOnlyMove], "split");
-    expect(document.querySelectorAll(".move-marker-row").length).toBe(0);
+    expect(document.querySelectorAll("[data-move-marker-row]").length).toBe(0);
     expect(document.querySelectorAll(".moved-code-source-line").length).toBe(0);
     expect(document.querySelectorAll(".moved-code-target-line").length).toBe(0);
   });
@@ -1271,7 +1276,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // The move banner still renders exactly once, anchored on the first added row (RIGHT:5)
     const moveBanners = document.querySelectorAll(
-      'tr.move-marker-row[data-move-id="m-expand-sym"]',
+      'tr[data-move-marker-row][data-move-id="m-expand-sym"]',
     );
     expect(moveBanners.length).toBe(1);
     const firstAddRow = document.querySelector('tr[data-right-key="RIGHT:5"]');

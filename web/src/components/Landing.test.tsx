@@ -5,7 +5,7 @@ import type { RecentPrsPayload } from "@purr/api-types";
 
 import { bootKey, browseKey, recentPrsKey } from "../queries.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
-import { Landing } from "./Landing.tsx";
+import { Landing, landingRecipe } from "./Landing.tsx";
 
 /**
  * The dashboard needs both halves of its cache seeded: recents (the scope
@@ -86,6 +86,18 @@ describe("Landing", () => {
     resetUi({ pr: null, tabs: [], booted: false });
     renderLanding({ prs: [] });
     expect(screen.queryByRole("heading", { name: /Open sessions/i })).toBeNull();
-    expect(document.querySelector(".session-list")).toBeNull();
+    expect(document.querySelector("[data-session-list]")).toBeNull();
+  });
+
+  it("renders inside its own scroll container so the document never scrolls", () => {
+    renderLanding({ prs: [] });
+    const scroller = document.querySelector("[data-landing-scroll]");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.querySelector("main")).not.toBeNull();
+    expect(landingRecipe.raw().scroll).toMatchObject({
+      overflowY: "auto",
+      minHeight: "[0]",
+      scrollbarGutter: "stable",
+    });
   });
 });

@@ -24,7 +24,7 @@ describe("Avatar", () => {
     // layer for no reason; the initials fallback is the safe direction.
     const { container } = render(<Avatar login="../etc/passwd" size={20} />);
     expect(container.querySelector("img")).toBeNull();
-    const fallback = container.querySelector(".avatar-fallback");
+    const fallback = container.querySelector("[data-avatar-fallback]");
     expect(fallback).toBeTruthy();
     expect(fallback?.textContent).toBe(".");
   });
@@ -42,7 +42,7 @@ describe("Avatar", () => {
     expect(img).toBeTruthy();
     fireEvent.error(img!);
     expect(container.querySelector("img")).toBeNull();
-    expect(container.querySelector(".avatar-fallback")?.textContent).toBe("O");
+    expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("O");
   });
 
   it("resets a stale image-load failure when the login changes underneath the same instance", () => {
@@ -56,13 +56,13 @@ describe("Avatar", () => {
     const { container, rerender } = render(<Avatar login="octocat" size={20} />);
     const img = container.querySelector("img");
     fireEvent.error(img!);
-    expect(container.querySelector(".avatar-fallback")?.textContent).toBe("O");
+    expect(container.querySelector("[data-avatar-fallback]")?.textContent).toBe("O");
 
     rerender(<Avatar login="alice" size={20} />);
     const nextImg = container.querySelector("img");
     expect(nextImg).toBeTruthy();
     expect(nextImg?.getAttribute("src")).toBe("https://github.com/alice.png?size=40");
-    expect(container.querySelector(".avatar-fallback")).toBeNull();
+    expect(container.querySelector("[data-avatar-fallback]")).toBeNull();
   });
 
   // A real GitHub App/bot actor's login carries GitHub's own literal
@@ -83,7 +83,7 @@ describe("Avatar", () => {
         const { container } = render(<Avatar login={login} size={20} />);
         const img = container.querySelector("img");
         expect(img).not.toBeNull();
-        expect(container.querySelector(".avatar-fallback")).toBeNull();
+        expect(container.querySelector("[data-avatar-fallback]")).toBeNull();
         expect(img?.getAttribute("src")).toBe(
           `https://github.com/${encodeURIComponent(login)}.png?size=40`,
         );

@@ -84,28 +84,28 @@ describe("Inspector", () => {
     expect(screen.getByRole("tab", { name: /Conversation/ }).getAttribute("aria-selected")).toBe(
       "true",
     );
-    expect(container.querySelector(".conversation-pane")).not.toBeNull();
-    expect(container.querySelector(".merge-box")).not.toBeNull();
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
+    expect(container.querySelector("[data-merge-box]")).not.toBeNull();
 
     // Click Inbox tab
     fireEvent.click(screen.getByRole("tab", { name: /Review inbox/ }));
     expect(useUi.getState().inspector.tab).toBe("inbox");
-    expect(container.querySelector(".inbox-panel")).not.toBeNull();
+    expect(container.querySelector("[data-inbox-panel]")).not.toBeNull();
 
     // Click Notes tab
     fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(useUi.getState().inspector.tab).toBe("notes");
-    expect(container.querySelector(".notes-panel")).not.toBeNull();
+    expect(container.querySelector("[data-notes-panel]")).not.toBeNull();
 
     // Click Conversation tab
     fireEvent.click(screen.getByRole("tab", { name: /Conversation/ }));
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(container.querySelector(".conversation-pane")).not.toBeNull();
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
   });
 
   it("applies the width passed in props to the inspector aside element", () => {
     const { container } = renderWithData(<Inspector width={450} />);
-    const aside = container.querySelector<HTMLElement>(".insp");
+    const aside = container.querySelector<HTMLElement>("[data-inspector]");
     expect(aside).not.toBeNull();
     expect(aside!.style.width).toBe("450px");
   });
@@ -117,12 +117,14 @@ describe("Inspector", () => {
       session: makeSession(),
     });
 
-    expect(container.querySelector(".inbox-panel")).not.toBeNull();
-    const closeBtn = container.querySelector(".inbox-panel .btn-ghost")!;
+    expect(container.querySelector("[data-inbox-panel]")).not.toBeNull();
+    const closeBtn = container.querySelector(
+      '[data-inbox-panel] button[aria-label="Close review inbox"]',
+    )!;
     fireEvent.click(closeBtn);
 
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(container.querySelector(".conversation-pane")).not.toBeNull();
+    expect(container.querySelector("[data-conversation-pane]")).not.toBeNull();
   });
 });
 
@@ -167,19 +169,19 @@ describe("Inspector Escape rule in App", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Review inbox/ }));
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("inbox");
-    expect(document.querySelector(".inbox-panel")).not.toBeNull();
+    expect(document.querySelector("[data-inbox-panel]")).not.toBeNull();
 
     // First Escape: returns to Conversation tab
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+    expect(document.querySelector("[data-conversation-pane]")).not.toBeNull();
 
     // Second Escape: Conversation is never dismissed by Escape
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+    expect(document.querySelector("[data-conversation-pane]")).not.toBeNull();
   });
 
   it("Escape from Notes tab returns to Conversation tab; second Escape keeps Conversation", async () => {
@@ -190,19 +192,19 @@ describe("Inspector Escape rule in App", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Notes/ }));
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("notes");
-    expect(document.querySelector(".notes-panel")).not.toBeNull();
+    expect(document.querySelector("[data-notes-panel]")).not.toBeNull();
 
     // First Escape: returns to Conversation tab
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+    expect(document.querySelector("[data-conversation-pane]")).not.toBeNull();
 
     // Second Escape: Conversation is never dismissed by Escape
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().inspector.open).toBe(true);
     expect(useUi.getState().inspector.tab).toBe("convo");
-    expect(document.querySelector(".conversation-pane")).not.toBeNull();
+    expect(document.querySelector("[data-conversation-pane]")).not.toBeNull();
   });
 });
 

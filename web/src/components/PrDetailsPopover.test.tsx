@@ -20,11 +20,7 @@ import {
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { connectivityKey, mentionableKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { HOVER_GAP } from "./Hovercard.tsx";
-import {
-  NESTED_POPUP_SELECTOR,
-  PrDetailsPopover,
-  type PrDetailsPopoverProps,
-} from "./PrDetailsPopover.tsx";
+import { PrDetailsPopover, type PrDetailsPopoverProps } from "./PrDetailsPopover.tsx";
 import { iconText } from "../test/iconText.ts";
 
 const defaultProps = (): PrDetailsPopoverProps => {
@@ -87,17 +83,6 @@ describe("PrDetailsPopover", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it("exports NESTED_POPUP_SELECTOR containing all nested popover selectors", () => {
-    expect(NESTED_POPUP_SELECTOR).toContain(".reviewer-popover");
-    expect(NESTED_POPUP_SELECTOR).toContain(".assignee-popover");
-    expect(NESTED_POPUP_SELECTOR).toContain(".person-picker");
-    expect(NESTED_POPUP_SELECTOR).toContain(".person-picker-list");
-    expect(NESTED_POPUP_SELECTOR).toContain(".hovercard");
-    expect(NESTED_POPUP_SELECTOR).toContain(".checks-popover");
-    expect(NESTED_POPUP_SELECTOR).toContain(".churn-tooltip");
-    expect(NESTED_POPUP_SELECTOR).toContain(".tooltip");
   });
 
   it("renders the full inventory of PR metadata in labelled rows", () => {
@@ -229,19 +214,19 @@ describe("PrDetailsPopover", () => {
       reviewManagementLocked: true,
     });
 
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
     expect(reviewerPopover.textContent).toContain("alice");
-    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeNull();
-    expect(reviewerPopover.querySelector(".person-picker-input")).toBeNull();
+    expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+    expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeNull();
 
-    const assigneePill = document.querySelector<HTMLElement>(".assignee-pill")!;
+    const assigneePill = document.querySelector<HTMLElement>("[data-assignee-pill]")!;
     fireEvent.focus(assigneePill);
-    const assigneePopover = document.querySelector(".assignee-popover")!;
+    const assigneePopover = document.querySelector("[data-assignee-popover]")!;
     expect(assigneePopover.textContent).toContain("bob");
-    expect(assigneePopover.querySelector(".reviewer-remove-btn")).toBeNull();
-    expect(assigneePopover.querySelector(".person-picker-input")).toBeNull();
+    expect(assigneePopover.querySelector('[data-reviewer-action="remove"]')).toBeNull();
+    expect(assigneePopover.querySelector("[data-person-picker-input]")).toBeNull();
   });
 
   it("locks reviewer/assignee mutations on a MERGED PR and shows merge details with commit link", () => {
@@ -354,11 +339,11 @@ describe("PrDetailsPopover", () => {
       reviewManagementLocked: false,
     });
 
-    const reviewerPill = document.querySelector<HTMLElement>(".reviewer-pill")!;
+    const reviewerPill = document.querySelector<HTMLElement>("[data-reviewer-pill]")!;
     fireEvent.focus(reviewerPill);
-    const reviewerPopover = document.querySelector(".reviewer-popover")!;
-    expect(reviewerPopover.querySelector(".reviewer-request-btn")).toBeTruthy();
-    expect(reviewerPopover.querySelector(".person-picker-input")).toBeTruthy();
+    const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
+    expect(reviewerPopover.querySelector('[data-reviewer-action="rerequest"]')).toBeTruthy();
+    expect(reviewerPopover.querySelector("[data-person-picker-input]")).toBeTruthy();
   });
 
   it("handles long values and branch names with wrapping", () => {
@@ -390,11 +375,14 @@ describe("PrDetailsPopover", () => {
     expect(cycle).toHaveBeenCalledOnce();
   });
 
-  it("renders progress with the popover's own module classes (not toolbar globals)", () => {
-    renderDetails({});
-    expect(document.querySelector(".pr-details-progress-bar")).toBeTruthy();
-    expect(document.querySelector(".pr-details-progress-btn")).toBeTruthy();
-    expect(document.querySelector(".pr-details-progress-label")).toBeTruthy();
+  it("renders progress with the popover's own Panda progress bar, button, and label", () => {
+    renderDetails({ progressPercent: 60 });
+    const bar = document.querySelector<HTMLElement>("[data-details-progress-bar]");
+    expect(bar).toBeTruthy();
+    expect(bar?.className).toBeTruthy();
+    expect(bar?.querySelector("span")?.style.width).toBe("60%");
+    expect(document.querySelector("[data-details-progress-btn]")).toBeTruthy();
+    expect(document.querySelector("[data-details-progress-label]")).toBeTruthy();
   });
 
   it("clicking the PR details trigger button toggles onOpenChange", () => {
@@ -426,7 +414,9 @@ describe("PrDetailsPopover", () => {
           }),
         }),
       });
-      const checksChip = document.querySelector<HTMLElement>(".pr-details-popover .checks-chip")!;
+      const checksChip = document.querySelector<HTMLElement>(
+        "[data-details-popover] [data-checks-chip]",
+      )!;
       expect(checksChip).toBeTruthy();
 
       const triggerRect = new DOMRect(120, 240, 50, 18);
@@ -450,7 +440,9 @@ describe("PrDetailsPopover", () => {
     it("hovering court indicator inside opened details shows tooltip visible and anchor rect overlaps the trigger", () => {
       vi.useFakeTimers();
       renderDetails({ open: true });
-      const courtChip = document.querySelector<HTMLElement>(".pr-details-popover .court-chip")!;
+      const courtChip = document.querySelector<HTMLElement>(
+        "[data-details-popover] [data-court-chip]",
+      )!;
       expect(courtChip).toBeTruthy();
 
       const triggerRect = new DOMRect(150, 310, 70, 18);
@@ -470,7 +462,7 @@ describe("PrDetailsPopover", () => {
       vi.useRealTimers();
     });
 
-    it("hovering churn indicator inside opened details shows body-portaled .churn-tooltip with .plus and .minus spans", () => {
+    it("hovering churn indicator inside opened details shows body-portaled [data-churn-tooltip] with [data-churn-plus] and [data-churn-minus] spans", () => {
       const churn: ChurnPayload = {
         handwritten: { additions: 42, deletions: 12 },
         generated: {
@@ -490,23 +482,25 @@ describe("PrDetailsPopover", () => {
         open: true,
         session,
       });
-      const churnElem = document.querySelector<HTMLElement>(".pr-details-popover .churn")!;
+      const churnElem = document.querySelector<HTMLElement>(
+        "[data-details-popover] [data-churn-indicator]",
+      )!;
       expect(churnElem).toBeTruthy();
       fireEvent.mouseEnter(churnElem);
-      const tooltip = document.body.querySelector(".churn-tooltip");
+      const tooltip = document.body.querySelector("[data-churn-tooltip]");
       expect(tooltip).toBeTruthy();
-      const rows = tooltip!.querySelectorAll(".churn-tooltip-row");
+      const rows = tooltip!.querySelectorAll("[data-churn-row]");
       expect(rows).toHaveLength(2);
-      expect(rows[0]!.querySelector(".plus")?.textContent).toBe("+42");
-      expect(rows[0]!.querySelector(".minus")?.textContent).toBe("−12");
-      expect(rows[1]!.querySelector(".plus")?.textContent).toBe("+100");
-      expect(rows[1]!.querySelector(".minus")?.textContent).toBe("−2");
+      expect(rows[0]!.querySelector("[data-churn-plus]")?.textContent).toBe("+42");
+      expect(rows[0]!.querySelector("[data-churn-minus]")?.textContent).toBe("−12");
+      expect(rows[1]!.querySelector("[data-churn-plus]")?.textContent).toBe("+100");
+      expect(rows[1]!.querySelector("[data-churn-minus]")?.textContent).toBe("−2");
     });
 
     it("hovering reviewers pill inside opened details shows portaled popover visible and anchor rect overlaps the trigger", () => {
       renderDetails({ open: true });
       const reviewerPill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .reviewer-pill",
+        "[data-details-popover] [data-reviewer-pill]",
       )!;
       expect(reviewerPill).toBeTruthy();
 
@@ -515,12 +509,12 @@ describe("PrDetailsPopover", () => {
 
       fireEvent.mouseEnter(reviewerPill);
 
-      const popover = document.querySelector<HTMLElement>(".reviewer-popover")!;
+      const popover = document.querySelector<HTMLElement>("[data-reviewer-popover]")!;
       expect(popover).toBeTruthy();
       expect(popover.style.visibility).toBe("visible");
       // Must be portaled to document.body, not nested inside the details popover
       expect(document.body.contains(popover)).toBe(true);
-      expect(document.querySelector(".pr-details-popover")!.contains(popover)).toBe(false);
+      expect(document.querySelector("[data-details-popover]")!.contains(popover)).toBe(false);
 
       expect(parseFloat(popover.style.left)).toBe(triggerRect.left);
       expect(parseFloat(popover.style.top)).toBe(triggerRect.bottom);
@@ -531,7 +525,7 @@ describe("PrDetailsPopover", () => {
     it("hovering assignees pill inside opened details shows portaled popover visible and anchor rect overlaps the trigger", () => {
       renderDetails({ open: true });
       const assigneePill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .assignee-pill",
+        "[data-details-popover] [data-assignee-pill]",
       )!;
       expect(assigneePill).toBeTruthy();
 
@@ -540,12 +534,12 @@ describe("PrDetailsPopover", () => {
 
       fireEvent.mouseEnter(assigneePill);
 
-      const popover = document.querySelector<HTMLElement>(".assignee-popover")!;
+      const popover = document.querySelector<HTMLElement>("[data-assignee-popover]")!;
       expect(popover).toBeTruthy();
       expect(popover.style.visibility).toBe("visible");
       // Must be portaled to document.body, not nested inside the details popover
       expect(document.body.contains(popover)).toBe(true);
-      expect(document.querySelector(".pr-details-popover")!.contains(popover)).toBe(false);
+      expect(document.querySelector("[data-details-popover]")!.contains(popover)).toBe(false);
 
       expect(parseFloat(popover.style.left)).toBe(triggerRect.left);
       expect(parseFloat(popover.style.top)).toBe(triggerRect.bottom);
@@ -556,12 +550,12 @@ describe("PrDetailsPopover", () => {
     it("focusing PersonPicker input inside portaled assignee popover positions candidate list overlapping input", () => {
       renderDetails({ open: true });
       const assigneePill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .assignee-pill",
+        "[data-details-popover] [data-assignee-pill]",
       )!;
       fireEvent.mouseEnter(assigneePill);
 
       const input = document.querySelector<HTMLInputElement>(
-        ".assignee-popover .person-picker-input",
+        "[data-assignee-popover] [data-person-picker-input]",
       )!;
       expect(input).toBeTruthy();
 
@@ -571,10 +565,10 @@ describe("PrDetailsPopover", () => {
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: "a" } });
 
-      const list = document.querySelector<HTMLElement>(".person-picker-list");
+      const list = document.querySelector<HTMLElement>("[data-person-picker-list]");
       if (list) {
         expect(document.body.contains(list)).toBe(true);
-        expect(document.querySelector(".pr-details-popover")!.contains(list)).toBe(false);
+        expect(document.querySelector("[data-details-popover]")!.contains(list)).toBe(false);
       }
     });
 
@@ -608,15 +602,15 @@ describe("PrDetailsPopover", () => {
 
       // Open reviewer popover from inside details
       const reviewerPill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .reviewer-pill",
+        "[data-details-popover] [data-reviewer-pill]",
       )!;
       fireEvent.focus(reviewerPill);
-      const reviewerPopover = document.body.querySelector(".reviewer-popover");
+      const reviewerPopover = document.body.querySelector("[data-reviewer-popover]");
       expect(reviewerPopover).toBeTruthy();
 
       // Focus PersonPicker input inside the portaled reviewer popover with real focus
       const input = document.body.querySelector<HTMLInputElement>(
-        ".reviewer-popover .person-picker-input",
+        "[data-reviewer-popover] [data-person-picker-input]",
       )!;
       expect(input).toBeTruthy();
 
@@ -633,18 +627,18 @@ describe("PrDetailsPopover", () => {
       );
       expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
-      const list = document.body.querySelector(".person-picker-list");
+      const list = document.body.querySelector("[data-person-picker-list]");
       expect(list).toBeTruthy();
 
       // First Escape: closes the picker (inner-first), details popover remains open
       fireEvent.keyDown(input, { key: "Escape" });
-      expect(document.body.querySelector(".person-picker-list")).toBeNull();
+      expect(document.body.querySelector("[data-person-picker-list]")).toBeNull();
       expect(onOpenChange).not.toHaveBeenCalledWith(false, expect.anything());
       expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
       // Second Escape: closes the reviewer popover, details popover still open, focus returns to reviewer pill
       fireEvent.keyDown(document, { key: "Escape" });
-      expect(document.body.querySelector(".reviewer-popover")).toBeNull();
+      expect(document.body.querySelector("[data-reviewer-popover]")).toBeNull();
       expect(onOpenChange).not.toHaveBeenCalledWith(false, expect.anything());
       expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
       expect(document.activeElement).toBe(reviewerPill);
@@ -675,11 +669,11 @@ describe("PrDetailsPopover", () => {
       renderDetails({ open: true, onOpenChange }, client);
 
       const assigneePill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .assignee-pill",
+        "[data-details-popover] [data-assignee-pill]",
       )!;
       fireEvent.mouseEnter(assigneePill);
       const input = document.querySelector<HTMLInputElement>(
-        ".assignee-popover .person-picker-input",
+        "[data-assignee-popover] [data-person-picker-input]",
       )!;
       expect(input).toBeTruthy();
 
@@ -694,7 +688,7 @@ describe("PrDetailsPopover", () => {
       );
     });
 
-    it("real-focusing .reviewer-request-btn and .reviewer-remove-btn inside portaled popover does not dismiss parent details", async () => {
+    it("real-focusing reviewer rerequest and remove buttons inside portaled popover does not dismiss parent details", async () => {
       const onOpenChange = vi.fn();
       const session = makeSession({
         viewerLogin: "octouser",
@@ -720,13 +714,15 @@ describe("PrDetailsPopover", () => {
       });
 
       const reviewerPill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .reviewer-pill",
+        "[data-details-popover] [data-reviewer-pill]",
       )!;
       fireEvent.mouseEnter(reviewerPill);
-      const reviewerPopover = document.querySelector(".reviewer-popover")!;
+      const reviewerPopover = document.querySelector("[data-reviewer-popover]")!;
       expect(reviewerPopover).toBeTruthy();
 
-      const requestBtn = reviewerPopover.querySelector<HTMLButtonElement>(".reviewer-request-btn")!;
+      const requestBtn = reviewerPopover.querySelector<HTMLButtonElement>(
+        '[data-reviewer-action="rerequest"]',
+      )!;
       expect(requestBtn).toBeTruthy();
       await act(async () => {
         requestBtn.focus();
@@ -738,7 +734,9 @@ describe("PrDetailsPopover", () => {
       );
       expect(screen.getByRole("dialog", { name: "PR details" })).toBeTruthy();
 
-      const removeBtn = reviewerPopover.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+      const removeBtn = reviewerPopover.querySelector<HTMLButtonElement>(
+        '[data-reviewer-action="remove"]',
+      )!;
       expect(removeBtn).toBeTruthy();
       await act(async () => {
         removeBtn.focus();
@@ -761,11 +759,11 @@ describe("PrDetailsPopover", () => {
       document.body.appendChild(outsideButton);
 
       const reviewerPill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .reviewer-pill",
+        "[data-details-popover] [data-reviewer-pill]",
       )!;
       fireEvent.focus(reviewerPill);
       const input = document.body.querySelector<HTMLInputElement>(
-        ".reviewer-popover .person-picker-input",
+        "[data-reviewer-popover] [data-person-picker-input]",
       )!;
       expect(input).toBeTruthy();
 
@@ -809,11 +807,11 @@ describe("PrDetailsPopover", () => {
       });
 
       const reviewerPill = document.querySelector<HTMLElement>(
-        ".pr-details-popover .reviewer-pill",
+        "[data-details-popover] [data-reviewer-pill]",
       )!;
       fireEvent.focus(reviewerPill);
       const input = document.body.querySelector<HTMLInputElement>(
-        ".reviewer-popover .person-picker-input",
+        "[data-reviewer-popover] [data-person-picker-input]",
       )!;
       expect(input).toBeTruthy();
 
@@ -825,7 +823,7 @@ describe("PrDetailsPopover", () => {
       fireEvent.change(input, { target: { value: "d" } });
 
       const option = await waitFor(() => {
-        const found = document.body.querySelector<HTMLButtonElement>(".person-picker-option");
+        const found = document.body.querySelector<HTMLButtonElement>("[data-person-picker-option]");
         if (!found) throw new Error("no candidate rendered yet");
         return found;
       });
@@ -868,7 +866,9 @@ describe("PrDetailsPopover", () => {
     it("hovering author inside opened details shows portaled hovercard visible below the trigger", () => {
       vi.useFakeTimers();
       renderDetails({ open: true });
-      const author = document.querySelector<HTMLElement>(".pr-details-popover .pr-author")!;
+      const author = document.querySelector<HTMLElement>(
+        "[data-details-popover] [data-hover-user]",
+      )!;
       expect(author).toBeTruthy();
 
       const triggerRect = new DOMRect(100, 160, 60, 20);
@@ -881,9 +881,9 @@ describe("PrDetailsPopover", () => {
 
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip).toBeTruthy();
-      expect(tooltip.classList.contains("hovercard")).toBe(true);
+      expect(tooltip.getAttribute("data-surface")).toBe("hovercard");
       expect(document.body.contains(tooltip)).toBe(true);
-      expect(document.querySelector(".pr-details-popover")!.contains(tooltip)).toBe(false);
+      expect(document.querySelector("[data-details-popover]")!.contains(tooltip)).toBe(false);
 
       expect(parseFloat(tooltip.style.left)).toBe(triggerRect.left);
       expect(parseFloat(tooltip.style.top)).toBe(triggerRect.bottom + HOVER_GAP);

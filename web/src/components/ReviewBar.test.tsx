@@ -1,7 +1,7 @@
 import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { deleteComment } from "../actions.ts";
 import {
@@ -20,7 +20,7 @@ import { queryClient } from "../queryClient.ts";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
-import { ReviewBar } from "./ReviewBar.tsx";
+import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
 
 /**
  * A fetch stub answering any review MUTATION with an empty review payload —
@@ -140,7 +140,7 @@ describe("ReviewBar", () => {
 
   it("with a pending review: shows the count, body, and enabled actions", () => {
     renderWithData(<ReviewBar />, { review: pendingReview() });
-    expect(document.querySelector(".pill")!.textContent).toBe("2");
+    expect(document.querySelector("[data-pill]")!.textContent).toBe("2");
     expect(screen.getByPlaceholderText("Overall comment…")).toHaveProperty(
       "value",
       "so far so good",
@@ -170,7 +170,7 @@ describe("ReviewBar", () => {
     });
     renderWithData(<ReviewBar />, { review });
     const list = screen.getByLabelText("Pending comments");
-    const rows = list.querySelectorAll("li");
+    const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     // File order then line: README.md sorts before src/widget.ts.
     expect(rows[0]?.textContent).toContain("README.md:9");
@@ -195,9 +195,9 @@ describe("ReviewBar", () => {
     });
     renderWithData(<ReviewBar />, { review });
     // Counted in the header pill, matching pendingCommentCount.
-    expect(document.querySelector(".pill")!.textContent).toBe("1");
+    expect(document.querySelector("[data-pill]")!.textContent).toBe("1");
     const list = screen.getByLabelText("Pending comments");
-    expect(list.querySelectorAll("li")).toHaveLength(1);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
     expect(list.textContent).toContain("README.md (no line anchor)");
     expect(list.textContent).toContain("stray");
     // No button — nothing to jump to.
@@ -328,12 +328,12 @@ describe("ReviewBar", () => {
       }),
     });
     // Both count as pending, but only the outbox one carries the chip.
-    expect(document.querySelector(".pill")!.textContent).toBe("2");
+    expect(document.querySelector("[data-pill]")!.textContent).toBe("2");
     const items = screen.getAllByRole("listitem");
     const localItem = items.find((item) => item.textContent?.includes("src/offline.ts"))!;
-    expect(localItem.querySelector(".local-chip")?.textContent).toContain("pending sync");
+    expect(localItem.querySelector("[data-local-chip]")?.textContent).toContain("pending sync");
     const syncedItem = items.find((item) => item.textContent?.includes("src/widget.ts"))!;
-    expect(syncedItem.querySelector(".local-chip")).toBeNull();
+    expect(syncedItem.querySelector("[data-local-chip]")).toBeNull();
   });
 
   it("offers no Edit/Delete when the viewer isn't allowed to touch the comment", () => {
@@ -364,10 +364,8 @@ describe("ReviewBar", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     // The snippet view is gone; the editor shows the full body.
-    expect(document.querySelector(".review-bar-pending-snippet")).toBeNull();
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".review-bar-pending-item textarea",
-    );
+    expect(document.querySelector("[data-pending-snippet]")).toBeNull();
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-pending-item] textarea");
     expect(textarea?.value).toBe("look here");
     fireEvent.change(textarea!, { target: { value: "sharper wording" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -407,7 +405,7 @@ describe("ReviewBar", () => {
     fireEvent.keyDown(editBtn, { key: "Enter" });
     fireEvent.click(editBtn);
     expect(useUi.getState().drawerOpen).toBe(true);
-    expect(document.querySelector(".review-bar-pending-item textarea")).toBeTruthy();
+    expect(document.querySelector("[data-pending-item] textarea")).toBeTruthy();
   });
 
   // `updateComment` used to be void, and this row's editor closed
@@ -435,9 +433,7 @@ describe("ReviewBar", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".review-bar-pending-item textarea",
-    )!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-pending-item] textarea")!;
     fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
@@ -505,12 +501,12 @@ describe("ReviewBar", () => {
         ],
       }),
     );
-    expect(document.querySelector(".pill")!.textContent).toBe("1");
+    expect(document.querySelector("[data-pill]")!.textContent).toBe("1");
     fireEvent.click(screen.getByRole("button", { name: "Comment actions" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(screen.getByText(/No pending review/)).toBeTruthy());
-    expect(document.querySelector(".pill")).toBeNull();
+    expect(document.querySelector("[data-pill]")).toBeNull();
   });
 
   it("a local (offline-outbox) pending comment edits/deletes through the same id-transparent actions", async () => {
@@ -556,9 +552,7 @@ describe("ReviewBar", () => {
     });
     renderOnSharedClient(review);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".review-bar-pending-item textarea",
-    );
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-pending-item] textarea");
     fireEvent.change(textarea!, { target: { value: "amended offline" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -630,9 +624,7 @@ describe("ReviewBar", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".review-bar-pending-item textarea",
-    );
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-pending-item] textarea");
     fireEvent.change(textarea!, { target: { value: "sharper wording" } });
     const save = screen.getByRole("button", { name: "Save" });
     fireEvent.click(save);
@@ -838,7 +830,7 @@ describe("ReviewBar", () => {
       expect(requestChanges.hasAttribute("disabled")).toBe(true);
       expect(comment.hasAttribute("disabled")).toBe(false);
 
-      const wrap = approve.closest(".tooltip-disabled-wrap");
+      const wrap = approve.closest("[data-tooltip-disabled-wrap]");
       expect(wrap).toBeTruthy();
       fireEvent.focus(wrap!);
       expect(screen.getByRole("tooltip").textContent).toContain(
@@ -914,6 +906,26 @@ describe("ReviewBar", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false);
+    });
+  });
+
+  it("drawer actions does not apply margin-left: auto to all buttons", () => {
+    const raw = reviewBarRecipe.raw();
+    expect(raw.drawerSubmitRow).toMatchObject({ justifyContent: "flex-end" });
+    expect(raw.drawerActions).not.toHaveProperty("& button");
+  });
+
+  it("submit review popper constrains long pending-comment file paths without horizontal scroll", () => {
+    const raw = reviewBarRecipe.raw();
+    expect(raw.pendingList).toMatchObject({
+      overflowY: "auto",
+      overflowX: "hidden",
+    });
+    expect(raw.pendingList).not.toHaveProperty("overflow");
+    expect(raw.pendingHead).toMatchObject({ minWidth: "[0]" });
+    expect(raw.pendingLoc).toMatchObject({
+      minWidth: "[0]",
+      overflowWrap: "anywhere",
     });
   });
 });

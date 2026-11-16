@@ -10,7 +10,7 @@ import { useId, type ReactNode } from "react";
 import semver from "semver";
 import { Copy } from "lucide-react";
 import type { DependencyChangeItem, DependencyInsightPayload } from "@purr/api-types";
-import { cx } from "../lib/cx.ts";
+import { css, cva, sva } from "styled-system/css";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import {
   chipSignal,
@@ -22,9 +22,301 @@ import { exactTime, relativeTime } from "../lib/time.ts";
 import { retryDependencyInsight, useDependencyInsight } from "../queries.ts";
 import { useDependencyScreenFor } from "./FileAnnotations.tsx";
 import { useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
 import { HoverSurface, useHoverIntent } from "./Hovercard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./DependencyChip.module.css";
+
+const depChipRecipe = cva({
+  base: {
+    fontFamily: "[inherit]",
+    fontSize: "small",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    height: "[18px]",
+    background: "control.bg",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "transparent",
+    borderRadius: "full",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    whiteSpace: "nowrap",
+    boxSizing: "border-box",
+    cursor: "pointer",
+  },
+  variants: {
+    level: {
+      alert: { color: "red", borderColor: "red" },
+      caution: { color: "yellow", borderColor: "yellow" },
+      good: { color: "green", borderColor: "green" },
+      fact: { color: "text.muted" },
+    },
+  },
+});
+
+const depSignalRecipe = sva({
+  slots: ["root", "text", "detail"],
+  base: {
+    root: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+      paddingBlock: "2",
+      paddingInline: "3",
+      borderRadius: "sm",
+    },
+    text: {
+      fontWeight: "semibold",
+    },
+    detail: {
+      fontSize: "small",
+      opacity: "[0.85]",
+    },
+  },
+  variants: {
+    level: {
+      alert: {
+        root: {
+          background: "[color-mix(in srgb, {colors.red} 14%, {colors.bg.raised})]",
+          color: "red",
+        },
+      },
+      caution: {
+        root: {
+          background: "[color-mix(in srgb, {colors.yellow} 14%, {colors.bg.raised})]",
+          color: "yellow",
+        },
+      },
+      good: {
+        root: {
+          background: "[color-mix(in srgb, {colors.green} 14%, {colors.bg.raised})]",
+          color: "green",
+        },
+      },
+      fact: {
+        root: {
+          background: "control.bg",
+          color: "text.muted",
+        },
+      },
+    },
+  },
+});
+
+const depCardRecipe = sva({
+  slots: [
+    "card",
+    "header",
+    "titleRow",
+    "name",
+    "version",
+    "mutedCaption",
+    "signals",
+    "noMatchingVersion",
+    "facts",
+    "factLabel",
+    "factValue",
+    "copyDigestBtn",
+    "section",
+    "sectionHeading",
+    "eolRow",
+    "eolLabel",
+    "eolStatus",
+    "notScannedNote",
+    "advisory",
+    "advisoryHeader",
+    "advisorySummary",
+    "advisoryFixed",
+    "advisoryNew",
+    "upgradeHint",
+    "severityBadge",
+    "unavailableSection",
+    "footer",
+  ],
+  base: {
+    card: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+      fontSize: "caption",
+      color: "text",
+    },
+    header: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    titleRow: {
+      display: "flex",
+      alignItems: "baseline",
+      gap: "4",
+    },
+    name: {
+      fontWeight: "semibold",
+      fontSize: "body",
+      color: "text",
+    },
+    version: {
+      fontFamily: "mono",
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    mutedCaption: {
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    signals: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    noMatchingVersion: {
+      color: "text.muted",
+    },
+    facts: {
+      display: "grid",
+      gridTemplateColumns: "[auto 1fr]",
+      rowGap: "2",
+      columnGap: "5",
+      fontSize: "caption",
+    },
+    factLabel: {
+      color: "text.muted",
+    },
+    factValue: {
+      color: "text",
+    },
+    copyDigestBtn: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      verticalAlign: "middle",
+      border: "none",
+      background: "transparent",
+      color: "inherit",
+      cursor: "pointer",
+      paddingBlock: "px",
+      paddingInline: "1",
+      borderRadius: "xs",
+      lineHeight: "[1]",
+      opacity: "[0.6]",
+      "&:hover, &:focus-visible": {
+        opacity: "[1]",
+        background: "control.bg",
+        color: "text",
+      },
+    },
+    section: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border",
+      paddingTop: "4",
+    },
+    sectionHeading: {
+      fontWeight: "semibold",
+      fontSize: "caption",
+      color: "text",
+    },
+    eolRow: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "baseline",
+      fontSize: "caption",
+    },
+    eolLabel: {
+      color: "text",
+    },
+    eolStatus: {
+      color: "yellow",
+      fontSize: "small",
+    },
+    notScannedNote: {
+      fontSize: "small",
+      color: "text.muted",
+      fontStyle: "italic",
+    },
+    advisory: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    advisoryHeader: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+    },
+    advisorySummary: {
+      fontSize: "caption",
+      color: "text",
+    },
+    advisoryFixed: {
+      fontSize: "small",
+      color: "text.muted",
+    },
+    advisoryNew: {
+      fontSize: "small",
+      color: "yellow",
+      fontWeight: "semibold",
+    },
+    upgradeHint: {
+      fontSize: "caption",
+      color: "text.muted",
+      paddingBottom: "2",
+    },
+    severityBadge: {
+      fontSize: "small",
+      color: "text.muted",
+      paddingBlock: "px",
+      paddingInline: "2",
+      borderRadius: "sm",
+      background: "[color-mix(in srgb, {colors.border} 50%, transparent)]",
+    },
+    unavailableSection: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "4",
+      paddingTop: "4",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border",
+      color: "yellow",
+      fontSize: "caption",
+    },
+    footer: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "4",
+      paddingTop: "4",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border",
+      fontSize: "small",
+      "& a": {
+        color: "accent",
+        textDecoration: "underline",
+        "&:hover": {
+          color: "text",
+        },
+      },
+    },
+  },
+});
+
+const depCardClasses = depCardRecipe();
+
+const visuallyHiddenClass = css({
+  position: "absolute",
+  width: "[1px]",
+  height: "[1px]",
+  overflow: "hidden",
+  clip: "[rect(0 0 0 0)]",
+  whiteSpace: "nowrap",
+});
 
 const SEVERITY_ORDER: Record<string, number> = {
   CRITICAL: 4,
@@ -95,45 +387,50 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
   }
 
   return (
-    <div className={styles.card}>
-      <div className={styles.header}>
-        <div className={styles["title-row"]}>
-          <span className={styles.name}>{item.displayName}</span>
-          <span className={styles.version}>{versionDisplay}</span>
-          {chosenReason && <span className={styles["chosen-reason"]}>({chosenReason})</span>}
+    <div className={depCardClasses.card}>
+      <div className={depCardClasses.header}>
+        <div className={depCardClasses.titleRow}>
+          <span className={depCardClasses.name}>{item.displayName}</span>
+          <span className={depCardClasses.version}>{versionDisplay}</span>
+          {chosenReason && <span className={depCardClasses.mutedCaption}>({chosenReason})</span>}
         </div>
-        <div className={styles["change-badge"]}>{changeText}</div>
+        <div className={depCardClasses.mutedCaption}>{changeText}</div>
       </div>
 
       {allSignals.length > 0 && (
-        <div className={styles.signals}>
-          {allSignals.map((s, i) => (
-            <div key={`${s.kind}-${i}`} className={cx(styles.signal, styles[`signal-${s.level}`])}>
-              <span className={styles["signal-text"]}>{s.text}</span>
-              {s.detail && <span className={styles["signal-detail"]}>{s.detail}</span>}
-            </div>
-          ))}
+        <div className={depCardClasses.signals}>
+          {allSignals.map((s, i) => {
+            const sigClasses = depSignalRecipe({ level: s.level });
+            return (
+              <div key={`${s.kind}-${i}`} className={sigClasses.root}>
+                <span className={sigClasses.text}>{s.text}</span>
+                {s.detail && <span className={sigClasses.detail}>{s.detail}</span>}
+              </div>
+            );
+          })}
         </div>
       )}
 
       {insight &&
         (insight.noMatchingVersion ? (
-          <div className={styles["no-matching-version"]}>
+          <div className={depCardClasses.noMatchingVersion} data-no-matching-version="">
             No published version matches {item.lookup?.range ?? item.spec}
           </div>
         ) : (
-          <dl className={styles.facts}>
+          <div className={depCardClasses.facts}>
             {insight.details.kind === "docker" && (
               <>
-                <dt>Image</dt>
-                <dd>{item.name}</dd>
+                <div className={depCardClasses.factLabel}>Image</div>
+                <div className={depCardClasses.factValue}>{item.name}</div>
               </>
             )}
             {insight.details.kind === "npm" &&
               typeof insight.details.weeklyDownloads === "number" && (
                 <>
-                  <dt>Weekly downloads</dt>
-                  <dd>{formatCompactCount(insight.details.weeklyDownloads)}</dd>
+                  <div className={depCardClasses.factLabel}>Weekly downloads</div>
+                  <div className={depCardClasses.factValue}>
+                    {formatCompactCount(insight.details.weeklyDownloads)}
+                  </div>
                 </>
               )}
             {insight.details.kind === "npm" &&
@@ -144,34 +441,40 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
                 Boolean(insight.latestPublishedAt)
               ) && (
                 <>
-                  <dt>Version published</dt>
-                  <dd title={exactTime(insight.publishedAt)}>
+                  <div className={depCardClasses.factLabel}>Version published</div>
+                  <div className={depCardClasses.factValue} title={exactTime(insight.publishedAt)}>
                     {insight.version
                       ? `${insight.version} (${relativeTime(insight.publishedAt)})`
                       : relativeTime(insight.publishedAt)}
-                  </dd>
+                  </div>
                 </>
               )}
             {insight.details.kind === "npm" &&
               insight.details.rangeMinVersion &&
               insight.details.rangeMinPublishedAt && (
                 <>
-                  <dt>Range minimum</dt>
-                  <dd title={exactTime(insight.details.rangeMinPublishedAt)}>
+                  <div className={depCardClasses.factLabel}>Range minimum</div>
+                  <div
+                    className={depCardClasses.factValue}
+                    title={exactTime(insight.details.rangeMinPublishedAt)}
+                  >
                     {`${insight.details.rangeMinVersion} (${relativeTime(insight.details.rangeMinPublishedAt)})`}
-                  </dd>
+                  </div>
                 </>
               )}
             {insight.details.kind === "docker" && insight.publishedAt && (
               <>
-                <dt>Last rebuilt</dt>
-                <dd title={exactTime(insight.publishedAt)}>{relativeTime(insight.publishedAt)}</dd>
+                <div className={depCardClasses.factLabel}>Last rebuilt</div>
+                <div className={depCardClasses.factValue} title={exactTime(insight.publishedAt)}>
+                  {relativeTime(insight.publishedAt)}
+                </div>
               </>
             )}
             {insight.latestVersion && (
               <>
-                <dt>Latest</dt>
-                <dd
+                <div className={depCardClasses.factLabel}>Latest</div>
+                <div
+                  className={depCardClasses.factValue}
                   title={
                     insight.latestPublishedAt ? exactTime(insight.latestPublishedAt) : undefined
                   }
@@ -179,79 +482,90 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
                   {insight.latestPublishedAt
                     ? `${insight.latestVersion} (${relativeTime(insight.latestPublishedAt)})`
                     : insight.latestVersion}
-                </dd>
+                </div>
               </>
             )}
             {insight.details.kind === "npm" && insight.details.firstPublishedAt && (
               <>
-                <dt>First published</dt>
-                <dd title={exactTime(insight.details.firstPublishedAt)}>
+                <div className={depCardClasses.factLabel}>First published</div>
+                <div
+                  className={depCardClasses.factValue}
+                  title={exactTime(insight.details.firstPublishedAt)}
+                >
                   {relativeTime(insight.details.firstPublishedAt)}
-                </dd>
+                </div>
               </>
             )}
             {insight.license && (
               <>
-                <dt>License</dt>
-                <dd>{insight.license}</dd>
+                <div className={depCardClasses.factLabel}>License</div>
+                <div className={depCardClasses.factValue}>{insight.license}</div>
               </>
             )}
             {insight.details.kind === "npm" &&
               (insight.details.installScripts === null ? (
                 <>
-                  <dt>Install scripts</dt>
-                  <dd>Unknown</dd>
+                  <div className={depCardClasses.factLabel}>Install scripts</div>
+                  <div className={depCardClasses.factValue}>Unknown</div>
                 </>
               ) : (
                 insight.details.installScripts.length > 0 && (
                   <>
-                    <dt>Install scripts</dt>
-                    <dd>{insight.details.installScripts.join(", ")}</dd>
+                    <div className={depCardClasses.factLabel}>Install scripts</div>
+                    <div className={depCardClasses.factValue}>
+                      {insight.details.installScripts.join(", ")}
+                    </div>
                   </>
                 )
               ))}
             {insight.details.kind === "docker" && !insight.details.visible && (
               <>
-                <dt>Visibility</dt>
-                <dd>Not visible without credentials</dd>
+                <div className={depCardClasses.factLabel}>Visibility</div>
+                <div className={depCardClasses.factValue}>Not visible without credentials</div>
               </>
             )}
             {insight.details.kind === "docker" && (
               <>
                 {insight.details.visible && (
                   <>
-                    <dt>Registry</dt>
-                    <dd>{insight.details.registry}</dd>
+                    <div className={depCardClasses.factLabel}>Registry</div>
+                    <div className={depCardClasses.factValue}>{insight.details.registry}</div>
                     {insight.details.official && (
                       <>
-                        <dt>Official</dt>
-                        <dd>Yes</dd>
+                        <div className={depCardClasses.factLabel}>Official</div>
+                        <div className={depCardClasses.factValue}>Yes</div>
                       </>
                     )}
                     {typeof insight.details.pulls === "number" && (
                       <>
-                        <dt>Pulls</dt>
-                        <dd>{formatCompactCount(insight.details.pulls)}</dd>
+                        <div className={depCardClasses.factLabel}>Pulls</div>
+                        <div className={depCardClasses.factValue}>
+                          {formatCompactCount(insight.details.pulls)}
+                        </div>
                       </>
                     )}
                     {typeof insight.details.stars === "number" && (
                       <>
-                        <dt>Stars</dt>
-                        <dd>{formatCompactCount(insight.details.stars)}</dd>
+                        <div className={depCardClasses.factLabel}>Stars</div>
+                        <div className={depCardClasses.factValue}>
+                          {formatCompactCount(insight.details.stars)}
+                        </div>
                       </>
                     )}
                   </>
                 )}
                 {insight.details.pinCurrent === false && (
                   <>
-                    <dt>Pin</dt>
-                    <dd>the tag has moved on since this pin</dd>
+                    <div className={depCardClasses.factLabel}>Pin</div>
+                    <div className={depCardClasses.factValue}>
+                      the tag has moved on since this pin
+                    </div>
                   </>
                 )}
                 {insight.details.pinCurrent === true && (
                   <>
-                    <dt>Pin</dt>
-                    <dd>Current</dd>
+                    <div className={depCardClasses.factLabel}>Pin</div>
+                    <div className={depCardClasses.factValue}>Current</div>
                   </>
                 )}
                 {insight.details.digest &&
@@ -262,13 +576,13 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
                       : raw.slice(0, 12);
                     return (
                       <>
-                        <dt>Digest</dt>
-                        <dd>
+                        <div className={depCardClasses.factLabel}>Digest</div>
+                        <div className={depCardClasses.factValue}>
                           <span title={raw}>{shortDigest}</span>{" "}
                           <Tooltip content="Copy digest">
                             <button
                               type="button"
-                              className="commit-copy"
+                              className={depCardClasses.copyDigestBtn}
                               aria-label="Copy digest"
                               onClick={() => {
                                 void copyToClipboard(raw);
@@ -277,7 +591,7 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
                               <Copy size={11} aria-hidden="true" />
                             </button>
                           </Tooltip>
-                        </dd>
+                        </div>
                       </>
                     );
                   })()}
@@ -285,78 +599,82 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
             )}
             {insight.repo && (
               <>
-                <dt>Repository</dt>
-                <dd>
+                <div className={depCardClasses.factLabel}>Repository</div>
+                <div className={depCardClasses.factValue}>
                   <a href={insight.repo.url} target="_blank" rel="noreferrer">
                     {insight.repo.url.replace(/^https?:\/\//, "")}
                   </a>
                   {insight.repo.trust === "claimed" && " (unverified claim)"}
-                </dd>
+                </div>
               </>
             )}
             {typeof insight.repo?.stars === "number" && (
               <>
-                <dt>Stars</dt>
-                <dd>{formatCompactCount(insight.repo.stars)}</dd>
+                <div className={depCardClasses.factLabel}>Stars</div>
+                <div className={depCardClasses.factValue}>
+                  {formatCompactCount(insight.repo.stars)}
+                </div>
               </>
             )}
             {typeof insight.repo?.openIssues === "number" && (
               <>
-                <dt>Open issues</dt>
-                <dd>{insight.repo.openIssues}</dd>
+                <div className={depCardClasses.factLabel}>Open issues</div>
+                <div className={depCardClasses.factValue}>{insight.repo.openIssues}</div>
               </>
             )}
             {insight.repo?.scorecard && (
               <>
-                <dt>Scorecard</dt>
-                <dd>
+                <div className={depCardClasses.factLabel}>Scorecard</div>
+                <div className={depCardClasses.factValue}>
                   {insight.repo.scorecard.score}/10
                   {typeof insight.repo.scorecard.maintained === "number" &&
                     ` · Maintained ${insight.repo.scorecard.maintained}/10`}
-                </dd>
+                </div>
               </>
             )}
-          </dl>
+          </div>
         ))}
 
       {insight?.endOfLife && insight.endOfLife.length > 0 && (
-        <div className={styles["eol-section"]}>
-          <div className={styles["eol-heading"]}>End of life</div>
+        <div className={depCardClasses.section}>
+          <div className={depCardClasses.sectionHeading}>End of life</div>
           {insight.endOfLife.map((fact) => (
-            <div key={`${fact.product}-${fact.cycle}`} className={styles["eol-row"]}>
-              <span className={styles["eol-label"]}>
+            <div key={`${fact.product}-${fact.cycle}`} className={depCardClasses.eolRow}>
+              <span className={depCardClasses.eolLabel}>
                 {fact.label} {fact.cycle}
               </span>
-              <span className={styles["eol-status"]}>{eolStatusText(fact)}</span>
+              <span className={depCardClasses.eolStatus}>{eolStatusText(fact)}</span>
             </div>
           ))}
         </div>
       )}
 
       {insight?.details.kind === "docker" && (
-        <div className={styles["not-scanned-note"]}>
+        <div className={depCardClasses.notScannedNote}>
           Image vulnerabilities are not listed: that needs an image scan
         </div>
       )}
 
       {sortedAdvisories.length > 0 && (
-        <div className={styles.advisories}>
-          {upgradeHint && <div className={styles["upgrade-hint"]}>{upgradeHint}</div>}
+        <div className={depCardClasses.section}>
+          {upgradeHint && <div className={depCardClasses.upgradeHint}>{upgradeHint}</div>}
           {sortedAdvisories.map((a) => {
             const title = a.aliases.find((al) => al.startsWith("CVE-")) ?? a.id;
             return (
-              <div key={a.id} className={styles.advisory}>
-                <div className={styles["advisory-header"]}>
+              <div key={a.id} className={depCardClasses.advisory}>
+                <div className={depCardClasses.advisoryHeader} data-advisory-header="">
                   <a href={a.url} target="_blank" rel="noreferrer">
                     {title}
                   </a>
-                  <span className={styles["severity-badge"]}>
+                  <span className={depCardClasses.severityBadge}>
                     {advisoryBadgeText(a.severity, a.cvssScore)}
                   </span>
-                  {a.introduced && <span className={styles["advisory-new"]}>new</span>}
+                  {a.introduced && <span className={depCardClasses.advisoryNew}>new</span>}
                 </div>
-                <div className={styles["advisory-summary"]}>{a.summary}</div>
-                {a.fixedIn && <div className={styles["advisory-fixed"]}>Fixed in {a.fixedIn}</div>}
+                <div className={depCardClasses.advisorySummary}>{a.summary}</div>
+                {a.fixedIn && (
+                  <div className={depCardClasses.advisoryFixed}>Fixed in {a.fixedIn}</div>
+                )}
               </div>
             );
           })}
@@ -364,38 +682,38 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
       )}
 
       {insight?.fixedByChange && insight.fixedByChange.length > 0 && (
-        <div className={styles["fixed-by-change"]}>
-          <div className={styles["fixed-heading"]}>Fixed by this change</div>
+        <div className={depCardClasses.section}>
+          <div className={depCardClasses.sectionHeading}>Fixed by this change</div>
           {insight.fixedByChange.map((a) => (
-            <div key={a.id} className={styles.advisory}>
-              <div className={styles["advisory-header"]}>
+            <div key={a.id} className={depCardClasses.advisory}>
+              <div className={depCardClasses.advisoryHeader} data-advisory-header="">
                 <a href={`https://osv.dev/vulnerability/${a.id}`} target="_blank" rel="noreferrer">
                   {a.id}
                 </a>
                 {a.aliases.length > 0 && <span>({a.aliases.join(", ")})</span>}
                 {a.severity && <span>· {a.severity}</span>}
               </div>
-              <div className={styles["advisory-summary"]}>{a.summary}</div>
+              <div className={depCardClasses.advisorySummary}>{a.summary}</div>
             </div>
           ))}
         </div>
       )}
 
       {insight?.unavailable && insight.unavailable.length > 0 && (
-        <div className={styles["unavailable-section"]}>
+        <div className={depCardClasses.unavailableSection}>
           <div>
             {insight.unavailable.map((u) => (
               <div key={u}>{u} unavailable</div>
             ))}
           </div>
-          <button type="button" className={styles["retry-btn"]} onClick={onRetry}>
+          <Button size="sm" onClick={onRetry}>
             Retry
-          </button>
+          </Button>
         </div>
       )}
 
       {insight && (
-        <div className={styles.footer}>
+        <div className={depCardClasses.footer} data-dep-footer="">
           {insight.links?.map((link) => (
             <a key={link.label} href={link.url} target="_blank" rel="noreferrer">
               {link.label}
@@ -469,19 +787,21 @@ export const DependencyChip = ({ item }: { item: DependencyChangeItem }): ReactN
     <>
       <button
         type="button"
-        className={cx("chip", styles.chip, styles[level])}
+        data-dep-chip=""
+        data-level={level}
+        className={depChipRecipe({ level })}
         aria-describedby={hover.open ? id : undefined}
         onPointerEnter={(e) => hover.scheduleOpen(item, e.currentTarget)}
         onPointerLeave={hover.scheduleClose}
         onFocus={(e) => hover.scheduleOpen(item, e.currentTarget, true)}
         onBlur={hover.scheduleClose}
       >
-        <span className="visually-hidden">{item.displayName}:</span> {text}
+        <span className={visuallyHiddenClass}>{item.displayName}:</span> {text}
       </button>
       {hover.open && (
         <HoverSurface
           id={id}
-          className={styles.surface}
+          variant="dependency"
           trigger={hover.open.trigger}
           onPointerEnter={hover.cancelClose}
           onPointerLeave={hover.scheduleClose}

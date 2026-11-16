@@ -36,6 +36,9 @@ import {
   type RefObject,
 } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { css, cva, cx } from "styled-system/css";
+import { button } from "styled-system/recipes";
+import { Button, Chip, EmptyState, HStack, IconButton, Spacer, Text } from "@/ui";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import {
   Check,
@@ -51,13 +54,669 @@ import {
   X,
 } from "lucide-react";
 
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+
+const markIconClass = css({
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- 0.3em trailing gap before inline message
+  marginInlineEnd: "[0.3em]",
+});
+
+const commentTimeClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  textDecoration: "none",
+  whiteSpace: "nowrap",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
+
+const reactionsClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: "2",
+  paddingTop: "3",
+});
+
+const reactionChipRecipe = cva({
+  base: {
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    borderRadius: "full",
+    background: "bg",
+    color: "text",
+    fontSize: "small",
+    paddingBlock: "px",
+    paddingInline: "4",
+    lineHeight: "[18px]",
+    cursor: "pointer",
+  },
+  variants: {
+    mine: {
+      true: {
+        borderColor: "accent",
+        background: "[color-mix(in srgb, {colors.accent} 12%, {colors.bg})]",
+      },
+      false: {},
+    },
+    add: {
+      true: {
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+      },
+      false: {},
+    },
+    inPicker: {
+      true: {
+        borderWidth: "0",
+        paddingInline: "2",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    mine: false,
+    add: false,
+    inPicker: false,
+  },
+});
+
+const reactionPickerClass = css({
+  display: "inline-flex",
+  gap: "1",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  borderRadius: "full",
+  paddingBlock: "px",
+  paddingInline: "2",
+  background: "bg.raised",
+});
+
+const commentCardRecipe = cva({
+  base: {
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "hairline",
+    borderRadius: "card",
+    background: "bg.raised",
+    boxShadow: "commentCard",
+    paddingBlock: "4",
+    paddingInline: "4.5",
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- vertical spacing between stacked cards in diff cells and inbox
+    marginBlock: "2",
+    fontFamily: "sans",
+    maxWidth: "[820px]",
+    transform: "[translate(0)]",
+    ".comment-row td > &": {
+      position: "relative",
+      zIndex: "canvasCard",
+    },
+    "& textarea": {
+      width: "full",
+      minHeight: "[68px]",
+      font: "[inherit]",
+      borderRadius: "control",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border",
+      background: "bg",
+      color: "text",
+      paddingBlock: "3",
+      paddingInline: "4",
+      resize: "vertical",
+    },
+    "& [data-md-editor-preview]": {
+      minHeight: "[68px]",
+    },
+  },
+  variants: {
+    draft: {
+      true: {
+        borderColor: "yellow",
+      },
+      false: {},
+    },
+    reply: {
+      true: {
+        // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- 22px reply indent preserves conversation.css .comment-card.reply
+        marginInlineStart: "[22px]",
+      },
+      false: {},
+    },
+    banner: {
+      true: {
+        display: "flex",
+        alignItems: "center",
+        gap: "2",
+        paddingBlock: "1",
+        paddingInline: "2",
+        borderStyle: "dashed",
+        borderColor: "[color-mix(in srgb, {colors.yellow} 70%, {colors.border})]",
+        background: "[color-mix(in srgb, {colors.yellow} 5%, {colors.bg.raised})]",
+        boxShadow: "none",
+      },
+      false: {},
+    },
+  },
+  compoundVariants: [
+    {
+      draft: true,
+      banner: true,
+      css: {
+        borderColor: "[color-mix(in srgb, {colors.yellow} 70%, {colors.border})]",
+      },
+    },
+  ],
+  defaultVariants: {
+    draft: false,
+    reply: false,
+    banner: false,
+  },
+});
+
+const commentCardHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "2",
+  color: "text.muted",
+  fontSize: "small",
+  paddingBottom: "2",
+});
+
+const commentMetaClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "3",
+});
+
+const commentAuthorClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  cursor: "default",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "dotted",
+  borderBottomColor: "transparent",
+  "&:hover, &:focus-visible": {
+    borderBottomColor: "text.muted",
+  },
+});
+
+const authorChipClass = css({
+  fontFamily: "[inherit]",
+  fontSize: "xs",
+  display: "inline-flex",
+  alignItems: "center",
+  height: "[18px]",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  color: "text.muted",
+  textTransform: "uppercase",
+  letterSpacing: "[0.02em]",
+  whiteSpace: "nowrap",
+  boxSizing: "border-box",
+});
+
+const replyBoxClass = css({
+  paddingTop: "4",
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  "& textarea": {
+    width: "full",
+    minHeight: "[60px]",
+    font: "[inherit]",
+    borderRadius: "control",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    background: "bg",
+    color: "text",
+    paddingBlock: "3",
+    paddingInline: "4",
+    resize: "vertical",
+  },
+  "& [data-md-editor-preview]": {
+    minHeight: "[60px]",
+  },
+});
+
+const replyBoxHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "2",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const threadCardRecipe = cva({
+  base: {
+    borderLeftWidth: "2px",
+    borderLeftStyle: "solid",
+    borderLeftColor: "border",
+    paddingInlineStart: "3",
+    // oxlint-disable-next-line @pandacss/no-margin-properties -- 6px vertical spacing between stacked thread cards in diff cells
+    marginBlock: "3",
+    ".comment-row td > &": {
+      position: "relative",
+      zIndex: "canvasCard",
+      borderRadius: "card",
+      background: "bg.raised",
+      boxShadow: "commentCard",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      overflow: "hidden",
+    },
+  },
+  variants: {
+    resolved: {
+      true: {
+        borderLeftColor: "green",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    resolved: false,
+  },
+});
+
+const threadHeadClass = css({
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: "2",
+  paddingBlock: "1",
+});
+
+const threadDisclosureClass = css({
+  flex: "none",
+  borderWidth: "0",
+  background: "transparent",
+  paddingBlock: "0",
+  paddingInline: "1",
+  color: "text.muted",
+  fontSize: "small",
+  lineHeight: "[1]",
+  cursor: "pointer",
+});
+
+const threadSummaryClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  width: "full",
+  minWidth: "[0]",
+  borderWidth: "0",
+  background: "transparent",
+  paddingBlock: "3",
+  paddingInline: "4",
+  color: "text.muted",
+  fontFamily: "sans",
+  fontSize: "caption",
+  textAlign: "left",
+  cursor: "pointer",
+  "&:hover": {
+    background: "control.bg",
+  },
+  "& [data-tone]": {
+    flex: "none",
+  },
+});
+
+const threadSummaryTextClass = css({
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "text",
+});
+
+const threadSummaryRepliesClass = css({
+  flex: "none",
+});
+
+const threadTruncatedClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  fontStyle: "italic",
+  paddingBlock: "2",
+});
+
+const wrapRowClass = css({
+  flexWrap: "wrap",
+});
+
+const draftBannerMainClass = css({
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  borderWidth: "0",
+  borderRadius: "sm",
+  background: "transparent",
+  paddingBlock: "2",
+  paddingInline: "2",
+  color: "text",
+  fontFamily: "sans",
+  fontSize: "caption",
+  textAlign: "left",
+  cursor: "pointer",
+  "&:hover": {
+    background: "control.bg",
+  },
+});
+
+const draftBannerIconClass = css({
+  flex: "none",
+  color: "yellow",
+});
+
+const draftBannerTextClass = css({
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "text",
+});
+
+const draftBannerDiscardClass = css({
+  flex: "none",
+  color: "text.muted",
+  "&:hover:not(:disabled)": {
+    color: "red",
+    background: "control.bg",
+  },
+});
+
+const composerNoteClass = css({
+  fontSize: "small",
+  color: "text.muted",
+  paddingTop: "2",
+  paddingInline: "1",
+});
+
+const composerErrorClass = css({
+  fontSize: "small",
+  color: "red",
+  paddingTop: "2",
+  paddingInline: "1",
+});
+
+const cardBtnRowClass = css({
+  paddingTop: "3",
+});
+
+const fileThreadsBlockClass = css({
+  paddingBlock: "4",
+  paddingInline: "5",
+  background: "bg.sunken",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border",
+});
+
+const unplacedDraftsBlockClass = css({
+  paddingBlock: "2",
+  paddingInline: "5",
+});
+
+const placeBlockClass = css({
+  display: "flow-root",
+});
+
+const diffDocumentClass = css({
+  display: "flex",
+  flexDirection: "column",
+  minHeight: "full",
+  "& > [data-empty-state]": {
+    flex: "[1]",
+  },
+  "& .file-section [data-empty-state]": {
+    paddingBlock: "6",
+    paddingInline: "5",
+  },
+});
+
+const unplacedFailedClass = css({
+  display: "flex",
+  gap: "4",
+  alignItems: "center",
+  paddingBlock: "4",
+  paddingInline: "5",
+  background: "bg.sunken",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const unplacedThreadsClass = css({
+  paddingBlock: "4",
+  paddingInline: "5",
+  background: "bg.sunken",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border",
+  "& > summary": {
+    cursor: "pointer",
+    fontWeight: "semibold",
+    color: "text.muted",
+  },
+});
+
+const unplacedPendingClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "loadingGapTight",
+});
+
+const unplacedThreadsNoteClass = css({
+  paddingTop: "3",
+  paddingBottom: "4",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const unplacedThreadClass = css({
+  "& + &": {
+    paddingTop: "4",
+  },
+});
+
+const unplacedReasonClass = css({
+  paddingBottom: "2",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const unplacedExcerptClass = css({
+  paddingBlock: "2",
+});
+
+const unplacedActionsClass = css({
+  paddingBlock: "2",
+});
+
+const noteChipWrapClass = css({
+  position: "relative",
+  display: "inline-flex",
+});
+
+const noteChipClass = css({
+  fontFamily: "[inherit]",
+  fontSize: "small",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  height: "[18px]",
+  background: "control.bg",
+  borderWidth: "0",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  color: "yellow",
+  whiteSpace: "nowrap",
+  boxSizing: "border-box",
+  cursor: "pointer",
+});
+
+const notePopoverClass = css({
+  position: "absolute",
+  // oxlint-disable-next-line @pandacss/prefer-token -- anchors popover directly below chip
+  top: "[100%]",
+  left: "0",
+  zIndex: "sticky",
+  display: "flex",
+  flexDirection: "column",
+  gap: "3",
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+  padding: "4",
+  minWidth: "[220px]",
+  boxShadow: "pop",
+  "& input": {
+    font: "[inherit]",
+    background: "bg",
+    color: "text",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    borderRadius: "control",
+    paddingBlock: "2",
+    paddingInline: "3",
+  },
+});
+
+const noteFormClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  "& input": {
+    display: "block",
+    width: "full",
+    maxWidth: "[320px]",
+    font: "[inherit]",
+    background: "bg",
+    color: "text",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    borderRadius: "control",
+    paddingBlock: "2",
+    paddingInline: "3",
+  },
+});
+
+const chipClusterClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "chipClusterGap",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- leading offset preserves base.css .chip-cluster
+  marginInlineStart: "chipClusterOffset",
+  verticalAlign: "middle",
+});
+
+const largeDiffGateClass = css({
+  boxSizing: "border-box",
+  height: "[48px]",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "5",
+  background: "bg.sunken",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const scopeContextBannerRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "3",
+    paddingBlock: "2",
+    paddingInline: "4",
+    background: "bg.sunken",
+    borderBottomWidth: "1px",
+    borderBottomStyle: "solid",
+    borderBottomColor: "border.muted",
+    fontSize: "small",
+    lineHeight: "[16px]",
+    color: "text.muted",
+    "& button": {
+      lineHeight: "[16px]",
+    },
+  },
+  variants: {
+    reverted: {
+      true: {
+        background: "del.bg",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    reverted: false,
+  },
+});
+
+const renderedRawToolbarClass = css({
+  position: "sticky",
+  top: "0",
+  zIndex: "sectionHead",
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  height: "renderedRawToolbarH",
+  boxSizing: "border-box",
+  paddingBlock: "2",
+  paddingInline: "4",
+  background: "bg.raised",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+  ".file-section &": {
+    top: "fileSectionHeadH",
+  },
+});
+
 // Static icon elements, built once: threads, reactions and note chips render
 // per comment, and comments render per diff row.
 const REACTION_ADD_ICON = <SmilePlus size={14} aria-hidden="true" />;
 const REACTION_CLOSE_ICON = <X size={14} aria-hidden="true" />;
-const THREAD_EXPAND_ICON = <ChevronRight size={12} className="inline-icon" aria-hidden="true" />;
-const THREAD_COLLAPSE_ICON = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
-const NOTE_ICON = <FileText size={12} className="inline-icon mark-icon" aria-hidden="true" />;
+const THREAD_EXPAND_ICON = (
+  <ChevronRight size={12} className={inlineIconClass} aria-hidden="true" />
+);
+const THREAD_COLLAPSE_ICON = (
+  <ChevronDown size={12} className={inlineIconClass} aria-hidden="true" />
+);
+const NOTE_ICON = <FileText size={12} className={inlineIconClass} aria-hidden="true" />;
 import type {
   BlameLine,
   AnnotationEvidencePayload,
@@ -154,7 +813,7 @@ import {
   useFileAnnotations,
   useManifestInsightFor,
 } from "./FileAnnotations.tsx";
-import { BlamePanelContent } from "./BlamePanel.tsx";
+import { blamePopoverClass, BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
@@ -190,7 +849,7 @@ import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { isPrAuthor } from "../lib/author.ts";
-import { Notice } from "../styles/notice.tsx";
+import { Notice } from "@/ui";
 import {
   hunkLayout,
   whitespaceMarks,
@@ -762,13 +1421,13 @@ export const CommentTime = ({
   if (!relative) return null;
   return url ? (
     <Tooltip content={exact}>
-      <a className="comment-time" href={url} target="_blank" rel="noreferrer">
+      <a className={commentTimeClass} href={url} target="_blank" rel="noreferrer">
         {relative}
       </a>
     </Tooltip>
   ) : (
     <Tooltip content={exact}>
-      <span className="comment-time">{relative}</span>
+      <span className={commentTimeClass}>{relative}</span>
     </Tooltip>
   );
 };
@@ -792,7 +1451,8 @@ const ReactionChip = ({
   return (
     <Tooltip content={group.content.toLowerCase()}>
       <button
-        className={`reaction-chip ${group.viewerHasReacted ? "mine" : ""}`}
+        type="button"
+        className={reactionChipRecipe({ mine: group.viewerHasReacted })}
         disabled={busy}
         aria-busy={busy || undefined}
         onClick={() => void toggleReaction(subjectId, group.content)}
@@ -817,13 +1477,14 @@ export const Reactions = ({
   const [pickerOpen, setPickerOpen] = useState(false);
   const visible = reactions.filter((group) => group.count > 0 || group.viewerHasReacted);
   return (
-    <div className="reactions">
+    <div data-reactions="" className={reactionsClass}>
       {visible.map((group) => (
         <ReactionChip key={group.content} subjectId={subjectId} group={group} />
       ))}
       <Tooltip content="Add reaction">
         <button
-          className="reaction-chip reaction-add"
+          type="button"
+          className={reactionChipRecipe({ add: true })}
           aria-label={pickerOpen ? "Close reactions" : "Add reaction"}
           aria-expanded={pickerOpen}
           onClick={() => setPickerOpen((open) => !open)}
@@ -832,11 +1493,12 @@ export const Reactions = ({
         </button>
       </Tooltip>
       {pickerOpen && (
-        <span className="reaction-picker">
+        <span className={reactionPickerClass}>
           {REACTION_CONTENTS.map((content) => (
             <Tooltip key={content} content={content.toLowerCase()}>
               <button
-                className="reaction-chip"
+                type="button"
+                className={reactionChipRecipe({ inPicker: true })}
                 onClick={() => {
                   setPickerOpen(false);
                   void toggleReaction(subjectId, content);
@@ -1019,18 +1681,18 @@ export const CommentEditor = ({
           if (!busy) cancel();
         }}
       />
-      <div className="btn-row">
-        <button className="btn" onClick={cancel} disabled={busy}>
+      <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <Button onClick={cancel} disabled={busy}>
           Cancel
-        </button>
+        </Button>
         {/* Saving mid-upload would post the literal `![Uploading …]()`
             placeholder and then discard the real URL into an unmounting
             textarea — and the orphaned asset can never be deleted. GitHub
             disables submit while an attachment is uploading; so do we. The
             other five composers get this from the in-flight action registry,
             which does not reach this shared editor's own Save. */}
-        <button
-          className="btn btn-primary"
+        <Button
+          variant="primary"
           disabled={busy || attach.uploading}
           aria-busy={busy || attach.uploading || undefined}
           onClick={save}
@@ -1040,8 +1702,8 @@ export const CommentEditor = ({
             idleLabel="Save"
             busyLabel={attach.uploading ? "Uploading…" : "Saving…"}
           />
-        </button>
-      </div>
+        </Button>
+      </HStack>
     </>
   );
 };
@@ -1061,17 +1723,17 @@ export const LocalCommentChip = ({
   if (comment.syncError) {
     return (
       <Tooltip content={`Sync failed: ${comment.syncError}`}>
-        <span className="chip local-chip sync-error-chip">
+        <Chip data-local-chip="" data-sync-error="" tone="danger">
           <CloudOffIcon /> sync failed
-        </span>
+        </Chip>
       </Tooltip>
     );
   }
   return (
     <Tooltip content="Saved locally — will sync when back online">
-      <span className="chip local-chip">
+      <Chip data-local-chip="" tone="warning">
         <CloudOffIcon /> pending sync
-      </span>
+      </Chip>
     </Tooltip>
   );
 };
@@ -1113,17 +1775,20 @@ export const ThreadComment = ({
   };
   return (
     <div
-      className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}
+      data-comment-card=""
+      data-draft={comment.pending ? "true" : undefined}
+      data-reply={isReply ? "true" : undefined}
+      className={commentCardRecipe({ draft: comment.pending, reply: isReply })}
       data-pin={showEditor || undefined}
     >
-      <header>
-        <span>
+      <header className={commentCardHeaderClass}>
+        <span className={commentMetaClass}>
           {comment.author ? (
             <UserHoverTrigger
               login={comment.author}
               kind={comment.authorIsBot ? "bot" : undefined}
               url={comment.authorUrl}
-              className="comment-author"
+              className={commentAuthorClass}
             >
               {comment.author}
             </UserHoverTrigger>
@@ -1133,8 +1798,16 @@ export const ThreadComment = ({
           {/* #15: the PR author's own comments carry an "Author" chip, right
               after the login and before `pending` — the one badge that
               changes how a comment reads (see `isPrAuthor`'s doc). */}
-          {isPrAuthor(comment.author, prAuthor) && <span className="chip author-chip">Author</span>}
-          {comment.pending && !comment.local && <span className="chip pending-chip">pending</span>}
+          {isPrAuthor(comment.author, prAuthor) && (
+            <span data-author-chip="" className={authorChipClass}>
+              Author
+            </span>
+          )}
+          {comment.pending && !comment.local && (
+            <Chip data-pending-chip="" tone="warning">
+              pending
+            </Chip>
+          )}
           <LocalCommentChip comment={comment} />
           <CommentTime createdAt={comment.createdAt} url={comment.url} />
         </span>
@@ -1223,25 +1896,27 @@ const ReplyBox = ({
     if (raw.trim()) copyCommentMarkdown(raw);
   };
   return (
-    <div className="reply-box" data-pin="">
+    <div data-reply-box="" className={replyBoxClass} data-pin="">
       {hasSavedDraft && (
-        <header className="reply-box-header">
+        <header className={replyBoxHeaderClass}>
           <span>Draft reply</span>
-          <span className="btn-row btn-row-tight">
+          <HStack as="span" gap="2" justify="end">
             <Tooltip content="Copy markdown">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<Copy size={13} aria-hidden="true" />}
                 aria-label="Copy draft"
                 onClick={copyLiveDraft}
-              >
-                <Copy size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
             <Tooltip content="Delete draft">
               <button
                 type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                className={cx(
+                  button({ variant: "ghost", size: "sm", icon: true }),
+                  draftBannerDiscardClass,
+                )}
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => discardDraft(replyDraftKey(threadId))}
@@ -1249,11 +1924,12 @@ const ReplyBox = ({
                 <Trash2 size={13} aria-hidden="true" />
               </button>
             </Tooltip>
-          </span>
+          </HStack>
         </header>
       )}
       <MarkdownEditor
         placeholder="Reply…"
+        editorSize="compact"
         autoFocus
         readOnly={busy}
         defaultValue={draft.initial}
@@ -1267,19 +1943,17 @@ const ReplyBox = ({
         }}
         onCancel={cancel}
       />
-      <div className="btn-row">
-        <button className="btn" onClick={cancel}>
-          Cancel
-        </button>
-        <button
-          className="btn btn-primary"
+      <HStack gap="4" justify="end" className={wrapRowClass}>
+        <Button onClick={cancel}>Cancel</Button>
+        <Button
+          variant="primary"
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => void send()}
         >
           <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
-        </button>
-      </div>
+        </Button>
+      </HStack>
     </div>
   );
 };
@@ -1354,7 +2028,7 @@ const ThreadCard = ({
         <ThreadComment key={comment.id} comment={comment} isReply onQuoteReply={quoteReply} />
       ))}
       {thread.commentsTruncated && (
-        <div className="thread-truncated">
+        <div className={threadTruncatedClass}>
           Some comments could not be loaded — see this thread on GitHub for the rest.
         </div>
       )}
@@ -1389,51 +2063,71 @@ const ThreadCard = ({
     <>
       {thread.isOutdated && (
         <Tooltip content="This comment refers to an earlier version of this line.">
-          <span className="chip outdated-chip">Outdated</span>
+          <Chip data-outdated-chip="">Outdated</Chip>
         </Tooltip>
       )}
-      {location !== null && <span className="chip thread-location">{location}</span>}
+      {location !== null && <Chip data-thread-location="">{location}</Chip>}
     </>
   );
   const toggle = (): void =>
     holdInView(cardRef.current, () => setThreadCollapsed(thread.id, !collapsed), keeper);
-  const resolvedChip = thread.isResolved && <span className="chip resolved-chip">Resolved</span>;
+  const resolvedChip = thread.isResolved && <Chip data-resolved-chip="">Resolved</Chip>;
   if (collapsed) {
     const replyCount = replies.length;
     // Same element type and key as the expanded card, so the toggle keeps the
     // node `holdInView` measures.
     return (
-      <div className="thread collapsed" data-thread-id={thread.id} ref={cardRef}>
-        <button type="button" className="thread-summary" aria-expanded={false} onClick={toggle}>
-          <span className="thread-disclosure" aria-hidden="true">
+      <div
+        data-thread=""
+        data-collapsed="true"
+        data-resolved={thread.isResolved ? "true" : undefined}
+        className={threadCardRecipe({ resolved: thread.isResolved })}
+        data-thread-id={thread.id}
+        ref={cardRef}
+      >
+        <button
+          type="button"
+          data-thread-summary=""
+          className={threadSummaryClass}
+          aria-expanded={false}
+          onClick={toggle}
+        >
+          <span className={threadDisclosureClass} aria-hidden="true">
             {THREAD_EXPAND_ICON}
           </span>
-          <span className="thread-summary-text">
+          <span className={threadSummaryTextClass}>
             <strong>{root?.author ?? ""}</strong>: {commentSnippet(root?.body ?? "")}
           </span>
           {replyCount > 0 && (
-            <span className="thread-summary-replies">
+            <span className={threadSummaryRepliesClass}>
               · {replyCount} {replyCount === 1 ? "reply" : "replies"}
             </span>
           )}
           {(replyDraft || hasEditDraft) && (
-            <span className="chip pending-chip draft-chip">
+            <Chip data-draft-chip="" tone="warning">
               {replyDraft ? "Draft reply" : "Draft edit"}
-            </span>
+            </Chip>
           )}
-          {thread.isOutdated && <span className="chip outdated-chip">Outdated</span>}
-          {location !== null && <span className="chip thread-location">{location}</span>}
+          {thread.isOutdated && <Chip data-outdated-chip="">Outdated</Chip>}
+          {location !== null && <Chip data-thread-location="">{location}</Chip>}
           {resolvedChip}
         </button>
       </div>
     );
   }
   return (
-    <div className="thread" data-thread-id={thread.id} ref={cardRef}>
-      <div className="thread-head">
+    <div
+      data-thread=""
+      data-resolved={thread.isResolved ? "true" : undefined}
+      className={threadCardRecipe({ resolved: thread.isResolved })}
+      data-thread-id={thread.id}
+      ref={cardRef}
+    >
+      <div className={threadHeadClass}>
         <button
           type="button"
-          className="thread-disclosure"
+          data-thread-disclosure=""
+          className={threadDisclosureClass}
           aria-label="Collapse thread"
           aria-expanded={true}
           onClick={toggle}
@@ -1866,32 +2560,43 @@ const DraftCard = ({
 }): ReactNode => {
   const snippet = commentSnippet(text);
   return (
-    <div className="comment-card draft draft-banner" data-draft-key={draftKey}>
+    <div
+      data-comment-card=""
+      data-draft="true"
+      data-draft-banner=""
+      className={commentCardRecipe({ draft: true, banner: true })}
+      data-draft-key={draftKey}
+    >
       <button
         type="button"
-        className="draft-banner-main"
+        data-draft-banner-main=""
+        className={draftBannerMainClass}
         onClick={onResume}
         aria-label={`Continue ${label}: ${snippet}`}
       >
-        <PenLine size={12} className="draft-banner-icon" aria-hidden="true" />
-        <span className="chip pending-chip draft-chip">{badge}</span>
-        {location && <span className="chip thread-location">{location}</span>}
-        <span className="draft-banner-text">{snippet}</span>
+        <PenLine size={12} className={draftBannerIconClass} aria-hidden="true" />
+        <Chip data-draft-chip="" tone="warning">
+          {badge}
+        </Chip>
+        {location && <Chip data-thread-location="">{location}</Chip>}
+        <span className={draftBannerTextClass}>{snippet}</span>
       </button>
       <Tooltip content="Copy markdown">
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-btn draft-banner-action"
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon={<Copy size={13} aria-hidden="true" />}
           aria-label={`Copy ${label}`}
           onClick={() => copyCommentMarkdown(text)}
-        >
-          <Copy size={13} aria-hidden="true" />
-        </button>
+        />
       </Tooltip>
       <Tooltip content="Discard draft">
         <button
           type="button"
-          className="btn btn-ghost btn-icon-btn draft-banner-discard"
+          className={cx(
+            button({ variant: "ghost", size: "sm", icon: true }),
+            draftBannerDiscardClass,
+          )}
           aria-label={`Discard ${label}`}
           onClick={onDiscard}
         >
@@ -1939,7 +2644,7 @@ const LineDraftRows = ({
   return (
     <>
       {visible.map((placed) => (
-        <PlaceRow key={placed.draft.key} className="comment-row draft-row">
+        <PlaceRow key={placed.draft.key} className="comment-row">
           <td colSpan={columns}>
             <LineDraftBanner placed={placed} filePath={filePath} />
           </td>
@@ -2101,39 +2806,45 @@ export const Composer = ({
     finishClose();
   };
   return (
-    <div className="comment-card draft" data-pin="">
-      <header>
-        <span className={headerLabel ? "mono" : undefined}>
+    <div
+      data-comment-card=""
+      data-draft="true"
+      className={commentCardRecipe({ draft: true })}
+      data-pin=""
+    >
+      <header className={commentCardHeaderClass}>
+        <Text as="span" size="small" tone="muted" mono={Boolean(headerLabel)}>
           {headerLabel ?? `New comment on ${location}`}
-        </span>
-        <span className="btn-row btn-row-tight">
+        </Text>
+        <HStack as="span" gap="2" justify="end">
           {onJump && (
             <Tooltip content="Open in diff">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<CornerUpRight size={13} aria-hidden="true" />}
                 aria-label="Open in diff"
                 onClick={onJump}
-              >
-                <CornerUpRight size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
           )}
           <Tooltip content="Copy markdown">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon-btn draft-banner-action"
+            <IconButton
+              variant="ghost"
+              size="sm"
+              icon={<Copy size={13} aria-hidden="true" />}
               aria-label="Copy draft"
               onClick={copyLiveDraft}
-            >
-              <Copy size={13} aria-hidden="true" />
-            </button>
+            />
           </Tooltip>
           {hasSavedDraft && (
             <Tooltip content="Delete draft">
               <button
                 type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                className={cx(
+                  button({ variant: "ghost", size: "sm", icon: true }),
+                  draftBannerDiscardClass,
+                )}
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => {
@@ -2145,7 +2856,7 @@ export const Composer = ({
               </button>
             </Tooltip>
           )}
-        </span>
+        </HStack>
       </header>
       <SuggestionAnchorProvider value={anchor}>
         <MarkdownEditor
@@ -2167,24 +2878,23 @@ export const Composer = ({
         />
       </SuggestionAnchorProvider>
       {rangeGap && (
-        <div className="composer-note">
+        <div className={composerNoteClass}>
           This range isn't shown as one continuous block here, so purr can't offer a suggestion for
           it — a suggestion replaces every line of the range, including the ones off screen.
         </div>
       )}
-      {reviewRefusal !== null && <div className="composer-note">{reviewRefusal}</div>}
+      {reviewRefusal !== null && <div className={composerNoteClass}>{reviewRefusal}</div>}
       {failure !== null && (
-        <div className="composer-error" role="alert">
+        <div className={composerErrorClass} role="alert">
           {failure} Your comment is still here as a draft.
         </div>
       )}
-      <div className="btn-row">
-        <button className="btn" onClick={cancelComposer} disabled={busy}>
+      <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <Button onClick={cancelComposer} disabled={busy}>
           Cancel
-        </button>
+        </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
-          <button
-            className="btn"
+          <Button
             onClick={() => void save("single")}
             disabled={busy || singleRefusal !== null}
             aria-busy={busy || undefined}
@@ -2194,11 +2904,11 @@ export const Composer = ({
               idleLabel="Add single comment"
               busyLabel="Posting…"
             />
-          </button>
+          </Button>
         </Tooltip>
         <Tooltip content={shortcutText("editor.submit")}>
-          <button
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             onClick={() => void save("review")}
             disabled={busy || reviewRefusal !== null}
             aria-busy={busy || undefined}
@@ -2208,9 +2918,9 @@ export const Composer = ({
               idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
               busyLabel="Posting…"
             />
-          </button>
+          </Button>
         </Tooltip>
-      </div>
+      </HStack>
     </div>
   );
 };
@@ -2312,39 +3022,47 @@ export const FileComposer = ({
     finishClose();
   };
   return (
-    <div className="comment-card draft file-comment-composer" data-pin="" ref={composerRef}>
-      <header>
-        <span className={headerLabel ? "mono" : undefined}>
+    <div
+      data-comment-card=""
+      data-draft="true"
+      data-file-comment-composer=""
+      className={commentCardRecipe({ draft: true })}
+      data-pin=""
+      ref={composerRef}
+    >
+      <header className={commentCardHeaderClass}>
+        <Text as="span" size="small" tone="muted" mono={Boolean(headerLabel)}>
           {headerLabel ?? "New comment on this file"}
-        </span>
-        <span className="btn-row btn-row-tight">
+        </Text>
+        <HStack as="span" gap="2" justify="end">
           {onJump && (
             <Tooltip content="Open in diff">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<CornerUpRight size={13} aria-hidden="true" />}
                 aria-label="Open in diff"
                 onClick={onJump}
-              >
-                <CornerUpRight size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
           )}
           <Tooltip content="Copy markdown">
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon-btn draft-banner-action"
+            <IconButton
+              variant="ghost"
+              size="sm"
+              icon={<Copy size={13} aria-hidden="true" />}
               aria-label="Copy draft"
               onClick={copyLiveDraft}
-            >
-              <Copy size={13} aria-hidden="true" />
-            </button>
+            />
           </Tooltip>
           {hasSavedDraft && (
             <Tooltip content="Delete draft">
               <button
                 type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                className={cx(
+                  button({ variant: "ghost", size: "sm", icon: true }),
+                  draftBannerDiscardClass,
+                )}
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => {
@@ -2356,7 +3074,7 @@ export const FileComposer = ({
               </button>
             </Tooltip>
           )}
-        </span>
+        </HStack>
       </header>
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
@@ -2375,17 +3093,16 @@ export const FileComposer = ({
         }}
       />
       {failure !== null && (
-        <div className="composer-error" role="alert">
+        <div className={composerErrorClass} role="alert">
           {failure} Your comment is still here as a draft.
         </div>
       )}
-      <div className="btn-row">
-        <button className="btn" onClick={cancelFileComposer} disabled={busy}>
+      <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <Button onClick={cancelFileComposer} disabled={busy}>
           Cancel
-        </button>
+        </Button>
         <Tooltip content={singleRefusal} suppressed={singleRefusal === null}>
-          <button
-            className="btn"
+          <Button
             onClick={() => void save("single")}
             disabled={busy || singleRefusal !== null}
             aria-busy={busy || undefined}
@@ -2395,11 +3112,11 @@ export const FileComposer = ({
               idleLabel="Add single comment"
               busyLabel="Posting…"
             />
-          </button>
+          </Button>
         </Tooltip>
         <Tooltip content={shortcutText("editor.submit")}>
-          <button
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             onClick={() => void save("review")}
             disabled={busy}
             aria-busy={busy || undefined}
@@ -2409,9 +3126,9 @@ export const FileComposer = ({
               idleLabel={hasPendingReview ? "Add review comment" : "Start a review"}
               busyLabel="Posting…"
             />
-          </button>
+          </Button>
         </Tooltip>
-      </div>
+      </HStack>
     </div>
   );
 };
@@ -2449,7 +3166,7 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   );
   if (threads.length === 0 && !composerOpen && !matchedFileDraft) return null;
   return (
-    <div className="file-threads-block">
+    <div data-file-threads-block="" className={fileThreadsBlockClass}>
       <PlaceItemsContext.Provider value={true}>
         {threads.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} />
@@ -2731,7 +3448,7 @@ export const PlaceBlock = ({ children }: { children: ReactNode }): ReactNode => 
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "block" });
   return (
-    <div className="place-block" ref={ref}>
+    <div className={placeBlockClass} ref={ref}>
       {children}
     </div>
   );
@@ -2750,7 +3467,7 @@ const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "block" });
   return (
-    <div data-diff-document className="diff-document" ref={ref}>
+    <div data-diff-document className={cx("diff-document", diffDocumentClass)} ref={ref}>
       {children}
     </div>
   );
@@ -2802,14 +3519,15 @@ const PlaceItemsContext = createContext(false);
 const PlaceItem = ({
   className,
   children,
+  ...rest
 }: {
   className: string;
   children: ReactNode;
-}): ReactNode => {
+} & Record<string, unknown>): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "block" });
   return (
-    <div className={className} ref={ref}>
+    <div className={className} ref={ref} {...rest}>
       {children}
     </div>
   );
@@ -2936,7 +3654,7 @@ const UnplacedDraftsBlock = ({
   );
   if (!unplacedComposer && visibleUnplaced.length === 0) return null;
   return (
-    <div className="unplaced-drafts-block">
+    <div data-unplaced-drafts-block="" className={unplacedDraftsBlockClass}>
       {unplacedComposer && <Composer target={unplacedComposer} />}
       {visibleUnplaced.map(({ draft }) => {
         const anchor = lineDraftShortAnchor(draft);
@@ -2971,7 +3689,7 @@ const CollapsedFileDraftsBlock = ({ path }: { path: string }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   if (lineDrafts.length === 0) return null;
   return (
-    <div className="unplaced-drafts-block">
+    <div data-unplaced-drafts-block="" className={unplacedDraftsBlockClass}>
       {lineDrafts.map((draft) => {
         const anchor = lineDraftShortAnchor(draft);
         return (
@@ -3160,18 +3878,13 @@ const UnplacedRetryLine = ({ failed }: { failed: number }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const busy = useInflight(pr ? placementRetryKey(pr) : null);
   return (
-    <div className="unplaced-failed" role="status" aria-live="polite">
+    <div data-unplaced-failed="" className={unplacedFailedClass} role="status" aria-live="polite">
       <span>
         {failed} comment thread{plural(failed)} couldn't be located — a lookup request failed.
       </span>
-      <button
-        type="button"
-        className="btn"
-        disabled={busy}
-        onClick={() => void retryThreadPlacement()}
-      >
+      <Button disabled={busy} onClick={() => void retryThreadPlacement()}>
         <ButtonProgress busy={busy} idleLabel="Retry" busyLabel="Retrying…" />
-      </button>
+      </Button>
     </div>
   );
 };
@@ -3195,7 +3908,7 @@ const UnplacedThreadsBlock = ({
   return (
     <>
       {failed > 0 && <UnplacedRetryLine failed={failed} />}
-      <details className="unplaced-threads">
+      <details data-unplaced-threads="" className={unplacedThreadsClass}>
         <summary>
           {count > 0 && `${count} comment thread${plural(count)} on lines not in this view`}
           {count > 0 && pending > 0 && " · "}
@@ -3203,13 +3916,18 @@ const UnplacedThreadsBlock = ({
             // A thread whose line map (or context rows) are still loading is in
             // neither the rows nor this list yet — say so rather than let it
             // look absent.
-            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+            <span
+              data-unplaced-pending=""
+              className={unplacedPendingClass}
+              role="status"
+              aria-live="polite"
+            >
               <Spinner size="sm" />
               {pending} thread{plural(pending)} still locating…
             </span>
           )}
         </summary>
-        <p className="unplaced-threads-note">
+        <p className={unplacedThreadsNoteClass}>
           These threads' commented code is not part of {scopeNoun(scope, session)}, so there is no
           row to show them under — each says why. Line numbers are GitHub's (head, or the original
           commit for outdated threads); nothing is placed on a guessed row.
@@ -3227,8 +3945,8 @@ const UnplacedThreadsBlock = ({
             scope !== formatScope({ kind: "since", oid: thread.originalCommit });
           const canViewCommit = hasOriginalCommitInPr(thread, session);
           return (
-            <PlaceItem key={thread.id} className="unplaced-thread">
-              <div className="unplaced-reason">
+            <PlaceItem key={thread.id} data-unplaced-thread="" className={unplacedThreadClass}>
+              <div data-unplaced-reason="" className={unplacedReasonClass}>
                 {unplacedReasonText(
                   placements.reasons.get(thread.id) ?? "not-in-blob",
                   thread,
@@ -3237,31 +3955,23 @@ const UnplacedThreadsBlock = ({
                 )}
               </div>
               {original && (
-                <div className="unplaced-excerpt">
+                <div className={unplacedExcerptClass}>
                   <ExcerptTable excerpt={original} />
                 </div>
               )}
               {(canCompareSince || canViewCommit) && (
-                <div className="unplaced-actions btn-row btn-row-tight btn-row-start">
+                <HStack gap="2" justify="start" className={cx(wrapRowClass, unplacedActionsClass)}>
                   {canCompareSince && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => jumpToChangesSince(thread)}
-                    >
+                    <Button variant="ghost" size="sm" onClick={() => jumpToChangesSince(thread)}>
                       Changes since {short}
-                    </button>
+                    </Button>
                   )}
                   {canViewCommit && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => jumpToOriginalCommit(thread)}
-                    >
+                    <Button variant="ghost" size="sm" onClick={() => jumpToOriginalCommit(thread)}>
                       View commit {viewCommitShort}
-                    </button>
+                    </Button>
                   )}
-                </div>
+                </HStack>
               )}
               <ThreadCard thread={thread} inUnplacedBlock />
             </PlaceItem>
@@ -3376,12 +4086,17 @@ const UnplacedAnnotationsBlock = ({
   }
 
   return (
-    <details className="unplaced-threads unplaced-annotations">
+    <details data-unplaced-threads="" data-unplaced-annotations="" className={unplacedThreadsClass}>
       <summary>
         {summaryText}
         {count > 0 && pending > 0 && " · "}
         {pending > 0 && (
-          <span className="unplaced-threads-pending" role="status" aria-live="polite">
+          <span
+            data-unplaced-pending=""
+            className={unplacedPendingClass}
+            role="status"
+            aria-live="polite"
+          >
             <Spinner size="sm" />
             {pending} annotation{plural(pending)} still locating…
           </span>
@@ -3389,20 +4104,29 @@ const UnplacedAnnotationsBlock = ({
         {ciLoading && (
           <>
             {" · "}
-            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+            <span
+              data-unplaced-pending=""
+              className={unplacedPendingClass}
+              role="status"
+              aria-live="polite"
+            >
               <Spinner size="sm" />
               Loading more checks…
             </span>
           </>
         )}
       </summary>
-      <p className="unplaced-threads-note">
+      <p className={unplacedThreadsNoteClass}>
         These annotations are on lines not shown in {scopeNoun(scope, session)} (outside rendered
         hunks or added in other commits).
       </p>
       {sortedUnplaced.map((entry) => (
-        <PlaceItem key={entry.annotation.id} className="unplaced-thread unplaced-annotation">
-          <div className="unplaced-reason">
+        <PlaceItem
+          key={entry.annotation.id}
+          data-unplaced-thread=""
+          className={unplacedThreadClass}
+        >
+          <div data-unplaced-reason="" className={unplacedReasonClass}>
             {annotationLineLabel(entry)}:{" "}
             {unplacedAnnotationReasonText(entry.reason, scope, session)}
           </div>
@@ -3414,8 +4138,8 @@ const UnplacedAnnotationsBlock = ({
         </PlaceItem>
       ))}
       {unplacedDepFindings.map((entry) => (
-        <PlaceItem key={entry.item.id} className="unplaced-thread">
-          <div className="unplaced-reason">
+        <PlaceItem key={entry.item.id} data-unplaced-thread="" className={unplacedThreadClass}>
+          <div data-unplaced-reason="" className={unplacedReasonClass}>
             Line {entry.line}: <DependencyEntryName item={entry.item} />{" "}
             <DependencyChip item={entry.item} />
           </div>
@@ -3691,7 +4415,12 @@ const BlameButton = ({
       {isOpen && (
         <Popover.Portal>
           <Popover.Positioner side="right" align="start" sideOffset={8}>
-            <Popover.Popup className="blame-popover" role="dialog" aria-label="Blame">
+            <Popover.Popup
+              data-blame-popover=""
+              className={blamePopoverClass}
+              role="dialog"
+              aria-label="Blame"
+            >
               <BlamePanelContent path={targetPath} side={side} line={line} onClose={closeBlame} />
             </Popover.Popup>
           </Popover.Positioner>
@@ -3791,10 +4520,12 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
     if (await renameNote(note.id, patch)) setOpen(false);
   };
   return (
-    <span className="note-chip-wrap" ref={wrap}>
+    <span data-note-chip-wrap="" className={noteChipWrapClass} ref={wrap}>
       <Tooltip content={note.note ? `${note.name} — ${note.note}` : note.name}>
         <button
-          className="chip note-chip"
+          type="button"
+          data-note-chip=""
+          className={noteChipClass}
           onClick={(event) => {
             event.stopPropagation();
             setOpen((value) => !value);
@@ -3805,7 +4536,11 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
         </button>
       </Tooltip>
       {open && (
-        <span className="note-popover" onClick={(event) => event.stopPropagation()}>
+        <span
+          data-note-popover=""
+          className={notePopoverClass}
+          onClick={(event) => event.stopPropagation()}
+        >
           <input
             {...NO_AUTOCORRECT}
             ref={name}
@@ -3814,12 +4549,13 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
             placeholder="Name"
           />
           <input ref={noteInput} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
-          <span className="btn-row btn-row-tight">
-            <button className="btn btn-sm" onClick={() => setOpen(false)}>
+          <HStack as="span" gap="2" justify="end" className={wrapRowClass}>
+            <Button size="sm" onClick={() => setOpen(false)}>
               Cancel
-            </button>
-            <button
-              className="btn btn-ghost btn-sm"
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={() => {
@@ -3828,16 +4564,17 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
               }}
             >
               <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
-            </button>
-            <button
-              className="btn btn-primary btn-sm"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={() => void save()}
             >
               <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
-            </button>
-          </span>
+            </Button>
+          </HStack>
         </span>
       )}
     </span>
@@ -3852,7 +4589,7 @@ const NoteChips = ({
   dependencyItems?: readonly DependencyChangeItem[];
 }): ReactNode =>
   notes.length === 0 && dependencyItems.length === 0 ? null : (
-    <span className="chip-cluster">
+    <span data-chip-cluster="" className={chipClusterClass}>
       {notes.map((note) => (
         <NoteChip key={note.id} note={note} />
       ))}
@@ -3895,8 +4632,14 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
     void createNote(target.side, target.line, text, note.current?.value.trim() || undefined);
   };
   return (
-    <div className="comment-card draft note-form" data-pin="">
-      <header>
+    <div
+      data-comment-card=""
+      data-draft="true"
+      data-note-form=""
+      className={cx(commentCardRecipe({ draft: true }), noteFormClass)}
+      data-pin=""
+    >
+      <header className={commentCardHeaderClass}>
         <span>New note on line {target.line}</span>
       </header>
       <input
@@ -3932,19 +4675,12 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
           }
         }}
       />
-      <div className="btn-row">
-        <button className="btn" onClick={closeNoteForm}>
-          Cancel
-        </button>
-        <button
-          className="btn btn-primary"
-          disabled={busy}
-          aria-busy={busy || undefined}
-          onClick={save}
-        >
+      <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <Button onClick={closeNoteForm}>Cancel</Button>
+        <Button variant="primary" disabled={busy} aria-busy={busy || undefined} onClick={save}>
           <ButtonProgress busy={busy} idleLabel="Add note" busyLabel="Adding…" />
-        </button>
-      </div>
+        </Button>
+      </HStack>
     </div>
   );
 };
@@ -5204,7 +5940,7 @@ export const RowChunk = ({
           });
         }
       },
-      { root: element.closest(".diff"), rootMargin: `${OVERSCAN_PX}px 0px` },
+      { root: element.closest("[data-diff-root]"), rootMargin: `${OVERSCAN_PX}px 0px` },
     );
     io.observe(element);
     observerRef.current = io;
@@ -6392,7 +7128,7 @@ export interface CollapsedSummaryCounts {
  * the line itself names the package.
  */
 const DependencyEntryName = ({ item }: { item: DependencyChangeItem }): ReactNode => (
-  <span className="dependency-entry-name">
+  <span>
     {item.displayName}
     {item.version ? ` ${item.version}` : ""}
   </span>
@@ -6415,13 +7151,18 @@ const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
     summaryParts.length > 0 ? `${summaryParts.join(" · ")} on this file` : "File annotations";
 
   return (
-    <details className="unplaced-threads collapsed-summary">
+    <details data-unplaced-threads="" data-collapsed-summary="" className={unplacedThreadsClass}>
       <summary>
         {summaryText}
         {ciLoading && (
           <>
             {" · "}
-            <span className="unplaced-threads-pending" role="status" aria-live="polite">
+            <span
+              data-unplaced-pending=""
+              className={unplacedPendingClass}
+              role="status"
+              aria-live="polite"
+            >
               <Spinner size="sm" />
               Loading more checks…
             </span>
@@ -6433,16 +7174,17 @@ const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
           return (
             <PlaceItem
               key={entry.item.annotation.id}
-              className="unplaced-thread unplaced-annotation"
+              data-unplaced-thread=""
+              className={unplacedThreadClass}
             >
-              <div className="unplaced-reason">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
+              <div data-unplaced-reason="" className={unplacedReasonClass}>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() => jumpToAnnotation(entry.item.annotation)}
                 >
                   {entry.label}
-                </button>
+                </Button>
               </div>
               <AnnotationCard
                 annotation={entry.item.annotation}
@@ -6453,30 +7195,26 @@ const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
           );
         }
         return (
-          <PlaceItem key={entry.item.id} className="unplaced-thread">
-            <div className="unplaced-reason">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => jumpToDependencyItem(entry.item)}
-              >
+          <PlaceItem key={entry.item.id} data-unplaced-thread="" className={unplacedThreadClass}>
+            <div data-unplaced-reason="" className={unplacedReasonClass}>
+              <Button variant="ghost" size="sm" onClick={() => jumpToDependencyItem(entry.item)}>
                 {entry.label}
-              </button>{" "}
+              </Button>{" "}
               <DependencyEntryName item={entry.item} /> <DependencyChip item={entry.item} />
             </div>
           </PlaceItem>
         );
       })}
       {counts.quiet > 0 && (
-        <div className="unplaced-thread quiet-dependencies-note">
-          <p className="unplaced-threads-note">
+        <div className={unplacedThreadClass}>
+          <p className={unplacedThreadsNoteClass}>
             {counts.quiet} other package{plural(counts.quiet)} changed, no findings
           </p>
         </div>
       )}
       {counts.unchecked > 0 && (
-        <div className="unplaced-thread quiet-dependencies-note">
-          <p className="unplaced-threads-note">
+        <div className={unplacedThreadClass}>
+          <p className={unplacedThreadsNoteClass}>
             {counts.unchecked} package{plural(counts.unchecked)} could not be checked
           </p>
         </div>
@@ -6519,16 +7257,14 @@ const LargeDiffGate = ({
   }
 
   return (
-    <div className="large-diff-gate" ref={ref}>
-      <span className="large-diff-note">
+    <div data-large-diff-gate="" className={largeDiffGateClass} ref={ref}>
+      <span>
         {reason === "generated"
           ? "Generated file — not rendered by default."
           : "Large diffs are not rendered by default."}
         {countsText}
       </span>{" "}
-      <button
-        type="button"
-        className="btn"
+      <Button
         onClick={() => loadLargeDiff(path)}
         onMouseEnter={() => {
           const { pr, scope, hideWhitespace } = useUi.getState();
@@ -6546,7 +7282,7 @@ const LargeDiffGate = ({
         }}
       >
         Load diff
-      </button>
+      </Button>
     </div>
   );
 };
@@ -6569,9 +7305,17 @@ const RevertedFileBanner = memo(function RevertedFileBanner({
   const file = session ? fileInScope(session, scope, path) : null;
   if (file?.survivesToHead !== false) return null;
   return (
-    <div className="scope-context-banner reverted-file-banner" role="status">
+    <div
+      data-scope-context-banner=""
+      className={scopeContextBannerRecipe({ reverted: true })}
+      role="status"
+    >
       <span>
-        <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
+        <TriangleAlert
+          size={14}
+          className={cx(inlineIconClass, markIconClass)}
+          aria-hidden="true"
+        />
         <strong>This file was reverted or deleted in a later commit</strong> and will not be in the
         final PR.
       </span>
@@ -6585,7 +7329,7 @@ const RevertedFileBanner = memo(function RevertedFileBanner({
  * there (`DiffFile.whitespace`), so its indentation changes still show.
  */
 const IndentationKeptNote = (): ReactNode => (
-  <div className="scope-context-banner" role="note">
+  <div data-scope-context-banner="" className={scopeContextBannerRecipe()} role="note">
     <span>
       Indentation is significant in this file, so indentation changes still show while whitespace is
       hidden.
@@ -6607,7 +7351,7 @@ export const ModeChangedNote = ({
     suffix = " · no longer executable";
   }
   return (
-    <div className="scope-context-banner" role="note">
+    <div data-scope-context-banner="" className={scopeContextBannerRecipe()} role="note">
       <span>{`File mode changed from ${oldMode} to ${newMode}${suffix}`}</span>
     </div>
   );
@@ -6630,7 +7374,7 @@ const ReplayConflictNote = ({ session }: { session?: SessionWithRanges }): React
         ? "its version before this commit"
         : "its version before this range";
   return (
-    <div className="scope-context-banner" role="note">
+    <div data-scope-context-banner="" className={scopeContextBannerRecipe()} role="note">
       <span>
         This file conflicted with {base} when this view was replayed onto it, so it is compared from{" "}
         {version}. It may include changes from {base} that the author merged.
@@ -7000,7 +7744,7 @@ const DiffFileContent = ({
         {moveStatusBanner}
         {fileThreads}
         {(isSvg || isMarkdown) && canToggleRaw && (
-          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+          <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
             <Segmented<RenderedDiffViewMode>
               value="raw"
               onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
@@ -7010,7 +7754,11 @@ const DiffFileContent = ({
             />
           </div>
         )}
-        <div className="empty renamed-without-changes">File renamed without changes</div>
+        <EmptyState>
+          <Text size="body" tone="muted">
+            File renamed without changes
+          </Text>
+        </EmptyState>
       </PlacementsProvider>
     );
   }
@@ -7085,7 +7833,7 @@ const DiffFileContent = ({
         {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
-        <div className="empty">Binary file</div>
+        <EmptyState>Binary file</EmptyState>
       </PlacementsProvider>
     );
   }
@@ -7108,7 +7856,7 @@ const DiffFileContent = ({
                   {moveStatusBanner}
                   {fileThreads}
                   {(isSvg || isMarkdown) && canToggleRaw && (
-                    <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+                    <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
                       <Segmented<RenderedDiffViewMode>
                         value="raw"
                         onValueChange={isMarkdown ? setMarkdownMode : setSvgMode}
@@ -7897,13 +8645,9 @@ export const FileDiffBody = memo(function FileDiffBody({
               {isLocalCopyGone ? (
                 <SnapshotRefreshButton />
               ) : (
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
-                  onClick={() => void diff.refetch()}
-                >
+                <Button variant="ghost" size="sm" onClick={() => void diff.refetch()}>
                   Retry
-                </button>
+                </Button>
               )}
             </>
           )}
@@ -7960,7 +8704,7 @@ export const FileDiffBody = memo(function FileDiffBody({
           {banner}
           {moveStatusBanner}
           {fileThreads}
-          <div className="rendered-raw-toolbar" data-rendered-raw-toolbar="">
+          <div className={renderedRawToolbarClass} data-rendered-raw-toolbar="">
             <Segmented<RenderedDiffViewMode>
               value="raw"
               onValueChange={setMarkdownMode}
@@ -7969,7 +8713,7 @@ export const FileDiffBody = memo(function FileDiffBody({
               aria-label="Markdown diff view"
             />
           </div>
-          <div className="empty">Only whitespace changes (hidden)</div>
+          <EmptyState>Only whitespace changes (hidden)</EmptyState>
         </PlacementsProvider>
       );
     }
@@ -7978,9 +8722,9 @@ export const FileDiffBody = memo(function FileDiffBody({
         {banner}
         {moveStatusBanner}
         {fileThreads}
-        <div className="empty">
+        <EmptyState>
           {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
-        </div>
+        </EmptyState>
       </PlacementsProvider>
     );
   }
@@ -8120,15 +8864,16 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
         ? session?.lastReview?.baselineReason
         : undefined);
     return (
-      <div className="scope-context-banner">
+      <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
           Showing changes since <strong>{short}</strong> → Latest (HEAD) · Earlier code on left,
           latest on right
           <BaselineMarker baseline={baseline} reason={baselineReason} baseRefName={baseRefName} />
         </span>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+        <Spacer />
+        <Button variant="ghost" size="sm" onClick={() => switchScope("head")}>
           Back to All changes
-        </button>
+        </Button>
       </div>
     );
   }
@@ -8139,7 +8884,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
     const toShort = toCommit?.short ?? parsed.to.slice(0, 7);
     const rangeView = rangeViewOf(session, scope);
     return (
-      <div className="scope-context-banner">
+      <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
           <Tooltip content={`changes from ${fromShort}'s parent to ${toShort}`}>
             <span tabIndex={0}>
@@ -8159,9 +8904,10 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
             breakdown={rangeView.churn}
           />
         )}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+        <Spacer />
+        <Button variant="ghost" size="sm" onClick={() => switchScope("head")}>
           Back to All changes
-        </button>
+        </Button>
       </div>
     );
   }
@@ -8171,7 +8917,7 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   if (commit) {
     const isHeadCommit = commit.oid === session?.head;
     return (
-      <div className="scope-context-banner">
+      <div data-scope-context-banner="" className={scopeContextBannerRecipe()}>
         <span>
           Viewing {isHeadCommit ? "commit" : "historical commit"} <strong>{commit.short}</strong>:{" "}
           {commit.subject}
@@ -8181,18 +8927,19 @@ export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
             baseRefName={baseRefName}
           />
         </span>
+        <Spacer />
         {!isHeadCommit && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => switchScope(formatScope({ kind: "since", oid: commit.oid }))}
           >
             Compare with HEAD
-          </button>
+          </Button>
         )}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+        <Button variant="ghost" size="sm" onClick={() => switchScope("head")}>
           Back to All changes
-        </button>
+        </Button>
       </div>
     );
   }
@@ -8347,7 +9094,11 @@ export const DiffTableWithMarks = ({
   );
 };
 
-const DEFAULT_DIFF_LOADING = <KrakenLoadingLine text="Loading diff…" className="empty" />;
+const DEFAULT_DIFF_LOADING = (
+  <EmptyState>
+    <KrakenLoadingLine text="Loading diff…" />
+  </EmptyState>
+);
 const NOOP_PREFETCH_FILES = (_files: readonly FileView[]): void => {};
 
 const useMovesContextProjection = (
@@ -9021,9 +9772,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       {(targetAnchor) => {
         if (session.isError && !(session.error instanceof DiscardedResponseError)) {
           return (
-            <div className="empty">
+            <EmptyState>
               {session.error instanceof Error ? session.error.message : String(session.error)}
-            </div>
+            </EmptyState>
           );
         }
         if (!booted) return null;
@@ -9037,7 +9788,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
             </>
           );
         }
-        if (!path) return <div className="empty">Select a file</div>;
+        if (!path) return <EmptyState>Select a file</EmptyState>;
         return (
           <FileAnnotationsProvider scope={scope}>
             <FolderMovesContext.Provider value={movesContextValue}>
@@ -9260,31 +10011,33 @@ export const CommitDiffPane = ({
               <PlaceBlock>
                 <Notice>
                   <span>Hiding whitespace hides this line's change.</span>{" "}
-                  <button
-                    type="button"
-                    className="btn btn-xs btn-ghost"
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     onClick={() => {
                       void setHideWhitespace(false);
                     }}
                   >
                     Show whitespace
-                  </button>
+                  </Button>
                 </Notice>
               </PlaceBlock>
             )}
           {!path ? (
-            <div className="empty">Select a file</div>
+            <EmptyState>Select a file</EmptyState>
           ) : gate.collapsed && gate.reason ? (
             <LargeDiffGate path={path} reason={gate.reason} />
           ) : commitDiff.isPending ? (
-            <KrakenLoadingLine text="Loading file diff…" className="empty" />
+            <EmptyState>
+              <KrakenLoadingLine text="Loading file diff…" />
+            </EmptyState>
           ) : commitDiff.isError &&
             (!isSnapshotChangedError(commitDiff.error) || !commitDiff.data) ? (
-            <div className="empty">
+            <EmptyState>
               {isSnapshotChangedError(commitDiff.error)
                 ? SNAPSHOT_CHANGED_NOTICE
                 : `Failed to load diff: ${commitDiff.error.message}`}
-            </div>
+            </EmptyState>
           ) : commitDiff.data ? (
             currentFile ? (
               <CommitFileDiffBody
@@ -9300,11 +10053,11 @@ export const CommitDiffPane = ({
                 panelId={pane}
               />
             ) : (
-              <div className="empty">
+              <EmptyState>
                 {commitDiff.data.whitespaceOnly
                   ? "Only whitespace changes (hidden)"
                   : "No textual diff for this file"}
-              </div>
+              </EmptyState>
             )
           ) : null}
         </FolderMovesContext.Provider>

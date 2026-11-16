@@ -4,44 +4,71 @@ import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 
-import { BusyAnnouncer, ButtonProgress, LoadingLine, SkeletonRows, Spinner } from "./Spinner.tsx";
+import {
+  BusyAnnouncer,
+  ButtonProgress,
+  LoadingLine,
+  SkeletonRows,
+  Spinner,
+  btnProgressRecipe,
+  spinnerRecipe,
+} from "./Spinner.tsx";
 
-// Read the raw stylesheet the same way styles.test.ts does — vitest does not
-// process CSS, so the reduced-motion branch (a `@media` override, not a JS
-// code path) is verified by reading the source rather than rendering it.
-const css = readFileSync(join(dirname(__filename), "../styles/base.css"), "utf-8");
+const pandaConfigSource = readFileSync(
+  join(dirname(__filename), "../../../panda.config.ts"),
+  "utf-8",
+);
 
 describe("Spinner", () => {
   it("renders an aria-hidden SVG glyph — decoration only, never a standalone status", () => {
     const { container } = render(<Spinner />);
-    const svg = container.querySelector("svg.spinner");
+    const svg = container.querySelector("svg[data-spinner]");
     expect(svg).toBeTruthy();
     expect(svg?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("sizes via a size-specific class, defaulting to md", () => {
+  it("sizes via a size-specific data attribute and recipe variant, defaulting to md", () => {
     const { container: def } = render(<Spinner />);
-    expect(def.querySelector(".spinner-md")).toBeTruthy();
+    expect(def.querySelector('[data-spinner][data-size="md"]')).toBeTruthy();
     const { container: sm } = render(<Spinner size="sm" />);
-    expect(sm.querySelector(".spinner-sm")).toBeTruthy();
+    expect(sm.querySelector('[data-spinner][data-size="sm"]')).toBeTruthy();
     const { container: lg } = render(<Spinner size="lg" />);
-    expect(lg.querySelector(".spinner-lg")).toBeTruthy();
+    expect(lg.querySelector('[data-spinner][data-size="lg"]')).toBeTruthy();
+  });
+
+  it("defaults to tone='muted' (c_text.muted) and supports tone='current' (c_current)", () => {
+    const { container: def } = render(<Spinner />);
+    const mutedSvg = def.querySelector("svg[data-spinner]");
+    expect(mutedSvg?.getAttribute("data-tone")).toBe("muted");
+    expect(mutedSvg?.classList.contains("c_text.muted")).toBe(true);
+    expect(mutedSvg?.classList.contains("c_current")).toBe(false);
+
+    const { container: cur } = render(<Spinner tone="current" />);
+    const currentSvg = cur.querySelector("svg[data-spinner]");
+    expect(currentSvg?.getAttribute("data-tone")).toBe("current");
+    expect(currentSvg?.classList.contains("c_current")).toBe(true);
+    expect(currentSvg?.classList.contains("c_text.muted")).toBe(false);
   });
 
   it("spins via a CSS animation on the arc, not a JS timer", () => {
-    expect(css).toMatch(/\.spinner-arc\s*{[^}]*animation:\s*spinner-spin/);
+    const raw = spinnerRecipe.raw();
+    expect(raw.arc).toMatchObject({
+      animationName: "spinnerSpin",
+      animationDuration: "[0.85s]",
+      animationTimingFunction: "[linear]",
+      animationIterationCount: "[infinite]",
+    });
+    expect(pandaConfigSource).toMatch(/to:\s*\{\s*transform:\s*"rotate\(360deg\)"\s*\}/);
   });
 
   it("falls back to a subtle opacity pulse under prefers-reduced-motion", () => {
-    const reducedMotionBlock = /@media \(prefers-reduced-motion: reduce\)\s*{([^{}]*{[^}]*})+/.exec(
-      css,
-    )?.[0];
-    expect(reducedMotionBlock).toBeTruthy();
-    // At least one reduced-motion block retargets the spinner's own arc to
-    // the pulse keyframe instead of the spin one.
-    expect(css).toMatch(
-      /@media \(prefers-reduced-motion: reduce\) {\s*\.spinner-arc\s*{\s*animation:\s*spinner-pulse/,
-    );
+    const raw = spinnerRecipe.raw();
+    expect(raw.arc["@media (prefers-reduced-motion: reduce)"]).toMatchObject({
+      animationName: "spinnerPulse",
+      animationDuration: "[1.4s]",
+      animationTimingFunction: "[ease-in-out]",
+      animationIterationCount: "[infinite]",
+    });
   });
 });
 
@@ -65,7 +92,7 @@ describe("LoadingLine", () => {
 
   it("merges a caller's className onto its own, preserving existing layout classes", () => {
     const { container } = render(<LoadingLine text="Loading…" className="empty" />);
-    const status = container.querySelector(".loading-line");
+    const status = container.querySelector("[data-loading-line]");
     expect(status?.classList.contains("empty")).toBe(true);
   });
 
@@ -76,7 +103,21 @@ describe("LoadingLine", () => {
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Opening…");
     expect(status.querySelector("[data-probe=glyph]")).toBeTruthy();
-    expect(status.querySelector(".spinner")).toBeNull();
+    expect(status.querySelector("[data-spinner]")).toBeNull();
+  });
+
+  it("supports inset variants ('none' | 'sm' | 'md') defaulting to 'none' (px_loadingInset)", () => {
+    const { container, rerender } = render(<LoadingLine text="Loading…" />);
+    const status = container.querySelector("[data-loading-line]");
+    expect(status?.classList.contains("px_loadingInset")).toBe(true);
+
+    rerender(<LoadingLine text="Loading…" inset="sm" />);
+    expect(status?.classList.contains("px_4")).toBe(true);
+    expect(status?.classList.contains("px_loadingInset")).toBe(false);
+
+    rerender(<LoadingLine text="Loading…" inset="md" />);
+    expect(status?.classList.contains("px_5")).toBe(true);
+    expect(status?.classList.contains("px_4")).toBe(false);
   });
 });
 
@@ -88,7 +129,7 @@ describe("ButtonProgress", () => {
       </button>,
     );
     expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    expect(container.querySelector(".btn-progress-busy")).toBeNull();
+    expect(container.querySelector('[data-btn-progress-slot="busy"]')).toBeNull();
     expect(container.textContent).toContain("Edit");
     expect(container.textContent).not.toContain("Saving…");
   });
@@ -105,24 +146,29 @@ describe("ButtonProgress", () => {
     // Accessible name reflects the busy action (via visually-hidden label)
     expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
     // Idle slot is kept in layout but hidden from accessible tree via aria-hidden="true"
-    const idleSlot = container.querySelector(".btn-progress-slot:not(.btn-progress-busy)");
+    const idleSlot = container.querySelector('[data-btn-progress-slot="idle"]');
     expect(idleSlot).toBeTruthy();
     expect(idleSlot?.getAttribute("aria-hidden")).toBe("true");
     expect(idleSlot?.textContent).toContain("Edit");
-    // Spinner is present in the busy slot
-    const busySlot = container.querySelector(".btn-progress-busy");
+    // Spinner is present in the busy slot with tone="current" (c_current, not c_text.muted)
+    const busySlot = container.querySelector('[data-btn-progress-slot="busy"]');
     expect(busySlot).toBeTruthy();
-    expect(busySlot?.querySelector("svg.spinner")).toBeTruthy();
+    const spinner = busySlot?.querySelector("svg[data-spinner]");
+    expect(spinner).toBeTruthy();
+    expect(spinner?.getAttribute("data-tone")).toBe("current");
+    expect(spinner?.classList.contains("c_current")).toBe(true);
+    expect(spinner?.classList.contains("c_text.muted")).toBe(false);
     // Busy label text is in a visually-hidden span, not rendered visibly in normal layout
-    expect(busySlot?.querySelector(".visually-hidden")?.textContent).toBe("Saving…");
+    expect(busySlot?.querySelector("[data-visually-hidden]")?.textContent).toBe("Saving…");
     // BusyAnnouncer live region announces the busy label
     expect(screen.getByRole("status").textContent).toBe("Saving…");
   });
 
   it("reserves width via a CSS grid stack — both labels occupy the same grid cell", () => {
-    expect(css).toMatch(/\.btn-progress\s*{[^}]*display:\s*inline-grid/);
-    expect(css).toMatch(/\.btn-progress-slot\s*{[^}]*grid-area:\s*1 \/ 1/);
-    expect(css).toMatch(/\.btn-progress-slot\[aria-hidden="true"\]\s*{[^}]*visibility:\s*hidden/);
+    const raw = btnProgressRecipe.raw();
+    expect(raw.root).toMatchObject({ display: "inline-grid" });
+    expect(raw.slot).toMatchObject({ gridArea: "[1 / 1]" });
+    expect(raw.slot['&[aria-hidden="true"]']).toMatchObject({ visibility: "hidden" });
   });
 });
 
@@ -179,8 +225,8 @@ describe("BusyAnnouncer — the shared live region ButtonProgress writes into", 
     const { container } = render(<BusyAnnouncer />);
     const region = screen.getByRole("status");
     expect(region.getAttribute("aria-live")).toBe("polite");
-    expect(region.className).toContain("visually-hidden");
-    expect(container.querySelector(".visually-hidden")).toBeTruthy();
+    expect(region.hasAttribute("data-busy-announcer")).toBe(true);
+    expect(container.querySelector("[data-busy-announcer]")).toBeTruthy();
   });
 
   it("carries the busy label while a ButtonProgress is busy, and empties once it isn't", () => {
@@ -263,14 +309,33 @@ describe("BusyAnnouncer — the shared live region ButtonProgress writes into", 
 describe("SkeletonRows", () => {
   it("renders the requested number of decorative rows, hidden from the accessible tree", () => {
     const { container } = render(<SkeletonRows count={4} />);
-    expect(container.querySelectorAll(".skeleton-row")).toHaveLength(4);
-    expect(container.querySelector(".skeleton-rows")?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelectorAll("[data-skeleton-row]")).toHaveLength(4);
+    expect(container.querySelector("[data-skeleton-rows]")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
   });
 
   it("gives each row one bar per configured column width", () => {
     const { container } = render(<SkeletonRows count={2} widths={[10, 20, 30]} />);
-    const rows = container.querySelectorAll(".skeleton-row");
+    const rows = container.querySelectorAll("[data-skeleton-row]");
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.querySelectorAll(".skeleton-bar")).toHaveLength(3);
+    expect(rows[0]?.querySelectorAll("[data-skeleton-bar]")).toHaveLength(3);
+  });
+
+  it("supports inset variants ('none' | 'sm' | 'md') on skeleton rows", () => {
+    const { container, rerender } = render(<SkeletonRows count={1} />);
+    expect(
+      container.querySelector("[data-skeleton-row]")?.classList.contains("px_loadingInset"),
+    ).toBe(true);
+
+    rerender(<SkeletonRows count={1} inset="sm" />);
+    const smRow = container.querySelector("[data-skeleton-row]");
+    expect(smRow?.classList.contains("px_4")).toBe(true);
+    expect(smRow?.classList.contains("px_loadingInset")).toBe(false);
+
+    rerender(<SkeletonRows count={1} inset="md" />);
+    const mdRow = container.querySelector("[data-skeleton-row]");
+    expect(mdRow?.classList.contains("px_5")).toBe(true);
+    expect(mdRow?.classList.contains("px_4")).toBe(false);
   });
 });

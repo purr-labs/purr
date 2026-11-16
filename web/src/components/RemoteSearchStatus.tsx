@@ -1,6 +1,31 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { RemoteSearchState } from "@purr/api-types";
+import { cva } from "styled-system/css";
 import { secondsUntil } from "../lib/time.ts";
+
+const statusRecipe = cva({
+  base: {
+    color: "text.muted",
+  },
+  variants: {
+    tone: {
+      warn: { color: "yellow" },
+      error: { color: "red" },
+    },
+    browse: {
+      true: {
+        fontSize: "caption",
+        paddingInline: "4",
+      },
+      false: {
+        paddingInline: "5",
+      },
+    },
+  },
+  defaultVariants: {
+    browse: false,
+  },
+});
 
 /**
  * Shared degraded-mode status line for remote text searches in the PR finder
@@ -26,10 +51,10 @@ export const RemoteSearchStatus = ({
     const seconds = limited ? secondsUntil(remote.resetAt, nowMs) : null;
     if (limited || remote.status === "offline" || remote.status === "error") {
       return (
-        <p className="pr-selector-status pr-selector-warn pr-browser-search-status" role="status">
+        <div className={statusRecipe({ tone: "warn", browse: true })} role="status">
           GitHub search paused — filtering loaded PRs only
           {seconds === null ? "." : ` (retry in ${seconds}s).`}
-        </p>
+        </div>
       );
     }
     return null;
@@ -42,24 +67,24 @@ export const RemoteSearchStatus = ({
         ? "GitHub search paused to save rate budget"
         : "GitHub search rate-limited";
     return (
-      <p className="pr-selector-status pr-selector-warn" role="status">
+      <div className={statusRecipe({ tone: "warn" })} role="status">
         {who}
         {seconds === null ? "" : ` — retry in ${seconds}s`}. Searching locally.
-      </p>
+      </div>
     );
   }
   if (remote.status === "offline") {
     return (
-      <p className="pr-selector-status pr-selector-warn" role="status">
+      <div className={statusRecipe({ tone: "warn" })} role="status">
         Offline — showing PRs purr knows locally.
-      </p>
+      </div>
     );
   }
   if (remote.status === "error") {
     return (
-      <p className="pr-selector-status pr-selector-error" role="alert">
+      <div className={statusRecipe({ tone: "error" })} role="alert">
         Search failed ({remote.message}) — showing what purr knows locally.
-      </p>
+      </div>
     );
   }
   return null;

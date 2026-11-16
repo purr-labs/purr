@@ -14,6 +14,8 @@ import {
 import { Copy, PenLine, Trash2 } from "lucide-react";
 import type { SubmitEvent } from "@purr/api-types";
 
+import { css, cva, cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 import {
   adoptOutbox,
   deleteComment,
@@ -26,7 +28,6 @@ import {
   submitReview,
   updateComment,
 } from "../actions.ts";
-import { cx } from "../lib/cx.ts";
 import {
   flushActiveDrafts,
   orphanedDraftKeys,
@@ -47,9 +48,10 @@ import { commentSnippet, pendingComments, type PendingComment } from "../lib/thr
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
 import { clearDrafts, toast, useUi } from "../store.ts";
-import { Button } from "../ui/Button/Button.tsx";
+import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
+import { Text } from "../ui/Text/Text.tsx";
 import { CommentControls, copyCommentMarkdown } from "./CommentControls.tsx";
 import { CommentEditor, useEditing } from "./DiffPane.tsx";
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
@@ -59,7 +61,303 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./ReviewBar.module.css";
+
+export const reviewBarRecipe = sva({
+  slots: [
+    "sheet",
+    "drawerHead",
+    "drawerTitle",
+    "drawerActions",
+    "drawerSubmitRow",
+    "drawerDiscardRow",
+    "pendingList",
+    "pendingHead",
+    "pendingLoc",
+    "pendingSnippet",
+    "pendingActions",
+    "reviewError",
+    "localChipWrap",
+    "heldOutbox",
+    "heldOutboxItem",
+    "heldOutboxText",
+    "heldOutboxActions",
+    "unsentDrafts",
+    "unsentDraftsHead",
+    "unsentDraftsList",
+    "unsentDraftItem",
+    "unsentDraftJump",
+    "unsentDraftLoc",
+    "unsentDraftSnippet",
+    "unsentDraftActions",
+  ],
+  base: {
+    sheet: {
+      padding: "5",
+      gap: "4",
+      "& textarea": {
+        width: "full",
+        minHeight: "[80px]",
+        font: "[inherit]",
+        borderRadius: "control",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "border",
+        background: "bg",
+        color: "text",
+        padding: "4",
+        resize: "vertical",
+      },
+      "& [data-md-editor-preview]": {
+        minHeight: "[80px]",
+      },
+    },
+    drawerHead: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+    },
+    drawerTitle: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "3",
+    },
+    drawerActions: {
+      paddingTop: "1",
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    drawerSubmitRow: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      gap: "4",
+      flexWrap: "wrap",
+    },
+    drawerDiscardRow: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-start",
+    },
+    pendingList: {
+      padding: "0",
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+      maxHeight: "[320px]",
+      overflowY: "auto",
+      overflowX: "hidden",
+    },
+    pendingHead: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "2",
+      width: "full",
+      minWidth: "[0]",
+    },
+    pendingLoc: {
+      minWidth: "[0]",
+      overflowWrap: "anywhere",
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "text.muted",
+    },
+    pendingSnippet: {
+      fontSize: "caption",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+      maxWidth: "full",
+    },
+    pendingActions: {
+      flex: "none",
+      alignSelf: "flex-start",
+    },
+    reviewError: {
+      display: "flex",
+      alignItems: "center",
+      gap: "4.5",
+      paddingBlock: "4",
+      paddingInline: "4.5",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "red",
+      borderRadius: "control",
+      color: "red",
+      fontSize: "caption",
+    },
+    localChipWrap: {
+      display: "inline-flex",
+      verticalAlign: "middle",
+      paddingInlineStart: "2",
+    },
+    heldOutbox: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    heldOutboxItem: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+      padding: "4",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border.muted",
+      borderRadius: "control",
+      background: "bg.sunken",
+      fontSize: "small",
+    },
+    heldOutboxText: {
+      color: "text",
+    },
+    heldOutboxActions: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      flexWrap: "wrap",
+      gap: "2",
+    },
+    unsentDrafts: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    unsentDraftsHead: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "2",
+      fontSize: "small",
+      fontWeight: "medium",
+      color: "yellow",
+    },
+    unsentDraftsList: {
+      padding: "0",
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+      maxHeight: "[360px]",
+      overflowY: "auto",
+      overflowX: "hidden",
+    },
+    unsentDraftItem: {
+      display: "flex",
+      alignItems: "center",
+      gap: "2",
+      borderWidth: "1px",
+      borderStyle: "dashed",
+      borderColor: "[color-mix(in srgb, {colors.yellow} 65%, {colors.border})]",
+      borderRadius: "control",
+      background: "[color-mix(in srgb, {colors.yellow} 5%, {colors.bg})]",
+      paddingBlock: "1",
+      paddingInline: "2",
+    },
+    unsentDraftJump: {
+      flex: "[1 1 auto]",
+      minWidth: "[0]",
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "flex-start",
+      gap: "1",
+      borderWidth: "0",
+      borderRadius: "sm",
+      background: "transparent",
+      color: "inherit",
+      font: "[inherit]",
+      paddingBlock: "2",
+      paddingInline: "3",
+      textAlign: "left",
+      cursor: "pointer",
+      "&:hover": {
+        background: "control.bg",
+      },
+    },
+    unsentDraftLoc: {
+      minWidth: "[0]",
+      overflowWrap: "anywhere",
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "2",
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "yellow",
+    },
+    unsentDraftSnippet: {
+      fontSize: "caption",
+      color: "text",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+      maxWidth: "full",
+    },
+    unsentDraftActions: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      flexWrap: "wrap",
+      gap: "2",
+      flex: "none",
+    },
+  },
+});
+
+const pendingItemRecipe = cva({
+  base: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    gap: "1",
+    width: "full",
+    textAlign: "left",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    borderRadius: "control",
+    paddingBlock: "3",
+    paddingInline: "4",
+    background: "transparent",
+    color: "inherit",
+    cursor: "pointer",
+    "&:hover": {
+      background: "bg.sunken",
+    },
+    "& textarea": {
+      width: "full",
+    },
+  },
+  variants: {
+    state: {
+      default: {},
+      editing: {
+        alignItems: "stretch",
+        cursor: "default",
+        "&:hover": {
+          background: "transparent",
+        },
+      },
+      unanchored: {
+        cursor: "default",
+        opacity: "[0.7]",
+        "&:hover": {
+          background: "transparent",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    state: "default",
+  },
+});
+
+const unsentDraftDiscardClass = css({
+  "&:hover:not(:disabled)": {
+    color: "red",
+  },
+});
+
+const reviewBarClasses = reviewBarRecipe();
 
 const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
   { value: "APPROVE", label: "Approve" },
@@ -73,11 +371,13 @@ const close = (): void => useUi.setState({ drawerOpen: false });
 
 /** Marks an offline-outbox comment awaiting sync in the pending list. */
 const LocalChip = (): ReactNode => (
-  <Tooltip content="Saved locally — will sync when back online">
-    <Chip className={styles["local-chip"]}>
-      <CloudOffIcon /> pending sync
-    </Chip>
-  </Tooltip>
+  <span className={reviewBarClasses.localChipWrap}>
+    <Tooltip content="Saved locally — will sync when back online">
+      <Chip tone="warning" data-local-chip="">
+        <CloudOffIcon /> pending sync
+      </Chip>
+    </Tooltip>
+  </span>
 );
 
 const UnsentDraftRow = ({
@@ -94,47 +394,46 @@ const UnsentDraftRow = ({
   }, [draft.key, editing, onEditingChange]);
   if (editing) {
     return (
-      <li className={styles["unsent-draft-item-editing"]}>
+      <li>
         <DraftSurfaceEditor resolved={draft} onClose={() => setEditing(false)} />
       </li>
     );
   }
   return (
-    <li className={styles["unsent-draft-item"]}>
+    <li className={reviewBarClasses.unsentDraftItem}>
       <button
         type="button"
-        className={styles["unsent-draft-jump"]}
+        className={reviewBarClasses.unsentDraftJump}
         onClick={() => jumpToDraft(draft)}
       >
-        <span className={styles["unsent-draft-loc"]}>
+        <span className={reviewBarClasses.unsentDraftLoc}>
           <PenLine size={11} aria-hidden="true" />
           {draft.locationLabel}
         </span>
-        <span className={styles["unsent-draft-snippet"]}>{draft.snippet}</span>
+        <span className={reviewBarClasses.unsentDraftSnippet}>{draft.snippet}</span>
       </button>
-      <span className={cx("btn-row btn-row-tight", styles["unsent-draft-actions"])}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
+      <span className={reviewBarClasses.unsentDraftActions}>
+        <Button
+          variant="ghost"
+          size="sm"
           aria-label={`Edit draft on ${draft.locationLabel}`}
           onClick={() => setEditing(true)}
         >
           Edit
-        </button>
+        </Button>
         <Tooltip content="Copy markdown">
-          <button
-            type="button"
-            className={cx("btn btn-ghost btn-icon-btn", styles["unsent-draft-action"])}
+          <IconButton
+            variant="ghost"
+            icon={<Copy size={13} aria-hidden="true" />}
             aria-label={`Copy draft on ${draft.locationLabel}`}
             onClick={() => copyCommentMarkdown(draft.entry.text)}
-          >
-            <Copy size={13} aria-hidden="true" />
-          </button>
+          />
         </Tooltip>
         <Tooltip content="Discard draft">
           <button
             type="button"
-            className={cx("btn btn-ghost btn-icon-btn", styles["unsent-draft-discard"])}
+            data-variant="ghost"
+            className={cx(button({ variant: "ghost", icon: true }), unsentDraftDiscardClass)}
             aria-label={`Discard draft on ${draft.locationLabel}`}
             onClick={() => discardDraft(draft.key)}
           >
@@ -202,11 +501,10 @@ const PendingCommentRow = ({
   return (
     <li>
       <div
-        className={cx(
-          styles["review-bar-pending-item"],
-          line === null && styles["review-bar-pending-item-unanchored"],
-          showEditor && styles["review-bar-pending-item-editing"],
-        )}
+        data-pending-item=""
+        className={pendingItemRecipe({
+          state: showEditor ? "editing" : line === null ? "unanchored" : "default",
+        })}
         role={line === null || showEditor ? undefined : "button"}
         tabIndex={line === null || showEditor ? undefined : 0}
         onClick={line === null || showEditor ? undefined : jump}
@@ -222,14 +520,14 @@ const PendingCommentRow = ({
               }
         }
       >
-        <div className={styles["review-bar-pending-head"]}>
-          <span className={styles["review-bar-pending-loc"]}>
+        <div className={reviewBarClasses.pendingHead}>
+          <span className={reviewBarClasses.pendingLoc}>
             {line === null ? `${comment.path} (no line anchor)` : `${comment.path}:${line}`}
             {comment.local && <LocalChip />}
           </span>
           {!showEditor && (
             <span
-              className={styles["review-bar-pending-actions"]}
+              className={reviewBarClasses.pendingActions}
               onClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => event.stopPropagation()}
             >
@@ -255,7 +553,7 @@ const PendingCommentRow = ({
             onSave={save}
           />
         ) : (
-          <span className={styles["review-bar-pending-snippet"]}>
+          <span data-pending-snippet="" className={reviewBarClasses.pendingSnippet}>
             {commentSnippet(comment.body)}
           </span>
         )}
@@ -356,23 +654,23 @@ export const ReviewBar = (): ReactNode => {
         backdrop
         trap="manual"
         aria-label="Review"
-        className={styles["review-bar"]}
+        className={reviewBarClasses.sheet}
       >
-        <div className={styles["drawer-head"]}>
+        <div className={reviewBarClasses.drawerHead}>
           <strong>Submit review</strong>
           <Button variant="ghost" onClick={close}>
             Close
           </Button>
         </div>
         {query.isError ? (
-          <div className={styles["review-error"]}>
+          <div className={reviewBarClasses.reviewError}>
             Couldn't load review data from GitHub
             {query.error instanceof Error ? ` — ${query.error.message}` : ""}. Submitting is
             disabled until it loads.
             <Button onClick={() => void query.refetch()}>Retry</Button>
           </div>
         ) : (
-          <LoadingLine text="Loading review data…" size="sm" className="loc loading-line-inline" />
+          <LoadingLine text="Loading review data…" size="sm" inline />
         )}
       </Sheet>
     );
@@ -418,10 +716,10 @@ export const ReviewBar = (): ReactNode => {
       backdrop
       trap="manual"
       aria-label="Review"
-      className={styles["review-bar"]}
+      className={reviewBarClasses.sheet}
     >
-      <div className={styles["drawer-head"]}>
-        <strong>
+      <div className={reviewBarClasses.drawerHead}>
+        <strong className={reviewBarClasses.drawerTitle}>
           Submit review
           {pendingCount > 0 && (
             <Tooltip content="Unsubmitted review comments">
@@ -436,19 +734,19 @@ export const ReviewBar = (): ReactNode => {
       {!hasPending &&
         unsentDrafts.length === 0 &&
         (!review.heldOutbox || review.heldOutbox.length === 0) && (
-          <div className="loc">No pending review — comments in the diff start one.</div>
+          <Text as="div">No pending review — comments in the diff start one.</Text>
         )}
       {review.heldOutbox && review.heldOutbox.length > 0 && (
-        <div className={styles["held-outbox"]} aria-label="Held outbox comments">
+        <div className={reviewBarClasses.heldOutbox} aria-label="Held outbox comments">
           {review.heldOutbox.map((group, idx) => {
             const isLegacy = group.owner === null;
             const text = isLegacy
               ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${session?.viewerLogin ?? "me"}, or discard`
               : `${plural(group.count, "comment", "comments")} queued as @${group.owner?.login} — sign in as @${group.owner?.login} to send ${group.count === 1 ? "it" : "them"}, or discard`;
             return (
-              <div key={idx} className={styles["held-outbox-item"]}>
-                <div className={styles["held-outbox-text"]}>{text}</div>
-                <div className={cx("btn-row btn-row-tight", styles["held-outbox-actions"])}>
+              <div key={idx} className={reviewBarClasses.heldOutboxItem}>
+                <div className={reviewBarClasses.heldOutboxText}>{text}</div>
+                <div className={reviewBarClasses.heldOutboxActions}>
                   {isLegacy && (
                     <Button
                       variant="primary"
@@ -472,14 +770,14 @@ export const ReviewBar = (): ReactNode => {
         </div>
       )}
       {unsentDrafts.length > 0 && (
-        <div className={styles["unsent-drafts"]} role="region" aria-label="Unsent drafts">
-          <div className={styles["unsent-drafts-head"]}>
+        <div className={reviewBarClasses.unsentDrafts} role="region" aria-label="Unsent drafts">
+          <div className={reviewBarClasses.unsentDraftsHead}>
             <span>
               {plural(unsentDrafts.length, "unsent draft", "unsent drafts")} — post or discard
               before submitting
             </span>
           </div>
-          <ul className={styles["unsent-drafts-list"]} aria-label="Unsent draft list">
+          <ul className={reviewBarClasses.unsentDraftsList} aria-label="Unsent draft list">
             {unsentDrafts.map((draft) => (
               <UnsentDraftRow key={draft.key} draft={draft} onEditingChange={handleEditingChange} />
             ))}
@@ -487,7 +785,7 @@ export const ReviewBar = (): ReactNode => {
         </div>
       )}
       {pending.length > 0 && (
-        <ul className={styles["review-bar-pending"]} aria-label="Pending comments">
+        <ul className={reviewBarClasses.pendingList} aria-label="Pending comments">
           {pending.map((comment) => (
             <PendingCommentRow
               key={comment.id}
@@ -524,15 +822,9 @@ export const ReviewBar = (): ReactNode => {
       {/* The body saves on blur, so there is no button to put the pending state
           on — but submitting before that write lands would send a stale body,
           which is why `busy` includes it. */}
-      {savingBody && (
-        <LoadingLine
-          text="Saving the overall comment…"
-          size="sm"
-          className="loc loading-line-inline"
-        />
-      )}
-      <div className={styles["drawer-actions"]}>
-        <div className={styles["drawer-submit-row"]}>
+      {savingBody && <LoadingLine text="Saving the overall comment…" size="sm" inline />}
+      <div className={reviewBarClasses.drawerActions}>
+        <div className={reviewBarClasses.drawerSubmitRow}>
           {EVENTS.map((entry) => {
             const eventBusy = submitting === entry.value;
             const editingComment = editingIds.size > 0;
@@ -554,7 +846,7 @@ export const ReviewBar = (): ReactNode => {
               blocked ??
               (editingComment ? "Save or cancel your open comment edit before submitting" : null) ??
               unsentDraftReason;
-            const button = (
+            const submitBtn = (
               <Button
                 key={entry.value}
                 variant="default"
@@ -567,14 +859,14 @@ export const ReviewBar = (): ReactNode => {
             );
             return disabledTooltip !== null ? (
               <Tooltip key={entry.value} content={disabledTooltip}>
-                {button}
+                {submitBtn}
               </Tooltip>
             ) : (
-              button
+              submitBtn
             );
           })}
         </div>
-        <div className={styles["drawer-discard-row"]}>
+        <div className={reviewBarClasses.drawerDiscardRow}>
           <Button
             variant="ghost"
             size="sm"

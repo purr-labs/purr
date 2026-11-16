@@ -1,10 +1,95 @@
 import { forwardRef, useState, type ElementType, type ReactElement, type ReactNode } from "react";
 import { Menu as BaseMenu } from "@base-ui/react";
 import { Check } from "lucide-react";
-import { cx } from "../../lib/cx.ts";
+import { css, cx, sva } from "styled-system/css";
 import { useDismissible } from "../../lib/dismissStack.ts";
 import { Surface, type SurfaceTone } from "../Surface/Surface.tsx";
-import styles from "./Menu.module.css";
+
+const menuRecipe = sva({
+  slots: [
+    "popup",
+    "item",
+    "itemIcon",
+    "itemLabel",
+    "itemShortcut",
+    "groupLabel",
+    "separatorWrap",
+    "separator",
+    "indicator",
+  ],
+  base: {
+    popup: {
+      boxSizing: "border-box",
+      padding: "2",
+    },
+    item: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+      paddingBlock: "2",
+      paddingInline: "4",
+      borderRadius: "sm",
+      cursor: "pointer",
+      userSelect: "none",
+      outline: "[none]",
+      border: "none",
+      background: "transparent",
+      color: "text",
+      font: "[inherit]",
+      width: "full",
+      textAlign: "left",
+      transition: "[none]",
+      "&:hover, &:focus-visible, &[data-highlighted]": {
+        background: "selection.quiet",
+      },
+      "&[data-checked]": {
+        fontWeight: "medium",
+      },
+    },
+    itemIcon: {
+      flex: "none",
+      display: "inline-flex",
+      alignItems: "center",
+    },
+    itemLabel: {
+      flex: "[1]",
+    },
+    itemShortcut: {
+      flex: "none",
+      color: "text.muted",
+      fontSize: "small",
+    },
+    groupLabel: {
+      paddingBlockStart: "3",
+      paddingBlockEnd: "2",
+      paddingInline: "4",
+      fontSize: "small",
+      fontWeight: "semibold",
+      color: "text.muted",
+      userSelect: "none",
+    },
+    separatorWrap: {
+      paddingBlock: "2",
+    },
+    separator: {
+      height: "[1px]",
+      background: "hairline",
+    },
+    indicator: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "[14px]",
+      flex: "none",
+      fontSize: "small",
+      "&:not([data-checked])": {
+        visibility: "hidden",
+      },
+    },
+  },
+});
+
+const menuClasses = menuRecipe();
 
 export function MenuRoot({
   open: controlledOpen,
@@ -45,11 +130,14 @@ export const MenuSeparator = forwardRef<HTMLDivElement, BaseMenu.Separator.Props
   function MenuSeparator({ className, ...props }, ref) {
     const sepClassName = typeof className === "string" ? className : undefined;
     return (
-      <BaseMenu.Separator
-        ref={ref}
-        className={cx(styles["menu-separator"], sepClassName)}
-        {...props}
-      />
+      <div role="none" className={menuClasses.separatorWrap}>
+        <BaseMenu.Separator
+          ref={ref}
+          data-menu-part="separator"
+          className={cx(menuClasses.separator, sepClassName)}
+          {...props}
+        />
+      </div>
     );
   },
 );
@@ -60,7 +148,8 @@ export const MenuGroupLabel = forwardRef<HTMLDivElement, BaseMenu.GroupLabel.Pro
     return (
       <BaseMenu.GroupLabel
         ref={ref}
-        className={cx(styles["menu-group-label"], labelClassName)}
+        data-menu-part="group-label"
+        className={cx(menuClasses.groupLabel, labelClassName)}
         {...props}
       />
     );
@@ -90,7 +179,7 @@ export const MenuPopup = forwardRef<HTMLDivElement, MenuPopupProps>(function Men
             tone={tone}
             as={as}
             {...popupProps}
-            className={cx(styles["menu-popup"], popupClassName, selfClassName)}
+            className={cx(menuClasses.popup, popupClassName, selfClassName)}
           >
             {children}
           </Surface>
@@ -100,22 +189,45 @@ export const MenuPopup = forwardRef<HTMLDivElement, MenuPopupProps>(function Men
   );
 });
 
+const menuDangerItemClass = css({
+  color: "red",
+});
+
 export interface MenuItemProps extends Omit<BaseMenu.Item.Props, "label"> {
   icon?: ReactNode;
   label?: ReactNode;
   shortcut?: ReactNode;
+  tone?: "default" | "danger";
 }
 
 export const MenuItem = forwardRef<HTMLElement, MenuItemProps>(function MenuItem(
-  { icon, label, shortcut, className, children, ...props },
+  { icon, label, shortcut, tone = "default", className, children, ...props },
   ref,
 ) {
   const itemClassName = typeof className === "string" ? className : undefined;
   return (
-    <BaseMenu.Item ref={ref} className={cx(styles["menu-item"], itemClassName)} {...props}>
-      {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
-      {label && <span className={styles["menu-item-label"]}>{label}</span>}
-      {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+    <BaseMenu.Item
+      ref={ref}
+      data-menu-part="item"
+      data-tone={tone}
+      className={cx(menuClasses.item, tone === "danger" && menuDangerItemClass, itemClassName)}
+      {...props}
+    >
+      {icon && (
+        <span data-menu-part="item-icon" className={menuClasses.itemIcon}>
+          {icon}
+        </span>
+      )}
+      {label && (
+        <span data-menu-part="item-label" className={menuClasses.itemLabel}>
+          {label}
+        </span>
+      )}
+      {shortcut && (
+        <span data-menu-part="item-shortcut" className={menuClasses.itemShortcut}>
+          {shortcut}
+        </span>
+      )}
       {children}
     </BaseMenu.Item>
   );
@@ -138,16 +250,33 @@ export const MenuRadioItem = forwardRef<HTMLElement, MenuRadioItemProps>(functio
   return (
     <BaseMenu.RadioItem
       ref={ref}
-      className={cx(styles["menu-item"], styles["menu-radio-item"], itemClassName)}
+      data-menu-part="radio-item"
+      className={cx(menuClasses.item, itemClassName)}
       closeOnClick={closeOnClick}
       {...props}
     >
-      <BaseMenu.RadioItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
+      <BaseMenu.RadioItemIndicator
+        keepMounted
+        data-menu-part="indicator"
+        className={menuClasses.indicator}
+      >
         {indicator ?? CHECK_MARK}
       </BaseMenu.RadioItemIndicator>
-      {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
-      {label && <span className={styles["menu-item-label"]}>{label}</span>}
-      {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+      {icon && (
+        <span data-menu-part="item-icon" className={menuClasses.itemIcon}>
+          {icon}
+        </span>
+      )}
+      {label && (
+        <span data-menu-part="item-label" className={menuClasses.itemLabel}>
+          {label}
+        </span>
+      )}
+      {shortcut && (
+        <span data-menu-part="item-shortcut" className={menuClasses.itemShortcut}>
+          {shortcut}
+        </span>
+      )}
       {children}
     </BaseMenu.RadioItem>
   );
@@ -169,16 +298,33 @@ export const MenuCheckboxItem = forwardRef<HTMLElement, MenuCheckboxItemProps>(
     return (
       <BaseMenu.CheckboxItem
         ref={ref}
-        className={cx(styles["menu-item"], styles["menu-radio-item"], itemClassName)}
+        data-menu-part="checkbox-item"
+        className={cx(menuClasses.item, itemClassName)}
         closeOnClick={closeOnClick}
         {...props}
       >
-        <BaseMenu.CheckboxItemIndicator keepMounted className={styles["menu-radio-indicator"]}>
+        <BaseMenu.CheckboxItemIndicator
+          keepMounted
+          data-menu-part="indicator"
+          className={menuClasses.indicator}
+        >
           {indicator ?? CHECK_MARK}
         </BaseMenu.CheckboxItemIndicator>
-        {icon && <span className={styles["menu-item-icon"]}>{icon}</span>}
-        {label && <span className={styles["menu-item-label"]}>{label}</span>}
-        {shortcut && <span className={styles["menu-item-shortcut"]}>{shortcut}</span>}
+        {icon && (
+          <span data-menu-part="item-icon" className={menuClasses.itemIcon}>
+            {icon}
+          </span>
+        )}
+        {label && (
+          <span data-menu-part="item-label" className={menuClasses.itemLabel}>
+            {label}
+          </span>
+        )}
+        {shortcut && (
+          <span data-menu-part="item-shortcut" className={menuClasses.itemShortcut}>
+            {shortcut}
+          </span>
+        )}
         {children}
       </BaseMenu.CheckboxItem>
     );

@@ -456,7 +456,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       "Add pagerduty link to contacts",
     );
 
-    const unplacedDetails = container.querySelector("details.unplaced-threads");
+    const unplacedDetails = container.querySelector("details[data-unplaced-threads]");
     expect(unplacedDetails?.textContent).toContain("Old outdated note");
   });
 
@@ -1789,7 +1789,6 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
       section.className = "file-section";
       section.setAttribute("data-section-path", MD_PATH);
       const toolbar = document.createElement("div");
-      toolbar.className = "rendered-raw-toolbar";
       toolbar.setAttribute("data-rendered-raw-toolbar", "");
       vi.spyOn(toolbar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 800, 38));
       const table = document.createElement("table");
@@ -1974,7 +1973,7 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
     // In a fully added file, list/blockquote-nested fence and table rows carry the exact same
     // add classes, gutter/prose-cell backgrounds, and reviewed ✓ cue as top-level fence rows
     const here = dirname(fileURLToPath(import.meta.url));
-    const diffCss = readFileSync(resolve(here, "../styles/diff.css"), "utf8");
+    const diffCss = readFileSync(resolve(here, "../styles/diff-canvas.css"), "utf8");
     const baseRowTints = diffCss.slice(
       diffCss.indexOf("tr.add td.code"),
       diffCss.indexOf("tr.add:where"),
@@ -2482,12 +2481,12 @@ describe("DiffPane rendered markdown view (Part 2)", () => {
 
   it("renders fenced code blocks as one continuous card on td.md-prose-cell with no per-line vertical scrollbars, no separator borders between consecutive rows, and stable hover metrics", () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const conversationCss = readFileSync(resolve(here, "../styles/conversation.css"), "utf8");
+    const conversationCss = readFileSync(resolve(here, "../styles/prose.css"), "utf8");
     const commentBodyPreCss = conversationCss.slice(
       conversationCss.indexOf(".comment-body pre {"),
       conversationCss.indexOf(".comment-body :not(pre)"),
     );
-    const diffCss = readFileSync(resolve(here, "../styles/diff.css"), "utf8");
+    const diffCss = readFileSync(resolve(here, "../styles/diff-canvas.css"), "utf8");
     const focusCss = diffCss.slice(
       diffCss.indexOf("tr.focus td.code"),
       diffCss.indexOf("mark.intraline"),
@@ -4025,12 +4024,12 @@ describe("DiffPane split rendered markdown view (Part 3)", () => {
 
   it("styles Split fence cells as per-column cards with first/last edges, no inner pre borders or scrollbars, and leaves opposite gap cells unstyled", () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const conversationCss = readFileSync(resolve(here, "../styles/conversation.css"), "utf8");
+    const conversationCss = readFileSync(resolve(here, "../styles/prose.css"), "utf8");
     const commentBodyPreCss = conversationCss.slice(
       conversationCss.indexOf(".comment-body pre {"),
       conversationCss.indexOf(".comment-body :not(pre)"),
     );
-    const diffCss = readFileSync(resolve(here, "../styles/diff.css"), "utf8");
+    const diffCss = readFileSync(resolve(here, "../styles/diff-canvas.css"), "utf8");
     const baseRowTints = diffCss.slice(
       diffCss.indexOf("tr.add td.code"),
       diffCss.indexOf("tr.add:where"),

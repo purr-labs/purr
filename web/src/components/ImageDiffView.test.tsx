@@ -322,12 +322,12 @@ describe("ImageDiffView", () => {
     Object.defineProperty(afterImg, "naturalHeight", { value: 24, configurable: true });
     fireEvent.load(afterImg);
 
-    // Default is Fit: image has image-fit class
-    expect(afterImg.className).toContain("image-fit");
+    // Default is Fit: image has data-image-fit
+    expect(afterImg.getAttribute("data-image-fit")).toBe("true");
 
     // Click 1x
     fireEvent.click(screen.getByRole("radio", { name: "1x" }));
-    expect(afterImg.className).not.toContain("image-fit");
+    expect(afterImg.hasAttribute("data-image-fit")).toBe(false);
     expect(afterImg.style.width).toBe("24px");
     expect(afterImg.style.height).toBe("24px");
 
@@ -348,7 +348,7 @@ describe("ImageDiffView", () => {
 
     // Click Fit again
     fireEvent.click(screen.getByRole("radio", { name: "Fit" }));
-    expect(afterImg.className).toContain("image-fit");
+    expect(afterImg.getAttribute("data-image-fit")).toBe("true");
   });
 
   it("remembers comparison mode and zoom globally across image files", () => {

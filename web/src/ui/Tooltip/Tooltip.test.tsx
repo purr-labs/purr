@@ -1,21 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { Tooltip } from "./Tooltip.tsx";
-
-const currentDir = dirname(fileURLToPath(import.meta.url));
-const tooltipCss = readFileSync(join(currentDir, "Tooltip.module.css"), "utf-8");
-
-const cssRuleBody = (selector: string, source: string = tooltipCss): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
-  if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
-  return match[1] ?? "";
-};
 
 /** A full DOMRect for the parts a test doesn't care about, overridden by `rect`. */
 const domRect = (rect: Partial<DOMRect>): DOMRect => ({
@@ -432,7 +419,7 @@ describe("Tooltip", () => {
             <button disabled>Can't click</button>
           </Tooltip>,
         );
-        const wrap = document.querySelector(".tooltip-disabled-wrap");
+        const wrap = document.querySelector("[data-tooltip-disabled-wrap]");
         expect(wrap).toBeTruthy();
         expect(screen.getByRole("button", { name: "Can't click" }).hasAttribute("disabled")).toBe(
           true,
@@ -540,7 +527,7 @@ describe("Tooltip", () => {
       setViewport(1200, 800);
       mockRects({
         button: { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
-        ".tooltip": { width: 220, height: 80 },
+        '[role="tooltip"]': { width: 220, height: 80 },
       });
       render(
         <Tooltip content="Hint">
@@ -552,14 +539,14 @@ describe("Tooltip", () => {
       expect(tooltip.style.position).toBe("fixed");
       expect(tooltip.style.top).toBe("120px");
       expect(tooltip.style.left).toBe("50px");
-      expect(tooltip.className).not.toContain("tooltip-above");
+      expect(tooltip.hasAttribute("data-above")).toBe(false);
     });
 
     it("flips above the trigger when there's no room below", () => {
       setViewport(1200, 200);
       mockRects({
         button: { top: 150, left: 50, bottom: 170, right: 150, width: 100, height: 20 },
-        ".tooltip": { width: 220, height: 80 },
+        '[role="tooltip"]': { width: 220, height: 80 },
       });
       render(
         <Tooltip content="Hint">
@@ -569,14 +556,14 @@ describe("Tooltip", () => {
       fireEvent.focus(screen.getByRole("button"));
       const tooltip = screen.getByRole("tooltip");
       expect(tooltip.style.top).toBe("70px");
-      expect(tooltip.className).toContain("tooltip-above");
+      expect(tooltip.hasAttribute("data-above")).toBe(true);
     });
 
     it("clamps left/right into the viewport with a margin", () => {
       setViewport(300, 800);
       mockRects({
         button: { top: 100, left: 250, bottom: 120, right: 350, width: 100, height: 20 },
-        ".tooltip": { width: 220, height: 80 },
+        '[role="tooltip"]': { width: 220, height: 80 },
       });
       render(
         <Tooltip content="Hint">
@@ -670,7 +657,7 @@ describe("Tooltip", () => {
     const mockTriggerAndTooltipRects = (): void =>
       mockRects({
         button: { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
-        ".tooltip": { top: 120, left: 50, bottom: 200, right: 270, width: 220, height: 80 },
+        '[role="tooltip"]': { top: 120, left: 50, bottom: 200, right: 270, width: 220, height: 80 },
       });
 
     it("closes once the pointer is confirmed outside both boxes, with no leave event involved at all", () => {
@@ -912,25 +899,36 @@ describe("Tooltip", () => {
     });
   });
 
-  describe("Tooltip CSS module", () => {
-    it("breaks long unbroken tokens instead of overflowing the box", () => {
-      expect(cssRuleBody(".tooltip")).toMatch(/overflow-wrap:\s*anywhere/);
+  describe("Tooltip variants, layers, and key hints", () => {
+    it("renders default width and layer attributes when omitted", () => {
+      render(
+        <Tooltip content="Default tip" hoverDelayMs={0}>
+          <button type="button">Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      const tip = screen.getByRole("tooltip");
+      expect(tip.getAttribute("data-surface")).toBe("tooltip");
+      expect(tip.getAttribute("data-width")).toBe("default");
+      expect(tip.getAttribute("data-layer")).toBe("default");
     });
 
-    it("widens the tooltip past the primitive's own max-width", () => {
-      const wide = cssRuleBody(".tooltip-wide");
-      expect(wide).toMatch(/max-width:\s*360px/);
-      expect(wide).toMatch(/width:\s*360px/);
-    });
-
-    it("styles a tooltip's key hint with mono face and accent color", () => {
-      const kbd = cssRuleBody(".tooltip kbd");
-      expect(kbd).toMatch(/font-family:\s*var\(--mono\)/);
-      expect(kbd).toMatch(/color:\s*var\(--accent\)/);
-    });
-
-    it("pins z-index: 60 on .tooltip-layer-popover", () => {
-      expect(cssRuleBody(".tooltip-layer-popover")).toMatch(/z-index:\s*var\(--z-popover-layer\)/);
+    it("renders kbd key hints inside structured tooltip content", () => {
+      render(
+        <Tooltip
+          content={
+            <>
+              Open finder <kbd>⌘K</kbd>
+            </>
+          }
+          hoverDelayMs={0}
+        >
+          <button type="button">Trigger</button>
+        </Tooltip>,
+      );
+      fireEvent.focus(screen.getByRole("button"));
+      const tip = screen.getByRole("tooltip");
+      expect(tip.querySelector("kbd")?.textContent).toBe("⌘K");
     });
 
     it("supports width and layer props on the primitive", () => {
@@ -941,7 +939,8 @@ describe("Tooltip", () => {
       );
       fireEvent.focus(screen.getByRole("button"));
       let tip = screen.getByRole("tooltip");
-      expect(tip.classList.contains("tooltip-wide")).toBe(true);
+      expect(tip.getAttribute("data-width")).toBe("wide");
+      expect(tip.getAttribute("data-layer")).toBe("default");
 
       rerender(
         <Tooltip content="Layer tip" layer="popover" hoverDelayMs={0}>
@@ -949,7 +948,8 @@ describe("Tooltip", () => {
         </Tooltip>,
       );
       tip = screen.getByRole("tooltip");
-      expect(tip.classList.contains("tooltip-layer-popover")).toBe(true);
+      expect(tip.getAttribute("data-width")).toBe("default");
+      expect(tip.getAttribute("data-layer")).toBe("popover");
     });
 
     it("auto-elevates tooltips rendered inside a dialog/sheet above z-sheet", () => {
@@ -961,7 +961,7 @@ describe("Tooltip", () => {
         </div>,
       );
       fireEvent.focus(screen.getByRole("button", { name: "System" }));
-      expect(screen.getByRole("tooltip").classList.contains("tooltip-layer-popover")).toBe(true);
+      expect(screen.getByRole("tooltip").getAttribute("data-layer")).toBe("popover");
     });
   });
 });

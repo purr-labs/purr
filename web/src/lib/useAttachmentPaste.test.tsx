@@ -301,7 +301,7 @@ describe("through MarkdownEditor", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     await waitFor(() => {
-      expect(document.querySelector(".md-editor-preview img")?.getAttribute("src")).toBe(
+      expect(document.querySelector("[data-md-editor-preview] img")?.getAttribute("src")).toBe(
         "https://x.test/p.png",
       );
     });

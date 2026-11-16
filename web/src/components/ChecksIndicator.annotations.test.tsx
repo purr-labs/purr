@@ -155,7 +155,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     expect(chip).toBeTruthy();
     fireEvent.mouseEnter(chip!);
 
@@ -216,7 +216,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     const expandBtn = screen.getByRole("button", { name: /Expand annotations for CI \/ lint/i });
@@ -284,7 +284,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     const expandBtn = screen.getByRole("button", { name: /Expand annotations for CI \/ lint/i });
@@ -346,14 +346,14 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     const expandBtn = screen.getByRole("button", { name: /Expand annotations for CI \/ lint/i });
     fireEvent.click(expandBtn);
 
     expect(screen.getByText("Lint failure without title")).toBeTruthy();
-    expect(container.querySelector(".annotation-title")).toBeNull();
+    expect(container.querySelector("[data-annotation-title]")).toBeNull();
   });
 
   it("renders run output.title next to the check name when present", () => {
@@ -402,7 +402,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     expect(screen.getByText("3 lint errors")).toBeTruthy();
@@ -454,7 +454,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     // Details summary exists and is collapsed
@@ -518,7 +518,7 @@ describe("ChecksIndicator annotations", () => {
       },
     );
 
-    const chip = container.querySelector<HTMLElement>(".checks-chip");
+    const chip = container.querySelector<HTMLElement>("[data-checks-chip]");
     fireEvent.mouseEnter(chip!);
 
     expect(screen.getByText("Clean run")).toBeTruthy();
@@ -558,7 +558,7 @@ describe("ChecksIndicator annotations", () => {
       client,
       session,
     });
-    fireEvent.mouseEnter(container.querySelector<HTMLElement>(".checks-chip")!);
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>("[data-checks-chip]")!);
 
     expect(screen.queryByText(/1 error/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Expand annotations/i })).toBeNull();
@@ -608,7 +608,7 @@ describe("ChecksIndicator annotations", () => {
       <ChecksIndicator rollup={rollup} session={session} annotationsData={annotationsData} />,
       { session },
     );
-    fireEvent.mouseEnter(container.querySelector<HTMLElement>(".checks-chip")!);
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>("[data-checks-chip]")!);
 
     // Labelled apart, as GitHub does, because the bare names collide.
     expect(screen.getByText("ci / test")).toBeTruthy();
@@ -647,13 +647,13 @@ describe("ChecksIndicator annotations", () => {
 
     // The poller already reports the pushed head B; the annotations are HEAD's.
     const pushed = render("b000000000000000000000000000000000000000");
-    fireEvent.mouseEnter(pushed.container.querySelector<HTMLElement>(".checks-chip")!);
+    fireEvent.mouseEnter(pushed.container.querySelector<HTMLElement>("[data-checks-chip]")!);
     expect(screen.queryByText(/1 error/)).toBeNull();
     pushed.unmount();
 
     // Rows and annotations describing the same commit do pair up.
     const same = render(HEAD);
-    fireEvent.mouseEnter(same.container.querySelector<HTMLElement>(".checks-chip")!);
+    fireEvent.mouseEnter(same.container.querySelector<HTMLElement>("[data-checks-chip]")!);
     expect(screen.getByText(/1 error/)).toBeTruthy();
   });
 
@@ -678,7 +678,7 @@ describe("ChecksIndicator annotations", () => {
       { session },
     );
 
-    fireEvent.mouseEnter(container.querySelector<HTMLElement>(".checks-chip")!);
+    fireEvent.mouseEnter(container.querySelector<HTMLElement>("[data-checks-chip]")!);
     expect(screen.getByRole("status").textContent).toBe("Loading more checks…");
 
     rerender(

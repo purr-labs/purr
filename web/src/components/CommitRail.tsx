@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
+import { css, cva } from "styled-system/css";
 
 import type { ChecksRollupPayload, LastReviewPayload, ScopeBaselineReason } from "@purr/api-types";
 
@@ -16,13 +17,217 @@ import { countsForReview } from "../lib/reviewProgress.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useCommitChecks, useRangeViewFailed, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
+import { Tooltip } from "@/ui";
 import { useCloneHistory } from "./HistoryIndicator.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import { shallowNoteOf, ShallowNoteText, useShallowNote } from "./BaselineNote.tsx";
+import {
+  sbDirLabelClass,
+  sbGroupClass,
+  sbLeadClass,
+  sbMetaClass,
+  sbNameClass,
+  sbRowBaseStyles,
+  sbSubClass,
+} from "./sidebarListStyles.ts";
+
+const commitRowRecipe = cva({
+  base: {
+    ...sbRowBaseStyles,
+    height: "[40px]",
+    alignContent: "center",
+  },
+  variants: {
+    expanded: {
+      true: {
+        height: "auto",
+        minHeight: "[40px]",
+        paddingTop: "2",
+        paddingBottom: "3",
+        alignContent: "start",
+      },
+      false: {},
+    },
+    selected: {
+      true: {
+        background: "selection.quiet",
+        color: "text",
+        "& [data-sb-lead]": {
+          color: "text.muted",
+        },
+      },
+      false: {},
+    },
+    inert: {
+      true: {
+        cursor: "default",
+        opacity: "[0.7]",
+        "&:hover": {
+          background: "transparent",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    expanded: false,
+    selected: false,
+    inert: false,
+  },
+});
+
+const commitCountRecipe = cva({
+  base: {
+    fontSize: "small",
+    fontVariantNumeric: "tabular-nums",
+    color: "text.muted",
+    alignSelf: "center",
+  },
+  variants: {
+    done: {
+      true: {
+        color: "green",
+        "[data-sidebar]:focus-within [data-sb-row][data-selected='true'] &": {
+          color: "accent.fg",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    done: false,
+  },
+});
+
+const commitRailClass = css({
+  listStyle: "none",
+  flex: "[0 1 var(--sidebar-split, 40%)]",
+  minHeight: "[0]",
+  overflowY: "auto",
+  scrollbarGutter: "stable",
+  borderBottom: "none",
+  paddingTop: "2",
+  paddingInline: "4",
+  paddingBottom: "0",
+  scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
+  scrollbarWidth: "thin",
+});
+
+const commitDotClass = css({
+  width: "[8px]",
+  height: "[8px]",
+  borderRadius: "full",
+  background: "text.muted",
+  opacity: "[0.55]",
+  display: "block",
+});
+
+const commitSubjectClass = css({
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+});
+
+const commitSubjectRowClass = css({
+  display: "flex",
+  alignItems: "baseline",
+  gap: "2",
+  minWidth: "[0]",
+  "& [data-commit-subject]": {
+    flex: "[1]",
+    minWidth: "[0]",
+  },
+});
+
+const commitExpandClass = css({
+  flex: "none",
+  border: "none",
+  background: "transparent",
+  color: "text.muted",
+  cursor: "pointer",
+  fontSize: "small",
+  lineHeight: "[1]",
+  paddingBlock: "0",
+  paddingInline: "2",
+  borderRadius: "sm",
+  "&:hover": {
+    background: "control.bg",
+    color: "text",
+  },
+});
+
+const commitCopyClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  verticalAlign: "middle",
+  border: "none",
+  background: "transparent",
+  color: "inherit",
+  cursor: "pointer",
+  paddingBlock: "px",
+  paddingInline: "1",
+  borderRadius: "xs",
+  lineHeight: "[1]",
+  opacity: "[0.6]",
+  "&:hover, &:focus-visible": {
+    opacity: "[1]",
+    background: "control.bg",
+    color: "text",
+  },
+  "[data-sb-row]:hover &": {
+    opacity: "[0.85]",
+    "&:hover": {
+      opacity: "[1]",
+    },
+  },
+  "[data-sb-row]:focus-within &": {
+    opacity: "[0.85]",
+    "&:hover": {
+      opacity: "[1]",
+    },
+  },
+});
+
+const commitBodyClass = css({
+  gridColumn: "[1 / -1]",
+  // Body block spacing between header sub-line and next row
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginBlockStart: "2",
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginBlockEnd: "1",
+  paddingBlock: "3",
+  paddingInline: "4",
+  background: "bg.sunken",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline.soft",
+  borderRadius: "sm",
+  fontFamily: "mono",
+  fontSize: "small",
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-word",
+  overflowWrap: "anywhere",
+  color: "text",
+  userSelect: "text",
+  maxHeight: "[200px]",
+  overflowY: "auto",
+  overscrollBehavior: "contain",
+});
+
+const sinceMonoClass = css({
+  fontFamily: "mono",
+  color: "text.muted",
+});
+
+const prRelativeIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
 
 /**
  * Copies a commit's full OID to the clipboard, preventing event propagation
@@ -83,7 +288,7 @@ export const BASELINE_REASON_TEXT: Record<ScopeBaselineReason, string> = {
 export const PrRelativeIcon = ({ baseRefName }: { baseRefName: string }): ReactNode => (
   <Tooltip content={`Only this PR's changes. Changes merged in from ${baseRefName} are hidden.`}>
     <svg
-      className="i sm pr-relative-icon"
+      className={prRelativeIconClass}
       viewBox="0 0 16 16"
       width="14"
       height="14"
@@ -134,6 +339,8 @@ const SinceReviewEntry = ({
   const short = last.reviewedShort;
   const retry = failed && pr && selectable !== null ? () => retryScopeView(pr, selectable) : null;
   const inert = selectable === null;
+  const isSelected = !inert && scope === selectable;
+  const done = total > 0 && reviewed === total;
   const reasonSuffix = shallowNote?.spinning
     ? ` — ${shallowNote.tooltip}`
     : last.baselineReason
@@ -144,9 +351,12 @@ const SinceReviewEntry = ({
       content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
     >
       <li
-        className={`sb-row sb-row-two two commit ${inert ? "sb-inert commit-inert" : ""} ${
-          !inert && scope === selectable ? "sb-sel active" : ""
-        }`}
+        data-sb-row=""
+        data-row-two="true"
+        data-commit-row=""
+        data-inert={inert ? "true" : undefined}
+        data-selected={isSelected ? "true" : undefined}
+        className={commitRowRecipe({ inert, selected: isSelected })}
         tabIndex={inert ? undefined : 0}
         // Unselectable states stay in the rail (they explain themselves) but
         // are not buttons: no click, no pointer.
@@ -161,15 +371,15 @@ const SinceReviewEntry = ({
               },
             })}
       >
-        <span className="sb-lead lead">
+        <span data-sb-lead="" className={sbLeadClass}>
           <HistoryIcon />
         </span>
-        <span className="sb-name commit-subject">
-          <strong>Since my review</strong> · <span className="muted mono">{short}</span>
+        <span data-sb-name="" className={`${sbNameClass} ${commitSubjectClass}`}>
+          <strong>Since my review</strong> · <span className={sinceMonoClass}>{short}</span>
           {last.baseline === "replayed" && <PrRelativeIcon baseRefName={session.pr.baseRefName} />}
         </span>
         {(view || shallowNote?.spinning) && (
-          <span className="sb-meta commit-meta">
+          <span data-sb-meta="" className={sbMetaClass}>
             {view && (
               <>
                 <ChurnWidget
@@ -178,7 +388,10 @@ const SinceReviewEntry = ({
                   breakdown={view.churn}
                 />
                 <span
-                  className={`sb-count count commit-badge ${total > 0 && reviewed === total ? "done" : ""}`}
+                  data-sb-count=""
+                  data-commit-badge=""
+                  data-done={done ? "true" : undefined}
+                  className={commitCountRecipe({ done })}
                 >
                   {reviewed}/{total}
                 </span>
@@ -187,7 +400,7 @@ const SinceReviewEntry = ({
             {shallowNote?.spinning && <Spinner size="sm" />}
           </span>
         )}
-        <span className="sb-sub sub commit-sub">
+        <span data-sb-sub="" className={sbSubClass}>
           {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last)}
         </span>
       </li>
@@ -216,7 +429,7 @@ export const CommitRail = (): ReactNode => {
       return next;
     });
   };
-  if (!session) return <ul className="sb-srclist srclist commit-rail" />;
+  if (!session) return <ul data-commit-rail="" className={commitRailClass} />;
   const { commits, summary } = session;
   const allDone = summary.reviewed === summary.total && summary.total > 0;
   // A multi-commit scope highlights every commit it spans, GitHub-style — for
@@ -232,54 +445,62 @@ export const CommitRail = (): ReactNode => {
     parseScope(scope)?.kind !== "since" || rangeViewOf(session, scope)?.baseline === "exact";
   const span = isExactSince ? scopeIndexSpan(commits, scope) : null;
   return (
-    <ul className="sb-srclist srclist commit-rail">
-      <li className="sb-group group">Scopes</li>
+    <ul data-commit-rail="" className={commitRailClass}>
+      <li data-sb-group="" className={sbGroupClass}>
+        Scopes
+      </li>
       <li
-        className={`sb-row sb-row-two two commit ${scope === "head" ? "sb-sel active" : ""}`}
+        data-sb-row=""
+        data-row-two="true"
+        data-commit-row=""
+        data-selected={scope === "head" ? "true" : undefined}
+        className={commitRowRecipe({ selected: scope === "head" })}
         tabIndex={0}
         onClick={() => switchScope("head")}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") switchScope("head");
         }}
       >
-        <span className="sb-lead lead">
-          <svg
-            className="i sm"
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            fill="currentColor"
-            aria-hidden="true"
-          >
+        <span data-sb-lead="" className={sbLeadClass}>
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
             <path d="M7.177 3.073L9.573.677A.25.25 0 0110 .854v4.792a.25.25 0 01-.427.177L7.177 3.427a.25.25 0 010-.354zM3.75 2.5a.75.75 0 100 1.5.75.75 0 000-1.5zm-2.25.75a2.25 2.25 0 113 2.122v5.256a2.251 2.251 0 11-1.5 0V5.372A2.25 2.25 0 011.5 3.25zM11 2.5h-1V4h1a1 1 0 011 1v5.628a2.251 2.251 0 101.5 0V5A2.5 2.5 0 0011 2.5zm1 10.25a.75.75 0 111.5 0 .75.75 0 01-1.5 0zM3.75 12a.75.75 0 100 1.5.75.75 0 000-1.5z" />
           </svg>
         </span>
-        <span className="sb-name commit-subject">
+        <span data-sb-name="" className={`${sbNameClass} ${commitSubjectClass}`}>
           <strong>All changes</strong>
         </span>
-        <span className={`sb-count count commit-badge ${allDone ? "done" : ""}`}>
+        <span
+          data-sb-count=""
+          data-commit-badge=""
+          data-done={allDone ? "true" : undefined}
+          className={commitCountRecipe({ done: allDone })}
+        >
           {summary.reviewed}/{summary.total}
         </span>
-        <span className="sb-sub sub commit-sub">cumulative diff at head</span>
+        <span data-sb-sub="" className={sbSubClass}>
+          cumulative diff at head
+        </span>
       </li>
       <SinceReviewEntry session={session} scope={scope} />
-      <li className="sb-group group">Commits</li>
+      <li data-sb-group="" className={sbGroupClass}>
+        Commits
+      </li>
       {session.commitsLoading && (
-        <li className="dir-label sb-dirlabel dirlabel">
-          <LoadingLine text="Loading more commits…" size="sm" className="loading-line-inline" />
+        <li data-dir-label="" className={sbDirLabelClass}>
+          <LoadingLine text="Loading more commits…" size="sm" inline />
         </li>
       )}
       {!session.commitsLoading &&
         commits.length > 0 &&
         typeof session.commitsTotal === "number" &&
         commits.length < session.commitsTotal && (
-          <li className="dir-label sb-dirlabel dirlabel">
+          <li data-dir-label="" className={sbDirLabelClass}>
             GitHub lists {commits.length} of {session.commitsTotal} commits
           </li>
         )}
       {commitChecksLoading && (
-        <li className="dir-label sb-dirlabel dirlabel">
-          <LoadingLine text="Loading more checks…" size="sm" className="loading-line-inline" />
+        <li data-dir-label="" className={sbDirLabelClass}>
+          <LoadingLine text="Loading more checks…" size="sm" inline />
         </li>
       )}
       {commits.map((commit, index) => {
@@ -300,7 +521,12 @@ export const CommitRail = (): ReactNode => {
         return (
           <li
             key={commit.oid}
-            className={`sb-row sb-row-two two commit ${isExpanded ? "expanded" : ""} ${isSelected ? "sb-sel active" : ""}`}
+            data-sb-row=""
+            data-row-two="true"
+            data-commit-row=""
+            data-expanded={isExpanded ? "true" : undefined}
+            data-selected={isSelected ? "true" : undefined}
+            className={commitRowRecipe({ expanded: isExpanded, selected: isSelected })}
             tabIndex={0}
             // Shift-click extends the selection; suppress the browser's own
             // shift-click text selection so the range gesture stays clean.
@@ -314,12 +540,14 @@ export const CommitRail = (): ReactNode => {
               }
             }}
           >
-            <span className="sb-lead lead">
-              <i className="sb-commit-dot commit-dot" />
+            <span data-sb-lead="" className={sbLeadClass}>
+              <i data-sb-commit-dot="" className={commitDotClass} />
             </span>
-            <span className="sb-name commit-subject-row">
+            <span data-sb-name="" className={`${sbNameClass} ${commitSubjectRowClass}`}>
               <Tooltip content={fullMessage}>
-                <span className="commit-subject">{commit.subject}</span>
+                <span data-commit-subject="" className={commitSubjectClass}>
+                  {commit.subject}
+                </span>
               </Tooltip>
               {commit.baseline === "replayed" && (
                 <PrRelativeIcon baseRefName={session.pr.baseRefName} />
@@ -328,7 +556,8 @@ export const CommitRail = (): ReactNode => {
                 <Tooltip content={isExpanded ? "Collapse commit message" : "Expand commit message"}>
                   <button
                     type="button"
-                    className="sb-more commit-expand"
+                    data-commit-expand=""
+                    className={commitExpandClass}
                     aria-expanded={isExpanded}
                     aria-label={isExpanded ? "Collapse commit message" : "Expand commit message"}
                     onClick={(event) => toggleExpanded(commit.oid, event)}
@@ -340,7 +569,7 @@ export const CommitRail = (): ReactNode => {
             </span>
             {/* Grouped so the grid's second (`auto`) column still holds one
                 item, same as before the churn widget was added. */}
-            <span className="sb-meta meta commit-meta">
+            <span data-sb-meta="" className={sbMetaClass}>
               <ChurnWidget
                 additions={commit.churn.handwritten.additions + commit.churn.generated.additions}
                 deletions={commit.churn.handwritten.deletions + commit.churn.generated.deletions}
@@ -355,16 +584,22 @@ export const CommitRail = (): ReactNode => {
               <ChecksIndicator
                 rollup={commitChecks?.[commit.oid] ?? commit.checks ?? NO_COMMIT_CHECKS}
               />
-              <span className={`sb-count count commit-badge ${done ? "done" : ""}`}>
+              <span
+                data-sb-count=""
+                data-commit-badge=""
+                data-done={done ? "true" : undefined}
+                className={commitCountRecipe({ done })}
+              >
                 {commit.reviewedCount}/{commit.fileCount}
               </span>
             </span>
-            <span className="sb-sub sub commit-sub">
+            <span data-sb-sub="" className={sbSubClass}>
               {index + 1}. {commit.short}{" "}
               <Tooltip content="Copy commit hash">
                 <button
                   type="button"
-                  className="commit-copy"
+                  data-commit-copy=""
+                  className={commitCopyClass}
                   aria-label="Copy commit hash"
                   onClick={(event) => {
                     void copyCommitHash(commit.oid, event);
@@ -386,7 +621,7 @@ export const CommitRail = (): ReactNode => {
                 <>
                   {" · "}
                   <Tooltip content={commitExactTime}>
-                    <span className="commit-time">{commitTime}</span>
+                    <span data-commit-time="">{commitTime}</span>
                   </Tooltip>
                 </>
               )}
@@ -394,7 +629,9 @@ export const CommitRail = (): ReactNode => {
                 <>
                   {" · "}
                   {shallow ? (
-                    <ShallowNoteText note={shallow} className="commit-approximate-note" />
+                    <span data-commit-approximate-note="">
+                      <ShallowNoteText note={shallow} />
+                    </span>
                   ) : (
                     <Tooltip
                       content={
@@ -403,9 +640,7 @@ export const CommitRail = (): ReactNode => {
                           : undefined
                       }
                     >
-                      <span className="commit-approximate-note">
-                        may include changes from the base
-                      </span>
+                      <span data-commit-approximate-note="">may include changes from the base</span>
                     </Tooltip>
                   )}
                 </>
@@ -416,7 +651,8 @@ export const CommitRail = (): ReactNode => {
                 // Selecting/copying text inside the expanded body must not bubble
                 // to the row's own onClick and change the commit selection.
                 <pre
-                  className="sb-commit-body commit-body"
+                  data-commit-body=""
+                  className={commitBodyClass}
                   onClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => event.stopPropagation()}
                 >

@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { RotateCw, X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { css, cva } from "styled-system/css";
 import type { ReviewerState, ReviewerStatusPayload, ReviewStatePayload } from "@purr/api-types";
 
 import { addReviewer, removeReviewer, requestReviewerAgain } from "../actions.ts";
@@ -23,15 +24,222 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
-import { cx } from "../lib/cx.ts";
-import { Surface } from "../ui/Surface/Surface.tsx";
+import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
 import { STATUS_MARK_ICON, ReviewPillPartsView } from "./statusIcons.tsx";
-import styles from "./ReviewStatusPill.module.css";
+
+const reviewerPillRecipe = cva({
+  base: {
+    fontFamily: "[inherit]",
+    fontSize: "small",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    height: "[18px]",
+    background: "control.bg",
+    borderRadius: "full",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    color: "text.muted",
+    whiteSpace: "nowrap",
+    boxSizing: "border-box",
+    position: "relative",
+    cursor: "default",
+  },
+  variants: {
+    stale: {
+      false: {
+        border: "none",
+      },
+      true: {
+        borderWidth: "1px",
+        borderStyle: "dashed",
+        borderColor: "yellow",
+      },
+    },
+  },
+  defaultVariants: {
+    stale: false,
+  },
+});
+
+const reviewerPopoverRecipe = cva({
+  base: {
+    zIndex: "tooltip",
+    paddingTop: "3",
+    paddingInline: "4.5",
+    paddingBottom: "4",
+    minWidth: "[260px]",
+    maxWidth: "[420px]",
+    whiteSpace: "normal",
+    fontWeight: "normal",
+  },
+  variants: {
+    above: {
+      true: {
+        paddingTop: "0",
+        paddingBottom: "5.5",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    above: false,
+  },
+});
+
+const reviewerHeadingClass = css({
+  paddingBlockEnd: "3",
+  fontSize: "small",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const reviewerSummaryClass = css({
+  paddingBlockEnd: "3",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "border.muted",
+  fontSize: "small",
+  color: "text.muted",
+});
+
+const reviewerListWrapClass = css({
+  paddingBlockStart: "3",
+});
+
+const reviewerListClass = css({
+  listStyle: "none",
+  padding: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  maxHeight: "[260px]",
+  overflowY: "auto",
+});
+
+const reviewerRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const reviewerGlyphRecipe = cva({
+  base: {
+    flex: "none",
+    width: "[14px]",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    "& svg": {
+      // Clear .mark-icon trailing space inside fixed-width glyph column
+      // oxlint-disable-next-line @pandacss/no-margin-properties
+      marginInlineEnd: "0",
+    },
+  },
+  variants: {
+    tone: {
+      default: {},
+      approved: { color: "green" },
+      changesRequested: { color: "red" },
+    },
+  },
+  defaultVariants: {
+    tone: "default",
+  },
+});
+
+const reviewerRowLoginClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  minWidth: "[0]",
+});
+
+const reviewerRowLoginTextClass = css({
+  color: "text",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const reviewerRowStateClass = css({
+  flex: "[1]",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+});
+
+const reviewerRequestBtnClass = css({
+  flex: "none",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "transparent",
+  color: "text.muted",
+  cursor: "pointer",
+  fontFamily: "mono",
+  fontSize: "small",
+  paddingBlock: "0",
+  paddingInline: "4",
+  lineHeight: "[16px]",
+  "&:hover:not(:disabled)": {
+    color: "accent",
+    borderColor: "accent",
+  },
+  "&:disabled": {
+    cursor: "default",
+    opacity: "[0.5]",
+  },
+});
+
+const reviewerRemoveBtnClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "transparent",
+  color: "text.muted",
+  cursor: "pointer",
+  fontSize: "caption",
+  lineHeight: "[1]",
+  width: "[18px]",
+  height: "[18px]",
+  padding: "0",
+  "&:hover:not(:disabled)": {
+    color: "red",
+    borderColor: "red",
+  },
+  "&:disabled": {
+    cursor: "default",
+    opacity: "[0.5]",
+  },
+});
+
+const reviewerAddRowClass = css({
+  paddingBlockStart: "2",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "border.muted",
+});
+
+const reRequestLabelClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  // 0.3em matches legacy .mark-icon spacing
+  // oxlint-disable-next-line @pandacss/prefer-token
+  gap: "[0.3em]",
+});
 
 /** Each reviewer state's mark — the pill's own icon set
  * (`STATUS_MARK_ICON`), so a row and the pill never disagree on what
@@ -46,10 +254,10 @@ const STATE_MARK: Record<ReviewerState, ReviewMark> = {
 };
 
 const RE_REQUEST_LABEL = (
-  <>
-    <RotateCw size={11} className="inline-icon mark-icon" aria-hidden="true" />
+  <span className={reRequestLabelClass}>
+    <RotateCw size={11} aria-hidden="true" />
     re-request
-  </>
+  </span>
 );
 
 const REMOVE_ICON = <X size={12} aria-hidden="true" />;
@@ -221,21 +429,29 @@ const ReviewerRow = ({
     hasCompletedReview(reviewer) &&
     !sameLogin(reviewer.login, viewerLogin);
   const removable = !locked && isPendingRequest(reviewer);
+  const glyphTone =
+    reviewer.state === "APPROVED"
+      ? "approved"
+      : reviewer.state === "CHANGES_REQUESTED"
+        ? "changesRequested"
+        : "default";
   return (
     <li
-      className={cx(styles["reviewer-row"], styles[`reviewer-row-${reviewer.state.toLowerCase()}`])}
+      data-reviewer-row=""
+      data-reviewer-state={reviewer.state.toLowerCase()}
+      className={reviewerRowClass}
     >
-      <span className={styles["reviewer-row-glyph"]} aria-hidden="true">
+      <span className={reviewerGlyphRecipe({ tone: glyphTone })} aria-hidden="true">
         {STATUS_MARK_ICON[STATE_MARK[reviewer.state]]}
       </span>
-      <span className={styles["reviewer-row-login"]}>
+      <span className={reviewerRowLoginClass}>
         <Avatar login={reviewer.login} size={16} />
-        <span className={styles["reviewer-row-login-text"]}>
+        <span className={reviewerRowLoginTextClass}>
           {reviewer.login}
           {sameLogin(reviewer.login, viewerLogin) ? " (you)" : ""}
         </span>
       </span>
-      <span className={styles["reviewer-row-state"]}>
+      <span data-reviewer-state-label="" className={reviewerRowStateClass}>
         {STATE_LABEL[reviewer.state]}
         {reviewer.submittedAt && (
           <>
@@ -257,7 +473,8 @@ const ReviewerRow = ({
       {requestable && (
         <button
           type="button"
-          className={styles["reviewer-request-btn"]}
+          data-reviewer-action="rerequest"
+          className={reviewerRequestBtnClass}
           disabled={requestPending}
           aria-busy={requestPending || undefined}
           aria-label={`Re-request review from ${reviewer.login}`}
@@ -281,7 +498,8 @@ const ReviewerRow = ({
         // never say two different things for the same button.
         <button
           type="button"
-          className={styles["reviewer-remove-btn"]}
+          data-reviewer-action="remove"
+          className={reviewerRemoveBtnClass}
           title={`Remove the review request for ${reviewer.login}`}
           disabled={removePending}
           aria-busy={removePending || undefined}
@@ -324,7 +542,7 @@ const AddReviewerRow = ({
     return new Set(logins);
   }, [reviewers, viewerLogin, authorLogin]);
   return (
-    <li className={styles["reviewer-add-row"]}>
+    <li className={reviewerAddRowClass}>
       <PersonPicker
         placeholder="Add reviewer…"
         exclude={exclude}
@@ -421,7 +639,9 @@ export const ReviewStatusPill = ({
           in every browser regardless. */}
       <span
         ref={triggerRef}
-        className={cx("chip reviewer-pill", stale && styles["reviewer-pill-stale"])}
+        data-reviewer-pill=""
+        data-stale={stale ? "" : undefined}
+        className={reviewerPillRecipe({ stale })}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         // NOT the tooltip contract the other useTooltip consumers use: this
@@ -453,38 +673,41 @@ export const ReviewStatusPill = ({
                 ref={tooltipRef}
                 role="dialog"
                 aria-label="Reviewers"
-                className={cx(
-                  styles["reviewer-popover"],
-                  position?.above && styles["reviewer-popover-above"],
-                )}
+                data-reviewer-popover=""
+                data-above={position?.above ? "" : undefined}
+                className={reviewerPopoverRecipe({ above: Boolean(position?.above) })}
                 style={positionStyle(position)}
               >
-                <p className={styles["reviewer-popover-heading"]}>Reviewers</p>
+                <div data-reviewer-heading="" className={reviewerHeadingClass}>
+                  Reviewers
+                </div>
                 {(latest || github) && (
-                  <div className={styles["reviewer-popover-summary"]}>
-                    {latest && <p>{latest}</p>}
-                    {github && <p>{github}</p>}
+                  <div className={reviewerSummaryClass}>
+                    {latest && <div>{latest}</div>}
+                    {github && <div>{github}</div>}
                   </div>
                 )}
-                <ul className={styles["reviewer-popover-list"]}>
-                  {review.reviewers.map((reviewer) => (
-                    <ReviewerRow
-                      key={reviewer.login}
-                      reviewer={reviewer}
-                      viewerLogin={viewerLogin}
-                      locked={locked}
-                    />
-                  ))}
-                  {!locked && (
-                    <TooltipPortalContext.Provider value={registerPortal}>
-                      <AddReviewerRow
-                        reviewers={review.reviewers}
+                <div className={latest || github ? reviewerListWrapClass : undefined}>
+                  <ul data-reviewer-list="" className={reviewerListClass}>
+                    {review.reviewers.map((reviewer) => (
+                      <ReviewerRow
+                        key={reviewer.login}
+                        reviewer={reviewer}
                         viewerLogin={viewerLogin}
-                        authorLogin={authorLogin}
+                        locked={locked}
                       />
-                    </TooltipPortalContext.Provider>
-                  )}
-                </ul>
+                    ))}
+                    {!locked && (
+                      <TooltipPortalContext.Provider value={registerPortal}>
+                        <AddReviewerRow
+                          reviewers={review.reviewers}
+                          viewerLogin={viewerLogin}
+                          authorLogin={authorLogin}
+                        />
+                      </TooltipPortalContext.Provider>
+                    )}
+                  </ul>
+                </div>
               </Surface>
             );
             return portal ? createPortal(popoverNode, document.body) : popoverNode;

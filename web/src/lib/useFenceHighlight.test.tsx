@@ -1136,7 +1136,7 @@ describe("useFenceHighlight", () => {
         { client: queryClient },
       );
 
-      fireEvent.mouseEnter(container.querySelector(".checks-chip")!);
+      fireEvent.mouseEnter(container.querySelector("[data-checks-chip]")!);
       await waitFor(() => {
         const popover = screen.getByRole("tooltip");
         expect(popover.querySelector("pre > code.hl-fence .hl-keyword")?.textContent).toBe("const");

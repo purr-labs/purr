@@ -252,13 +252,13 @@ describe("BlamePanel", () => {
   it("renders nothing when closed", () => {
     resetUi({ blamePanelOpen: false, blameTarget: null });
     const { container } = renderWithData(<BlamePanel />, { session });
-    expect(container.querySelector(".blame-panel")).toBeNull();
+    expect(container.querySelector("[data-blame-panel]")).toBeNull();
   });
 
   it("renders nothing without a target even if open", () => {
     resetUi({ blamePanelOpen: true, blameTarget: null });
     const { container } = renderWithData(<BlamePanel />, { session });
-    expect(container.querySelector(".blame-panel")).toBeNull();
+    expect(container.querySelector("[data-blame-panel]")).toBeNull();
   });
 
   it("shows a prompt instead of blame data when opened with no line (header History button)", () => {
@@ -445,7 +445,7 @@ describe("BlamePanel", () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));
     const { container } = renderWithData(<BlamePanel />, { session });
-    expect(container.querySelector(".blame-panel")).toBeTruthy();
+    expect(container.querySelector("[data-blame-panel]")).toBeTruthy();
 
     const uninstall = installEscapeCloses();
     try {
@@ -646,7 +646,7 @@ describe("BlamePanel on a shallow clone", () => {
     vi.stubGlobal("fetch", routedFetch(requests));
     const { container } = renderWithData(<BlamePanel />, { session });
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
-    expect(container.querySelector(".blame-clone-banner")).toBeNull();
+    expect(container.querySelector("[data-blame-clone-banner]")).toBeNull();
     expect(requests.some((request) => request.includes("/api/storage/clone"))).toBe(false);
   });
 
@@ -655,7 +655,7 @@ describe("BlamePanel on a shallow clone", () => {
     vi.stubGlobal("fetch", routedFetchWithClone([], clonePayload({ state: "full" })));
     const { container } = renderWithData(<BlamePanel />, { session: shallowSession });
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
-    expect(container.querySelector(".blame-clone-banner")).toBeNull();
+    expect(container.querySelector("[data-blame-clone-banner]")).toBeNull();
   });
 
   it("marks a shallow-root line `≤ sha` with the uncertainty tooltip, and leaves exact lines alone", async () => {
@@ -685,7 +685,7 @@ describe("BlamePanel on a shallow clone", () => {
     const sha = await waitFor(() => screen.getByText("≤ 3d5911c"));
     // Hover the LINK, which is the tooltip's trigger — React's mouseEnter does
     // not bubble from the inner span.
-    const trigger = sha.closest(".blame-commit-link");
+    const trigger = sha.closest("[data-blame-commit-link]");
     expect(trigger).toBeTruthy();
     // Focus opens immediately; hover is behind a 400 ms delay (useTooltip).
     fireEvent.focus(trigger!);
@@ -727,14 +727,14 @@ describe("BlamePanel on a shallow clone", () => {
     vi.stubGlobal("fetch", routedFetchWithClone([], deepeningClone(43)));
     const { container } = renderWithData(<BlamePanel />, { session: shallowSession });
     const live = await waitFor(() => {
-      const found = container.querySelector(".blame-clone-banner [role='status']");
+      const found = container.querySelector("[data-blame-clone-banner] [role='status']");
       expect(found).toBeTruthy();
       return found!;
     });
     expect(live.textContent).toBe("Downloading full history…");
     expect(live.textContent).not.toContain("43");
     // Still on screen, just not in the region that announces.
-    const percent = container.querySelector(".blame-clone-progress");
+    const percent = container.querySelector("[data-blame-clone-progress]");
     expect(percent?.textContent).toBe("43%");
     expect(percent?.getAttribute("aria-hidden")).toBe("true");
   });
@@ -820,7 +820,7 @@ describe("BlamePanel on a shallow clone", () => {
     const { container } = renderWithData(<BlamePanel />, {
       session: makeSession({ ...session, clone: { managed: false, history: "shallow" } }),
     });
-    await waitFor(() => expect(container.querySelector(".blame-clone-banner")).toBeTruthy());
+    await waitFor(() => expect(container.querySelector("[data-blame-clone-banner]")).toBeTruthy());
     expect(screen.getByText(/Only this PR's commits are downloaded/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Download full history" })).toBeNull();
   });

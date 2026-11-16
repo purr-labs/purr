@@ -24,6 +24,7 @@ import {
   type ReactNode,
 } from "react";
 import { X } from "lucide-react";
+import { css, cva } from "styled-system/css";
 import {
   DockviewReact,
   Orientation,
@@ -44,7 +45,119 @@ import { recordRender } from "../perfInstrumentation.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
-import styles from "./PrDock.module.css";
+
+const dockClass = css({
+  flex: "[1]",
+  minHeight: "[0]",
+  "& .diff": {
+    height: "full",
+    contain: "size",
+  },
+});
+
+const panelClass = css({
+  position: "relative",
+  height: "full",
+  width: "full",
+});
+
+const dockTabRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "3",
+    height: "full",
+    paddingBlock: "0",
+    paddingInline: "4.5",
+    fontSize: "caption",
+    minWidth: "[0]",
+    maxWidth: "[200px]",
+    flex: "[1 1 auto]",
+    cursor: "pointer",
+    color: "text.muted",
+    background: "transparent",
+    border: "none",
+    borderRightWidth: "1px",
+    borderRightStyle: "solid",
+    borderRightColor: "hairline.soft",
+    borderRadius: "none",
+    whiteSpace: "nowrap",
+    userSelect: "none",
+    touchAction: "none",
+    position: "relative",
+    boxSizing: "border-box",
+    "&:hover [data-dock-tab-close]": {
+      opacity: "[0.6]",
+      "&:hover": {
+        background: "border.muted",
+        opacity: "[1]",
+      },
+    },
+    ".dv-tab.dv-tab-active &": {
+      "& [data-dock-tab-close]": {
+        opacity: "[0.6]",
+        "&:hover": {
+          background: "border.muted",
+          opacity: "[1]",
+        },
+      },
+    },
+  },
+  variants: {
+    active: {
+      true: {
+        background: "bg",
+        color: "text",
+        boxShadow: "[inset 0 2px 0 {colors.accent}]",
+        "& [data-dock-tab-close]": {
+          opacity: "[0.6]",
+          "&:hover": {
+            background: "border.muted",
+            opacity: "[1]",
+          },
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+  },
+});
+
+const dockTabTitleClass = css({
+  display: "inline-block",
+  maxWidth: "[200px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  verticalAlign: "middle",
+  minWidth: "[0]",
+});
+
+const dockTabCloseClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  border: "none",
+  background: "transparent",
+  color: "inherit",
+  cursor: "pointer",
+  fontSize: "body",
+  lineHeight: "[1]",
+  paddingBlock: "0",
+  paddingInline: "1.5",
+  // 2px leading offset from tab title
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInlineStart: "1",
+  borderRadius: "smAlt",
+  opacity: "[0]",
+  flex: "none",
+  "&:hover": {
+    background: "border.muted",
+    opacity: "[1]",
+  },
+});
 
 /** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
 // Built once: every dock tab renders one.
@@ -60,7 +173,7 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
   const findOpen = useUi((state) => !!state.find[panelId]?.open);
   return (
     <div
-      className={styles.panel}
+      className={panelClass}
       data-panel-id={panelId}
       onPointerDownCapture={() => {
         if (panelId && useUi.getState().panels.active !== panelId) {
@@ -81,7 +194,7 @@ const BlobPanel = (props: IDockviewPanelProps): ReactNode => {
   const findOpen = useUi((state) => !!state.find[panelId]?.open);
   return (
     <div
-      className={styles.panel}
+      className={panelClass}
       data-panel-id={panelId}
       onPointerDownCapture={() => {
         if (props.api.id && useUi.getState().panels.active !== props.api.id) {
@@ -150,7 +263,9 @@ export const PrDockTab = ({ api }: PrDockTabProps): ReactNode => {
 
   return (
     <div
-      className={`dock-tab doctab${active ? " active on" : ""}`}
+      data-dock-tab=""
+      data-active={active ? "true" : undefined}
+      className={dockTabRecipe({ active })}
       onClick={() => api.setActive()}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -163,10 +278,13 @@ export const PrDockTab = ({ api }: PrDockTabProps): ReactNode => {
       role="tab"
       aria-selected={active}
     >
-      <span className="dock-tab-title doctab-title">{title}</span>
+      <span data-dock-tab-title="" className={dockTabTitleClass}>
+        {title}
+      </span>
       <button
         type="button"
-        className="dock-tab-close doctab-close"
+        data-dock-tab-close=""
+        className={dockTabCloseClass}
         aria-label={`Close ${title}`}
         onClick={onClose}
         onKeyDown={onCloseKeyDown}
@@ -522,7 +640,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
 
   return (
     <DockviewReact
-      className="pr-dock"
+      className={dockClass}
       components={components}
       defaultTabComponent={PrDockTab}
       disableDnd

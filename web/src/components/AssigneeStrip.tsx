@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { createPortal } from "react-dom";
+import { css, cva } from "styled-system/css";
 import type { AssigneePayload } from "@purr/api-types";
 
 import { addAssignee, removeAssignee } from "../actions.ts";
@@ -12,14 +13,128 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
-import { cx } from "../lib/cx.ts";
-import { Surface } from "../ui/Surface/Surface.tsx";
+import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
 import { useUi } from "../store.ts";
 import { Avatar } from "./Avatar.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
 import { Spinner } from "./Spinner.tsx";
-import styles from "./AssigneeStrip.module.css";
+
+const assigneePillClass = css({
+  fontFamily: "[inherit]",
+  fontSize: "small",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  height: "[18px]",
+  whiteSpace: "nowrap",
+  boxSizing: "border-box",
+  position: "relative",
+  cursor: "default",
+  background: "transparent",
+  border: "none",
+  padding: "0",
+  color: "text.muted",
+});
+
+const assigneePopoverRecipe = cva({
+  base: {
+    zIndex: "tooltip",
+    paddingTop: "3",
+    paddingInline: "4.5",
+    paddingBottom: "4",
+    minWidth: "[220px]",
+    maxWidth: "[360px]",
+    whiteSpace: "normal",
+    fontWeight: "normal",
+  },
+  variants: {
+    above: {
+      true: {
+        paddingTop: "0",
+        paddingBottom: "5.5",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    above: false,
+  },
+});
+
+const assigneeHeadingClass = css({
+  paddingBlockEnd: "3",
+  fontSize: "small",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const assigneeListClass = css({
+  listStyle: "none",
+  padding: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  maxHeight: "[260px]",
+  overflowY: "auto",
+});
+
+const assigneeRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const assigneeRowLoginClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  flex: "[1]",
+  minWidth: "[0]",
+});
+
+const assigneeRowLoginTextClass = css({
+  color: "text",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const assigneeRemoveBtnClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "full",
+  background: "transparent",
+  color: "text.muted",
+  cursor: "pointer",
+  fontSize: "caption",
+  lineHeight: "[1]",
+  width: "[18px]",
+  height: "[18px]",
+  padding: "0",
+  "&:hover:not(:disabled)": {
+    color: "red",
+    borderColor: "red",
+  },
+  "&:disabled": {
+    cursor: "default",
+    opacity: "[0.5]",
+  },
+});
+
+const assigneeAddRowClass = css({
+  paddingBlockStart: "2",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "border.muted",
+});
 
 /**
  * The single pill's text — `octocat`, `octocat + 2`, or `Assign` when
@@ -67,10 +182,10 @@ const AssigneeRow = ({
   const pr = useUi((state) => state.pr);
   const pending = useInflight(pr ? assigneeKey(pr, assignee.login) : null);
   return (
-    <li className={styles["assignee-row"]}>
-      <span className={styles["assignee-row-login"]}>
+    <li data-assignee-row="" className={assigneeRowClass}>
+      <span className={assigneeRowLoginClass}>
         <Avatar login={assignee.login} size={16} />
-        <span className={styles["assignee-row-login-text"]}>{assignee.login}</span>
+        <span className={assigneeRowLoginTextClass}>{assignee.login}</span>
       </span>
       {!locked && (
         // `title` matches `aria-label` exactly (adversarial review, cheap):
@@ -78,7 +193,8 @@ const AssigneeRow = ({
         // name should never say two different things for the same button.
         <button
           type="button"
-          className="reviewer-remove-btn"
+          data-assignee-action="remove"
+          className={assigneeRemoveBtnClass}
           title={`Unassign ${assignee.login}`}
           disabled={pending}
           aria-busy={pending || undefined}
@@ -101,7 +217,7 @@ const AddAssigneeRow = ({ assignees }: { assignees: readonly AssigneePayload[] }
     [assignees],
   );
   return (
-    <li className={styles["assignee-add-row"]}>
+    <li className={assigneeAddRowClass}>
       <PersonPicker
         placeholder="Add assignee…"
         exclude={exclude}
@@ -149,7 +265,8 @@ export const AssigneeStrip = ({
           parser, so nothing breaks at runtime either way). */}
       <span
         ref={triggerRef}
-        className={cx("chip", styles["assignee-pill"])}
+        data-assignee-pill=""
+        className={assigneePillClass}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         aria-describedby={undefined}
@@ -173,14 +290,15 @@ export const AssigneeStrip = ({
                 ref={tooltipRef}
                 role="dialog"
                 aria-label="Assignees"
-                className={cx(
-                  styles["assignee-popover"],
-                  position?.above && styles["assignee-popover-above"],
-                )}
+                data-assignee-popover=""
+                data-above={position?.above ? "" : undefined}
+                className={assigneePopoverRecipe({ above: Boolean(position?.above) })}
                 style={positionStyle(position)}
               >
-                <p className={styles["assignee-popover-heading"]}>Assignees</p>
-                <ul className={styles["assignee-popover-list"]}>
+                <div data-assignee-heading="" className={assigneeHeadingClass}>
+                  Assignees
+                </div>
+                <ul data-assignee-list="" className={assigneeListClass}>
                   {assignees.map((assignee) => (
                     <AssigneeRow key={assignee.login} assignee={assignee} locked={locked} />
                   ))}

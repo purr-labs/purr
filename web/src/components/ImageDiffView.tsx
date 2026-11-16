@@ -1,7 +1,8 @@
 import { useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TriangleAlert } from "lucide-react";
 import type { DiffFile, DiffResponse } from "@purr/api-types";
-import { cx } from "../lib/cx.ts";
+import { css, cva } from "styled-system/css";
+import { Button, Segmented, type SegmentedOption } from "@/ui";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
@@ -14,18 +15,246 @@ import {
   type ImageZoomMode,
   type RenderedDiffViewMode,
 } from "../store.ts";
-import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
-import styles from "./ImageDiffView.module.css";
 
 import { isSvgFilename } from "../lib/diff.ts";
 
 export type { ImageDiffMode, ImageZoomMode };
 
+const warningIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- .mark-icon trailing spacing before message
+  marginInlineEnd: "[0.3em]",
+});
+
+const imageDiffClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+  padding: "5",
+  background: "bg.raised",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "md",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- preserves ImageDiffView.module.css outer vertical spacing
+  marginBlock: "4",
+});
+
+const toolbarClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "4",
+});
+
+const toolbarModesClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  flexWrap: "wrap",
+});
+
+const sliderGroupClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  fontSize: "caption",
+  color: "text.muted",
+});
+
+const sliderClass = css({
+  cursor: "pointer",
+  accentColor: "accent",
+});
+
+const canvas2UpClass = css({
+  display: "flex",
+  gap: "5",
+  flexWrap: "wrap",
+});
+
+const paneClass = css({
+  flex: "[1]",
+  minWidth: "[260px]",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+});
+
+const paneHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const statusBadgeRecipe = cva({
+  base: {
+    fontSize: "small",
+  },
+  variants: {
+    tone: {
+      added: { color: "green" },
+      removed: { color: "red" },
+    },
+  },
+});
+
+const dimsClass = css({
+  fontSize: "small",
+  color: "text.muted",
+  fontFamily: "mono",
+});
+
+const checkerboardRecipe = cva({
+  base: {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: "[180px]",
+    maxHeight: "[520px]",
+    overflow: "auto",
+    padding: "4",
+    backgroundColor: "bg.sunken",
+    backgroundImage:
+      "[linear-gradient(45deg, {colors.border.muted} 25%, transparent 25%), linear-gradient(-45deg, {colors.border.muted} 25%, transparent 25%), linear-gradient(45deg, transparent 75%, {colors.border.muted} 75%), linear-gradient(-45deg, transparent 75%, {colors.border.muted} 75%)]",
+    backgroundSize: "[{spacing.6} {spacing.6}]",
+    backgroundPosition:
+      "[0 0, 0 {spacing.3}, {spacing.3} calc(-1 * {spacing.3}), calc(-1 * {spacing.3}) 0]",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border.muted",
+    borderRadius: "sm",
+  },
+  variants: {
+    fit: {
+      true: {
+        height: "[380px]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    fit: false,
+  },
+});
+
+const imageRecipe = cva({
+  base: {
+    maxWidth: "full",
+    maxHeight: "[480px]",
+    objectFit: "contain",
+    display: "block",
+    cursor: "zoom-in",
+  },
+  variants: {
+    fit: {
+      true: {
+        width: "full",
+        height: "full",
+        maxWidth: "full",
+        maxHeight: "full",
+        objectFit: "contain",
+        display: "block",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    fit: false,
+  },
+});
+
+const stackCanvasRecipe = cva({
+  base: {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+  variants: {
+    fit: {
+      true: {
+        height: "full",
+        maxHeight: "[348px]",
+        width: "auto",
+        maxWidth: "full",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    fit: false,
+  },
+});
+
+const overlayImageClass = css({
+  position: "absolute",
+  inset: "0",
+  width: "full",
+  height: "full",
+  maxWidth: "full",
+  maxHeight: "[480px]",
+  objectFit: "contain",
+  display: "block",
+  pointerEvents: "none",
+});
+
+const swipeDividerClass = css({
+  position: "absolute",
+  top: "0",
+  bottom: "0",
+  width: "[2px]",
+  backgroundColor: "accent",
+  pointerEvents: "none",
+  zIndex: "sticky",
+  boxShadow: "[0 0 4px {colors.accent}]",
+});
+
+const absentMessageClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  color: "text.muted",
+  fontSize: "caption",
+  fontStyle: "italic",
+  minHeight: "[120px]",
+});
+
+const imageLoadingClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "3",
+  minHeight: "[140px]",
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const imageErrorClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "3",
+  minHeight: "[140px]",
+  padding: "4",
+  color: "text.muted",
+  fontSize: "caption",
+  textAlign: "center",
+});
+
 // Built once: shared by every load-failure message below.
-const WARNING_ICON = (
-  <TriangleAlert size={14} className="inline-icon mark-icon" aria-hidden="true" />
-);
+const WARNING_ICON = <TriangleAlert size={14} className={warningIconClass} aria-hidden="true" />;
 export const RENDERED_VIEW_OPTIONS: ReadonlyArray<SegmentedOption<RenderedDiffViewMode>> = [
   { value: "rendered", label: "Rendered" },
   { value: "raw", label: "Raw" },
@@ -167,15 +396,17 @@ export const ImageDiffView = ({
         ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.path!)}&rev=${encodeURIComponent(headRev)}`
         : null;
 
+  const isFit = zoom === "fit";
+
   return (
     <div
-      className={styles["image-diff"]}
+      className={imageDiffClass}
       aria-label={`Image diff for ${file.displayPath ?? ""}`}
       ref={ref}
     >
       {imagesLoading && <span hidden {...{ [PLACEHOLDER_ATTRIBUTE]: "" }} />}
-      <div className={styles["toolbar"]}>
-        <div className={styles["toolbar-modes"]}>
+      <div className={toolbarClass}>
+        <div className={toolbarModesClass}>
           {canToggleRaw && onSvgModeChange && (
             <Segmented<RenderedDiffViewMode>
               value={svgMode ?? "rendered"}
@@ -195,7 +426,7 @@ export const ImageDiffView = ({
             />
           ) : (
             <span
-              className={file.status === "added" ? styles["badge-added"] : styles["badge-removed"]}
+              className={statusBadgeRecipe({ tone: file.status === "added" ? "added" : "removed" })}
             >
               {file.status === "added" ? "Added image" : "Deleted image"}
             </span>
@@ -210,7 +441,7 @@ export const ImageDiffView = ({
         </div>
 
         {canCompare && mode === "swipe" && (
-          <div className={styles["slider-group"]}>
+          <div className={sliderGroupClass}>
             <label htmlFor="image-swipe-slider">Swipe:</label>
             <input
               id="image-swipe-slider"
@@ -219,7 +450,7 @@ export const ImageDiffView = ({
               max={100}
               value={swipePos}
               onChange={(e) => setSwipePos(Number(e.target.value))}
-              className={styles["slider"]}
+              className={sliderClass}
               aria-label="Swipe comparison position"
             />
             <span>{swipePos}%</span>
@@ -227,7 +458,7 @@ export const ImageDiffView = ({
         )}
 
         {canCompare && mode === "onion-skin" && (
-          <div className={styles["slider-group"]}>
+          <div className={sliderGroupClass}>
             <label htmlFor="image-opacity-slider">Opacity:</label>
             <input
               id="image-opacity-slider"
@@ -236,7 +467,7 @@ export const ImageDiffView = ({
               max={100}
               value={opacity}
               onChange={(e) => setOpacity(Number(e.target.value))}
-              className={styles["slider"]}
+              className={sliderClass}
               aria-label="Overlay opacity"
             />
             <span>{opacity}%</span>
@@ -245,50 +476,45 @@ export const ImageDiffView = ({
       </div>
 
       {(!canCompare || mode === "2-up") && (
-        <div className={styles["canvas-2up"]}>
+        <div className={canvas2UpClass}>
           {hasBefore ? (
-            <div className={styles["pane"]}>
-              <div className={styles["pane-header"]}>
+            <div className={paneClass}>
+              <div className={paneHeaderClass}>
                 <span>
                   Before{" "}
                   {file.status === "removed" && (
-                    <span className={styles["badge-removed"]}>(Deleted)</span>
+                    <span className={statusBadgeRecipe({ tone: "removed" })}>(Deleted)</span>
                   )}
                 </span>
                 {beforeDims && (
-                  <span className={styles["dims"]}>
+                  <span className={dimsClass}>
                     {beforeDims.width} × {beforeDims.height}
                   </span>
                 )}
               </div>
-              <div
-                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
-              >
+              <div className={checkerboardRecipe({ fit: isFit })}>
                 {!beforeLoaded && !beforeError && (
-                  <div className={styles["image-loading"]}>
+                  <div className={imageLoadingClass}>
                     <Spinner size="md" />
                     <span>Loading image…</span>
                   </div>
                 )}
                 {beforeError && (
-                  <div className={styles["image-error"]}>
+                  <div className={imageErrorClass}>
                     <span>
                       {WARNING_ICON}
                       Failed to load image
                     </span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setBeforeError(false)}
-                    >
+                    <Button variant="ghost" size="sm" onClick={() => setBeforeError(false)}>
                       Retry
-                    </button>
+                    </Button>
                   </div>
                 )}
                 <img
                   src={beforeUrl!}
                   alt={`Before: ${file.oldPath ?? ""}`}
-                  className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+                  data-image-fit={isFit ? "true" : undefined}
+                  className={imageRecipe({ fit: isFit })}
                   style={{
                     display: beforeError ? "none" : "block",
                     opacity: beforeLoaded ? 1 : 0,
@@ -309,59 +535,52 @@ export const ImageDiffView = ({
               </div>
             </div>
           ) : (
-            <div className={styles["pane"]}>
-              <div className={styles["pane-header"]}>Before</div>
-              <div
-                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
-              >
-                <span className={styles["absent-message"]}>File was added</span>
+            <div className={paneClass}>
+              <div className={paneHeaderClass}>Before</div>
+              <div className={checkerboardRecipe({ fit: isFit })}>
+                <span className={absentMessageClass}>File was added</span>
               </div>
             </div>
           )}
 
           {hasAfter ? (
-            <div className={styles["pane"]}>
-              <div className={styles["pane-header"]}>
+            <div className={paneClass}>
+              <div className={paneHeaderClass}>
                 <span>
                   After{" "}
                   {file.status === "added" && (
-                    <span className={styles["badge-added"]}>(Added)</span>
+                    <span className={statusBadgeRecipe({ tone: "added" })}>(Added)</span>
                   )}
                 </span>
                 {afterDims && (
-                  <span className={styles["dims"]}>
+                  <span className={dimsClass}>
                     {afterDims.width} × {afterDims.height}
                   </span>
                 )}
               </div>
-              <div
-                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
-              >
+              <div className={checkerboardRecipe({ fit: isFit })}>
                 {!afterLoaded && !afterError && (
-                  <div className={styles["image-loading"]}>
+                  <div className={imageLoadingClass}>
                     <Spinner size="md" />
                     <span>Loading image…</span>
                   </div>
                 )}
                 {afterError && (
-                  <div className={styles["image-error"]}>
+                  <div className={imageErrorClass}>
                     <span>
                       {WARNING_ICON}
                       Failed to load image
                     </span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => setAfterError(false)}
-                    >
+                    <Button variant="ghost" size="sm" onClick={() => setAfterError(false)}>
                       Retry
-                    </button>
+                    </Button>
                   </div>
                 )}
                 <img
                   src={afterUrl!}
                   alt={`After: ${file.path ?? ""}`}
-                  className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+                  data-image-fit={isFit ? "true" : undefined}
+                  className={imageRecipe({ fit: isFit })}
                   style={{
                     display: afterError ? "none" : "block",
                     opacity: afterLoaded ? 1 : 0,
@@ -382,12 +601,10 @@ export const ImageDiffView = ({
               </div>
             </div>
           ) : (
-            <div className={styles["pane"]}>
-              <div className={styles["pane-header"]}>After</div>
-              <div
-                className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}
-              >
-                <span className={styles["absent-message"]}>File was deleted</span>
+            <div className={paneClass}>
+              <div className={paneHeaderClass}>After</div>
+              <div className={checkerboardRecipe({ fit: isFit })}>
+                <span className={absentMessageClass}>File was deleted</span>
               </div>
             </div>
           )}
@@ -395,15 +612,15 @@ export const ImageDiffView = ({
       )}
 
       {canCompare && mode === "swipe" && (
-        <div className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}>
+        <div className={checkerboardRecipe({ fit: isFit })}>
           {(!beforeLoaded || !afterLoaded) && !beforeError && !afterError && (
-            <div className={styles["image-loading"]}>
+            <div className={imageLoadingClass}>
               <Spinner size="md" />
               <span>Loading images…</span>
             </div>
           )}
           {(beforeError || afterError) && (
-            <div className={styles["image-error"]}>
+            <div className={imageErrorClass}>
               <span>
                 {WARNING_ICON}
                 Failed to load comparison image
@@ -411,7 +628,7 @@ export const ImageDiffView = ({
             </div>
           )}
           <div
-            className={cx(styles["stack-canvas"], zoom === "fit" && styles["stack-canvas-fit"])}
+            className={stackCanvasRecipe({ fit: isFit })}
             style={{
               display: beforeError || afterError ? "none" : "inline-flex",
               opacity: beforeLoaded && afterLoaded ? 1 : 0,
@@ -426,7 +643,8 @@ export const ImageDiffView = ({
             <img
               src={beforeUrl!}
               alt={`Before: ${file.oldPath ?? ""}`}
-              className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+              data-image-fit={isFit ? "true" : undefined}
+              className={imageRecipe({ fit: isFit })}
               style={zoom !== "fit" ? zoomStyle(beforeDims) : undefined}
               onClick={() => handleImageClick(beforeUrl, `Before: ${file.oldPath ?? ""}`)}
               onLoad={(e) => {
@@ -441,7 +659,7 @@ export const ImageDiffView = ({
             <img
               src={afterUrl!}
               alt={`After: ${file.path ?? ""}`}
-              className={styles["overlay-image"]}
+              className={overlayImageClass}
               style={{
                 clipPath: `inset(0 calc(100% - ${swipePos}%) 0 0)`,
                 width: "100%",
@@ -458,7 +676,7 @@ export const ImageDiffView = ({
               onError={() => setAfterError(true)}
             />
             <div
-              className={styles["swipe-divider"]}
+              className={swipeDividerClass}
               style={{ left: `${swipePos}%` }}
               aria-hidden="true"
             />
@@ -467,15 +685,15 @@ export const ImageDiffView = ({
       )}
 
       {canCompare && mode === "onion-skin" && (
-        <div className={cx(styles["checkerboard"], zoom === "fit" && styles["checkerboard-fit"])}>
+        <div className={checkerboardRecipe({ fit: isFit })}>
           {(!beforeLoaded || !afterLoaded) && !beforeError && !afterError && (
-            <div className={styles["image-loading"]}>
+            <div className={imageLoadingClass}>
               <Spinner size="md" />
               <span>Loading images…</span>
             </div>
           )}
           {(beforeError || afterError) && (
-            <div className={styles["image-error"]}>
+            <div className={imageErrorClass}>
               <span>
                 {WARNING_ICON}
                 Failed to load comparison image
@@ -483,7 +701,7 @@ export const ImageDiffView = ({
             </div>
           )}
           <div
-            className={cx(styles["stack-canvas"], zoom === "fit" && styles["stack-canvas-fit"])}
+            className={stackCanvasRecipe({ fit: isFit })}
             style={{
               display: beforeError || afterError ? "none" : "inline-flex",
               opacity: beforeLoaded && afterLoaded ? 1 : 0,
@@ -498,7 +716,8 @@ export const ImageDiffView = ({
             <img
               src={beforeUrl!}
               alt={`Before: ${file.oldPath ?? ""}`}
-              className={cx(styles["image"], zoom === "fit" && styles["image-fit"])}
+              data-image-fit={isFit ? "true" : undefined}
+              className={imageRecipe({ fit: isFit })}
               style={zoom !== "fit" ? zoomStyle(beforeDims) : undefined}
               onClick={() => handleImageClick(beforeUrl, `Before: ${file.oldPath ?? ""}`)}
               onLoad={(e) => {
@@ -513,7 +732,7 @@ export const ImageDiffView = ({
             <img
               src={afterUrl!}
               alt={`After: ${file.path ?? ""}`}
-              className={styles["overlay-image"]}
+              className={overlayImageClass}
               style={{
                 opacity: opacity / 100,
                 width: "100%",

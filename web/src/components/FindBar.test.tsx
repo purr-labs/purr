@@ -12,7 +12,6 @@ import { setActiveLocation } from "../lib/panels.ts";
 import { resetUi, fixtureRef, seedSession, makeSession } from "../test/fixtures.tsx";
 import { FindBar } from "./FindBar.tsx";
 import { findController, disposeFindController } from "../lib/findController.ts";
-import styles from "./PrDock.module.css";
 
 const makeDiff = (
   path: string,
@@ -148,7 +147,7 @@ describe("FindBar", () => {
     seed();
     render(<FindBar panelId="main" />);
     act(() => findController("main").open());
-    expect(screen.getByLabelText("Next match").className).toMatch(/btn-ghost/);
+    expect(screen.getByLabelText("Next match").getAttribute("data-variant")).toBe("ghost");
   });
 
   it("when open, the input takes focus and its text is selected", () => {
@@ -434,7 +433,6 @@ describe("FindBar", () => {
     let wrapperNode: HTMLDivElement | null = null;
     const Harness = ({ split }: { split?: boolean }) => (
       <div
-        className={styles.panel}
         ref={(el) => {
           wrapperNode = el;
         }}
@@ -517,7 +515,6 @@ describe("FindBar", () => {
     let wrapperNode: HTMLDivElement | null = null;
     const Harness = () => (
       <div
-        className={styles.panel}
         ref={(el) => {
           wrapperNode = el;
         }}
@@ -636,7 +633,7 @@ describe("FindBar", () => {
     };
     act(() => findController("main").open(""));
     render(
-      <div data-testid="find-wrap" className={styles.panel}>
+      <div data-testid="find-wrap">
         <div data-diff-root />
         <PaneEffects />
         <FindBar panelId="main" />
@@ -663,7 +660,6 @@ describe("FindBar", () => {
 
     const Harness = () => (
       <div
-        className={styles.panel}
         ref={(el) => {
           wrapperNode = el;
         }}
@@ -695,9 +691,9 @@ describe("FindBar", () => {
     expect(wrapperNode!.style.getPropertyValue("--find-pane-h")).toBe("750px");
   });
 
-  it("pads half a pane while finding, never less than a held tail, in diff.css", () => {
+  it("pads half a pane while finding, never less than a held tail, in diff-canvas.css", () => {
     const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../styles/diff.css"),
+      join(dirname(fileURLToPath(import.meta.url)), "../styles/diff-canvas.css"),
       "utf-8",
     ).replace(/\s+/g, " ");
     expect(css).toContain(

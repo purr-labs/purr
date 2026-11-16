@@ -300,7 +300,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(checksQuery(prA), makeChecksPayload({ prState: "MERGED", isDraft: false }));
     const { container } = render(<Toolbar />, { wrapper: harness.wrapper });
     await harness.advance(0);
-    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged");
+    expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("merged");
   });
 
   it("identity observer refreshes store while retaining tabs on revision", async () => {
@@ -685,7 +685,7 @@ describe("account changes, query cache invalidation, and tab survival", () => {
     seed(checksQuery(prA), makeChecksPayload());
     const { container, unmount } = render(<Toolbar />, { wrapper: harness.wrapper });
     await harness.advance(0);
-    expect(container.querySelector(".pr-state-chip")?.textContent).toBe("merged");
+    expect(container.querySelector("[data-pr-state-chip]")?.textContent).toBe("merged");
     unmount();
   });
 

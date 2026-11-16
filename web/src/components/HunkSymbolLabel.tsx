@@ -9,7 +9,6 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import { Menu } from "@base-ui/react";
 import type {
   BlobOutline,
   DiffFile,
@@ -52,9 +51,158 @@ import { prKey } from "../queries/keys.ts";
 import { extractSessionContext, SessionContext, sessionQuery } from "../queries/session.ts";
 import { useFileSymbols } from "../queries/symbols.ts";
 import { toggleExpandedSymbol, useUi } from "../store.ts";
+import { css, cva } from "styled-system/css";
+import {
+  Kbd,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuPortal,
+  MenuPositioner,
+  MenuRoot,
+  MenuTrigger,
+  Text,
+} from "@/ui";
 import { HOVER_CLOSE_GRACE_MS, HOVER_OPEN_DELAY_MS, HoverSurface } from "./Hovercard.tsx";
-import jb from "./JumpBar.module.css";
-import searchStyles from "./SearchCrumbMenu.module.css";
+
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
+const symbolMenuPopupClass = css({
+  minWidth: "[220px]",
+  maxHeight: "[360px]",
+  overflowY: "auto",
+  fontSize: "caption",
+  color: "text",
+  outline: "[none]",
+});
+
+const foldBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "[18px]",
+    lineHeight: "[16px]",
+    paddingBlock: "0",
+    paddingInline: "1",
+    borderStyle: "none",
+    borderRadius: "sm",
+    background: "transparent",
+    color: "text",
+    font: "[inherit]",
+    cursor: "pointer",
+    verticalAlign: "baseline",
+    "&:hover, &[data-state='open']": {
+      background: "control.bg",
+    },
+  },
+  variants: {
+    more: {
+      true: {
+        color: "text.muted",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    more: false,
+  },
+});
+
+const symbolLabelClass = css({
+  display: "inline",
+});
+
+const symbolMutedPunctClass = css({
+  color: "text.muted",
+});
+
+const symbolSegRecipe = cva({
+  base: {
+    color: "text",
+  },
+  variants: {
+    clickable: {
+      true: {
+        display: "inline-flex",
+        alignItems: "center",
+        height: "[18px]",
+        lineHeight: "[16px]",
+        paddingBlock: "0",
+        paddingInline: "1",
+        borderWidth: "1px",
+        borderStyle: "solid",
+        borderColor: "transparent",
+        borderRadius: "sm",
+        background: "transparent",
+        color: "text",
+        font: "[inherit]",
+        cursor: "pointer",
+        verticalAlign: "baseline",
+        "&:hover, &:focus-visible": {
+          background: "control.bg",
+        },
+      },
+      false: {},
+    },
+    expanded: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 16%, transparent)]",
+        borderColor: "[color-mix(in srgb, {colors.accent} 45%, transparent)]",
+        color: "accent",
+        "&:hover, &:focus-visible": {
+          background: "[color-mix(in srgb, {colors.accent} 24%, transparent)]",
+        },
+      },
+      false: {},
+    },
+    muted: {
+      true: {
+        color: "text.muted",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    clickable: false,
+    expanded: false,
+    muted: false,
+  },
+});
+
+const symbolHovercardSigClass = css({
+  padding: "0",
+  borderStyle: "none",
+  background: "transparent",
+  color: "text",
+  fontFamily: "mono",
+  fontSize: "code",
+  lineHeight: "[18px]",
+  overflowX: "auto",
+  whiteSpace: "pre",
+});
+
+const symbolHovercardActionClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "flex-start",
+  gap: "2",
+  padding: "0",
+  borderStyle: "none",
+  background: "transparent",
+  color: "text.muted",
+  fontFamily: "sans",
+  fontSize: "small",
+  lineHeight: "[16px]",
+  textAlign: "left",
+  cursor: "pointer",
+  "&:hover": {
+    color: "text",
+  },
+});
 
 /** Below this table width (px), ancestor segments fold into a `…` crumb menu (§1.4). */
 export const NARROW_HUNK_LABEL_WIDTH_PX = 560;
@@ -320,15 +468,10 @@ const HunkAncestorsMenuContent = ({
   );
 
   return (
-    <Menu.Portal>
-      <Menu.Positioner
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        className={searchStyles["search-menu-layer"]}
-      >
-        <Menu.Popup
-          className={jb["jb-menu"]}
+    <MenuPortal>
+      <MenuPositioner side="bottom" align="start" sideOffset={4} className={popoverLayerClass}>
+        <MenuPopup
+          className={symbolMenuPopupClass}
           onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
             if (event.key === "Tab") {
               event.preventDefault();
@@ -337,39 +480,39 @@ const HunkAncestorsMenuContent = ({
             }
           }}
         >
-          <div className={jb["jb-menu-lbl"]}>Inside</div>
-          {ancestors.map((anc, index) => {
-            const sym = anc.side === "RIGHT" ? findOutlineSymbol(newOutline, anc) : null;
-            const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
-            const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
-            const isInteractive = isExpanded || canExpand;
-            return (
-              <Menu.Item
-                key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}
-                className={
-                  isExpanded ? `${jb["jb-menu-item"]} ${jb["checked"]}` : jb["jb-menu-item"]
-                }
-                data-checked={isExpanded ? "" : undefined}
-                data-expanded={isExpanded ? "true" : undefined}
-                aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
-                disabled={!sym || !isInteractive}
-                onClick={() => {
-                  onClose();
-                  if (sym && path) {
-                    toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+          <MenuGroup>
+            <MenuGroupLabel>Inside</MenuGroupLabel>
+            {ancestors.map((anc, index) => {
+              const sym = anc.side === "RIGHT" ? findOutlineSymbol(newOutline, anc) : null;
+              const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
+              const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
+              const isInteractive = isExpanded || canExpand;
+              return (
+                <MenuItem
+                  key={`${anc.side}:${anc.startLine}:${anc.kind}:${anc.name}:${index}`}
+                  data-checked={isExpanded ? "" : undefined}
+                  data-expanded={isExpanded ? "true" : undefined}
+                  aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
+                  disabled={!sym || !isInteractive}
+                  label={
+                    <Text mono size="caption" truncate>
+                      {formatHunkSymbolName(anc)}
+                    </Text>
                   }
-                }}
-              >
-                <span className="content-path">{formatHunkSymbolName(anc)}</span>
-                <span className={jb["jb-menu-count"]}>
-                  {isExpanded ? `Collapse · :${anc.startLine}` : `:${anc.startLine}`}
-                </span>
-              </Menu.Item>
-            );
-          })}
-        </Menu.Popup>
-      </Menu.Positioner>
-    </Menu.Portal>
+                  shortcut={isExpanded ? `Collapse · :${anc.startLine}` : `:${anc.startLine}`}
+                  onClick={() => {
+                    onClose();
+                    if (sym && path) {
+                      toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+                    }
+                  }}
+                />
+              );
+            })}
+          </MenuGroup>
+        </MenuPopup>
+      </MenuPositioner>
+    </MenuPortal>
   );
 };
 
@@ -390,17 +533,17 @@ const HunkAncestorsCrumbMenu = ({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   return (
-    <Menu.Root open={open} onOpenChange={setOpen}>
-      <Menu.Trigger
+    <MenuRoot open={open} onOpenChange={setOpen}>
+      <MenuTrigger
         ref={triggerRef}
-        className="btn btn-quiet hunk-symbol-fold-btn"
+        className={foldBtnRecipe()}
         aria-label="Enclosing symbols"
         onClick={(event) => {
           event.stopPropagation();
         }}
       >
         …
-      </Menu.Trigger>
+      </MenuTrigger>
       {open && (
         <HunkAncestorsMenuContent
           ancestors={ancestors}
@@ -412,7 +555,7 @@ const HunkAncestorsCrumbMenu = ({
           onClose={() => setOpen(false)}
         />
       )}
-    </Menu.Root>
+    </MenuRoot>
   );
 };
 
@@ -468,15 +611,10 @@ const HunkMoreLeavesMenuContent = ({
   );
 
   return (
-    <Menu.Portal>
-      <Menu.Positioner
-        side="bottom"
-        align="start"
-        sideOffset={4}
-        className={searchStyles["search-menu-layer"]}
-      >
-        <Menu.Popup
-          className={jb["jb-menu"]}
+    <MenuPortal>
+      <MenuPositioner side="bottom" align="start" sideOffset={4} className={popoverLayerClass}>
+        <MenuPopup
+          className={symbolMenuPopupClass}
           onKeyDown={(event: KeyboardEvent<HTMLElement>) => {
             if (event.key === "Tab") {
               event.preventDefault();
@@ -485,39 +623,39 @@ const HunkMoreLeavesMenuContent = ({
             }
           }}
         >
-          <div className={jb["jb-menu-lbl"]}>More symbols</div>
-          {hiddenLeaves.map((leaf, index) => {
-            const sym = leaf.side === "RIGHT" ? findOutlineSymbol(newOutline, leaf) : null;
-            const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
-            const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
-            const isInteractive = isExpanded || canExpand;
-            return (
-              <Menu.Item
-                key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}
-                className={
-                  isExpanded ? `${jb["jb-menu-item"]} ${jb["checked"]}` : jb["jb-menu-item"]
-                }
-                data-checked={isExpanded ? "" : undefined}
-                data-expanded={isExpanded ? "true" : undefined}
-                aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
-                disabled={!sym || !isInteractive}
-                onClick={() => {
-                  onClose();
-                  if (sym && path) {
-                    toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+          <MenuGroup>
+            <MenuGroupLabel>More symbols</MenuGroupLabel>
+            {hiddenLeaves.map((leaf, index) => {
+              const sym = leaf.side === "RIGHT" ? findOutlineSymbol(newOutline, leaf) : null;
+              const isExpanded = sym ? expandedIdSet.has(sym.id) : false;
+              const canExpand = sym && coverageIndex ? coverageIndex.canExpand(sym) : false;
+              const isInteractive = isExpanded || canExpand;
+              return (
+                <MenuItem
+                  key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}
+                  data-checked={isExpanded ? "" : undefined}
+                  data-expanded={isExpanded ? "true" : undefined}
+                  aria-label={isExpanded && sym ? formatSymbolHoverAction(sym, true, 0) : undefined}
+                  disabled={!sym || !isInteractive}
+                  label={
+                    <Text mono size="caption" truncate>
+                      {formatHunkSymbolName(leaf)}
+                    </Text>
                   }
-                }}
-              >
-                <span className="content-path">{formatHunkSymbolName(leaf)}</span>
-                <span className={jb["jb-menu-count"]}>
-                  {isExpanded ? `Collapse · :${leaf.startLine}` : `:${leaf.startLine}`}
-                </span>
-              </Menu.Item>
-            );
-          })}
-        </Menu.Popup>
-      </Menu.Positioner>
-    </Menu.Portal>
+                  shortcut={isExpanded ? `Collapse · :${leaf.startLine}` : `:${leaf.startLine}`}
+                  onClick={() => {
+                    onClose();
+                    if (sym && path) {
+                      toggleExpandedSymbol(path, sym.id, newOutline, expandedIdSet);
+                    }
+                  }}
+                />
+              );
+            })}
+          </MenuGroup>
+        </MenuPopup>
+      </MenuPositioner>
+    </MenuPortal>
   );
 };
 
@@ -541,18 +679,18 @@ const HunkMoreLeavesMenu = ({
 
   return (
     <>
-      <span className="hunk-symbol-comma">{", "}</span>
-      <Menu.Root open={open} onOpenChange={setOpen}>
-        <Menu.Trigger
+      <span className={symbolMutedPunctClass}>{", "}</span>
+      <MenuRoot open={open} onOpenChange={setOpen}>
+        <MenuTrigger
           ref={triggerRef}
-          className="btn btn-quiet hunk-symbol-fold-btn hunk-symbol-more"
+          className={foldBtnRecipe({ more: true })}
           aria-label={`${hiddenCount} more symbols`}
           onClick={(event) => {
             event.stopPropagation();
           }}
         >
           {`+${hiddenCount} more`}
-        </Menu.Trigger>
+        </MenuTrigger>
         {open && (
           <HunkMoreLeavesMenuContent
             labelPaths={labelPaths}
@@ -564,7 +702,7 @@ const HunkMoreLeavesMenu = ({
             onClose={() => setOpen(false)}
           />
         )}
-      </Menu.Root>
+      </MenuRoot>
     </>
   );
 };
@@ -599,11 +737,11 @@ const HunkSymbolOpenHovercard = ({
     <HoverSurface
       id={hoverId}
       trigger={trigger}
-      className="hunk-symbol-hovercard"
+      variant="symbol"
       onPointerEnter={onCancelClose}
       onPointerLeave={onScheduleClose}
     >
-      <pre className="hunk-symbol-hovercard-sig" data-testid="hunk-symbol-hovercard-sig">
+      <pre className={symbolHovercardSigClass} data-testid="hunk-symbol-hovercard-sig">
         {sigHtml.map((lineHtml, idx) => (
           <Fragment key={idx}>
             {idx > 0 && "\n"}
@@ -614,19 +752,20 @@ const HunkSymbolOpenHovercard = ({
       {isInteractive ? (
         <button
           type="button"
-          className="hunk-symbol-hovercard-action"
+          className={symbolHovercardActionClass}
+          data-testid="hunk-symbol-hovercard-action"
           onClick={(event) => {
             event.stopPropagation();
             onToggle();
           }}
         >
           <span>{formatSymbolHoverAction(sym, isExpanded, moreLines)}</span>
-          <kbd className="hunk-symbol-hovercard-kbd">{shortcutText("pr.toggleHunkSymbol")}</kbd>
+          <Kbd variant="subtle">{shortcutText("pr.toggleHunkSymbol")}</Kbd>
         </button>
       ) : (
-        <div className="hunk-symbol-hovercard-status" data-testid="hunk-symbol-hovercard-status">
+        <Text size="small" tone="muted" data-testid="hunk-symbol-hovercard-status">
           Shown in full
-        </div>
+        </Text>
       )}
     </HoverSurface>
   );
@@ -755,10 +894,12 @@ const HunkRightSymbolSegment = ({
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
           ref={triggerRef as React.RefObject<HTMLButtonElement | null>}
           type="button"
-          className={`hunk-symbol-seg clickable${isExpanded ? " expanded" : ""}`}
+          className={symbolSegRecipe({ clickable: true, expanded: isExpanded })}
           aria-pressed={isExpanded}
           aria-label={ariaLabel}
           aria-describedby={hoverId}
+          data-symbol-seg=""
+          data-symbol-clickable="true"
           data-symbol-side={seg.side}
           data-symbol-kind={seg.kind}
           data-symbol-line={seg.startLine}
@@ -777,8 +918,9 @@ const HunkRightSymbolSegment = ({
       ) : (
         <span
           ref={triggerRef}
-          className="hunk-symbol-seg"
+          className={symbolSegRecipe()}
           aria-describedby={hoverId}
+          data-symbol-seg=""
           data-symbol-side={seg.side}
           data-symbol-kind={seg.kind}
           data-symbol-line={seg.startLine}
@@ -834,7 +976,9 @@ const HunkSymbolSegment = ({
   if (seg.side === "LEFT" || !sym) {
     return (
       <span
-        className={seg.side === "LEFT" ? "hunk-symbol-seg muted" : "hunk-symbol-seg"}
+        className={symbolSegRecipe({ muted: seg.side === "LEFT" })}
+        data-symbol-seg=""
+        data-symbol-muted={seg.side === "LEFT" ? "true" : undefined}
         data-symbol-side={seg.side}
         data-symbol-kind={seg.kind}
         data-symbol-line={seg.startLine}
@@ -1060,7 +1204,7 @@ const HunkHeaderVisibleContent = ({
     <span className={failedInHunk.length > 0 ? "hunk-head-text has-failure" : "hunk-head-text"}>
       <span className="hunk-head-main">
         {`@@ -${hunk.oldStart} +${hunk.newStart} @@ `}
-        <span className="hunk-symbol-label" data-testid="hunk-symbol-label">
+        <span className={symbolLabelClass} data-testid="hunk-symbol-label">
           {segments.ancestors.length > 0 &&
             (narrow ? (
               <>
@@ -1071,7 +1215,7 @@ const HunkHeaderVisibleContent = ({
                   expandedIdSet={expandedIdSet}
                   coverageIndex={coverageIndex}
                 />
-                <span className="hunk-symbol-sep" aria-hidden="true">
+                <span className={symbolMutedPunctClass} aria-hidden="true">
                   {" › "}
                 </span>
               </>
@@ -1088,7 +1232,7 @@ const HunkHeaderVisibleContent = ({
                     highlightedRightLines={highlightedRightLines}
                     hunk={hunk}
                   />
-                  <span className="hunk-symbol-sep" aria-hidden="true">
+                  <span className={symbolMutedPunctClass} aria-hidden="true">
                     {" › "}
                   </span>
                 </Fragment>
@@ -1099,7 +1243,7 @@ const HunkHeaderVisibleContent = ({
             const leafId = leafSym ? leafSym.id : symbolSegmentId(leaf);
             return (
               <Fragment key={`${leaf.side}:${leaf.startLine}:${leaf.kind}:${leaf.name}:${index}`}>
-                {index > 0 && <span className="hunk-symbol-comma">{", "}</span>}
+                {index > 0 && <span className={symbolMutedPunctClass}>{", "}</span>}
                 <HunkSymbolSegment
                   seg={leaf}
                   path={effectivePath}

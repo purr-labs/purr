@@ -142,16 +142,16 @@ describe("CommitRail", () => {
     });
     renderWithData(<CommitRail />, { session });
     const expandBtn = screen.getByLabelText("Expand commit message");
-    const row = expandBtn.closest(".commit")!;
-    expect(row.classList.contains("expanded")).toBe(false);
+    const row = expandBtn.closest("[data-commit-row]")!;
+    expect(row.getAttribute("data-expanded")).toBeNull();
 
     fireEvent.click(expandBtn);
     expect(screen.getByText("Some detail about why.")).toBeTruthy();
-    expect(row.classList.contains("expanded")).toBe(true);
+    expect(row.getAttribute("data-expanded")).toBe("true");
 
     fireEvent.click(screen.getByLabelText("Collapse commit message"));
     expect(screen.queryByText("Some detail about why.")).toBeNull();
-    expect(row.classList.contains("expanded")).toBe(false);
+    expect(row.getAttribute("data-expanded")).toBeNull();
   });
 
   it("clicking the expand button does not change the selected scope", () => {
@@ -319,7 +319,7 @@ describe("CommitRail", () => {
       ],
     });
     renderWithData(<CommitRail />, { session });
-    const widget = document.querySelector<HTMLElement>(".commit .churn-widget");
+    const widget = document.querySelector<HTMLElement>("[data-commit-row] [data-churn-widget]");
     expect(widget).toBeTruthy();
     expect(widget?.textContent).toContain("+52");
     fireEvent.mouseEnter(widget!);
@@ -349,7 +349,7 @@ const rangeCommit = (oid: string) => ({
 
 /** The three commit rows (the rail's first row is All changes). */
 const commitRows = (container: HTMLElement): HTMLElement[] =>
-  [...container.querySelectorAll<HTMLElement>(".commit")].slice(1);
+  [...container.querySelectorAll<HTMLElement>("[data-commit-row]")].slice(1);
 
 describe("CommitRail commit-range selection", () => {
   const session = () =>
@@ -371,7 +371,11 @@ describe("CommitRail commit-range selection", () => {
     const rows = commitRows(container);
     fireEvent.click(rows[2]!, { shiftKey: true });
     expect(useUi.getState().scope).toBe("aaaa11..cccc33");
-    expect(rows.map((row) => row.className.includes("active"))).toEqual([true, true, true]);
+    expect(rows.map((row) => row.getAttribute("data-selected") === "true")).toEqual([
+      true,
+      true,
+      true,
+    ]);
   });
 
   it("normalizes a shift-click on an EARLIER commit — order-independent", () => {
@@ -387,19 +391,23 @@ describe("CommitRail commit-range selection", () => {
     const rows = commitRows(container);
     fireEvent.click(rows[1]!);
     expect(useUi.getState().scope).toBe("bbbb22");
-    expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, false]);
+    expect(rows.map((row) => row.getAttribute("data-selected") === "true")).toEqual([
+      false,
+      true,
+      false,
+    ]);
   });
 });
 
 /** The rail's commit rows: every row after "All changes", minus the since entry. */
 const commitRowsOf = (container: HTMLElement): HTMLElement[] =>
-  [...container.querySelectorAll<HTMLElement>(".commit")]
+  [...container.querySelectorAll<HTMLElement>("[data-commit-row]")]
     .filter((row) => !(row.textContent ?? "").includes("Since my review"))
     .slice(1);
 
 /** The rail row for the since scope, or null when the rail doesn't offer one. */
 const sinceRow = (container: HTMLElement): HTMLElement | null =>
-  [...container.querySelectorAll<HTMLElement>(".commit")].find((row) =>
+  [...container.querySelectorAll<HTMLElement>("[data-commit-row]")].find((row) =>
     (row.textContent ?? "").includes("Since my review"),
   ) ?? null;
 
@@ -453,7 +461,7 @@ describe("CommitRail since-my-review entry", () => {
     // churn widget in the rail; the badge is reviewed/total for the scope.
     expect(row!.textContent).toContain("+10");
     expect(row!.textContent).toContain("−2");
-    expect(row!.querySelector(".commit-badge")?.textContent).toBe("1/2");
+    expect(row!.querySelector("[data-commit-badge]")?.textContent).toBe("1/2");
   });
 
   it("highlights every commit after the reviewed one while it is the scope", () => {
@@ -461,10 +469,14 @@ describe("CommitRail since-my-review entry", () => {
     const { container } = renderWithData(<CommitRail />, {
       session: sinceSession(undefined, sinceView),
     });
-    expect(sinceRow(container)!.className).toContain("active");
+    expect(sinceRow(container)!.getAttribute("data-selected")).toBe("true");
     // All changes, Since my review, then the commits.
-    const rows = [...container.querySelectorAll<HTMLElement>(".commit")].slice(2);
-    expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, true]);
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-commit-row]")].slice(2);
+    expect(rows.map((row) => row.getAttribute("data-selected") === "true")).toEqual([
+      false,
+      true,
+      true,
+    ]);
   });
 
   it("highlights by the SELECTED since scope's own baseline, not the viewer's last review", () => {
@@ -478,9 +490,9 @@ describe("CommitRail since-my-review entry", () => {
         replayedView,
       ),
     });
-    expect(commitRowsOf(replayed.container).map((row) => row.className.includes("active"))).toEqual(
-      [false, false, false],
-    );
+    expect(
+      commitRowsOf(replayed.container).map((row) => row.getAttribute("data-selected") === "true"),
+    ).toEqual([false, false, false]);
     replayed.unmount();
     // And the reverse: the viewer's review replayed, the selected scope exact.
     const exact = renderWithData(<CommitRail />, {
@@ -489,11 +501,9 @@ describe("CommitRail since-my-review entry", () => {
         sinceView,
       ),
     });
-    expect(commitRowsOf(exact.container).map((row) => row.className.includes("active"))).toEqual([
-      false,
-      true,
-      true,
-    ]);
+    expect(
+      commitRowsOf(exact.container).map((row) => row.getAttribute("data-selected") === "true"),
+    ).toEqual([false, true, true]);
   });
 
   it("selecting it sets the since scope", () => {
@@ -510,7 +520,7 @@ describe("CommitRail since-my-review entry", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain("no changes since your review");
-    expect(row.className).toContain("commit-inert");
+    expect(row.getAttribute("data-inert")).toBe("true");
     fireEvent.click(row);
     expect(useUi.getState().scope).toBe("head");
   });
@@ -568,7 +578,7 @@ describe("CommitRail since-my-review entry", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain(text);
-    expect(row.className.includes("commit-inert")).toBe(inert);
+    expect(row.getAttribute("data-inert") === "true").toBe(inert);
   });
 
   it("explains a shallow fallback without promising progress", () => {
@@ -625,7 +635,7 @@ describe("CommitRail per-commit checks glyph", () => {
   it("shows nothing for a commit with no checks (null)", () => {
     const session = makeSession({ commits: [commitWith(null)] });
     const { container } = renderWithData(<CommitRail />, { session });
-    expect(container.querySelector(".checks-chip")).toBeNull();
+    expect(container.querySelector("[data-checks-chip]")).toBeNull();
   });
 
   it("shows a passing-checks icon and count for an all-green commit", () => {
@@ -644,9 +654,9 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    const chip = container.querySelector(".checks-chip")!;
+    const chip = container.querySelector("[data-checks-chip]")!;
     expect(iconText(chip)).toBe("[circle-check]1");
-    expect(chip.className).toContain("checks-chip-success");
+    expect(chip.getAttribute("data-status")).toBe("success");
   });
 
   it("shows a failing-checks icon and count for a commit with a failing check", () => {
@@ -671,9 +681,9 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    const chip = container.querySelector(".checks-chip")!;
+    const chip = container.querySelector("[data-checks-chip]")!;
     expect(iconText(chip)).toBe("[circle-x]1");
-    expect(chip.className).toContain("checks-chip-failure");
+    expect(chip.getAttribute("data-status")).toBe("failure");
   });
 
   it("shows a running-checks icon for a commit with a check still running", () => {
@@ -692,7 +702,7 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    expect(iconText(container.querySelector(".checks-chip")!)).toBe("[loader-circle]1");
+    expect(iconText(container.querySelector("[data-checks-chip]")!)).toBe("[loader-circle]1");
   });
 
   it("hovering the glyph opens the SAME rich popover as the header chip, with links out to each check", () => {
@@ -714,11 +724,11 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    const chip = container.querySelector(".checks-chip")!;
+    const chip = container.querySelector("[data-checks-chip]")!;
     fireEvent.focus(chip);
-    const popover = container.querySelector(".checks-popover")!;
+    const popover = container.querySelector("[data-checks-popover]")!;
     expect(popover).toBeTruthy();
-    const link = popover.querySelector<HTMLAnchorElement>("a.checks-popover-name")!;
+    const link = popover.querySelector<HTMLAnchorElement>("a[data-check-name]")!;
     expect(link.textContent).toBe("lint");
     expect(link.href).toBe("https://github.com/o/r/actions/runs/1");
   });
@@ -758,7 +768,7 @@ describe("CommitRail per-commit checks glyph", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session });
-    const chips = [...container.querySelectorAll(".checks-chip")];
+    const chips = [...container.querySelectorAll("[data-checks-chip]")];
     expect(chips.map((chip) => iconText(chip))).toEqual(["[circle-x]1", "[circle-check]1"]);
   });
 
@@ -807,7 +817,7 @@ describe("CommitRail per-commit checks glyph", () => {
 
     const { container } = renderWithData(<CommitRail />, { session, client: queryClient });
     await waitFor(() => expect(commitChecksCalls).toBe(1));
-    expect(container.querySelector(".checks-chip")).toBeNull();
+    expect(container.querySelector("[data-checks-chip]")).toBeNull();
 
     // Poller refresh arrives: updates commit-checks without reading session
     currentChecks = {
@@ -830,7 +840,7 @@ describe("CommitRail per-commit checks glyph", () => {
 
     // Wait for the checks chip to show the failure
     await waitFor(() => {
-      const chip = container.querySelector(".checks-chip");
+      const chip = container.querySelector("[data-checks-chip]");
       expect(chip).not.toBeNull();
       expect(iconText(chip!)).toBe("[circle-x]1");
     });
@@ -878,7 +888,7 @@ describe("CommitRail per-commit checks glyph", () => {
     await waitFor(() => {
       expect(screen.getByText("Loading more checks…")).toBeTruthy();
     });
-    expect(container.querySelector(".loading-line")).not.toBeNull();
+    expect(container.querySelector("[data-loading-line]")).not.toBeNull();
 
     currentChecks = {
       checks: {
@@ -901,7 +911,7 @@ describe("CommitRail per-commit checks glyph", () => {
     await waitFor(() => {
       expect(screen.queryByText("Loading more checks…")).toBeNull();
     });
-    const chip = container.querySelector(".checks-chip");
+    const chip = container.querySelector("[data-checks-chip]");
     expect(iconText(chip!)).toBe("[circle-check]1");
   });
 
@@ -921,7 +931,7 @@ describe("CommitRail per-commit checks glyph", () => {
       client: queryClient,
     });
     expect(screen.getByText("Loading more commits…")).toBeTruthy();
-    expect(container.querySelector(".loading-line")).not.toBeNull();
+    expect(container.querySelector("[data-loading-line]")).not.toBeNull();
     expect(screen.queryByText("GitHub lists 2 of 312 commits")).toBeNull();
 
     // Final list shorter than commitsTotal (e.g. GitHub's 250 cap or a failed page): shows quiet note.
@@ -977,7 +987,7 @@ describe("CommitRail without the Conversation row", () => {
     const { container } = renderWithData(<CommitRail />, { session: walkSession() });
     expect(screen.queryByText("Conversation")).toBeNull();
     expect(screen.queryByText("description and PR comments")).toBeNull();
-    const rows = [...container.querySelectorAll<HTMLElement>(".commit")];
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-commit-row]")];
     expect(rows[0]?.textContent).toContain("All changes");
   });
 
@@ -1065,7 +1075,7 @@ describe("CommitRail copy commit hash", () => {
     renderWithData(<CommitRail />, { session: session() });
     const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
     expect(copyButtons).toHaveLength(2);
-    expect(copyButtons[0]!.className).toContain("commit-copy");
+    expect(copyButtons[0]!.hasAttribute("data-commit-copy")).toBe(true);
   });
 
   it("copies the full OID via navigator.clipboard and provides brief 'Copied' toast", async () => {
@@ -1243,7 +1253,7 @@ describe("CommitRail copy commit hash", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session: testSession });
-    const timeEl = container.querySelector(".commit-time");
+    const timeEl = container.querySelector("[data-commit-time]");
     expect(timeEl).toBeTruthy();
     expect(timeEl?.textContent).toBe(relativeTime("2026-08-30T10:00:00Z"));
   });
@@ -1274,7 +1284,7 @@ describe("CommitRail copy commit hash", () => {
         ],
       });
       const { container } = renderWithData(<CommitRail />, { session: testSession });
-      const timeEl = container.querySelector(".commit-time")!;
+      const timeEl = container.querySelector("[data-commit-time]")!;
       fireEvent.mouseEnter(timeEl);
       act(() => {
         vi.advanceTimersByTime(400);
@@ -1308,8 +1318,8 @@ describe("CommitRail copy commit hash", () => {
       ],
     });
     const { container } = renderWithData(<CommitRail />, { session: testSession });
-    expect(container.querySelector(".commit-time")).toBeNull();
-    const sub = commitRows(container)[0]!.querySelector(".commit-sub")!;
+    expect(container.querySelector("[data-commit-time]")).toBeNull();
+    const sub = commitRows(container)[0]!.querySelector("[data-sb-sub]")!;
     expect(sub.textContent).toContain("octocat");
     expect(sub.textContent).not.toMatch(/·\s*$/);
   });
@@ -1338,7 +1348,7 @@ describe("CommitRail copy commit hash", () => {
     });
     resetUi({ scope: "head" });
     const { container } = renderWithData(<CommitRail />, { session: testSession });
-    const timeEl = container.querySelector(".commit-time")!;
+    const timeEl = container.querySelector("[data-commit-time]")!;
     fireEvent.click(timeEl);
     expect(useUi.getState().scope).toBe("c1");
   });
@@ -1356,11 +1366,11 @@ describe("CommitRail copy commit hash", () => {
     });
     resetUi({ scope: "head" });
     const { container } = renderWithData(<CommitRail />, { session: wsSession });
-    const rows = [...container.querySelectorAll<HTMLElement>(".commit")];
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-commit-row]")];
     const c1Row = rows.find((row) => row.textContent?.includes("c1"));
-    const badge = c1Row?.querySelector(".commit-badge");
+    const badge = c1Row?.querySelector("[data-commit-badge]");
     expect(badge?.textContent).toBe("0/0");
-    expect(badge?.classList.contains("done")).toBe(false);
+    expect(badge?.getAttribute("data-done")).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useMemo, useRef, useState, type ReactNode } from "react";
+import { css, cva, cx } from "styled-system/css";
 import type {
   CheckAnnotationLevel,
   CheckAnnotationsPayload,
@@ -10,8 +11,7 @@ import type {
 } from "@purr/api-types";
 
 import { jumpToAnnotation } from "../actions.ts";
-import { checkDotClass, checkDuration, checksCounts } from "../lib/checks.ts";
-import { cx } from "../lib/cx.ts";
+import { checkDuration, checksCounts, isFailingCheck, isRunningCheck } from "../lib/checks.ts";
 import { useTooltip } from "../lib/useTooltip.ts";
 import {
   TOOLTIP_TRIGGER_ATTR,
@@ -21,11 +21,325 @@ import {
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { useImageUrlResolver } from "../queries.ts";
-import { Surface } from "../ui/Surface/Surface.tsx";
+import { Surface } from "@/ui";
 import { positionStyle } from "../ui/surface.ts";
 import { LoadingLine } from "./Spinner.tsx";
 import { STATUS_MARK_ICON } from "./statusIcons.tsx";
-import styles from "./ChecksIndicator.module.css";
+
+const checksChipRecipe = cva({
+  base: {
+    fontFamily: "[inherit]",
+    fontSize: "small",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    height: "[18px]",
+    background: "control.bg",
+    border: "none",
+    borderRadius: "full",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    color: "text.muted",
+    whiteSpace: "nowrap",
+    boxSizing: "border-box",
+    position: "relative",
+    fontWeight: "semibold",
+    cursor: "default",
+  },
+  variants: {
+    overall: {
+      success: { color: "green" },
+      failure: { color: "red" },
+      running: { color: "yellow" },
+      none: {},
+    },
+  },
+  defaultVariants: {
+    overall: "none",
+  },
+});
+
+const checksPopoverRecipe = cva({
+  base: {
+    zIndex: "tooltip",
+    paddingTop: "3",
+    paddingInline: "4.5",
+    paddingBottom: "4",
+    minWidth: "[240px]",
+    maxWidth: "[380px]",
+    whiteSpace: "normal",
+    fontWeight: "normal",
+  },
+  variants: {
+    above: {
+      true: {
+        paddingTop: "0",
+        paddingBottom: "5.5",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    above: false,
+  },
+});
+
+const checksListClass = css({
+  listStyle: "none",
+  padding: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  maxHeight: "[260px]",
+  overflowY: "auto",
+});
+
+const checksItemContainerClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "stretch",
+  gap: "1",
+});
+
+const checksRowMainClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  width: "full",
+});
+
+const checksDotRecipe = cva({
+  base: {
+    flex: "none",
+    width: "[8px]",
+    height: "[8px]",
+    borderRadius: "full",
+  },
+  variants: {
+    status: {
+      success: { background: "green" },
+      failing: { background: "red" },
+      running: { background: "yellow" },
+    },
+  },
+  defaultVariants: {
+    status: "success",
+  },
+});
+
+const checksNameGroupClass = css({
+  flex: "[1]",
+  display: "flex",
+  alignItems: "center",
+  gap: "1",
+  minWidth: "[0]",
+});
+
+const checksNameClass = css({
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "text",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
+
+const checksTitleClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  whiteSpace: "nowrap",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  flexShrink: "1",
+});
+
+const checksDurationClass = css({
+  flex: "none",
+  color: "text.muted",
+  fontSize: "small",
+});
+
+const annotationCountsClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  fontSize: "caption",
+});
+
+const countBadgeRecipe = cva({
+  base: {
+    fontWeight: "semibold",
+  },
+  variants: {
+    level: {
+      error: { color: "red" },
+      warning: { color: "yellow" },
+      notice: { color: "accent" },
+    },
+  },
+});
+
+const annotationToggleBtnClass = css({
+  background: "transparent",
+  border: "none",
+  padding: "0",
+  cursor: "pointer",
+  color: "text.muted",
+  fontSize: "caption",
+  display: "inline-flex",
+  alignItems: "center",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const checkAnnotationsListClass = css({
+  listStyle: "none",
+  paddingBlockStart: "1",
+  paddingInlineStart: "5.5",
+  paddingInlineEnd: "0",
+  paddingBlockEnd: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+});
+
+const annotationItemClass = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "stretch",
+  gap: "1",
+  fontSize: "caption",
+  paddingBlock: "1",
+  paddingInline: "2",
+  background: "bg.raised",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+});
+
+const annotationJumpBtnClass = css({
+  background: "transparent",
+  border: "none",
+  padding: "0",
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "1",
+  cursor: "pointer",
+  textAlign: "left",
+  color: "text",
+  fontSize: "caption",
+  "&:hover [data-annotation-target]": {
+    textDecoration: "underline",
+  },
+});
+
+const annotationRunnerHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "1",
+});
+
+const annotationBadgeRecipe = cva({
+  base: {
+    fontWeight: "semibold",
+    fontSize: "caption",
+    textTransform: "uppercase",
+    letterSpacing: "[0.03em]",
+  },
+  variants: {
+    level: {
+      FAILURE: { color: "red" },
+      WARNING: { color: "yellow" },
+      NOTICE: { color: "accent" },
+    },
+  },
+});
+
+const annotationTargetRecipe = cva({
+  base: {
+    fontFamily: "mono",
+    fontSize: "caption",
+  },
+  variants: {
+    plain: {
+      false: { color: "accent" },
+      true: { color: "text.muted" },
+    },
+  },
+  defaultVariants: {
+    plain: false,
+  },
+});
+
+const annotationTitleClass = css({
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const annotationMsgClass = css({
+  whiteSpace: "pre-wrap",
+  fontFamily: "mono",
+  fontSize: "caption",
+  color: "text.muted",
+  wordBreak: "break-word",
+});
+
+const annotationMessagesHeadingClass = css({
+  paddingBlockStart: "1",
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const annotationTruncatedClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  fontStyle: "italic",
+  paddingBlockStart: "1",
+});
+
+const checksLoadingMoreClass = css({
+  display: "inline-flex",
+  justifyContent: "flex-start",
+  paddingBlockStart: "1",
+  fontSize: "caption",
+});
+
+const checksDetailsClass = css({
+  paddingBlockStart: "1",
+  paddingInlineStart: "5.5",
+  fontSize: "caption",
+});
+
+const checksDetailsSummaryClass = css({
+  cursor: "pointer",
+  color: "text.muted",
+  userSelect: "none",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const checksDetailsBodyWrapClass = css({
+  paddingBlockStart: "1",
+});
+
+const checksDetailsBodyClass = css({
+  padding: "2",
+  background: "bg.raised",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border",
+  fontSize: "caption",
+  color: "text",
+  overflowX: "auto",
+});
 
 const EXPAND_ICON = <ChevronDown size={12} aria-hidden="true" />;
 const COLLAPSE_ICON = <ChevronUp size={12} aria-hidden="true" />;
@@ -100,13 +414,15 @@ const CheckRunDetails = ({
   const fenceHighlighters = useFenceHighlight(bodyRef, rendered.fences, html);
   if (!content) return null;
   return (
-    <details className={styles["checks-details"]}>
-      <summary className={styles["checks-details-summary"]}>Details</summary>
-      <div
-        ref={bodyRef}
-        className={cx(styles["checks-details-body"], "comment-body")}
-        dangerouslySetInnerHTML={html}
-      />
+    <details className={checksDetailsClass}>
+      <summary className={checksDetailsSummaryClass}>Details</summary>
+      <div className={checksDetailsBodyWrapClass}>
+        <div
+          ref={bodyRef}
+          className={cx(checksDetailsBodyClass, "comment-body")}
+          dangerouslySetInnerHTML={html}
+        />
+      </div>
       {fenceHighlighters}
     </details>
   );
@@ -188,7 +504,9 @@ export const ChecksIndicator = ({
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
       <span
         ref={triggerRef}
-        className={`chip checks-chip checks-chip-${rollup.overall}`}
+        data-checks-chip=""
+        data-status={rollup.overall}
+        className={checksChipRecipe({ overall: rollup.overall })}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
         aria-label={`Checks: ${rollup.overall}, ${total} total`}
@@ -204,13 +522,12 @@ export const ChecksIndicator = ({
                 id={id}
                 ref={tooltipRef}
                 role="tooltip"
-                className={cx(
-                  styles["checks-popover"],
-                  position?.above && styles["checks-popover-above"],
-                )}
+                data-checks-popover=""
+                data-above={position?.above ? "" : undefined}
+                className={checksPopoverRecipe({ above: Boolean(position?.above) })}
                 style={positionStyle(position)}
               >
-                <ul className={styles["checks-popover-list"]}>
+                <ul className={checksListClass}>
                   {rollup.checks.map((check, index) => {
                     const checkKey = check.checkKey;
                     const checkAnnotations = annotations.filter((a) => a.checkKey === checkKey);
@@ -233,24 +550,24 @@ export const ChecksIndicator = ({
                       );
                     const runnerAnnotations = checkAnnotations.filter((a) => !isHeadFile(a.path));
                     const trunc = truncatedList.find((t) => t.checkKey === checkKey);
+                    const dotStatus = isRunningCheck(check)
+                      ? "running"
+                      : isFailingCheck(check)
+                        ? "failing"
+                        : "success";
 
                     return (
-                      <li
-                        key={`${check.checkKey}-${index}`}
-                        className={styles["checks-item-container"]}
-                      >
-                        <div className={styles["checks-row-main"]}>
+                      <li key={`${check.checkKey}-${index}`} className={checksItemContainerClass}>
+                        <div className={checksRowMainClass}>
                           <span
-                            className={cx(
-                              styles["checks-popover-dot"],
-                              styles[checkDotClass(check)] ?? checkDotClass(check),
-                            )}
+                            className={checksDotRecipe({ status: dotStatus })}
                             aria-hidden="true"
                           />
-                          <div className={styles["checks-popover-name-group"]}>
+                          <div className={checksNameGroupClass}>
                             {check.url ? (
                               <a
-                                className={styles["checks-popover-name"]}
+                                data-check-name=""
+                                className={checksNameClass}
                                 href={check.url}
                                 target="_blank"
                                 rel="noreferrer"
@@ -258,20 +575,18 @@ export const ChecksIndicator = ({
                                 {checkName}
                               </a>
                             ) : (
-                              <span className={styles["checks-popover-name"]}>{checkName}</span>
+                              <span data-check-name="" className={checksNameClass}>
+                                {checkName}
+                              </span>
                             )}
-                            {run?.title && (
-                              <span className={styles["checks-popover-title"]}>{run.title}</span>
-                            )}
+                            {run?.title && <span className={checksTitleClass}>{run.title}</span>}
                           </div>
-                          <span className={styles["checks-popover-duration"]}>
-                            {checkDuration(check)}
-                          </span>
+                          <span className={checksDurationClass}>{checkDuration(check)}</span>
                           {hasAnnotations && (
-                            <span className={styles["annotation-counts"]}>
+                            <span className={annotationCountsClass}>
                               {failureCount > 0 && (
                                 <span
-                                  className={styles["count-badge-error"]}
+                                  className={countBadgeRecipe({ level: "error" })}
                                   title={`${failureCount} error${failureCount === 1 ? "" : "s"}`}
                                 >
                                   {failureCount} {failureCount === 1 ? "error" : "errors"}
@@ -279,7 +594,7 @@ export const ChecksIndicator = ({
                               )}
                               {warningCount > 0 && (
                                 <span
-                                  className={styles["count-badge-warning"]}
+                                  className={countBadgeRecipe({ level: "warning" })}
                                   title={`${warningCount} warning${warningCount === 1 ? "" : "s"}`}
                                 >
                                   {warningCount} {warningCount === 1 ? "warning" : "warnings"}
@@ -287,7 +602,7 @@ export const ChecksIndicator = ({
                               )}
                               {noticeCount > 0 && (
                                 <span
-                                  className={styles["count-badge-notice"]}
+                                  className={countBadgeRecipe({ level: "notice" })}
                                   title={`${noticeCount} notice${noticeCount === 1 ? "" : "s"}`}
                                 >
                                   {noticeCount} {noticeCount === 1 ? "notice" : "notices"}
@@ -295,7 +610,7 @@ export const ChecksIndicator = ({
                               )}
                               <button
                                 type="button"
-                                className={styles["annotation-toggle-btn"]}
+                                className={annotationToggleBtnClass}
                                 aria-label={
                                   isExpanded
                                     ? `Collapse annotations for ${checkName}`
@@ -321,90 +636,78 @@ export const ChecksIndicator = ({
                         )}
 
                         {isExpanded && hasAnnotations && (
-                          <ul className={styles["check-annotations-list"]}>
+                          <ul className={checkAnnotationsListClass}>
                             {fileAnnotations.map((annotation) => {
                               const lineText =
                                 annotation.startLine === annotation.endLine
                                   ? String(annotation.endLine)
                                   : `${annotation.startLine}–${annotation.endLine}`;
                               return (
-                                <li key={annotation.id} className={styles["annotation-item"]}>
+                                <li key={annotation.id} className={annotationItemClass}>
                                   <button
                                     type="button"
-                                    className={styles["annotation-jump-btn"]}
+                                    className={annotationJumpBtnClass}
                                     onClick={() => {
                                       jumpToAnnotation(annotation);
                                       close();
                                     }}
                                   >
                                     <span
-                                      className={cx(
-                                        styles["annotation-badge"],
-                                        annotation.level === "FAILURE"
-                                          ? styles["badge-failure"]
-                                          : annotation.level === "WARNING"
-                                            ? styles["badge-warning"]
-                                            : styles["badge-notice"],
-                                      )}
+                                      className={annotationBadgeRecipe({ level: annotation.level })}
                                     >
                                       {LEVEL_LABEL[annotation.level]}
                                     </span>
-                                    <span className={styles["annotation-target"]}>
+                                    <span
+                                      data-annotation-target=""
+                                      className={annotationTargetRecipe({ plain: false })}
+                                    >
                                       {annotation.path}:{lineText}
                                     </span>
                                     {annotation.title !== null && annotation.title !== "" && (
-                                      <span className={styles["annotation-title"]}>
+                                      <span
+                                        data-annotation-title=""
+                                        className={annotationTitleClass}
+                                      >
                                         {annotation.title}
                                       </span>
                                     )}
                                   </button>
-                                  <div className={styles["annotation-msg"]}>
-                                    {annotation.message}
-                                  </div>
+                                  <div className={annotationMsgClass}>{annotation.message}</div>
                                 </li>
                               );
                             })}
 
                             {runnerAnnotations.length > 0 && (
                               <>
-                                <li className={styles["annotation-messages-heading"]}>
-                                  Check messages
-                                </li>
+                                <li className={annotationMessagesHeadingClass}>Check messages</li>
                                 {runnerAnnotations.map((annotation) => {
                                   const lineText =
                                     annotation.startLine === annotation.endLine
                                       ? String(annotation.endLine)
                                       : `${annotation.startLine}–${annotation.endLine}`;
                                   return (
-                                    <li
-                                      key={annotation.id}
-                                      className={styles["annotation-runner-item"]}
-                                    >
-                                      <div className={styles["annotation-runner-header"]}>
+                                    <li key={annotation.id} className={annotationItemClass}>
+                                      <div className={annotationRunnerHeaderClass}>
                                         <span
-                                          className={cx(
-                                            styles["annotation-badge"],
-                                            annotation.level === "FAILURE"
-                                              ? styles["badge-failure"]
-                                              : annotation.level === "WARNING"
-                                                ? styles["badge-warning"]
-                                                : styles["badge-notice"],
-                                          )}
+                                          className={annotationBadgeRecipe({
+                                            level: annotation.level,
+                                          })}
                                         >
                                           {LEVEL_LABEL[annotation.level]}
                                         </span>
-                                        <span className={styles["annotation-target-plain"]}>
+                                        <span className={annotationTargetRecipe({ plain: true })}>
                                           {annotation.path}:{lineText}
                                         </span>
                                         {annotation.title !== null && annotation.title !== "" && (
-                                          <span className={styles["annotation-title"]}>
+                                          <span
+                                            data-annotation-title=""
+                                            className={annotationTitleClass}
+                                          >
                                             {annotation.title}
                                           </span>
                                         )}
                                       </div>
-                                      <div className={styles["annotation-msg"]}>
-                                        {annotation.message}
-                                      </div>
+                                      <div className={annotationMsgClass}>{annotation.message}</div>
                                     </li>
                                   );
                                 })}
@@ -412,7 +715,7 @@ export const ChecksIndicator = ({
                             )}
 
                             {trunc && (
-                              <div className={styles["annotation-truncated"]}>
+                              <div className={annotationTruncatedClass}>
                                 showing {trunc.shown} of {trunc.total}
                               </div>
                             )}
@@ -426,7 +729,7 @@ export const ChecksIndicator = ({
                   <LoadingLine
                     text="Loading more checks…"
                     size="sm"
-                    className={cx(styles["checks-loading-more"], "loading-line-inline")}
+                    className={checksLoadingMoreClass}
                   />
                 )}
               </Surface>

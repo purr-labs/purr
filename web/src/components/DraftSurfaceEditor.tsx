@@ -1,6 +1,9 @@
 import { useMemo, type ReactNode } from "react";
 import { Copy, CornerUpRight, Trash2 } from "lucide-react";
+import { cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 
+import { Button, HStack, IconButton, Text, Tooltip, Wrap } from "@/ui";
 import {
   addConversationComment,
   discardDraft,
@@ -28,7 +31,44 @@ import { Composer, FileComposer, useComposerDraft } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+
+const draftSurfaceRecipe = sva({
+  slots: ["card", "header", "discardBtn"],
+  base: {
+    card: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "yellow",
+      borderRadius: "card",
+      background: "bg.raised",
+      boxShadow: "commentCard",
+      paddingBlock: "4",
+      paddingInline: "4.5",
+      fontFamily: "sans",
+      maxWidth: "[820px]",
+      transform: "[translate(0)]",
+    },
+    header: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: "2",
+      color: "text.muted",
+      fontSize: "small",
+    },
+    discardBtn: {
+      "&:hover:not(:disabled)": {
+        color: "red",
+      },
+    },
+  },
+});
+
+const draftSurfaceClasses = draftSurfaceRecipe();
 
 const SurfaceDraftHeader = ({
   label,
@@ -47,33 +87,36 @@ const SurfaceDraftHeader = ({
   onJump: () => void;
   onDelete: () => void;
 }): ReactNode => (
-  <header>
-    <span className="mono">{label}</span>
-    <span className="btn-row btn-row-tight">
+  <header className={draftSurfaceClasses.header}>
+    <Text mono size="small" tone="muted">
+      {label}
+    </Text>
+    <HStack gap="2" justify="end">
       <Tooltip content={jumpLabel}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-btn draft-banner-action"
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon={<CornerUpRight size={13} aria-hidden="true" />}
           aria-label={jumpLabel}
           onClick={onJump}
-        >
-          <CornerUpRight size={13} aria-hidden="true" />
-        </button>
+        />
       </Tooltip>
       <Tooltip content="Copy markdown">
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon-btn draft-banner-action"
+        <IconButton
+          variant="ghost"
+          size="sm"
+          icon={<Copy size={13} aria-hidden="true" />}
           aria-label="Copy draft"
           onClick={onCopy}
-        >
-          <Copy size={13} aria-hidden="true" />
-        </button>
+        />
       </Tooltip>
       <Tooltip content="Delete draft">
         <button
           type="button"
-          className="btn btn-ghost btn-icon-btn draft-banner-discard"
+          className={cx(
+            button({ variant: "ghost", size: "sm", icon: true }),
+            draftSurfaceClasses.discardBtn,
+          )}
           aria-label="Delete draft"
           data-draft-key={draftKey}
           disabled={busy}
@@ -82,7 +125,7 @@ const SurfaceDraftHeader = ({
           <Trash2 size={13} aria-hidden="true" />
         </button>
       </Tooltip>
-    </span>
+    </HStack>
   </header>
 );
 
@@ -131,7 +174,7 @@ const ReplySurfaceDraftEditor = ({
   const canResolve = Boolean(thread && !thread.isResolved && thread.viewerCanResolve);
 
   return (
-    <div className="comment-card draft">
+    <div data-draft-editor="" className={draftSurfaceClasses.card}>
       <SurfaceDraftHeader
         label={resolved.locationLabel}
         draftKey={entry.key}
@@ -163,31 +206,29 @@ const ReplySurfaceDraftEditor = ({
           if (!busy) cancel();
         }}
       />
-      <div className="btn-row">
-        <button type="button" className="btn" onClick={cancel} disabled={busy}>
+      <Wrap gap="4" justify="end" align="center">
+        <Button onClick={cancel} disabled={busy}>
           Cancel
-        </button>
-        <button
-          type="button"
-          className={canResolve ? "btn" : "btn btn-primary"}
+        </Button>
+        <Button
+          variant={canResolve ? "default" : "primary"}
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => void send(false)}
         >
           <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
-        </button>
+        </Button>
         {canResolve && (
-          <button
-            type="button"
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => void send(true)}
           >
             <ButtonProgress busy={busy} idleLabel="Reply & resolve" busyLabel="Replying…" />
-          </button>
+          </Button>
         )}
-      </div>
+      </Wrap>
     </div>
   );
 };
@@ -249,7 +290,7 @@ const EditSurfaceDraftEditor = ({
   const isConvoTarget = target?.kind === "conversation" || target?.kind === "review";
 
   return (
-    <div className="comment-card draft">
+    <div data-draft-editor="" className={draftSurfaceClasses.card}>
       <SurfaceDraftHeader
         label={resolved.locationLabel}
         jumpLabel={isConvoTarget ? "Open in conversation" : "Open in diff"}
@@ -281,22 +322,21 @@ const EditSurfaceDraftEditor = ({
           if (!busy) cancel();
         }}
       />
-      <div className="btn-row">
-        <button type="button" className="btn" onClick={cancel} disabled={busy}>
+      <Wrap gap="4" justify="end" align="center">
+        <Button onClick={cancel} disabled={busy}>
           Cancel
-        </button>
+        </Button>
         <Tooltip content={shortcutText("editor.submit")}>
-          <button
-            type="button"
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             disabled={busy || !target}
             aria-busy={busy || undefined}
             onClick={() => void save()}
           >
             <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
-          </button>
+          </Button>
         </Tooltip>
-      </div>
+      </Wrap>
     </div>
   );
 };
@@ -337,7 +377,7 @@ const ConversationSurfaceDraftEditor = ({
   };
 
   return (
-    <div className="comment-card draft">
+    <div data-draft-editor="" className={draftSurfaceClasses.card}>
       <SurfaceDraftHeader
         label={resolved.locationLabel}
         jumpLabel="Open in conversation"
@@ -370,22 +410,21 @@ const ConversationSurfaceDraftEditor = ({
           if (!busy) cancel();
         }}
       />
-      <div className="btn-row">
-        <button type="button" className="btn" onClick={cancel} disabled={busy}>
+      <Wrap gap="4" justify="end" align="center">
+        <Button onClick={cancel} disabled={busy}>
           Cancel
-        </button>
+        </Button>
         <Tooltip content={shortcutText("editor.submit")}>
-          <button
-            type="button"
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => void send()}
           >
             <ButtonProgress busy={busy} idleLabel="Comment" busyLabel="Commenting…" />
-          </button>
+          </Button>
         </Tooltip>
-      </div>
+      </Wrap>
     </div>
   );
 };

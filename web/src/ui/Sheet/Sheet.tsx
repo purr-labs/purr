@@ -7,11 +7,152 @@ import {
 } from "react";
 import { Dialog } from "@base-ui/react";
 import { X } from "lucide-react";
-import { cx } from "../../lib/cx.ts";
+import { cx, sva } from "styled-system/css";
 import { useDismissible } from "../../lib/dismissStack.ts";
 import { focusableIn, useFocusTrap } from "../../lib/focusTrap.ts";
 import { shouldCancelNestedClose } from "../surface.ts";
-import styles from "./Sheet.module.css";
+
+export const sheetRecipe = sva({
+  slots: ["backdrop", "popup", "head", "title", "closeBtn", "keys"],
+  base: {
+    backdrop: {
+      position: "fixed",
+      inset: "0",
+      background: "backdrop",
+      zIndex: "backdrop",
+    },
+    popup: {
+      position: "fixed",
+      top: "[var(--sheet-top, var(--toolbar-h))]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- viewport centering offset, not a spacing token
+      left: "[50%]",
+      transform: "[translateX(-50%)]",
+      width: "[640px]",
+      maxWidth: "[calc(100vw - 32px)]",
+      maxHeight: "[calc(100vh - var(--toolbar-h) - 24px)]",
+      borderTopLeftRadius: "none",
+      borderTopRightRadius: "none",
+      borderBottomLeftRadius: "lg",
+      borderBottomRightRadius: "lg",
+      boxShadow: "pop",
+      background: "bg.raised",
+      borderInlineWidth: "1px",
+      borderBottomWidth: "1px",
+      borderTopWidth: "0",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      zIndex: "sheet",
+      overflowX: "hidden",
+      overflowY: "hidden",
+      display: "flex",
+      flexDirection: "column",
+      boxSizing: "border-box",
+      transition: "[opacity 150ms ease-out, transform 150ms ease-out]",
+    },
+    head: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingBlock: "4.5",
+      paddingInline: "5.5",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "hairline",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+    },
+    closeBtn: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      background: "transparent",
+      border: "none",
+      color: "text.muted",
+      cursor: "pointer",
+      font: "[inherit]",
+      paddingBlock: "2",
+      paddingInline: "4",
+      borderRadius: "control",
+      "&:hover": {
+        background: "control.bg",
+        color: "text",
+      },
+    },
+    keys: {
+      display: "flex",
+      gap: "5.5",
+      paddingBlock: "4",
+      paddingInline: "5.5",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "hairline",
+      fontSize: "small",
+      color: "text.muted",
+    },
+  },
+  variants: {
+    variant: {
+      drop: {},
+      help: {
+        popup: {
+          display: "grid",
+          gridTemplateColumns: "[max-content 1fr]",
+          rowGap: "5.5",
+          width: "[600px]",
+          maxHeight: "[min(64vh, 560px)]",
+          overflowY: "auto",
+          scrollbarGutter: "stable",
+          paddingTop: "0",
+          paddingBottom: "6",
+          paddingInline: "7",
+          top: "[calc({sizes.toolbarH} + {spacing.5})]",
+          borderTopLeftRadius: "lg",
+          borderTopRightRadius: "lg",
+          borderBottomLeftRadius: "lg",
+          borderBottomRightRadius: "lg",
+          borderTopWidth: "1px",
+        },
+      },
+      settings: {
+        popup: {
+          width: "[480px]",
+          maxHeight: "[min(80vh, 720px)]",
+          overflowY: "auto",
+          scrollbarGutter: "stable",
+          paddingTop: "0",
+          paddingBottom: "6",
+          paddingInline: "6",
+          display: "flex",
+          flexDirection: "column",
+          minHeight: "[0]",
+          gap: "6",
+          top: "[calc({sizes.toolbarH} + {spacing.5})]",
+          borderTopLeftRadius: "lg",
+          borderTopRightRadius: "lg",
+          borderBottomLeftRadius: "lg",
+          borderBottomRightRadius: "lg",
+          borderTopWidth: "1px",
+        },
+      },
+      review: {
+        popup: {
+          left: "auto",
+          right: "6",
+          transform: "none",
+          width: "[480px]",
+          overflowY: "auto",
+          overflowX: "hidden",
+          minHeight: "[0]",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "drop",
+  },
+});
 
 export type SheetVariant = "drop" | "help" | "settings" | "review";
 export type SheetDismiss = "stack" | "keymap" | "none";
@@ -95,6 +236,8 @@ export function Sheet({
   // House behavior: manual focus trap
   useFocusTrap(popupRef, open && trap === "manual");
 
+  const classes = sheetRecipe({ variant });
+
   return (
     <Dialog.Root
       open={open}
@@ -116,7 +259,8 @@ export function Sheet({
       <Dialog.Portal>
         {backdrop && (
           <Dialog.Backdrop
-            className={styles["sheet-backdrop"]}
+            data-sheet-backdrop=""
+            className={classes.backdrop}
             onClick={dismiss === "none" ? undefined : () => onOpenChange(false)}
           />
         )}
@@ -137,7 +281,8 @@ export function Sheet({
               : undefined
           }
           data-surface="sheet"
-          className={cx(styles["sheet"], styles[variant], className)}
+          data-variant={variant}
+          className={cx(classes.popup, className)}
           onKeyDown={onKeyDown}
         >
           {children}
@@ -155,17 +300,19 @@ export interface SheetHeadProps {
 }
 
 export function SheetHead({ title, children, className, onClose }: SheetHeadProps) {
+  const classes = sheetRecipe();
   return (
-    <header className={cx(styles["sheet-head"], className)}>
-      {typeof title === "string" ? <h3 className={styles["sheet-title"]}>{title}</h3> : title}
+    <header className={cx(classes.head, className)}>
+      {typeof title === "string" ? (
+        <div role="heading" aria-level={3} className={classes.title}>
+          {title}
+        </div>
+      ) : (
+        title
+      )}
       {children}
       {onClose && (
-        <button
-          type="button"
-          aria-label="Close"
-          onClick={onClose}
-          className={styles["sheet-close-btn"]}
-        >
+        <button type="button" aria-label="Close" onClick={onClose} className={classes.closeBtn}>
           <X size={14} aria-hidden="true" />
         </button>
       )}
@@ -179,5 +326,6 @@ export interface SheetKeysProps {
 }
 
 export function SheetKeys({ children, className }: SheetKeysProps) {
-  return <footer className={cx(styles["sheet-keys"], className)}>{children}</footer>;
+  const classes = sheetRecipe();
+  return <footer className={cx(classes.keys, className)}>{children}</footer>;
 }

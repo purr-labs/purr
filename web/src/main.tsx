@@ -3,26 +3,9 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { LucideProvider } from "lucide-react";
 
-// Dockview's structural styles first, so the split stylesheets (the purr theme variable
-// blocks included) can override them.
-import "dockview/dist/styles/dockview.css";
-import "./styles/tokens.css";
-import "./styles/families.css";
-import "./styles/base.css";
-import "./styles/controls.css";
-import "./styles/toolbar.css";
-import "./styles/sidebar.css";
-import "./styles/content.css";
-import "./styles/dock.css";
-import "./styles/diff.css";
-import "./styles/inspector.css";
-import "./styles/conversation.css";
-import "./styles/inbox.css";
-import "./styles/notes.css";
-import "./styles/merge.css";
-import "./styles/editor.css";
-import "./styles/search.css";
-import "./styles/shell.css";
+// Single canonical CSS entry point: establishes native @layer order,
+// imports Dockview + reset/tokens/canvas layers, and injects Panda recipes/utilities.
+import "./styles/panda.css";
 
 import { KrakenSplash } from "./components/KrakenLoader.tsx";
 import { installUiStateFlush, loadUiState, setUiStateErrorReporter } from "./lib/uiState.ts";
@@ -50,6 +33,26 @@ if (!container) throw new Error("missing element #root");
  */
 const start = async (): Promise<void> => {
   const root = createRoot(container);
+  if (window.location.hash === "#__ui-gallery") {
+    const [{ UiGallery }, { initTheme }, { initColorVision }, { initIntralineStyle }] =
+      await Promise.all([
+        import("./ui/Gallery.tsx"),
+        import("./theme.ts"),
+        import("./colorVision.ts"),
+        import("./intralineStyle.ts"),
+      ]);
+    initTheme();
+    initColorVision();
+    initIntralineStyle();
+    root.render(
+      <StrictMode>
+        <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
+          <UiGallery />
+        </LucideProvider>
+      </StrictMode>,
+    );
+    return;
+  }
   root.render(<KrakenSplash />);
   await loadUiState();
   installUiStateFlush();

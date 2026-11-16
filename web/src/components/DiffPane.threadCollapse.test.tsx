@@ -103,7 +103,7 @@ const card = (id: string): HTMLElement => {
 };
 
 const summaryOf = (id: string): HTMLButtonElement | null =>
-  card(id).querySelector<HTMLButtonElement>("button.thread-summary");
+  card(id).querySelector<HTMLButtonElement>("button[data-thread-summary]");
 
 const collapseButtonOf = (id: string): HTMLButtonElement | null =>
   card(id).querySelector<HTMLButtonElement>('button[aria-label="Collapse thread"]');

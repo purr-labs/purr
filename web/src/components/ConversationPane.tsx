@@ -31,12 +31,15 @@ import {
 // thread views use too, so those are imported rather than duplicated.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 import type {
   ConversationCommentPayload,
   ReviewEventState,
   TimelineEventPayload,
 } from "@purr/api-types";
 
+import { Badge, Button, IconButton, Pill, Text, Toggle, Tooltip, Wrap } from "@/ui";
 import {
   addConversationComment,
   deleteConversationComment,
@@ -64,7 +67,6 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
 import { MergeBox } from "./MergeBox.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import {
   conversationCommentKey,
   editCommentKey,
@@ -75,6 +77,315 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
 import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
+
+const conversationRecipe = sva({
+  slots: [
+    "pane",
+    "head",
+    "overview",
+    "hrWrap",
+    "hr",
+    "commentCardWrap",
+    "commentCard",
+    "commentHeader",
+    "authorMeta",
+    "commentAuthor",
+    "authorChip",
+    "timelineEvent",
+    "timelineSummary",
+    "timelineActor",
+    "timelineGlyph",
+    "timelineIcon",
+    "timelineDetail",
+    "timelineBodyIndent",
+    "timelineToggle",
+    "timelineCommitList",
+    "timelineCommitRow",
+    "timelineCommitLink",
+    "replyBox",
+    "reviewError",
+    "overviewDescSection",
+    "overviewDescHeader",
+    "overviewDescEdit",
+    "overviewDescEditor",
+    "composerError",
+  ],
+  base: {
+    pane: {
+      flex: "none",
+      width: "[400px]",
+      minWidth: "[0]",
+      overflowY: "auto",
+      scrollbarGutter: "stable",
+      borderLeftWidth: "1px",
+      borderLeftStyle: "solid",
+      borderLeftColor: "border",
+      background: "bg.sunken",
+      outline: "[none]",
+      display: "flex",
+      flexDirection: "column",
+      scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
+      scrollbarWidth: "thin",
+    },
+    head: {
+      position: "sticky",
+      top: "0",
+      zIndex: "local",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "4",
+      paddingBlock: "4",
+      paddingInline: "5.5",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "border",
+      background: "bg.sunken",
+    },
+    overview: {
+      maxWidth: "none",
+      paddingBlock: "5.5",
+      paddingInline: "6",
+      fontFamily: "sans",
+    },
+    hrWrap: {
+      // oxlint-disable-next-line @pandacss/prefer-token -- 18px vertical spacing replaces .overview hr margin: 18px 0
+      paddingBlock: "[18px]",
+    },
+    hr: {
+      borderTopWidth: "1px",
+      borderRightWidth: "0",
+      borderBottomWidth: "0",
+      borderLeftWidth: "0",
+      borderTopStyle: "solid",
+      borderTopColor: "border.muted",
+    },
+    commentCardWrap: {
+      paddingBlock: "2",
+    },
+    commentCard: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      borderRadius: "card",
+      background: "bg.raised",
+      boxShadow: "commentCard",
+      paddingBlock: "4",
+      paddingInline: "4.5",
+      fontFamily: "sans",
+      maxWidth: "[820px]",
+      transform: "[translate(0)]",
+    },
+    commentHeader: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: "2",
+      color: "text.muted",
+      fontSize: "small",
+    },
+    authorMeta: {
+      display: "inline-flex",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: "3",
+    },
+    commentAuthor: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "2",
+      cursor: "default",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "dotted",
+      borderBottomColor: "transparent",
+      "&:hover, &:focus-visible": {
+        borderBottomColor: "text.muted",
+      },
+    },
+    authorChip: {
+      fontFamily: "[inherit]",
+      fontSize: "xs",
+      display: "inline-flex",
+      alignItems: "center",
+      height: "[18px]",
+      background: "control.bg",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "border.muted",
+      borderRadius: "full",
+      paddingBlock: "0",
+      paddingInline: "3.5",
+      color: "text.muted",
+      textTransform: "uppercase",
+      letterSpacing: "[0.02em]",
+      whiteSpace: "nowrap",
+      boxSizing: "border-box",
+    },
+    timelineEvent: {
+      paddingBlock: "4",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "border.muted",
+      fontSize: "body",
+      transform: "[translate(0)]",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+    },
+    timelineSummary: {
+      display: "flex",
+      alignItems: "center",
+      gap: "2",
+      flexWrap: "wrap",
+      color: "text.muted",
+    },
+    timelineActor: {
+      color: "text",
+    },
+    timelineGlyph: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "[16px]",
+      flex: "none",
+    },
+    timelineIcon: {
+      display: "inline-block",
+      flex: "none",
+      verticalAlign: "[-0.125em]",
+    },
+    timelineDetail: {
+      paddingInlineStart: "7",
+      color: "text.muted",
+      fontSize: "caption",
+    },
+    timelineBodyIndent: {
+      paddingInlineStart: "7",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+    },
+    timelineToggle: {
+      paddingBlock: "0",
+      paddingInline: "2",
+      height: "auto",
+      fontSize: "small",
+    },
+    timelineCommitList: {
+      paddingInlineStart: "7",
+      listStyle: "none",
+      display: "flex",
+      flexDirection: "column",
+      gap: "1",
+    },
+    timelineCommitRow: {
+      display: "flex",
+      alignItems: "center",
+      gap: "4",
+      paddingBlock: "1",
+    },
+    timelineCommitLink: {
+      fontSize: "caption",
+      paddingBlock: "0",
+      paddingInline: "0",
+      height: "auto",
+    },
+    replyBox: {
+      paddingTop: "5.5",
+      maxWidth: "[820px]",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      '&[data-empty="true"] [data-reply-submit]:not([aria-busy="true"]), &[data-empty="true"] [data-reply-submit]:not([aria-busy="true"]):hover':
+        {
+          background: "control.bg",
+          borderColor: "hairline",
+          color: "text.quiet",
+          boxShadow: "none",
+          fontWeight: "medium",
+          cursor: "default",
+        },
+      '&[data-empty="true"] [data-reply-discard]': {
+        display: "none",
+      },
+    },
+    reviewError: {
+      display: "flex",
+      alignItems: "center",
+      gap: "4.5",
+      paddingBlock: "4",
+      paddingInline: "4.5",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "red",
+      borderRadius: "control",
+      color: "red",
+      fontSize: "caption",
+    },
+    overviewDescSection: {
+      transform: "[translate(0)]",
+    },
+    overviewDescHeader: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingBottom: "4",
+      fontSize: "caption",
+      color: "text.muted",
+    },
+    overviewDescEdit: {
+      fontSize: "small",
+      paddingBlock: "1",
+      paddingInline: "2",
+      height: "auto",
+    },
+    overviewDescEditor: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      paddingBottom: "5",
+    },
+    composerError: {
+      fontSize: "small",
+      color: "red",
+      paddingTop: "2",
+      paddingInline: "1",
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+  },
+  variants: {
+    inInspector: {
+      true: {
+        pane: {
+          flex: "[1]",
+          width: "full",
+          maxWidth: "none",
+          borderLeftWidth: "0",
+          background: "transparent",
+          minHeight: "[0]",
+        },
+        head: {
+          display: "none",
+        },
+        overview: {
+          flex: "[1 0 auto]",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    inInspector: false,
+  },
+});
+
+const convoClasses = conversationRecipe();
 
 const ConversationComment = ({
   comment,
@@ -100,55 +411,61 @@ const ConversationComment = ({
     return saved;
   };
   return (
-    <div className="comment-card">
-      <header>
-        <span>
-          {comment.author ? (
-            <UserHoverTrigger
-              login={comment.author}
-              kind={comment.authorIsBot ? "bot" : undefined}
-              url={comment.authorUrl}
-              className="comment-author"
-            >
-              {comment.author}
-            </UserHoverTrigger>
-          ) : (
-            ""
-          )}
-          {/* #15: see `ThreadComment`'s identical chip. */}
-          {isPrAuthor(comment.author, prAuthor) && <span className="chip author-chip">Author</span>}
-          <LocalCommentChip comment={comment} />
-          <CommentTime createdAt={comment.createdAt} url={comment.url} />
-        </span>
-        <CommentControls
-          id={comment.id}
-          body={comment.body}
-          url={comment.url}
-          editing={showEditor}
-          viewerCanUpdate={comment.viewerCanUpdate}
-          onEdit={() => setEditing(true)}
-          viewerCanDelete={comment.viewerCanDelete}
-          onDelete={() => deleteConversationComment(comment.id)}
-          onQuoteReply={() => onQuoteReply(comment.body)}
-        />
-      </header>
-      {showEditor ? (
-        <CommentEditor
-          commentId={comment.id}
-          initial={comment.body}
-          busy={saving}
-          onCancel={() => setEditing(false)}
-          onSave={save}
-        />
-      ) : (
-        <>
-          <CommentBody text={comment.body} url={comment.url} />
-          {/* A local comment has no GitHub node id to react to yet. */}
-          {!comment.local && !isTemporaryReviewComment(comment.id) && (
-            <Reactions subjectId={comment.id} reactions={comment.reactions} />
-          )}
-        </>
-      )}
+    <div className={convoClasses.commentCardWrap}>
+      <div data-comment-card="" className={convoClasses.commentCard}>
+        <header className={convoClasses.commentHeader}>
+          <span className={convoClasses.authorMeta}>
+            {comment.author ? (
+              <UserHoverTrigger
+                login={comment.author}
+                kind={comment.authorIsBot ? "bot" : undefined}
+                url={comment.authorUrl}
+                className={convoClasses.commentAuthor}
+              >
+                {comment.author}
+              </UserHoverTrigger>
+            ) : (
+              ""
+            )}
+            {/* #15: see `ThreadComment`'s identical chip. */}
+            {isPrAuthor(comment.author, prAuthor) && (
+              <span data-author-chip="" className={convoClasses.authorChip}>
+                Author
+              </span>
+            )}
+            <LocalCommentChip comment={comment} />
+            <CommentTime createdAt={comment.createdAt} url={comment.url} />
+          </span>
+          <CommentControls
+            id={comment.id}
+            body={comment.body}
+            url={comment.url}
+            editing={showEditor}
+            viewerCanUpdate={comment.viewerCanUpdate}
+            onEdit={() => setEditing(true)}
+            viewerCanDelete={comment.viewerCanDelete}
+            onDelete={() => deleteConversationComment(comment.id)}
+            onQuoteReply={() => onQuoteReply(comment.body)}
+          />
+        </header>
+        {showEditor ? (
+          <CommentEditor
+            commentId={comment.id}
+            initial={comment.body}
+            busy={saving}
+            onCancel={() => setEditing(false)}
+            onSave={save}
+          />
+        ) : (
+          <>
+            <CommentBody text={comment.body} url={comment.url} />
+            {/* A local comment has no GitHub node id to react to yet. */}
+            {!comment.local && !isTemporaryReviewComment(comment.id) && (
+              <Reactions subjectId={comment.id} reactions={comment.reactions} />
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 };
@@ -168,11 +485,11 @@ const REVIEW_STATE_LABEL: Record<ReviewEventState, string> = {
   DISMISSED: "Dismissed",
 };
 
-const REVIEW_STATE_CLASS: Record<ReviewEventState, string> = {
-  APPROVED: "review-chip-approved",
-  CHANGES_REQUESTED: "review-chip-changes",
-  COMMENTED: "review-chip-commented",
-  DISMISSED: "review-chip-dismissed",
+const REVIEW_STATE_TONE: Record<ReviewEventState, "success" | "danger" | "neutral"> = {
+  APPROVED: "success",
+  CHANGES_REQUESTED: "danger",
+  COMMENTED: "neutral",
+  DISMISSED: "neutral",
 };
 
 const REVIEW_STATE_VERB: Record<ReviewEventState, string> = {
@@ -200,12 +517,12 @@ const TimelineActor = ({
       login={actor}
       kind={actorIsBot ? "bot" : undefined}
       url={actorUrl}
-      className="comment-author"
+      className={cx(convoClasses.commentAuthor, convoClasses.timelineActor)}
     >
       {actor}
     </UserHoverTrigger>
   ) : (
-    <span className="comment-author">Someone</span>
+    <span className={cx(convoClasses.commentAuthor, convoClasses.timelineActor)}>Someone</span>
   );
 
 // Each timeline event's icon, built once — the timeline renders one per
@@ -214,32 +531,68 @@ const TimelineActor = ({
 // (`components/statusIcons.tsx`) for the same review states.
 const TIMELINE_ICON_SIZE = 14;
 const TIMELINE_ICON = {
-  approved: <Check size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
-  changesRequested: (
-    <FileDiff size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+  approved: (
+    <Check size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
   ),
-  commented: <MessageSquare size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
-  dismissed: <Minus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  changesRequested: (
+    <FileDiff size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
+  commented: (
+    <MessageSquare
+      size={TIMELINE_ICON_SIZE}
+      className={convoClasses.timelineIcon}
+      aria-hidden="true"
+    />
+  ),
+  dismissed: (
+    <Minus size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
   reviewRequested: (
-    <UserPlus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+    <UserPlus size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
   ),
   reviewRequestRemoved: (
-    <UserMinus size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+    <UserMinus size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
   ),
-  pushed: <ArrowUp size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  pushed: (
+    <ArrowUp size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
   forcePushed: (
-    <CornerRightUp size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+    <CornerRightUp
+      size={TIMELINE_ICON_SIZE}
+      className={convoClasses.timelineIcon}
+      aria-hidden="true"
+    />
   ),
-  merged: <GitMerge size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
-  ready: <GitPullRequest size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  merged: (
+    <GitMerge size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
+  ready: (
+    <GitPullRequest
+      size={TIMELINE_ICON_SIZE}
+      className={convoClasses.timelineIcon}
+      aria-hidden="true"
+    />
+  ),
   draft: (
-    <GitPullRequestDraft size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+    <GitPullRequestDraft
+      size={TIMELINE_ICON_SIZE}
+      className={convoClasses.timelineIcon}
+      aria-hidden="true"
+    />
   ),
   closed: (
-    <GitPullRequestClosed size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />
+    <GitPullRequestClosed
+      size={TIMELINE_ICON_SIZE}
+      className={convoClasses.timelineIcon}
+      aria-hidden="true"
+    />
   ),
-  reopened: <RotateCcw size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
-  renamed: <Pencil size={TIMELINE_ICON_SIZE} className="inline-icon" aria-hidden="true" />,
+  reopened: (
+    <RotateCcw size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
+  renamed: (
+    <Pencil size={TIMELINE_ICON_SIZE} className={convoClasses.timelineIcon} aria-hidden="true" />
+  ),
 };
 
 const CLOSE_ICON = <X size={16} aria-hidden="true" />;
@@ -257,9 +610,9 @@ const TimelineRow = ({
   summary: ReactNode;
   children?: ReactNode;
 }): ReactNode => (
-  <div className="timeline-event">
-    <div className="timeline-event-summary">
-      <span className="timeline-event-glyph" aria-hidden="true">
+  <div data-timeline-event="" className={convoClasses.timelineEvent}>
+    <div data-timeline-summary="" className={convoClasses.timelineSummary}>
+      <span className={convoClasses.timelineGlyph} aria-hidden="true">
         {glyph}
       </span>
       {summary}
@@ -307,12 +660,14 @@ const TimelineReview = ({
           />{" "}
           {/* #15: see `ThreadComment`'s identical chip. */}
           {isPrAuthor(event.actor, prAuthor) && (
-            <span className="chip author-chip">Author</span>
+            <span data-author-chip="" className={convoClasses.authorChip}>
+              Author
+            </span>
           )}{" "}
           {REVIEW_STATE_VERB[event.state]}
-          <span className={`chip review-chip ${REVIEW_STATE_CLASS[event.state]}`}>
+          <Badge variant="outline" size="sm" tone={REVIEW_STATE_TONE[event.state]}>
             {REVIEW_STATE_LABEL[event.state]}
-          </span>
+          </Badge>
           <CommentTime createdAt={event.at} url={event.url} />
           <CommentControls
             id={event.id}
@@ -327,18 +682,24 @@ const TimelineReview = ({
       }
     >
       {showEditor ? (
-        <CommentEditor
-          commentId={event.id}
-          initial={event.body}
-          busy={saving}
-          onCancel={() => setEditing(false)}
-          onSave={save}
-        />
+        <div className={convoClasses.timelineBodyIndent}>
+          <CommentEditor
+            commentId={event.id}
+            initial={event.body}
+            busy={saving}
+            onCancel={() => setEditing(false)}
+            onSave={save}
+          />
+        </div>
       ) : (
-        event.body && <CommentBody text={event.body} />
+        event.body && (
+          <div className={convoClasses.timelineBodyIndent}>
+            <CommentBody text={event.body} />
+          </div>
+        )
       )}
       {event.commentCount > 0 && (
-        <p className="timeline-event-detail">
+        <div data-timeline-detail="" className={convoClasses.timelineDetail}>
           {event.commentCount} inline comment{event.commentCount === 1 ? "" : "s"}
           {event.url && (
             <>
@@ -349,7 +710,7 @@ const TimelineReview = ({
               </a>
             </>
           )}
-        </p>
+        </div>
       )}
     </TimelineRow>
   );
@@ -374,7 +735,11 @@ const TimelineReviewDismissed = ({
       </>
     }
   >
-    {event.dismissalMessage && <p className="timeline-event-detail">{event.dismissalMessage}</p>}
+    {event.dismissalMessage && (
+      <div data-timeline-detail="" className={convoClasses.timelineDetail}>
+        {event.dismissalMessage}
+      </div>
+    )}
   </TimelineRow>
 );
 
@@ -453,7 +818,7 @@ const TimelineCommitRow = ({
   );
   const control = linkOut ? (
     <a
-      className="btn btn-ghost timeline-commit-link"
+      className={cx(button({ variant: "ghost", size: "sm" }), convoClasses.timelineCommitLink)}
       href={`${repoUrl}/commit/${commit.oid}`}
       target="_blank"
       rel="noreferrer"
@@ -462,7 +827,8 @@ const TimelineCommitRow = ({
     </a>
   ) : (
     <button
-      className="btn btn-ghost timeline-commit-link"
+      type="button"
+      className={cx(button({ variant: "ghost", size: "sm" }), convoClasses.timelineCommitLink)}
       disabled={!inPr}
       onClick={() => selectCommit(commit.oid)}
     >
@@ -470,7 +836,7 @@ const TimelineCommitRow = ({
     </button>
   );
   return (
-    <li className="timeline-commit-row">
+    <li className={convoClasses.timelineCommitRow}>
       {/* The app's own tooltip, never a native `title` (see README): hover-intent
           delayed, styled, and — for the disabled button — hoverable at all, which
           a disabled control's own events are not. */}
@@ -481,7 +847,11 @@ const TimelineCommitRow = ({
           {control}
         </Tooltip>
       )}
-      {commit.author && <span className="timeline-commit-author">{commit.author}</span>}
+      {commit.author && (
+        <Text size="small" tone="muted">
+          {commit.author}
+        </Text>
+      )}
     </li>
   );
 };
@@ -499,7 +869,11 @@ const TimelineCommitsPushed = ({
       summary={
         <>
           pushed {count} commit{count === 1 ? "" : "s"}
-          <button className="btn btn-ghost timeline-toggle" onClick={() => setExpanded((v) => !v)}>
+          <button
+            type="button"
+            className={cx(button({ variant: "ghost", size: "sm" }), convoClasses.timelineToggle)}
+            onClick={() => setExpanded((v) => !v)}
+          >
             {expanded ? "hide" : "show"}
           </button>
           <CommentTime createdAt={event.at} url={null} />
@@ -507,7 +881,7 @@ const TimelineCommitsPushed = ({
       }
     >
       {expanded && (
-        <ul className="timeline-commit-list">
+        <ul className={convoClasses.timelineCommitList}>
           {event.commits.map((commit) => (
             <TimelineCommitRow key={commit.oid} commit={commit} />
           ))}
@@ -772,7 +1146,8 @@ const ConversationReply = ({
   return (
     <div
       ref={containerRef}
-      className="reply-box conversation-reply"
+      data-conversation-reply=""
+      className={convoClasses.replyBox}
       data-empty={draft.initial.trim().length === 0 ? "true" : "false"}
       onInput={(event) => {
         if (event.target instanceof HTMLTextAreaElement && containerRef.current) {
@@ -783,6 +1158,7 @@ const ConversationReply = ({
     >
       <MarkdownEditor
         placeholder="Leave a comment on the conversation…"
+        editorSize="compact"
         defaultValue={draft.initial}
         readOnly={busy}
         onBlur={draft.onBlur}
@@ -797,10 +1173,10 @@ const ConversationReply = ({
           mention.textareaRef.current?.blur();
         }}
       />
-      <div className="btn-row">
-        <button
-          type="button"
-          className="btn btn-ghost conversation-reply-discard"
+      <Wrap gap="4" justify="end" align="center">
+        <Button
+          variant="ghost"
+          data-reply-discard=""
           disabled={busy}
           onClick={() => {
             draft.onBlur();
@@ -809,16 +1185,17 @@ const ConversationReply = ({
           }}
         >
           Discard
-        </button>
-        <button
-          className="btn btn-primary"
+        </Button>
+        <Button
+          variant="primary"
+          data-reply-submit=""
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => void send()}
         >
           <ButtonProgress busy={busy} idleLabel="Comment" busyLabel="Commenting…" />
-        </button>
-      </div>
+        </Button>
+      </Wrap>
     </div>
   );
 };
@@ -870,15 +1247,15 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
   const busy = saving || attach.uploading;
 
   return (
-    <div className="overview-description-section">
-      <div className="overview-description-header">
+    <div className={convoClasses.overviewDescSection}>
+      <div className={convoClasses.overviewDescHeader}>
         <span>
           {session.pr.author && (
             <UserHoverTrigger
               login={session.pr.author}
               kind={session.pr.authorIsBot ? "bot" : undefined}
               url={session.pr.authorUrl}
-              className="comment-author"
+              className={convoClasses.commentAuthor}
             >
               {session.pr.author}
             </UserHoverTrigger>
@@ -893,13 +1270,14 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
           editAriaLabel="Edit description"
           onEdit={() => void startEditing()}
           onQuoteReply={session.pr.body ? () => onQuoteReply(session.pr.body ?? "") : undefined}
-          className="overview-description-edit"
+          className={convoClasses.overviewDescEdit}
         />
       </div>
       {editing ? (
-        <div className="overview-description-editor">
+        <div data-overview-description-editor="" className={convoClasses.overviewDescEditor}>
           <MarkdownEditor
             defaultValue={baseBody}
+            editorSize="tall"
             autoFocus
             readOnly={busy}
             mentionRef={mention.ref}
@@ -917,20 +1295,14 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
             }}
           />
           {conflict !== null && (
-            <div className="composer-error" role="alert">
+            <div className={convoClasses.composerError} role="alert">
               <div>The description changed on GitHub since you started editing.</div>
-              <div className="btn-row btn-row-start btn-row-tight">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={busy}
-                  onClick={() => void save(conflict)}
-                >
+              <Wrap gap="2" justify="start" align="center">
+                <Button size="sm" disabled={busy} onClick={() => void save(conflict)}>
                   Overwrite
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                </Button>
+                <Button
+                  size="sm"
                   disabled={busy}
                   onClick={() => {
                     if (mention.textareaRef.current) {
@@ -944,14 +1316,12 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
                   }}
                 >
                   Use GitHub&apos;s version
-                </button>
-              </div>
+                </Button>
+              </Wrap>
             </div>
           )}
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn"
+          <Wrap gap="4" justify="end" align="center">
+            <Button
               onClick={() => {
                 setEditing(false);
                 setConflict(null);
@@ -959,10 +1329,9 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
               disabled={busy}
             >
               Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
+            </Button>
+            <Button
+              variant="primary"
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={() => void save()}
@@ -972,8 +1341,8 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
                 idleLabel="Save"
                 busyLabel={attach.uploading ? "Uploading…" : "Saving…"}
               />
-            </button>
-          </div>
+            </Button>
+          </Wrap>
         </div>
       ) : (
         <CommentBody text={session.pr.body ?? ""} />
@@ -987,7 +1356,7 @@ const PrDescription = ({ onQuoteReply }: { onQuoteReply: (body: string) => void 
  * scope rendered inside every diff panel; `ConversationPane` below is the
  * pane that hosts it.
  */
-const Overview = (): ReactNode => {
+const Overview = ({ overviewClass }: { overviewClass: string }): ReactNode => {
   const session = useSession().data;
   const review = useReview().data;
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -996,11 +1365,13 @@ const Overview = (): ReactNode => {
     insertMarkdownQuote(replyTextareaRef.current, conversationDraftKey(), body);
   };
   return (
-    <div className="overview">
+    <div data-overview="" className={overviewClass}>
       <PrDescription onQuoteReply={quoteReply} />
-      <hr />
+      <div className={convoClasses.hrWrap}>
+        <hr className={convoClasses.hr} />
+      </div>
       {review?.timelineError && (
-        <div className="review-error" role="alert">
+        <div className={convoClasses.reviewError} role="alert">
           Couldn't load the timeline — {review.timelineError}
         </div>
       )}
@@ -1043,15 +1414,16 @@ const scrollMemory = new Map<string, number>();
 export const ConversationPane = ({
   width,
   paneRef,
-  className,
+  inInspector = false,
 }: {
   width?: number;
   paneRef?: RefObject<HTMLElement | null>;
-  className?: string;
+  inInspector?: boolean;
 } = {}): ReactNode => {
   const pr = useUi((state) => state.pr);
   const key = pr ? prTabKey(pr) : "none";
   const own = useRef<HTMLElement | null>(null);
+  const paneClasses = conversationRecipe({ inInspector });
   // One element, two consumers: this component restores its scroll, and App's
   // resize handle measures its rect.
   const attach = (node: HTMLElement | null): void => {
@@ -1063,27 +1435,26 @@ export const ConversationPane = ({
   }, [key]);
   return (
     <aside
-      className={`conversation-pane${className ? ` ${className}` : ""}`}
+      data-conversation-pane=""
+      className={paneClasses.pane}
       aria-label="Conversation"
       tabIndex={-1}
       ref={attach}
       style={width === undefined ? undefined : { width: `${width}px` }}
       onScroll={(event) => scrollMemory.set(key, event.currentTarget.scrollTop)}
     >
-      <div className="conversation-head">
+      <div data-conversation-head="" className={paneClasses.head}>
         <strong>Conversation</strong>
         <Tooltip content={withShortcut("Hide the conversation", "pr.toggleConversation")}>
-          <button
-            type="button"
-            className="btn btn-ghost"
+          <IconButton
+            variant="ghost"
+            icon={CLOSE_ICON}
             aria-label="Hide the conversation"
             onClick={toggleConversation}
-          >
-            {CLOSE_ICON}
-          </button>
+          />
         </Tooltip>
       </div>
-      <Overview />
+      <Overview overviewClass={paneClasses.overview} />
       {/* The merge box is a STICKY footer inside the scroller, not a sibling of
           it: GitHub puts it at the end of this timeline on purpose (you read
           "approved by X, checks passed" and the button to act on it is directly
@@ -1141,15 +1512,15 @@ export const ConversationToggle = (): ReactNode => {
         "pr.toggleConversation",
       )}
     >
-      <button
-        className="btn btn-icon-btn btn-toggle"
-        aria-pressed={open}
+      <Toggle
+        pressed={open}
+        onPressedChange={toggleConversation}
+        tabIndex={0}
         aria-label={conversationAriaLabel(count)}
-        onClick={toggleConversation}
       >
         <CommentDiscussionIcon />
-        {count > 0 && <span className="pill">{count}</span>}
-      </button>
+        {count > 0 && <Pill>{count}</Pill>}
+      </Toggle>
     </Tooltip>
   );
 };

@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, ChevronRight, Columns2, Ellipsis, MessageSquare } from "lucide-react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { Menu } from "@base-ui/react";
-import { Popover } from "../ui/Popover/Popover.tsx";
+import { css, cva, sva } from "styled-system/css";
+import { Menu, Popover, Spacer, Text } from "@/ui";
 import { CopyFileMenu } from "./CopyFileMenu.tsx";
 
 import {
@@ -28,20 +28,369 @@ import {
   toggleCommentsCollapsed,
   useUi,
 } from "../store.ts";
-import { HistoryPopoverContent } from "./BlamePanel.tsx";
+import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { withShortcut } from "../lib/shortcuts.ts";
-import { cx } from "../lib/cx.ts";
-import styles from "./JumpBar.module.css";
 
 // Built once: the menus render one per row.
 const CHECK_MARK = <Check size={12} aria-hidden="true" />;
 const CRUMB_SEPARATOR = <ChevronRight size={12} aria-hidden="true" />;
-const RENAME_ARROW = <ArrowRight size={12} className="inline-icon" aria-hidden="true" />;
+const renameArrowClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+const RENAME_ARROW = <ArrowRight size={12} className={renameArrowClass} aria-hidden="true" />;
+
+const jumpbarClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  paddingBlock: "0",
+  paddingInline: "4.5",
+  height: "controlMd",
+  minHeight: "controlMd",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline",
+  fontSize: "caption",
+  background: "bg",
+  position: "relative",
+  minWidth: "[0]",
+  boxSizing: "border-box",
+  flex: "none",
+  containerType: "inline-size",
+  containerName: "[jumpbar]",
+});
+
+const jbPathClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  minWidth: "[0]",
+  overflowX: "clip",
+  paddingBlock: "0",
+  paddingInline: "2",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- takes back inline clip-margin padding so focused ring stays visible
+  marginBlock: "0",
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInline: "[calc(-1 * {spacing.2})]",
+});
+
+const jbCrumbClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flexShrink: "[1000000000000]",
+  minWidth: "[58px]",
+  overflow: "clip",
+  overflowClipMargin: "[4px]",
+  "@container jumpbar (max-width: 760px)": {
+    display: "none",
+  },
+});
+
+const jbSegBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    paddingBlock: "0",
+    paddingInline: "2",
+    borderRadius: "sm",
+    height: "[20px]",
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    border: "none",
+    background: "transparent",
+    color: "text",
+    fontFamily: "[inherit]",
+    fontSize: "caption",
+    cursor: "pointer",
+    "&:hover, &[data-state='open']": {
+      background: "control.bg",
+    },
+  },
+  variants: {
+    kind: {
+      folder: {
+        maxWidth: "[280px]",
+        flexShrink: "[1]",
+        minWidth: "[0]",
+        "& > *": {
+          // oxlint-disable-next-line @pandacss/no-margin-properties -- preserves .jb-crumb .jb-seg-btn > * spacing
+          marginInline: "1",
+        },
+      },
+      file: {
+        flex: "[0 1 auto]",
+        minWidth: "[24px]",
+        maxWidth: "none",
+        fontWeight: "semibold",
+      },
+    },
+  },
+});
+
+const jbSegLabelRecipe = cva({
+  base: {
+    minWidth: "[0]",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
+  variants: {
+    kind: {
+      folder: {
+        fontFamily: "mono",
+        fontSize: "caption",
+        flex: "[1 1 auto]",
+      },
+      file: {},
+    },
+  },
+});
+
+const jbCaretClass = css({
+  display: "inline-block",
+  width: "[0]",
+  height: "[0]",
+  borderLeftWidth: "[3px]",
+  borderLeftStyle: "solid",
+  borderLeftColor: "transparent",
+  borderRightWidth: "[3px]",
+  borderRightStyle: "solid",
+  borderRightColor: "transparent",
+  borderTopWidth: "[4px]",
+  borderTopStyle: "solid",
+  borderTopColor: "text.muted",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- optical caret spacing
+  marginInlineStart: "1",
+  flex: "none",
+});
+
+const jbSepcClass = css({
+  color: "text.muted",
+  userSelect: "none",
+  fontSize: "caption",
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+});
+
+const jbChipClass = css({
+  flexShrink: "[1000000000000000000]",
+  minWidth: "[0]",
+  padding: "0",
+  display: "inline-block",
+  lineHeight: "[18px]",
+  height: "[18px]",
+  background: "control.bg",
+  border: "none",
+  borderRadius: "full",
+  fontSize: "small",
+  color: "text.muted",
+  boxSizing: "border-box",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+const jbChipTextClass = css({
+  paddingBlock: "0",
+  paddingInline: "3.5",
+});
+
+const jbActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  flexWrap: "wrap",
+  gap: "4",
+  flex: "none",
+});
+
+const jbActionBtnRecipe = cva({
+  base: {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2",
+    height: "[20px]",
+    fontFamily: "[inherit]",
+    fontSize: "small",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    borderRadius: "sm",
+    border: "none",
+    background: "transparent",
+    color: "text.muted",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    "&:hover:not(:disabled)": {
+      background: "control.bg",
+      color: "text",
+    },
+    "&[aria-pressed='true'], &[aria-pressed='true']:hover": {
+      background: "control.bg",
+      color: "text",
+      fontWeight: "medium",
+    },
+    "&:disabled": {
+      opacity: "[0.55]",
+      cursor: "default",
+    },
+  },
+  variants: {
+    icon: {
+      true: {
+        flex: "none",
+        minWidth: "iconXs",
+        paddingInline: "2",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    icon: false,
+  },
+});
+
+const jbLongClass = css({
+  "@container jumpbar (max-width: 1200px)": {
+    display: "none",
+  },
+});
+
+const jbSecondaryClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  "@container jumpbar (max-width: 960px)": {
+    display: "none",
+  },
+});
+
+const jbMoreClass = css({
+  display: "none",
+  "@container jumpbar (max-width: 960px)": {
+    display: "inline-flex",
+  },
+});
+
+const jbRuleClass = css({
+  width: "[1px]",
+  height: "[16px]",
+  background: "hairline",
+  // oxlint-disable-next-line @pandacss/no-margin-properties -- vertical divider spacing in JumpBar
+  marginBlock: "0",
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInline: "2",
+  flex: "none",
+});
+
+const jbContextSegRecipe = sva({
+  slots: ["root", "item"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      background: "control.bg",
+      borderRadius: "md",
+      padding: "px",
+      // oxlint-disable-next-line @pandacss/no-margin-properties -- 6px leading offset matches .jb-context-seg
+      marginInlineStart: "3",
+      gap: "px",
+      height: "[20px]",
+      border: "none",
+      boxSizing: "border-box",
+    },
+    item: {
+      background: "transparent",
+      border: "none",
+      fontFamily: "[inherit]",
+      fontSize: "small",
+      paddingBlock: "0",
+      paddingInline: "3",
+      height: "[18px]",
+      borderRadius: "sm",
+      color: "text.quiet",
+      cursor: "pointer",
+      display: "inline-flex",
+      alignItems: "center",
+      "&:hover": {
+        color: "text",
+      },
+      "&[aria-pressed='true'], &[aria-pressed='true']:hover": {
+        background: "control.raised",
+        color: "text",
+        boxShadow: "segActive",
+        fontWeight: "medium",
+      },
+    },
+  },
+});
+
+const jbContextSegClasses = jbContextSegRecipe();
+
+const jbReviewedToggleClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  userSelect: "none",
+  "& input": {
+    cursor: "pointer",
+  },
+});
+
+const jbMenuPopupClass = css({
+  borderRadius: "md",
+  padding: "2",
+  minWidth: "[220px]",
+  maxHeight: "[360px]",
+  overflowY: "auto",
+  zIndex: "hovercard",
+  fontSize: "caption",
+  color: "text",
+  outline: "[none]",
+});
+
+const jbMenuCheckedClass = css({
+  fontWeight: "medium",
+});
+
+const jbMenuCheckClass = css({
+  width: "[14px]",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  fontSize: "small",
+  color: "accent",
+  flex: "none",
+});
+
+const jbMenuIndicatorAccentClass = css({
+  "& [data-menu-part='indicator']": {
+    color: "accent",
+  },
+});
+
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
+const jbMutedClass = css({
+  color: "text.muted",
+});
 
 const setDiffContext = (lines: number, client: QueryClient): void => {
   useUi.setState({ context: lines, contextOverride: null });
@@ -81,7 +430,7 @@ export const JumpBar = (): ReactNode => {
 
   const [folderRef, folderTruncated] = useIsTruncated();
 
-  if ((dir === null && !path) || !session) return <div className="jumpbar" />;
+  if ((dir === null && !path) || !session) return <div className={jumpbarClass} />;
 
   const files = filesInScope(session, scope);
   const file = files.find((entry) => entry.path === path) ?? null;
@@ -119,71 +468,60 @@ export const JumpBar = (): ReactNode => {
   const folderLabelText = currentFolder;
 
   return (
-    <div className={cx("jumpbar", styles["jumpbar"])}>
-      <div className={cx("path", styles["jb-path"])}>
+    <div className={jumpbarClass}>
+      <div className={jbPathClass}>
         {/* Folder segment, and its separator */}
-        <span className={styles["jb-crumb"]}>
+        <span className={jbCrumbClass}>
           <Menu.Root open={folderMenuOpen} onOpenChange={setFolderMenuOpen}>
             {folderTruncated ? (
               <Tooltip content={folderLabelText}>
-                <Menu.Trigger
-                  className={cx(
-                    "btn btn-quiet jb-seg-btn jb-folder-btn",
-                    styles["jb-seg-btn"],
-                    styles["jb-folder-btn"],
-                  )}
-                  aria-label="Folder"
-                >
+                <Menu.Trigger className={jbSegBtnRecipe({ kind: "folder" })} aria-label="Folder">
                   <FolderIcon />
                   <span
                     ref={folderRef}
-                    className={cx("jb-seg-label content-path", styles["jb-seg-label"])}
+                    data-folder-label=""
+                    className={jbSegLabelRecipe({ kind: "folder" })}
                   >
                     {folderLabelText}
                   </span>
-                  <span className={styles["jb-caret"]} />
+                  <span className={jbCaretClass} />
                 </Menu.Trigger>
               </Tooltip>
             ) : (
-              <Menu.Trigger
-                className={cx(
-                  "btn btn-quiet jb-seg-btn jb-folder-btn",
-                  styles["jb-seg-btn"],
-                  styles["jb-folder-btn"],
-                )}
-                aria-label="Folder"
-              >
+              <Menu.Trigger className={jbSegBtnRecipe({ kind: "folder" })} aria-label="Folder">
                 <FolderIcon />
                 <span
                   ref={folderRef}
-                  className={cx("jb-seg-label content-path", styles["jb-seg-label"])}
+                  data-folder-label=""
+                  className={jbSegLabelRecipe({ kind: "folder" })}
                 >
                   {folderLabelText}
                 </span>
-                <span className={styles["jb-caret"]} />
+                <span className={jbCaretClass} />
               </Menu.Trigger>
             )}
             <Menu.Portal>
-              <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-                <Menu.Popup className={styles["jb-menu"]} role="menu">
-                  <div className={styles["jb-menu-lbl"]}>Folder</div>
-                  <Menu.Item className={styles["jb-menu-item"]} onClick={toggleFolderView}>
-                    <FolderIcon />
-                    <span>
+              <Menu.Positioner
+                side="bottom"
+                align="start"
+                sideOffset={4}
+                className={popoverLayerClass}
+              >
+                <Menu.Popup className={jbMenuPopupClass} role="menu">
+                  <Menu.Group>
+                    <Menu.GroupLabel>Folder</Menu.GroupLabel>
+                    <Menu.Item icon={<FolderIcon />} onClick={toggleFolderView}>
                       {dir !== null ? "Back to single file" : "View this file's folder as document"}
-                    </span>
-                  </Menu.Item>
-                  {allFolders.length > 0 && <Menu.Separator className={styles["jb-menu-sep"]} />}
+                    </Menu.Item>
+                  </Menu.Group>
+                  {allFolders.length > 0 && <Menu.Separator />}
                   {allFolders.map((fld) => (
                     <Menu.Item
                       key={fld}
-                      className={cx(
-                        styles["jb-menu-item"],
-                        (dir ?? currentFolder) === fld && styles["checked"],
-                      )}
+                      className={(dir ?? currentFolder) === fld ? jbMenuCheckedClass : undefined}
                       onClick={() => openFolderView(fld)}
                     >
-                      <span className={styles["jb-menu-check"]}>
+                      <span className={jbMenuCheckClass}>
                         {(dir ?? currentFolder) === fld ? CHECK_MARK : null}
                       </span>
                       <span>{fld}</span>
@@ -194,7 +532,7 @@ export const JumpBar = (): ReactNode => {
             </Menu.Portal>
           </Menu.Root>
 
-          <span className={cx("sepc", styles["jb-sepc"])} aria-hidden="true">
+          <span className={jbSepcClass} aria-hidden="true">
             {CRUMB_SEPARATOR}
           </span>
         </span>
@@ -202,11 +540,7 @@ export const JumpBar = (): ReactNode => {
         {/* File segment (the last part of the path to give way) */}
         <Menu.Root open={fileMenuOpen} onOpenChange={setFileMenuOpen}>
           <Menu.Trigger
-            className={cx(
-              "btn btn-quiet jb-seg-btn jb-file-btn",
-              styles["jb-seg-btn"],
-              styles["jb-file-btn"],
-            )}
+            className={jbSegBtnRecipe({ kind: "file" })}
             aria-label="File"
             title={
               dir === null &&
@@ -218,13 +552,13 @@ export const JumpBar = (): ReactNode => {
             }
           >
             <FileIcon />
-            <span className={cx("jb-seg-label jb-file-label", styles["jb-seg-label"])}>
+            <span className={jbSegLabelRecipe({ kind: "file" })}>
               {dir === null &&
               file?.status === "renamed" &&
               Boolean(file.oldPath) &&
               file.oldPath !== file.path ? (
                 <>
-                  <span className="muted">{file.oldPath.split("/").pop()}</span>
+                  <span className={jbMutedClass}>{file.oldPath.split("/").pop()}</span>
                   <span> {RENAME_ARROW} </span>
                   <span>{file.path.split("/").pop()}</span>
                 </>
@@ -232,27 +566,35 @@ export const JumpBar = (): ReactNode => {
                 fileLabel
               )}
             </span>
-            <span className={styles["jb-caret"]} />
+            <span className={jbCaretClass} />
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-              <Menu.Popup className={styles["jb-menu"]} role="menu">
-                <div className={styles["jb-menu-lbl"]}>Files in scope</div>
-                {files.map((entry) => (
-                  <Menu.Item
-                    key={entry.path}
-                    className={cx(styles["jb-menu-item"], entry.path === path && styles["checked"])}
-                    onClick={() => setActivePanelPath(entry.path)}
-                  >
-                    <span className={styles["jb-menu-check"]}>
-                      {entry.path === path ? CHECK_MARK : null}
-                    </span>
-                    <span>{entry.path.split("/").pop()}</span>
-                    <span className="muted mono" style={{ marginLeft: "auto", fontSize: "11px" }}>
-                      {entry.path}
-                    </span>
-                  </Menu.Item>
-                ))}
+            <Menu.Positioner
+              side="bottom"
+              align="start"
+              sideOffset={4}
+              className={popoverLayerClass}
+            >
+              <Menu.Popup className={jbMenuPopupClass} role="menu">
+                <Menu.Group>
+                  <Menu.GroupLabel>Files in scope</Menu.GroupLabel>
+                  {files.map((entry) => (
+                    <Menu.Item
+                      key={entry.path}
+                      className={entry.path === path ? jbMenuCheckedClass : undefined}
+                      onClick={() => setActivePanelPath(entry.path)}
+                    >
+                      <span className={jbMenuCheckClass}>
+                        {entry.path === path ? CHECK_MARK : null}
+                      </span>
+                      <span>{entry.path.split("/").pop()}</span>
+                      <Spacer />
+                      <Text size="small" tone="muted" mono>
+                        {entry.path}
+                      </Text>
+                    </Menu.Item>
+                  ))}
+                </Menu.Group>
               </Menu.Popup>
             </Menu.Positioner>
           </Menu.Portal>
@@ -260,15 +602,15 @@ export const JumpBar = (): ReactNode => {
         {path && <CopyFileMenu file={file} path={path} />}
         {path && <ChangedSymbolsMenu path={path} file={file} />}
         {dir === null && file?.status === "renamed" && (
-          <span className={cx("chip", styles["jb-chip"])}>
-            <span className={styles["jb-chip-text"]}>from {file.oldPath}</span>
+          <span className={jbChipClass}>
+            <span className={jbChipTextClass}>from {file.oldPath}</span>
           </span>
         )}
       </div>
 
-      <div className={cx("jb-spacer", "sp", styles["jb-spacer"])} />
+      <Spacer />
 
-      <div className={cx("content-actions", styles["jb-actions"])}>
+      <div className={jbActionsClass}>
         {(() => {
           const historyOpen =
             blamePanelOpen && blameTarget?.line === null && blameTarget?.path === path;
@@ -284,7 +626,7 @@ export const JumpBar = (): ReactNode => {
                 <button
                   ref={historyButtonRef}
                   type="button"
-                  className={`btn btn-icon-btn btn-toggle${historyOpen ? " on" : ""}`}
+                  className={jbActionBtnRecipe({ icon: true })}
                   aria-pressed={historyOpen}
                   aria-label="History"
                   disabled={!path}
@@ -308,8 +650,14 @@ export const JumpBar = (): ReactNode => {
                       side="bottom"
                       align="end"
                       sideOffset={6}
+                      className={popoverLayerClass}
                     >
-                      <Popover.Popup className="blame-popover" role="dialog" aria-label="History">
+                      <Popover.Popup
+                        className={blamePopoverClass}
+                        data-blame-popover=""
+                        role="dialog"
+                        aria-label="History"
+                      >
                         <HistoryPopoverContent path={path} onClose={closeBlame} />
                       </Popover.Popup>
                     </Popover.Positioner>
@@ -327,12 +675,12 @@ export const JumpBar = (): ReactNode => {
         >
           <button
             type="button"
-            className="btn btn-toggle"
+            className={jbActionBtnRecipe()}
             aria-pressed={dir !== null}
             aria-label="Folder view"
             onClick={toggleFolderView}
           >
-            Folder<span className={styles["jb-long"]}>{" view"}</span>
+            Folder<span className={jbLongClass}>{" view"}</span>
           </button>
         </Tooltip>
         <Tooltip
@@ -344,7 +692,7 @@ export const JumpBar = (): ReactNode => {
         >
           <button
             type="button"
-            className={`btn btn-icon-btn btn-toggle${blameGutterOpen ? " on" : ""}`}
+            className={jbActionBtnRecipe({ icon: true })}
             aria-pressed={blameGutterOpen}
             aria-label="Blame gutter"
             disabled={!path}
@@ -357,12 +705,12 @@ export const JumpBar = (): ReactNode => {
           <Tooltip content="Open this file in a new split panel (ctrl/⌘-click a file for the same)">
             <button
               type="button"
-              className="btn"
+              className={jbActionBtnRecipe()}
               aria-label="Split panel"
               onClick={() => openInSplit(path)}
             >
               <Columns2 size={14} aria-hidden="true" />
-              <span className={styles["jb-long"]}>Split panel</span>
+              <span className={jbLongClass}>Split panel</span>
             </button>
           </Tooltip>
         )}
@@ -370,12 +718,12 @@ export const JumpBar = (): ReactNode => {
           <Tooltip content="Add a comment on the whole file">
             <button
               type="button"
-              className="btn"
+              className={jbActionBtnRecipe()}
               aria-label="Add file comment"
               onClick={() => openFileComposer(path)}
             >
               <MessageSquare size={14} aria-hidden="true" />
-              <span className={styles["jb-long"]}>File comment</span>
+              <span className={jbLongClass}>File comment</span>
             </button>
           </Tooltip>
         )}
@@ -383,12 +731,12 @@ export const JumpBar = (): ReactNode => {
             bar; in the ⋯ menu below on a narrow one (see the CSS), where the
             file name needs the room. Both always render: the switch is a
             container query, never a render on resize. */}
-        <div className={styles["jb-secondary"]}>
-          <span className={cx("rule jb-rule", styles["jb-rule"])} />
+        <div className={jbSecondaryClass}>
+          <span className={jbRuleClass} />
           <Tooltip content="Wrap long lines (off: each side scrolls horizontally)">
             <button
               type="button"
-              className={`btn btn-toggle${wrap ? " on" : ""}`}
+              className={jbActionBtnRecipe()}
               aria-pressed={wrap}
               onClick={toggleWrap}
             >
@@ -398,7 +746,7 @@ export const JumpBar = (): ReactNode => {
           <Tooltip content="Hide whitespace-only changes">
             <button
               type="button"
-              className={`btn btn-toggle${hideWhitespace ? " on" : ""}`}
+              className={jbActionBtnRecipe()}
               aria-pressed={hideWhitespace}
               onClick={toggleWhitespace}
             >
@@ -415,30 +763,28 @@ export const JumpBar = (): ReactNode => {
           >
             <button
               type="button"
-              className="btn"
+              className={jbActionBtnRecipe()}
               aria-label={commentsCollapsed ? "Expand unresolved" : "Collapse comments"}
               onClick={toggleCommentsCollapsed}
             >
               {commentsCollapsed ? "Expand" : "Collapse"}
-              <span className={styles["jb-long"]}>
-                {commentsCollapsed ? " unresolved" : " comments"}
-              </span>
+              <span className={jbLongClass}>{commentsCollapsed ? " unresolved" : " comments"}</span>
             </button>
           </Tooltip>
           <Tooltip content={withShortcut("Cycle diff context", "pr.cycleContext")}>
-            <span className="seg mini jb-context-seg" role="group" aria-label="Diff context">
+            <span className={jbContextSegClasses.root} role="group" aria-label="Diff context">
               <button
                 type="button"
-                className={context === 3 ? "on" : ""}
+                className={jbContextSegClasses.item}
                 aria-pressed={context === 3}
                 aria-label="3 lines"
                 onClick={() => setDiffContext(3, queryClient)}
               >
-                3<span className={styles["jb-long"]}>{" lines"}</span>
+                3<span className={jbLongClass}>{" lines"}</span>
               </button>
               <button
                 type="button"
-                className={context === 12 ? "on" : ""}
+                className={jbContextSegClasses.item}
                 aria-pressed={context === 12}
                 onClick={() => setDiffContext(12, queryClient)}
               >
@@ -446,7 +792,7 @@ export const JumpBar = (): ReactNode => {
               </button>
               <button
                 type="button"
-                className={context >= 100000 ? "on" : ""}
+                className={jbContextSegClasses.item}
                 aria-pressed={context >= 100000}
                 onClick={() => setDiffContext(100000, queryClient)}
                 onMouseEnter={() => {
@@ -472,7 +818,7 @@ export const JumpBar = (): ReactNode => {
                 <NothingToReview />
               ) : (
                 <Tooltip content={withShortcut("Toggle reviewed", "pr.toggleReviewed")}>
-                  <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
+                  <label className={jbReviewedToggleClass}>
                     <input
                       type="checkbox"
                       checked={file?.reviewed ?? false}
@@ -487,68 +833,69 @@ export const JumpBar = (): ReactNode => {
             </>
           )}
         </div>
-        <span className={styles["jb-more"]}>
+        <span className={jbMoreClass}>
           <Menu.Root>
-            <Menu.Trigger className="btn btn-icon-btn" aria-label="More actions">
+            <Menu.Trigger className={jbActionBtnRecipe({ icon: true })} aria-label="More actions">
               <Ellipsis size={16} aria-hidden="true" />
             </Menu.Trigger>
             <Menu.Portal>
-              <Menu.Positioner side="bottom" align="end" sideOffset={4}>
-                <Menu.Popup className={styles["jb-menu"]}>
+              <Menu.Positioner
+                side="bottom"
+                align="end"
+                sideOffset={4}
+                className={popoverLayerClass}
+              >
+                <Menu.Popup className={jbMenuPopupClass}>
                   <Menu.CheckboxItem
-                    className={styles["jb-menu-item"]}
+                    className={jbMenuIndicatorAccentClass}
                     checked={wrap}
                     onCheckedChange={toggleWrap}
                   >
-                    <span className={styles["jb-menu-check"]}>{wrap ? CHECK_MARK : null}</span>
                     Wrap long lines
                   </Menu.CheckboxItem>
                   <Menu.CheckboxItem
-                    className={styles["jb-menu-item"]}
+                    className={jbMenuIndicatorAccentClass}
                     checked={hideWhitespace}
                     onCheckedChange={toggleWhitespace}
                   >
-                    <span className={styles["jb-menu-check"]}>
-                      {hideWhitespace ? CHECK_MARK : null}
-                    </span>
                     Hide whitespace
                   </Menu.CheckboxItem>
-                  <Menu.Item className={styles["jb-menu-item"]} onClick={toggleCommentsCollapsed}>
-                    <span className={styles["jb-menu-check"]} />
+                  <Menu.Item onClick={toggleCommentsCollapsed}>
+                    <span className={jbMenuCheckClass} />
                     {commentsCollapsed ? "Expand unresolved" : "Collapse comments"}
                   </Menu.Item>
-                  <div className={styles["jb-menu-sep"]} />
-                  <div className={styles["jb-menu-lbl"]}>Context</div>
-                  <Menu.RadioGroup
-                    value={context >= 100000 ? 100000 : context}
-                    onValueChange={(value: number) => setDiffContext(value, queryClient)}
-                  >
-                    {[
-                      [3, "3 lines"],
-                      [12, "12 lines"],
-                      [100000, "Full file"],
-                    ].map(([value, label]) => (
-                      <Menu.RadioItem key={value} className={styles["jb-menu-item"]} value={value}>
-                        <span className={styles["jb-menu-check"]}>
-                          {(context >= 100000 ? 100000 : context) === value ? CHECK_MARK : null}
-                        </span>
-                        {label}
-                      </Menu.RadioItem>
-                    ))}
-                  </Menu.RadioGroup>
+                  <Menu.Separator />
+                  <Menu.Group>
+                    <Menu.GroupLabel>Context</Menu.GroupLabel>
+                    <Menu.RadioGroup
+                      value={context >= 100000 ? 100000 : context}
+                      onValueChange={(value: number) => setDiffContext(value, queryClient)}
+                    >
+                      {[
+                        [3, "3 lines"],
+                        [12, "12 lines"],
+                        [100000, "Full file"],
+                      ].map(([value, label]) => (
+                        <Menu.RadioItem
+                          key={value}
+                          className={jbMenuIndicatorAccentClass}
+                          value={value}
+                        >
+                          {label}
+                        </Menu.RadioItem>
+                      ))}
+                    </Menu.RadioGroup>
+                  </Menu.Group>
                   {path && dir === null && (!file || countsForReview(file)) && (
                     <>
-                      <div className={styles["jb-menu-sep"]} />
+                      <Menu.Separator />
                       <Menu.CheckboxItem
-                        className={styles["jb-menu-item"]}
+                        className={jbMenuIndicatorAccentClass}
                         checked={file?.reviewed ?? false}
                         onCheckedChange={(checked) =>
                           void setReviewed(path, checked, { advance: true })
                         }
                       >
-                        <span className={styles["jb-menu-check"]}>
-                          {file?.reviewed ? CHECK_MARK : null}
-                        </span>
                         Reviewed
                       </Menu.CheckboxItem>
                     </>

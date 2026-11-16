@@ -1,6 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
+import { css, cva } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
 
 import type { LastSeenMark } from "../lib/activity.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
@@ -11,6 +13,132 @@ import { useReviewProjection } from "../queries/reviewMutations.ts";
 import { reviewQuery, sessionQuery } from "../queries.ts";
 import { prTabKey, useUi } from "../store.ts";
 import { ReviewPillPartsView, StatusLineView } from "./statusIcons.tsx";
+
+const cardClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1.5",
+});
+
+const titleClass = css({
+  lineClamp: "[2]",
+  fontWeight: "semibold",
+  whiteSpace: "normal",
+});
+
+const lineRecipe = cva({
+  base: {
+    whiteSpace: "nowrap",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+  },
+  variants: {
+    lead: {
+      true: {
+        fontFamily: "mono",
+        fontWeight: "semibold",
+      },
+      false: {},
+    },
+    muted: {
+      true: {
+        color: "text.muted",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    lead: false,
+    muted: false,
+  },
+});
+
+const refClass = css({
+  fontFamily: "mono",
+});
+
+const chipGapWrapClass = css({
+  display: "inline-block",
+  paddingInlineStart: "3",
+});
+
+const cardChipRecipe = cva({
+  base: {
+    fontFamily: "[inherit]",
+    fontSize: "xs",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "2",
+    height: "[18px]",
+    border: "none",
+    borderRadius: "full",
+    paddingBlock: "0",
+    paddingInline: "2.5",
+    whiteSpace: "nowrap",
+    boxSizing: "border-box",
+  },
+  variants: {
+    kind: {
+      open: {
+        fontWeight: "medium",
+        background: "[color-mix(in srgb, {colors.green} 16%, transparent)]",
+        color: "green",
+      },
+      merged: {
+        fontWeight: "medium",
+        background: "[color-mix(in srgb, {colors.purple} 16%, transparent)]",
+        color: "purple",
+      },
+      closed: {
+        fontWeight: "medium",
+        background: "[color-mix(in srgb, {colors.red} 16%, transparent)]",
+        color: "red",
+      },
+      draft: {
+        fontWeight: "medium",
+        background: "control.bg",
+        color: "text.muted",
+      },
+      stack: {
+        font: "[inherit]",
+        background: "control.bg",
+        color: "text.muted",
+      },
+    },
+  },
+});
+
+const addClass = css({
+  color: "green",
+});
+
+const delClass = css({
+  color: "red",
+});
+
+const staleVerdictClass = css({
+  borderWidth: "1px",
+  borderStyle: "dashed",
+  borderColor: "yellow",
+  paddingBlock: "0",
+  paddingInline: "1",
+});
+
+const ruleWrapClass = css({
+  display: "block",
+  paddingBlock: "1.5",
+});
+
+const ruleClass = css({
+  display: "block",
+  height: "[1px]",
+  background: "border",
+});
+
+const chipKindOf = (kind: string): "open" | "merged" | "closed" | "draft" => {
+  if (kind === "merged" || kind === "closed" || kind === "draft") return kind;
+  return "open";
+};
 
 export interface TabCardProps {
   tab: PrRefPayload;
@@ -74,7 +202,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   // TOOLTIP — a native `title` on a span inside it stacked the browser's
   // OWN tooltip on top of ours the moment the pointer rested there. A
   // truncated head name instead hides its truncated visible text from
-  // assistive tech and exposes the full pair through a `.visually-hidden`
+  // assistive tech and exposes the full pair through a visually-hidden
   // span — sighted users get the visible (possibly truncated) form, AT
   // gets the full one, same split `Spinner.tsx`'s `BusyAnnouncer` already
   // uses that class for.
@@ -98,19 +226,21 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   }
 
   return (
-    <span className="pr-tab-card">
-      {model.title && <span className="pr-tab-card-title">{model.title}</span>}
-      <span className={`pr-tab-card-line${model.title ? "" : " pr-tab-card-identity-lead"}`}>
-        <span className="pr-tab-card-ref">{model.identity.ref}</span>
+    <span data-tab-card="" className={cardClass}>
+      {model.title && <span className={titleClass}>{model.title}</span>}
+      <span className={lineRecipe({ lead: !model.title })}>
+        <span className={refClass}>{model.identity.ref}</span>
         {model.identity.chip && (
-          <span
-            className={`chip pr-state-chip pr-state-${model.identity.chip.kind} pr-tab-card-chip`}
-          >
-            {model.identity.chip.label}
+          <span className={chipGapWrapClass}>
+            <span className={cardChipRecipe({ kind: chipKindOf(model.identity.chip.kind) })}>
+              {model.identity.chip.label}
+            </span>
           </span>
         )}
         {model.stack && (
-          <span className="chip stack-chip pr-tab-card-chip">{stackChipLabel(model.stack)}</span>
+          <span className={chipGapWrapClass}>
+            <span className={cardChipRecipe({ kind: "stack" })}>{stackChipLabel(model.stack)}</span>
+          </span>
         )}
         {model.identity.author && <span> {model.identity.author}</span>}
         {branches &&
@@ -120,7 +250,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
               <span aria-hidden="true">
                 {truncatedHead} → {branches.base}
               </span>
-              <span className="visually-hidden">
+              <span className={visuallyHidden()}>
                 {branches.head} → {branches.base}
               </span>
             </span>
@@ -132,9 +262,9 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           ))}
       </span>
       {model.size && (
-        <span className="pr-tab-card-line">
-          <span className="pr-tab-card-add">+{model.size.additions}</span>{" "}
-          <span className="pr-tab-card-del">−{model.size.deletions}</span>
+        <span className={lineRecipe()}>
+          <span className={addClass}>+{model.size.additions}</span>{" "}
+          <span className={delClass}>−{model.size.deletions}</span>
           {` · ${model.size.files} file${model.size.files === 1 ? "" : "s"}`}
           {progressText && (
             <span>
@@ -145,13 +275,9 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
         </span>
       )}
       {verdictCourt && (
-        <span className="pr-tab-card-line">
+        <span className={lineRecipe()}>
           {model.verdict && (
-            <span
-              className={
-                model.verdict.stale ? "reviewer-pill-stale pr-tab-card-verdict" : undefined
-              }
-            >
+            <span className={model.verdict.stale ? staleVerdictClass : undefined}>
               <ReviewPillPartsView parts={model.verdict.parts} />
             </span>
           )}
@@ -160,30 +286,30 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
         </span>
       )}
       {hasChecksThreads && (
-        <span className="pr-tab-card-line">
+        <span className={lineRecipe()}>
           {model.checks && <StatusLineView line={model.checks} />}
           {model.checks && model.threads && " · "}
           {model.threads}
         </span>
       )}
-      {model.activity && <span className="pr-tab-card-line">{model.activity}</span>}
-      {model.loadError && (
-        <span className="pr-tab-card-line pr-tab-card-muted">{model.loadError}</span>
-      )}
+      {model.activity && <span className={lineRecipe()}>{model.activity}</span>}
+      {model.loadError && <span className={lineRecipe({ muted: true })}>{model.loadError}</span>}
       {model.unseen.length > 0 && (
         <>
-          <span className="pr-tab-card-rule" aria-hidden="true" />
+          <span className={ruleWrapClass} aria-hidden="true">
+            <span className={ruleClass} />
+          </span>
           {model.unseen.map((line, index) => (
             // A fixed, ordered snapshot of this render's unseen lines — no
             // stable id exists (or is needed) for one, same convention the
             // deleted `TabTooltipContent` used.
             // oxlint-disable-next-line no-array-index-key -- see above
-            <span key={index} className="pr-tab-card-line">
+            <span key={index} className={lineRecipe()}>
               <StatusLineView line={line} />
             </span>
           ))}
           {model.more > 0 && (
-            <span className="pr-tab-card-line pr-tab-card-muted">+{model.more} more</span>
+            <span className={lineRecipe({ muted: true })}>+{model.more} more</span>
           )}
         </>
       )}
@@ -191,9 +317,7 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
           "open to refresh" suffix is gone: the card is non-interactive and
           clicking the TAB is the refresh, so the phrase only ever restated
           that. */}
-      {model.staleAs && (
-        <span className="pr-tab-card-line pr-tab-card-muted">as of {model.staleAs}</span>
-      )}
+      {model.staleAs && <span className={lineRecipe({ muted: true })}>as of {model.staleAs}</span>}
     </span>
   );
 };

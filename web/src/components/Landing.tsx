@@ -12,19 +12,46 @@
 // over rows already fetched) is not a second finder.
 
 import type { ReactNode } from "react";
+import { sva } from "styled-system/css";
 
 import { PrBrowser } from "./PrBrowser.tsx";
 import { SessionList } from "./SessionList.tsx";
 
-// The `.landing-scroll` wrapper is this view's scroll container. It used to
+export const landingRecipe = sva({
+  slots: ["scroll", "main"],
+  base: {
+    scroll: {
+      flex: "[1]",
+      minHeight: "[0]",
+      overflowY: "auto",
+      scrollbarGutter: "stable",
+      scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
+      scrollbarWidth: "thin",
+    },
+    main: {
+      maxWidth: "none",
+      width: "[min(1400px, calc(100vw - 64px))]",
+      // oxlint-disable-next-line @pandacss/no-margin-properties -- 24px auto-centered dashboard column preserves base.css .landing-browse geometry
+      marginTop: "8",
+      // oxlint-disable-next-line @pandacss/no-margin-properties -- auto-centered dashboard column preserves base.css .landing-browse geometry
+      marginInline: "auto",
+      paddingBlock: "0",
+      paddingInline: "8",
+    },
+  },
+});
+
+const landingClasses = landingRecipe();
+
+// The `[data-landing-scroll]` wrapper is this view's scroll container. It used to
 // scroll the document instead, which is what made #11's shaking possible at
-// all; `styles.css` now clips `html`/`body`/`#root` so no document scrollbar
+// all; `base.css` clips `html`/`body`/`#root` so no document scrollbar
 // can ever appear, and every unbounded region owns its own scrolling. Full
-// viewport width (the centered column is `.landing` inside it) so the
+// viewport width (the centered column is `<main>` inside it) so the
 // scrollbar lands at the window's right edge, where the page's used to.
 export const Landing = (): ReactNode => (
-  <div className="landing-scroll">
-    <main className="landing landing-browse">
+  <div data-landing-scroll="" className={landingClasses.scroll}>
+    <main className={landingClasses.main}>
       <SessionList />
       <PrBrowser />
     </main>

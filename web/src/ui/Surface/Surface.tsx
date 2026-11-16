@@ -1,9 +1,34 @@
 import type { ElementType, HTMLAttributes, ReactNode, Ref } from "react";
-import { cx } from "../../lib/cx.ts";
+import { cva, cx } from "styled-system/css";
 import type { SurfaceKind } from "../surface.ts";
-import styles from "./Surface.module.css";
 
 export type SurfaceTone = "pop" | "card";
+
+const surfaceRecipe = cva({
+  base: {
+    boxSizing: "border-box",
+    background: "bg.raised",
+    borderWidth: "1px",
+    borderStyle: "solid",
+  },
+  variants: {
+    tone: {
+      pop: {
+        borderColor: "hairline",
+        borderRadius: "lg",
+        boxShadow: "pop",
+      },
+      card: {
+        borderColor: "border",
+        borderRadius: "card",
+        boxShadow: "card",
+      },
+    },
+  },
+  defaultVariants: {
+    tone: "pop",
+  },
+});
 
 export interface SurfaceProps extends HTMLAttributes<HTMLElement> {
   kind: SurfaceKind;
@@ -27,7 +52,8 @@ export function Surface({
     <Component
       ref={ref}
       data-surface={kind}
-      className={cx(styles["surface"], styles[tone], className)}
+      data-tone={tone}
+      className={cx(surfaceRecipe({ tone }), className)}
       {...rest}
     >
       {children}

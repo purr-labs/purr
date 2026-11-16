@@ -212,10 +212,10 @@ describe("collapsed generated file", () => {
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
     const gate = screen
       .getByText(/Generated file — not rendered by default\./)
-      .closest(".large-diff-gate")!;
+      .closest("[data-large-diff-gate]")!;
     expect(gate.textContent).toMatch(/1 CI annotation\b/);
     expect(gate.textContent).toMatch(/1 dependency finding \(1 alert\)/);
-    const summary = document.querySelector("details.collapsed-summary");
+    const summary = document.querySelector("details[data-collapsed-summary]");
     expect(summary).not.toBeNull();
     expect(summary!.hasAttribute("open")).toBe(false);
     expect(summary!.textContent).toMatch(/Line 412/);
@@ -224,7 +224,7 @@ describe("collapsed generated file", () => {
   it("shows nothing extra when the collapsed file has nothing to list", async () => {
     renderDependencyDiff({ path: "pnpm-lock.yaml", generated: true, items: [] });
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
-    expect(document.querySelector("details.collapsed-summary")).toBeNull();
+    expect(document.querySelector("details[data-collapsed-summary]")).toBeNull();
   });
   it("honours the CI annotations setting", async () => {
     resetUi({ ...base, path: "pnpm-lock.yaml", view: "split", showCiAnnotations: false });
@@ -273,7 +273,7 @@ describe("collapsed generated file", () => {
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
     const gate = screen
       .getByText(/Generated file — not rendered by default\./)
-      .closest(".large-diff-gate")!;
+      .closest("[data-large-diff-gate]")!;
     expect(gate.textContent).toMatch(/1 dependency\b/);
     expect(gate.textContent).not.toMatch(/alert/);
 
@@ -308,7 +308,7 @@ describe("collapsed generated file", () => {
       items: [],
     });
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
-    const summary = document.querySelector("details.collapsed-summary");
+    const summary = document.querySelector("details[data-collapsed-summary]");
     expect(summary).not.toBeNull();
     expect(summary!.textContent).toContain("Line 412 at the PR head");
   });
@@ -352,10 +352,10 @@ describe("collapsed generated file", () => {
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
     const gate = screen
       .getByText(/Generated file — not rendered by default\./)
-      .closest(".large-diff-gate")!;
+      .closest("[data-large-diff-gate]")!;
     expect(gate.textContent).toMatch(/· 1 dependency finding \(1 alert\)/);
 
-    const summary = document.querySelector("details.collapsed-summary");
+    const summary = document.querySelector("details[data-collapsed-summary]");
     expect(summary).not.toBeNull();
     expect(summary!.textContent).toContain("Line 30");
     expect(summary!.textContent).toContain("Malicious");
@@ -413,10 +413,10 @@ describe("collapsed generated file", () => {
     renderDependencyDiff({ path: "pnpm-lock.yaml", generated: true, items: [quietItem, vulnItem] });
 
     const gate = (await screen.findByText(/Generated file — not rendered by default\./)).closest(
-      ".large-diff-gate",
+      "[data-large-diff-gate]",
     )!;
     await vi.waitFor(() => expect(gate.textContent).toMatch(/· 1 dependency finding \(1 alert\)/));
-    const summary = document.querySelector("details.collapsed-summary");
+    const summary = document.querySelector("details[data-collapsed-summary]");
     // The bar and the summary count the same findings.
     expect(summary!.querySelector("summary")!.textContent).toContain(
       "1 dependency finding (1 alert) on this file",
@@ -456,7 +456,7 @@ describe("collapsed generated file", () => {
     expect(await screen.findByText(/Generated file — not rendered by default\./)).toBeTruthy();
     const gate = screen
       .getByText(/Generated file — not rendered by default\./)
-      .closest(".large-diff-gate")!;
+      .closest("[data-large-diff-gate]")!;
     expect(gate.textContent).toContain("checking dependencies…");
     expect(gate.textContent).not.toMatch(/\b\d+\s+dependency\b/);
   });
@@ -514,10 +514,10 @@ describe("collapsed generated file", () => {
 
     // Line 5 has NO chip
     const row5 = document.querySelector('tr[data-right-key="RIGHT:5"]');
-    expect(row5?.querySelector(".chip")).toBeNull();
+    expect(row5?.querySelector("[data-dep-chip]")).toBeNull();
 
     // Line 99 appears in 'not in this view' block with its chip
-    const unplacedBlock = document.querySelector(".unplaced-annotations");
+    const unplacedBlock = document.querySelector("[data-unplaced-annotations]");
     expect(unplacedBlock).not.toBeNull();
     expect(unplacedBlock?.textContent).toContain("Line 99");
     expect(unplacedBlock?.textContent).toContain("Vulnerable");
@@ -714,7 +714,7 @@ describe("collapsed generated file", () => {
         }),
       ],
     });
-    expect(document.querySelector('tr[data-right-key="RIGHT:4"] .chip')).toBeNull();
+    expect(document.querySelector('tr[data-right-key="RIGHT:4"] [data-dep-chip]')).toBeNull();
   });
 
   it("summary heading includes the same alert count as the gate", () => {
@@ -763,10 +763,10 @@ describe("collapsed generated file", () => {
       items: [lockItem],
       screens: { "lock-alert": badScreen },
     });
-    expect(document.querySelector(".large-diff-gate")?.textContent).toContain(
+    expect(document.querySelector("[data-large-diff-gate]")?.textContent).toContain(
       "1 dependency finding (1 alert)",
     );
-    expect(document.querySelector(".collapsed-summary summary")?.textContent).toContain(
+    expect(document.querySelector("[data-collapsed-summary] summary")?.textContent).toContain(
       "1 dependency finding (1 alert)",
     );
   });
@@ -802,7 +802,7 @@ describe("collapsed generated file", () => {
       ).toBe("error"),
     );
     await waitFor(() =>
-      expect(document.querySelector(".collapsed-summary")?.textContent).toContain(
+      expect(document.querySelector("[data-collapsed-summary]")?.textContent).toContain(
         "could not be checked",
       ),
     );
@@ -842,11 +842,11 @@ describe("collapsed generated file", () => {
     it("no longer vouches for a quiet package", async () => {
       await renderExpired({ signals: [], unavailable: [] });
       await waitFor(() =>
-        expect(document.querySelector(".collapsed-summary")?.textContent).toContain(
+        expect(document.querySelector("[data-collapsed-summary]")?.textContent).toContain(
           "could not be checked",
         ),
       );
-      expect(document.querySelector(".collapsed-summary")?.textContent).not.toContain(
+      expect(document.querySelector("[data-collapsed-summary]")?.textContent).not.toContain(
         "no findings",
       );
     });
@@ -857,7 +857,9 @@ describe("collapsed generated file", () => {
         unavailable: [],
       });
       await waitFor(() =>
-        expect(document.querySelector(".collapsed-summary")?.textContent).toContain("Malicious"),
+        expect(document.querySelector("[data-collapsed-summary]")?.textContent).toContain(
+          "Malicious",
+        ),
       );
     });
   });
@@ -882,9 +884,9 @@ describe("collapsed generated file", () => {
       },
       insights: [dependencyInsight({ signals: [] })],
     });
-    expect(document.querySelector('tr[data-right-key="RIGHT:4"] .chip')?.textContent).toContain(
-      "Malicious",
-    );
+    expect(
+      document.querySelector('tr[data-right-key="RIGHT:4"] [data-dep-chip]')?.textContent,
+    ).toContain("Malicious");
   });
 
   it("ready file is not pending because another file's batch is screening", () => {
@@ -1040,7 +1042,7 @@ describe("collapsed generated file", () => {
       insights: [insight],
       lines: 10,
     });
-    expect(document.querySelector(".unplaced-annotations summary")?.textContent).toContain(
+    expect(document.querySelector("[data-unplaced-annotations] summary")?.textContent).toContain(
       "1 dependency finding (1 alert)",
     );
   });

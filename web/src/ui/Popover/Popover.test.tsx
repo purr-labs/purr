@@ -5,18 +5,32 @@ import { Popover } from "./Popover.tsx";
 import { Surface } from "../Surface/Surface.tsx";
 
 describe("Popover primitive", () => {
-  it("renders with data-surface='popover' and surface classes when open", () => {
+  it("renders with data-surface='popover', data-popover-popup, and surface classes when open", () => {
     render(
-      <Popover open onOpenChange={() => {}} aria-label="Details popover">
+      <Popover open onOpenChange={() => {}} aria-label="Details popover" className="custom-pop">
         <div>Content inside popover</div>
       </Popover>,
     );
 
     const dialog = screen.getByRole("dialog", { name: "Details popover" });
     expect(dialog.getAttribute("data-surface")).toBe("popover");
-    expect(dialog.classList.contains("surface")).toBe(true);
-    expect(dialog.classList.contains("pop")).toBe(true);
+    expect(dialog.getAttribute("data-tone")).toBe("pop");
+    expect(dialog.hasAttribute("data-popover-popup")).toBe(true);
+    expect(dialog.classList.contains("custom-pop")).toBe(true);
     expect(screen.getByText("Content inside popover")).toBeDefined();
+  });
+
+  it("forwards tone='card' to PopoverPopup and Surface", () => {
+    render(
+      <Popover open onOpenChange={() => {}} tone="card" aria-label="Card popover">
+        <div>Card content</div>
+      </Popover>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Card popover" });
+    expect(dialog.getAttribute("data-surface")).toBe("popover");
+    expect(dialog.getAttribute("data-tone")).toBe("card");
+    expect(dialog.classList.contains("bdr_card")).toBe(true);
   });
 
   it("guardNested prevents closing when another surface is open on Escape", async () => {

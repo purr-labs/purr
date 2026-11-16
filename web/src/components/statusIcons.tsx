@@ -1,4 +1,6 @@
 import { Fragment, type ReactElement, type ReactNode } from "react";
+import { css } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,11 +28,17 @@ import type { StatusLine, StatusMark } from "../lib/statusMark.ts";
  * render in lists, and a static element costs nothing to reuse. Each is
  * `aria-hidden`: the surrounding text or the control's `aria-label` names
  * the state in words, so meaning never rests on the icon (or its color)
- * alone. `inline-icon` (controls.css) seats the icon on the text baseline;
- * `mark-icon` spaces it from the text it leads.
+ * alone. `MARK_CLASS` seats the icon on the text baseline and spaces it
+ * from the text it leads.
  */
 const MARK_SIZE = 12;
-const MARK_CLASS = "inline-icon mark-icon";
+const MARK_CLASS = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token -- .mark-icon trailing spacing before label
+  marginInlineEnd: "[0.3em]",
+});
 
 export const STATUS_MARK_ICON: Record<StatusMark, ReactElement> = {
   approved: <Check size={MARK_SIZE} className={MARK_CLASS} aria-hidden="true" />,
@@ -69,7 +77,9 @@ export const ReviewPillPartsView = ({ parts }: { parts: readonly ReviewPillPart[
     <Fragment key={index}>
       {index > 0 && " · "}
       {part.mark && STATUS_MARK_ICON[part.mark]}
-      {part.verb && <span className="visually-hidden">{`${part.verb} `}</span>}
+      {part.verb && (
+        <span className={visuallyHidden()} data-visually-hidden="">{`${part.verb} `}</span>
+      )}
       {part.text}
     </Fragment>
   ));

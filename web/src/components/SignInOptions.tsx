@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
+import { css } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
+import { Button, HStack, Stack } from "@/ui";
 import { post, send, ApiError } from "../api.ts";
 import { useAuth } from "../queries.ts";
 import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
@@ -12,7 +15,106 @@ import {
   useInflight,
 } from "../lib/inflight.ts";
 import { ButtonProgress } from "./Spinner.tsx";
-import styles from "./SignInOptions.module.css";
+
+const sectionClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+  paddingTop: "4",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline",
+  "&:first-of-type": {
+    paddingTop: "0",
+    borderTopWidth: "0",
+  },
+});
+
+const optionTitleClass = css({
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text.muted",
+});
+
+const optionTitleSettingsClass = css({
+  fontSize: "body",
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const hintClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  lineHeight: "[1.4]",
+});
+
+const errorClass = css({
+  fontSize: "caption",
+  color: "red",
+  lineHeight: "[1.4]",
+});
+
+const formStackClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "2",
+});
+
+const codeBoxClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "4",
+  paddingBlock: "3",
+  paddingInline: "4",
+  background: "bg.sunken",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+});
+
+const codeTextClass = css({
+  fontFamily: "mono",
+  fontSize: "body",
+  fontWeight: "semibold",
+  letterSpacing: "[0.1em]",
+  color: "text",
+  "&:focus-visible": {
+    outline: "[none]",
+    boxShadow: "[0 0 0 1px {colors.accent}]",
+    borderRadius: "sm",
+  },
+});
+
+const tokenInputClass = css({
+  width: "full",
+  paddingBlock: "3",
+  paddingInline: "4",
+  background: "bg.sunken",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+  color: "text",
+  fontSize: "body",
+  fontFamily: "mono",
+  boxSizing: "border-box",
+  "&:focus": {
+    outline: "[none]",
+    borderColor: "accent",
+    boxShadow: "[0 0 0 1px {colors.accent}]",
+  },
+});
+
+const linkClass = css({
+  color: "accent",
+  textDecoration: "none",
+  fontSize: "caption",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
 
 export interface SignInOptionsProps {
   onSuccess?: () => void;
@@ -200,22 +302,21 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
   };
 
   return (
-    <div className={styles["options-group"]}>
+    <Stack gap="4" data-signin-options="">
       {/* Polite live region for accessibility announcements */}
-      <div className="visually-hidden" role="status" aria-live="polite">
+      <div className={visuallyHidden()} role="status" aria-live="polite">
         {statusAnnouncement}
       </div>
 
       {auth?.state === "signed-out" && auth.error && (
         <>
-          <p className={styles["option-error"]} role="alert">
+          <div className={errorClass} role="alert">
             {auth.error}
-          </p>
+          </div>
           {auth.keychainRetry && (
-            <div className={styles["option-actions"]}>
-              <button
-                type="button"
-                className="btn"
+            <HStack gap="4">
+              <Button
+                variant="default"
                 aria-busy={keychainBusy || undefined}
                 onClick={() => void handleRetryKeychain()}
               >
@@ -224,37 +325,36 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                   idleLabel="Try again"
                   busyLabel="Waiting for the keychain…"
                 />
-              </button>
-            </div>
+              </Button>
+            </HStack>
           )}
           {keychainError && (
-            <p className={styles["option-error"]} role="alert">
+            <div className={errorClass} role="alert">
               {keychainError}
-            </p>
+            </div>
           )}
         </>
       )}
 
       {/* 1. Sign in with GitHub (hidden when appAvailable is false) */}
       {auth?.appAvailable !== false && (
-        <section className={styles["option-section"]}>
+        <section className={sectionClass}>
           <OptionTitle variant={variant}>Sign in with GitHub</OptionTitle>
-          <p className={styles["option-hint"]}>
+          <div className={hintClass}>
             No extra tools. Approve purr once in your browser, and it keeps its own login, separate
             from your terminal.
-          </p>
+          </div>
 
           {isDeviceActive ? (
-            <div className={styles["option-form"]}>
+            <Stack gap="2">
               {isRemotePending ? (
                 <>
-                  <p className={styles["option-hint"]}>
+                  <div className={hintClass}>
                     A sign-in is waiting for approval in another window.
-                  </p>
-                  <div className={styles["option-actions"]}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
+                  </div>
+                  <HStack gap="4">
+                    <Button
+                      variant="ghost"
                       aria-busy={deviceCancelBusy || undefined}
                       onClick={() => void handleCancelDevice()}
                     >
@@ -263,10 +363,9 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Cancel"
                         busyLabel="Cancelling…"
                       />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
+                    </Button>
+                    <Button
+                      variant="default"
                       aria-busy={deviceStartBusy || undefined}
                       onClick={() => void handleRestartDevice()}
                     >
@@ -275,19 +374,18 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Start again"
                         busyLabel="Starting…"
                       />
-                    </button>
-                  </div>
+                    </Button>
+                  </HStack>
                 </>
               ) : device?.state === "denied" ? (
                 <>
-                  <p className={styles["option-error"]} role="alert">
+                  <div className={errorClass} role="alert">
                     Access was denied in your browser. Try signing in again or choose another
                     method.
-                  </p>
-                  <div className={styles["option-actions"]}>
-                    <button
-                      type="button"
-                      className="btn"
+                  </div>
+                  <HStack gap="4">
+                    <Button
+                      variant="default"
                       aria-busy={deviceCancelBusy || undefined}
                       onClick={() => void handleCancelDevice()}
                     >
@@ -296,18 +394,17 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Try again"
                         busyLabel="Clearing…"
                       />
-                    </button>
-                  </div>
+                    </Button>
+                  </HStack>
                 </>
               ) : device?.state === "expired" ? (
                 <>
-                  <p className={styles["option-error"]} role="alert">
+                  <div className={errorClass} role="alert">
                     The device code expired. Try signing in again.
-                  </p>
-                  <div className={styles["option-actions"]}>
-                    <button
-                      type="button"
-                      className="btn"
+                  </div>
+                  <HStack gap="4">
+                    <Button
+                      variant="default"
                       aria-busy={deviceCancelBusy || undefined}
                       onClick={() => void handleCancelDevice()}
                     >
@@ -316,18 +413,17 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Try again"
                         busyLabel="Clearing…"
                       />
-                    </button>
-                  </div>
+                    </Button>
+                  </HStack>
                 </>
               ) : device?.state === "failed" ? (
                 <>
-                  <p className={styles["option-error"]} role="alert">
+                  <div className={errorClass} role="alert">
                     Device authorization failed. Try signing in again or choose another method.
-                  </p>
-                  <div className={styles["option-actions"]}>
-                    <button
-                      type="button"
-                      className="btn"
+                  </div>
+                  <HStack gap="4">
+                    <Button
+                      variant="default"
                       aria-busy={deviceCancelBusy || undefined}
                       onClick={() => void handleCancelDevice()}
                     >
@@ -336,26 +432,23 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Try again"
                         busyLabel="Clearing…"
                       />
-                    </button>
-                  </div>
+                    </Button>
+                  </HStack>
                 </>
               ) : (
                 <>
-                  <p className={styles["option-hint"]}>
-                    Enter this code on GitHub to approve purr:
-                  </p>
+                  <div className={hintClass}>Enter this code on GitHub to approve purr:</div>
                   {deviceCodeData?.userCode && (
-                    <div className={styles["code-box"]}>
-                      <span ref={codeRef} tabIndex={-1} className={styles["code-text"]}>
+                    <div className={codeBoxClass}>
+                      <span ref={codeRef} tabIndex={-1} className={codeTextClass}>
                         {deviceCodeData.userCode}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
+                      <Button
+                        variant="ghost"
                         onClick={() => void handleCopyCode(deviceCodeData.userCode)}
                       >
                         {copied ? "Copied!" : "Copy code"}
-                      </button>
+                      </Button>
                     </div>
                   )}
                   {deviceCodeData?.verificationUri && (
@@ -363,15 +456,14 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                       href={deviceCodeData.verificationUri}
                       target="_blank"
                       rel="noreferrer"
-                      className={styles["link"]}
+                      className={linkClass}
                     >
                       Open GitHub verification page
                     </a>
                   )}
-                  <div className={styles["option-actions"]}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
+                  <HStack gap="4">
+                    <Button
+                      variant="ghost"
                       aria-busy={deviceCancelBusy || undefined}
                       onClick={() => void handleCancelDevice()}
                     >
@@ -380,23 +472,22 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                         idleLabel="Cancel"
                         busyLabel="Cancelling…"
                       />
-                    </button>
-                  </div>
+                    </Button>
+                  </HStack>
                 </>
               )}
               {deviceError && (
-                <p className={styles["option-error"]} role="alert">
+                <div className={errorClass} role="alert">
                   {deviceError}
-                </p>
+                </div>
               )}
-            </div>
+            </Stack>
           ) : (
-            <div className={styles["option-form"]}>
-              <div className={styles["option-actions"]}>
-                <button
+            <Stack gap="2">
+              <HStack gap="4">
+                <Button
                   ref={startBtnRef}
-                  type="button"
-                  className="btn btn-primary"
+                  variant="primary"
                   aria-busy={deviceStartBusy || undefined}
                   onClick={() => void handleStartDevice()}
                 >
@@ -405,69 +496,63 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                     idleLabel="Sign in with GitHub"
                     busyLabel="Starting…"
                   />
-                </button>
-              </div>
+                </Button>
+              </HStack>
               {deviceError && (
-                <p className={styles["option-error"]} role="alert">
+                <div className={errorClass} role="alert">
                   {deviceError}
-                </p>
+                </div>
               )}
-            </div>
+            </Stack>
           )}
         </section>
       )}
 
       {/* 2. Use GitHub CLI */}
-      <section className={styles["option-section"]}>
+      <section className={sectionClass}>
         <OptionTitle variant={variant}>Use GitHub CLI</OptionTitle>
-        <p className={styles["option-hint"]}>
+        <div className={hintClass}>
           Reuse the login you already have. Nothing new to approve, and it works with GitHub
           Enterprise Server and with orgs that already allow the CLI.
-        </p>
+        </div>
 
-        <div className={styles["option-actions"]}>
-          <button
-            type="button"
-            className={!auth?.ghAvailable ? `btn ${styles["disabled-button"]}` : "btn"}
+        <HStack gap="4">
+          <Button
+            variant="default"
             disabled={!auth?.ghAvailable}
             aria-busy={cliBusy || undefined}
             onClick={() => void handleUseGh()}
           >
             <ButtonProgress busy={cliBusy} idleLabel="Use GitHub CLI" busyLabel="Connecting…" />
-          </button>
-        </div>
+          </Button>
+        </HStack>
 
         {!auth?.ghAvailable && (
-          <p className={styles["option-hint"]}>
+          <div className={hintClass}>
             GitHub CLI is not installed or not signed in for this host.{" "}
-            <a
-              href="https://cli.github.com"
-              target="_blank"
-              rel="noreferrer"
-              className={styles["link"]}
-            >
+            <a href="https://cli.github.com" target="_blank" rel="noreferrer" className={linkClass}>
               Install GitHub CLI
             </a>
-          </p>
+          </div>
         )}
         {cliError && (
-          <p className={styles["option-error"]} role="alert">
+          <div className={errorClass} role="alert">
             {cliError}
-          </p>
+          </div>
         )}
       </section>
 
       {/* 3. Use a personal access token */}
-      <section className={styles["option-section"]}>
+      <section className={sectionClass}>
         <OptionTitle variant={variant}>Use a personal access token</OptionTitle>
-        <p className={styles["option-hint"]}>
+        <div className={hintClass}>
           Paste a personal access token (classic or fine-grained) generated on GitHub.
-        </p>
+        </div>
 
-        <form className={styles["token-form"]} onSubmit={(e) => void handleTokenSubmit(e)}>
+        <form className={formStackClass} onSubmit={(e) => void handleTokenSubmit(e)}>
           <input
             type="password"
-            className={styles["token-input"]}
+            className={tokenInputClass}
             placeholder="ghp_… or github_pat_…"
             value={patToken}
             onChange={(e) => setPatToken(e.target.value)}
@@ -475,14 +560,14 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
             autoComplete="off"
           />
           {patError && (
-            <p className={styles["option-error"]} role="alert">
+            <div className={errorClass} role="alert">
               {patError}
-            </p>
+            </div>
           )}
-          <div className={styles["option-actions"]}>
-            <button
+          <HStack gap="4">
+            <Button
               type="submit"
-              className={!patToken.trim() ? `btn ${styles["disabled-button"]}` : "btn"}
+              variant="default"
               disabled={!patToken.trim()}
               aria-busy={patBusy || undefined}
             >
@@ -491,11 +576,11 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
                 idleLabel="Sign in with token"
                 busyLabel="Activating…"
               />
-            </button>
-          </div>
+            </Button>
+          </HStack>
         </form>
       </section>
-    </div>
+    </Stack>
   );
 };
 
@@ -507,7 +592,11 @@ const OptionTitle = ({
   children: ReactNode;
 }): ReactNode =>
   variant === "settings" ? (
-    <h4 className={styles["option-title-settings"]}>{children}</h4>
+    <div role="heading" aria-level={4} className={optionTitleSettingsClass}>
+      {children}
+    </div>
   ) : (
-    <h3 className={styles["option-title"]}>{children}</h3>
+    <div role="heading" aria-level={3} className={optionTitleClass}>
+      {children}
+    </div>
   );

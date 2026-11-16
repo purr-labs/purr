@@ -25,7 +25,7 @@ describe("SessionList", () => {
   it("renders null when tabs is empty", () => {
     const { container } = render(<SessionList />);
     expect(container.firstChild).toBeNull();
-    expect(container.querySelector(".session-list")).toBeNull();
+    expect(container.querySelector("[data-session-list]")).toBeNull();
   });
 
   it("renders the Open sessions band with heading showing the count", () => {
@@ -39,7 +39,7 @@ describe("SessionList", () => {
     });
 
     const { container } = render(<SessionList />);
-    expect(container.querySelector(".session-list")).toBeDefined();
+    expect(container.querySelector("[data-session-list]")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Open sessions 2" })).toBeDefined();
     // The row shows "repo#N"; the full owner/repo#N is its accessible name.
     expect(screen.getByText("purr#7")).toBeDefined();
@@ -327,10 +327,10 @@ describe("SessionList", () => {
     );
 
     // Drop indicator appears on row B
-    expect(wrappers[1]?.className).toContain("drop-after");
+    expect(wrappers[1]?.classList.contains("drop-after")).toBe(true);
 
     fireEvent(window, new PointerEvent("pointerup", { pointerId: 1, clientY: 70, bubbles: true }));
-    expect(wrappers[1]?.className).not.toContain("drop-after");
+    expect(wrappers[1]?.classList.contains("drop-after")).toBe(false);
     expect(useUi.getState().tabs).toEqual([prB, prA]);
   });
 

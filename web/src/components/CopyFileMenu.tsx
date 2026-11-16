@@ -1,15 +1,65 @@
 import { useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Menu } from "@base-ui/react";
 import { Copy } from "lucide-react";
 import type { FileView } from "@purr/api-types";
+import { css, cva } from "styled-system/css";
+import { Menu } from "@/ui";
 import { CopyError, copyTextWhenReady, copyToClipboard } from "../lib/clipboard.ts";
-import { cx } from "../lib/cx.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { cachedSession, patchQuery, rawQuery } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./JumpBar.module.css";
+
+const copyTriggerRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flex: "none",
+    padding: "0",
+    border: "none",
+    background: "transparent",
+    color: "text.muted",
+    cursor: "pointer",
+  },
+  variants: {
+    variant: {
+      jumpbar: {
+        width: "[20px]",
+        height: "[20px]",
+        borderRadius: "sm",
+        "&:hover": {
+          background: "control.bg",
+          color: "text",
+        },
+      },
+      section: {
+        width: "iconXs",
+        height: "iconXs",
+        borderRadius: "smAlt",
+        fontSize: "body",
+        "&:hover": {
+          background: "bg.sunken",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "jumpbar",
+  },
+});
+
+const copyMenuPopupClass = css({
+  borderRadius: "md",
+  padding: "2",
+  minWidth: "[220px]",
+  maxHeight: "[360px]",
+  overflowY: "auto",
+  zIndex: "hovercard",
+  fontSize: "caption",
+  color: "text",
+  outline: "[none]",
+});
 
 export interface CopyFileMenuProps {
   file: FileView | null;
@@ -109,10 +159,7 @@ export const CopyFileMenu = ({
     <Menu.Root open={open} onOpenChange={setOpen}>
       <Tooltip content="Copy…">
         <Menu.Trigger
-          className={
-            triggerClassName ??
-            (variant === "section" ? "file-comment-button" : cx("btn btn-quiet", styles["jb-copy"]))
-          }
+          className={triggerClassName ?? copyTriggerRecipe({ variant })}
           aria-label="Copy…"
         >
           <Copy size={12} aria-hidden="true" />
@@ -120,28 +167,22 @@ export const CopyFileMenu = ({
       </Tooltip>
       <Menu.Portal>
         <Menu.Positioner side="bottom" align="start" sideOffset={4}>
-          <Menu.Popup className={styles["jb-menu"]} role="menu">
-            <Menu.Item className={styles["jb-menu-item"]} onClick={() => void copyPath()}>
+          <Menu.Popup className={copyMenuPopupClass} role="menu">
+            <Menu.Item onClick={() => void copyPath()}>
               <span>Copy path</span>
             </Menu.Item>
             {hasNew && (
-              <Menu.Item
-                className={styles["jb-menu-item"]}
-                onClick={() => copyRawVersion(newPath, "head")}
-              >
+              <Menu.Item onClick={() => copyRawVersion(newPath, "head")}>
                 <span>Copy new version</span>
               </Menu.Item>
             )}
             {hasOld && (
-              <Menu.Item
-                className={styles["jb-menu-item"]}
-                onClick={() => copyRawVersion(oldPath, "base")}
-              >
+              <Menu.Item onClick={() => copyRawVersion(oldPath, "base")}>
                 <span>Copy old version</span>
               </Menu.Item>
             )}
             {hasPatch && (
-              <Menu.Item className={styles["jb-menu-item"]} onClick={() => copyPatch()}>
+              <Menu.Item onClick={() => copyPatch()}>
                 <span>Copy patch</span>
               </Menu.Item>
             )}

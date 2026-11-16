@@ -27,7 +27,7 @@ import {
   browseLabelSummary,
   fitChipCount,
 } from "../lib/browseColumns.ts";
-import { PrBrowser } from "./PrBrowser.tsx";
+import { PrBrowser, colWidthRecipe } from "./PrBrowser.tsx";
 
 /**
  * Stubs `matchMedia` so every `(min-width: Npx)`/`(max-width: Npx)` query the
@@ -137,9 +137,9 @@ const renderBrowser = (
 const columnCounts = (
   container: HTMLElement,
 ): { cols: number; headers: number; cells: number[] } => ({
-  cols: container.querySelectorAll(".pr-browser-table colgroup col").length,
-  headers: container.querySelectorAll(".pr-browser-table thead th").length,
-  cells: [...container.querySelectorAll(".pr-browser-table tbody tr.pr-browser-row")].map(
+  cols: container.querySelectorAll("[data-browse-table] colgroup col").length,
+  headers: container.querySelectorAll("[data-browse-table] thead th").length,
+  cells: [...container.querySelectorAll("[data-browse-table] tbody tr[data-browse-row]")].map(
     (tr) => tr.children.length,
   ),
 });
@@ -158,7 +158,9 @@ const chipLimitAt = (width: number): number =>
 /** The label chips actually rendered. The collapse chip is deliberately NOT
  * among them — it is the cluster's sibling, not its child. */
 const chipsOf = (container: HTMLElement): string[] =>
-  [...container.querySelectorAll(".pr-browser-labels .chip")].map((chip) => chip.textContent ?? "");
+  [...container.querySelectorAll('[data-browse-part="labels-cluster"] [data-browse-chip]')].map(
+    (chip) => chip.textContent ?? "",
+  );
 
 /**
  * jsdom lays nothing out, so the label fit measurement has to be fed its
@@ -208,8 +210,10 @@ const rectAt = (width: number, right: number): DOMRect => ({
 const stubChipGeometry = (geometry: { chip: number; spare: number }): { reads: number } => {
   const counter = { reads: 0 };
   const widthOf = (item: Element): number => {
-    if (item.classList.contains("pr-browser-labels")) return item.children.length * geometry.chip;
-    return item.classList.contains("chip") ? geometry.chip : 0;
+    if (item.getAttribute("data-browse-part") === "labels-cluster") {
+      return item.children.length * geometry.chip;
+    }
+    return item.hasAttribute("data-browse-chip") ? geometry.chip : 0;
   };
   /** Each item's [left, right] on the line, packed from 0, plus the total. */
   const layoutOf = (line: Element): { spans: Map<Element, number[]>; total: number } => {
@@ -224,18 +228,18 @@ const stubChipGeometry = (geometry: { chip: number; spare: number }): { reads: n
   };
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
     function (this: Element): DOMRect {
-      if (this.classList.contains("pr-browser-title-inner")) {
+      if (this.getAttribute("data-browse-part") === "title-inner") {
         counter.reads += 1;
         const width = layoutOf(this).total + geometry.spare;
         return rectAt(width, width);
       }
       const line = this.parentElement;
-      if (line?.classList.contains("pr-browser-title-inner")) {
+      if (line?.getAttribute("data-browse-part") === "title-inner") {
         const span = layoutOf(line).spans.get(this) ?? [0, 0];
         return rectAt((span[1] ?? 0) - (span[0] ?? 0), span[1] ?? 0);
       }
       // A chip inside the cluster: only its width is ever read.
-      return rectAt(this.classList.contains("chip") ? geometry.chip : 0, 0);
+      return rectAt(this.hasAttribute("data-browse-chip") ? geometry.chip : 0, 0);
     },
   );
   return counter;
@@ -268,12 +272,14 @@ describe("browseColumns", () => {
 
   it("gives every column but Title a reserved width class", () => {
     const all = browseColumns({ repo: true, compact: false });
-    const flexible = all.filter((column) => column.colClass === null);
+    const flexible = all.filter((column) => colWidthRecipe({ col: column.id }) === "");
     expect(flexible.map((column) => column.id)).toEqual(["title"]);
     // No two columns may share a width class by accident where their content
     // differs: `#` used to share the glyph columns' 36px, which is what made
     // "#12345" paint over the Title column.
-    expect(new Set(all.map((column) => column.colClass)).size).toBeGreaterThan(5);
+    expect(new Set(all.map((column) => colWidthRecipe({ col: column.id }))).size).toBeGreaterThan(
+      5,
+    );
   });
 });
 
@@ -328,11 +334,14 @@ describe("PrBrowser column model", () => {
     const { container } = renderBrowser([row()]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-    const classes = [...container.querySelectorAll(".pr-browser-table colgroup col")].map(
-      (col) => col.className,
+    const cols = [...container.querySelectorAll("[data-browse-table] colgroup col")];
+    expect(cols.map((col) => col.getAttribute("data-browse-col"))).toEqual(
+      browseColumns({ repo: true, compact: false }).map((column) => column.id),
     );
-    expect(classes).toEqual(
-      browseColumns({ repo: true, compact: false }).map((column) => column.colClass ?? ""),
+    expect(cols.map((col) => col.className)).toEqual(
+      browseColumns({ repo: true, compact: false }).map((column) =>
+        colWidthRecipe({ col: column.id }),
+      ),
     );
   });
 
@@ -345,7 +354,7 @@ describe("PrBrowser column model", () => {
     fireEvent.click(screen.getByRole("button", { name: "Group by repo" }));
 
     const headerCell = await waitFor(() => {
-      const found = container.querySelector(".pr-browser-group-header td");
+      const found = container.querySelector('[data-browse-part="group-header"] td');
       expect(found).not.toBeNull();
       return found!;
     });
@@ -371,12 +380,12 @@ describe("PrBrowser column model", () => {
     const { container } = renderBrowser(duplicated);
     await waitFor(() => expect(screen.getByText("Another")).toBeDefined());
 
-    expect(container.querySelectorAll("tr.pr-browser-row")).toHaveLength(2);
+    expect(container.querySelectorAll("tr[data-browse-row]")).toHaveLength(2);
     // Non-vacuous: both DISTINCT rows survive; it is only the repeat that goes.
     // Sorted, because these two share an `updatedAt` and the default sort's
     // tie order is not what this test is about.
     expect(
-      [...container.querySelectorAll(".pr-browser-number")]
+      [...container.querySelectorAll('[data-browse-part="number"]')]
         .map((cell) => cell.textContent)
         .toSorted(),
     ).toEqual(["#1", "#2"]);
@@ -389,9 +398,9 @@ describe("PrBrowser column model", () => {
     const { container } = renderBrowser([row()]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-    const actions = container.querySelector(".pr-browser-row-actions");
+    const actions = container.querySelector('[data-browse-part="row-actions"]');
     expect(actions?.tagName).toBe("TD");
-    expect(actions?.querySelector(".pr-browser-row-actions-inner")).not.toBeNull();
+    expect(actions?.querySelector('[data-browse-part="row-actions-inner"]')).not.toBeNull();
   });
 });
 
@@ -490,7 +499,7 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     expect(chipsOf(container)).toEqual(["label-0", "label-1", "label-2"]);
-    expect(container.querySelector(".pr-browser-labels-more")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-more"]')).toBeNull();
   });
 
   it("caps the chips per WIDTH TIER, collapsing the rest into one chip", async () => {
@@ -511,7 +520,7 @@ describe("PrBrowser row labels", () => {
       // The collapse chip is never one of them — it is the cluster's sibling.
       expect(chipsOf(container), `at ${width}px`).not.toContain(summary);
       expect(
-        container.querySelector(".pr-browser-labels-more")?.textContent,
+        container.querySelector('[data-browse-part="labels-more"]')?.textContent,
         `summary at ${width}px`,
       ).toBe(summary);
       unmount();
@@ -520,7 +529,7 @@ describe("PrBrowser row labels", () => {
   });
 
   it("keeps the collapse chip OUTSIDE the box that clips, at every tier", async () => {
-    // F1's structural fix: `.pr-browser-labels` is the shrinking/clipping box
+    // F1's structural fix: `[data-browse-part="labels-cluster"]` is the shrinking/clipping box
     // and the collapse chip is its SIBLING in the title line — so the title
     // cell's `overflow: hidden` can only ever cut chips, never the count of
     // what is hidden. jsdom cannot measure the clipping; what it CAN pin is
@@ -531,12 +540,12 @@ describe("PrBrowser row labels", () => {
       const { container, unmount } = renderBrowser([row({ labels: labels(6) })]);
       await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-      const more = container.querySelector(".pr-browser-labels-more");
+      const more = container.querySelector('[data-browse-part="labels-more"]');
       expect(more, `collapse chip at ${width}px`).not.toBeNull();
       // NOT inside the clipping cluster…
-      expect(more!.closest(".pr-browser-labels"), `at ${width}px`).toBeNull();
+      expect(more!.closest('[data-browse-part="labels-cluster"]'), `at ${width}px`).toBeNull();
       // …but still on the title line, beside it.
-      expect(more!.closest(".pr-browser-title-inner"), `at ${width}px`).not.toBeNull();
+      expect(more!.closest('[data-browse-part="title-inner"]'), `at ${width}px`).not.toBeNull();
       unmount();
       vi.unstubAllGlobals();
     }
@@ -569,13 +578,13 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     const all = "label-0, label-1, label-2, label-3, label-4";
 
-    const cluster = container.querySelector(".pr-browser-labels")!;
+    const cluster = container.querySelector('[data-browse-part="labels-cluster"]')!;
     fireEvent.mouseEnter(cluster);
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(all));
     fireEvent.mouseLeave(cluster);
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')).toBeNull());
 
-    const more = container.querySelector(".pr-browser-labels-more")!;
+    const more = container.querySelector('[data-browse-part="labels-more"]')!;
     fireEvent.mouseEnter(more);
     await waitFor(() => expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(all));
   });
@@ -589,8 +598,8 @@ describe("PrBrowser row labels", () => {
     const { container } = renderBrowser([row({ labels: labels(3) })]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-    expect(container.querySelector(".pr-browser-labels")).toBeNull();
-    const more = container.querySelector(".pr-browser-labels-more")!;
+    expect(container.querySelector('[data-browse-part="labels-cluster"]')).toBeNull();
+    const more = container.querySelector('[data-browse-part="labels-more"]')!;
     expect(more.textContent).toBe("3 labels");
     fireEvent.mouseEnter(more);
     await waitFor(() => {
@@ -604,7 +613,7 @@ describe("PrBrowser row labels", () => {
     roomToSpare();
     const { container } = renderBrowser([row()]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
-    expect(container.querySelector(".pr-browser-labels")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-cluster"]')).toBeNull();
   });
 
   it("shows only the chips that FIT, and counts the rest — the tier is a bound", async () => {
@@ -619,7 +628,7 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() => expect(chipsOf(container)).toEqual(["label-0", "label-1"]));
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+3");
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe("+3");
   });
 
   it("counts the line's SPARE width, not just the cluster's own box", async () => {
@@ -634,7 +643,7 @@ describe("PrBrowser row labels", () => {
     // 200px of room going spare: all three the tier allows must be drawn. The
     // old formula answered 2 here no matter how much room there was.
     await waitFor(() => expect(chipsOf(container)).toHaveLength(3));
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+2");
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe("+2");
     unmount();
     vi.restoreAllMocks();
 
@@ -646,7 +655,9 @@ describe("PrBrowser row labels", () => {
     const exact = renderBrowser([row({ labels: labels(5) })]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
     await waitFor(() => expect(chipsOf(exact.container)).toHaveLength(2));
-    expect(exact.container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+3");
+    expect(exact.container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe(
+      "+3",
+    );
   });
 
   it("draws a chip at the 800px tier, whose bound is exactly one", async () => {
@@ -659,7 +670,7 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() => expect(chipsOf(container)).toEqual(["label-0"]));
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+3");
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe("+3");
   });
 
   it("degenerates to the 'N labels' chip when not even one chip fits", async () => {
@@ -669,8 +680,12 @@ describe("PrBrowser row labels", () => {
     const { container } = renderBrowser([row({ labels: labels(5) })]);
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
-    await waitFor(() => expect(container.querySelector(".pr-browser-labels")).toBeNull());
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("5 labels");
+    await waitFor(() =>
+      expect(container.querySelector('[data-browse-part="labels-cluster"]')).toBeNull(),
+    );
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe(
+      "5 labels",
+    );
   });
 
   it("a single label that does not fit becomes '1 label', not a torn chip", async () => {
@@ -680,9 +695,11 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() =>
-      expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("1 label"),
+      expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe(
+        "1 label",
+      ),
     );
-    expect(container.querySelector(".pr-browser-labels")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-cluster"]')).toBeNull();
   });
 
   it("a row whose labels ALL fit gets no collapse chip", async () => {
@@ -692,7 +709,7 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() => expect(chipsOf(container)).toEqual(["label-0", "label-1", "label-2"]));
-    expect(container.querySelector(".pr-browser-labels-more")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-more"]')).toBeNull();
   });
 
   it("measures ONCE per layout change — a two-render protocol, not a loop", async () => {
@@ -736,7 +753,7 @@ describe("PrBrowser row labels", () => {
     act(() => observer.resize(1400));
     await waitFor(() => expect(chipsOf(container)).toHaveLength(3));
     expect(counter.reads, "one width change, one re-measure").toBe(2);
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+2");
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe("+2");
 
     // And narrower again, the other direction.
     geometry.spare = -50;
@@ -804,7 +821,7 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() => expect(chipsOf(container)).toEqual(["label-0"]));
-    expect(container.querySelector(".pr-browser-labels-more")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-more"]')).toBeNull();
   });
 
   it("still reserves one for a row that DOES have to hide something", async () => {
@@ -821,7 +838,7 @@ describe("PrBrowser row labels", () => {
     // 300px of chips into a line with no spare width: the reserved budget is
     // what decides, and it drops the third.
     await waitFor(() => expect(chipsOf(container)).toHaveLength(2));
-    expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("+3");
+    expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe("+3");
   });
 
   it("a single label that fits NEITHER way still collapses", async () => {
@@ -832,9 +849,11 @@ describe("PrBrowser row labels", () => {
     await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
 
     await waitFor(() =>
-      expect(container.querySelector(".pr-browser-labels-more")?.textContent).toBe("1 label"),
+      expect(container.querySelector('[data-browse-part="labels-more"]')?.textContent).toBe(
+        "1 label",
+      ),
     );
-    expect(container.querySelector(".pr-browser-labels")).toBeNull();
+    expect(container.querySelector('[data-browse-part="labels-cluster"]')).toBeNull();
   });
 
   it("leaves no measuring marker on a settled row", async () => {

@@ -96,10 +96,10 @@ const stubRect = (left: number, top: number, right: number, bottom: number): DOM
 });
 
 const openPopover = (container: HTMLElement): HTMLElement => {
-  const pill = container.querySelector<HTMLElement>(".assignee-pill");
+  const pill = container.querySelector<HTMLElement>("[data-assignee-pill]");
   if (!pill) throw new Error("no assignee pill rendered");
   fireEvent.focus(pill);
-  const popover = container.querySelector<HTMLElement>(".assignee-popover");
+  const popover = container.querySelector<HTMLElement>("[data-assignee-popover]");
   if (!popover) throw new Error("popover did not open");
   return popover;
 };
@@ -124,19 +124,19 @@ describe("AssigneeStrip", () => {
   describe("pill wording — always exactly one pill, even with none assigned", () => {
     it("invites assignment when there are no assignees yet", () => {
       const { container } = render(<AssigneeStrip assignees={[]} />);
-      expect(container.querySelector(".assignee-pill")!.textContent).toBe("Assign");
+      expect(container.querySelector("[data-assignee-pill]")!.textContent).toBe("Assign");
     });
 
     it("shows the sole assignee's login", () => {
       const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
-      expect(container.querySelector(".assignee-pill")!.textContent).toBe("octocat");
+      expect(container.querySelector("[data-assignee-pill]")!.textContent).toBe("octocat");
     });
 
     it("shows 'first + n' for several assignees", () => {
       const { container } = render(
         <AssigneeStrip assignees={[{ login: "octocat" }, { login: "alice" }, { login: "bob" }]} />,
       );
-      expect(container.querySelector(".assignee-pill")!.textContent).toBe("octocat + 2");
+      expect(container.querySelector("[data-assignee-pill]")!.textContent).toBe("octocat + 2");
     });
   });
 
@@ -145,21 +145,21 @@ describe("AssigneeStrip", () => {
       const { container } = render(
         <AssigneeStrip assignees={[{ login: "octocat" }, { login: "alice" }]} />,
       );
-      const pill = container.querySelector(".assignee-pill")!;
+      const pill = container.querySelector("[data-assignee-pill]")!;
       expect(pill.getAttribute("aria-haspopup")).toBe("dialog");
       fireEvent.focus(pill);
-      const popover = container.querySelector(".assignee-popover")!;
+      const popover = container.querySelector("[data-assignee-popover]")!;
       expect(popover.getAttribute("role")).toBe("dialog");
-      const rows = [...popover.querySelectorAll(".assignee-row")];
+      const rows = [...popover.querySelectorAll("[data-assignee-row]")];
       expect(rows).toHaveLength(2);
       expect(rows[0]!.textContent).toContain("octocat");
-      expect(rows[0]!.querySelector(".reviewer-remove-btn")).toBeTruthy();
+      expect(rows[0]!.querySelector('[data-assignee-action="remove"]')).toBeTruthy();
     });
 
     it("always shows an 'Add assignee…' input, even with zero assignees", () => {
       const { container } = render(<AssigneeStrip assignees={[]} />);
       const popover = openPopover(container);
-      expect(popover.querySelector<HTMLInputElement>(".person-picker-input")).toBeTruthy();
+      expect(popover.querySelector<HTMLInputElement>("[data-person-picker-input]")).toBeTruthy();
     });
   });
 
@@ -167,7 +167,9 @@ describe("AssigneeStrip", () => {
     it("clicking remove calls removeAssignee with that login", async () => {
       const spy = vi.spyOn(actions, "removeAssignee").mockResolvedValue(undefined);
       const { container } = renderOpen([{ login: "octocat" }]);
-      fireEvent.click(container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!);
+      fireEvent.click(
+        container.querySelector<HTMLButtonElement>('[data-assignee-action="remove"]')!,
+      );
       await waitFor(() => expect(spy).toHaveBeenCalledWith("octocat"));
     });
 
@@ -189,7 +191,7 @@ describe("AssigneeStrip", () => {
       // clones the element on every render, and a stale reference to an
       // earlier render's node can silently stop reflecting live DOM state.
       const button = (): HTMLButtonElement =>
-        container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+        container.querySelector<HTMLButtonElement>('[data-assignee-action="remove"]')!;
       fireEvent.click(button());
       fireEvent.click(button());
       await waitFor(() => expect(button().disabled).toBe(true));
@@ -213,11 +215,11 @@ describe("AssigneeStrip", () => {
       );
       const { container } = renderOpen([{ login: "octocat" }]);
       const button = (): HTMLButtonElement =>
-        container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
-      expect(button().querySelector(".spinner")).toBeNull();
+        container.querySelector<HTMLButtonElement>('[data-assignee-action="remove"]')!;
+      expect(button().querySelector("[data-spinner]")).toBeNull();
       expect(iconText(button())).toBe("[x]");
       fireEvent.click(button());
-      await waitFor(() => expect(button().querySelector(".spinner")).toBeTruthy());
+      await waitFor(() => expect(button().querySelector("[data-spinner]")).toBeTruthy());
       expect(iconText(button())).not.toContain("[x]");
       expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
 
@@ -225,7 +227,7 @@ describe("AssigneeStrip", () => {
       // test covers): the row survives the rollback, so the button goes
       // back to its static "×" once the mutation settles.
       unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
-      await waitFor(() => expect(button().querySelector(".spinner")).toBeNull());
+      await waitFor(() => expect(button().querySelector("[data-spinner]")).toBeNull());
       expect(iconText(button())).toBe("[x]");
       expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
     });
@@ -237,7 +239,9 @@ describe("AssigneeStrip", () => {
         vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) })),
       );
       const { container } = renderOpen([{ login: "octocat" }]);
-      fireEvent.click(container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!);
+      fireEvent.click(
+        container.querySelector<HTMLButtonElement>('[data-assignee-action="remove"]')!,
+      );
       await waitFor(() =>
         expect(
           projectChecks(queryClient, fixtureRef, queryClient.getQueryData(checksKey(fixtureRef))),
@@ -255,14 +259,14 @@ describe("AssigneeStrip", () => {
       const spy = vi.spyOn(actions, "addAssignee").mockResolvedValue(undefined);
       const { container } = render(<AssigneeStrip assignees={[]} />);
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       // Portaled to `document.body` (see PersonPicker.tsx's module doc) —
       // NOT a descendant of `popover` any more, which is exactly the fix:
       // escaping the popover's own `overflow: auto` row list so the
       // candidates aren't clipped/scrolled inside it.
       const option = await waitFor(() => {
-        const found = document.body.querySelector<HTMLButtonElement>(".person-picker-option");
+        const found = document.body.querySelector<HTMLButtonElement>("[data-person-picker-option]");
         if (!found) throw new Error("no candidate rendered yet");
         return found;
       });
@@ -279,11 +283,11 @@ describe("AssigneeStrip", () => {
       });
       const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       // Portaled to `document.body` — see the test above for why this isn't
       // scoped to `popover` any more.
-      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+      const logins = [...document.body.querySelectorAll("[data-person-picker-login]")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -292,29 +296,29 @@ describe("AssigneeStrip", () => {
     describe("real event sequence — click doesn't close, overflow escapes the popover", () => {
       it("a REAL click on the Add assignee… input does not close the popover", () => {
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
 
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
         expect(document.activeElement).toBe(input);
       });
 
       it("a focus shift OUTSIDE the popover closes it", () => {
         const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realFocus(input);
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
 
         const outside = document.createElement("button");
         document.body.appendChild(outside);
         realFocus(outside);
-        expect(container.querySelector(".assignee-popover")).toBeNull();
+        expect(container.querySelector("[data-assignee-popover]")).toBeNull();
         outside.remove();
       });
 
@@ -323,17 +327,17 @@ describe("AssigneeStrip", () => {
           users: [{ login: "dana", name: "Dana" }],
         });
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
         const list = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-list]");
           if (!found) throw new Error("no candidate list yet");
           return found;
         });
-        const popoverRowList = container.querySelector<HTMLElement>(".assignee-popover-list")!;
+        const popoverRowList = container.querySelector<HTMLElement>("[data-assignee-list]")!;
         expect(popoverRowList.contains(list)).toBe(false);
         expect(list.parentElement).toBe(document.body);
       });
@@ -343,12 +347,12 @@ describe("AssigneeStrip", () => {
           users: [{ login: "dana", name: "Dana" }],
         });
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         await waitFor(() => {
-          if (!document.body.querySelector(".person-picker-list")) {
+          if (!document.body.querySelector("[data-person-picker-list]")) {
             throw new Error("no candidate list yet");
           }
         });
@@ -356,13 +360,13 @@ describe("AssigneeStrip", () => {
         act(() => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
-        expect(document.body.querySelector(".person-picker-list")).toBeNull();
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(document.body.querySelector("[data-person-picker-list]")).toBeNull();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
 
         act(() => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
-        expect(container.querySelector(".assignee-popover")).toBeNull();
+        expect(container.querySelector("[data-assignee-popover]")).toBeNull();
       });
 
       it("typing, arrowing to a candidate, and Enter calls addAssignee for whichever candidate the arrow landed on — the popover stays open throughout", async () => {
@@ -374,9 +378,9 @@ describe("AssigneeStrip", () => {
         });
         const spy = vi.spyOn(actions, "addAssignee").mockResolvedValue(undefined);
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
         act(() => {
@@ -387,14 +391,16 @@ describe("AssigneeStrip", () => {
           input.dispatchEvent(new Event("input", { bubbles: true }));
         });
         const options = await waitFor(() => {
-          const found = [...document.body.querySelectorAll<HTMLElement>(".person-picker-option")];
+          const found = [
+            ...document.body.querySelectorAll<HTMLElement>("[data-person-picker-option]"),
+          ];
           if (found.length < 2) throw new Error("candidates not rendered yet");
           return found;
         });
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
         const secondOption = options[1];
         if (!secondOption) throw new Error("only one candidate rendered");
-        const secondLoginEl = secondOption.querySelector(".person-picker-login");
+        const secondLoginEl = secondOption.querySelector("[data-person-picker-login]");
         if (!secondLoginEl) throw new Error("no login span in the second candidate");
         const secondLogin = (secondLoginEl.textContent ?? "").slice(1);
 
@@ -411,8 +417,8 @@ describe("AssigneeStrip", () => {
 
         await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
         // The candidate list stays open so another assignee can be picked.
-        expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
       });
 
       it("a REAL pointerdown+click (mouse pick) on a PORTALED candidate keeps the popover open and calls addAssignee exactly once (C1)", async () => {
@@ -421,20 +427,20 @@ describe("AssigneeStrip", () => {
         });
         const spy = vi.spyOn(actions, "addAssignee").mockResolvedValue(undefined);
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
         const option = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-option");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-option]");
           if (!found) throw new Error("no candidate rendered yet");
           return found;
         });
 
         realClick(option);
 
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
         await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
         expect(spy).toHaveBeenCalledWith("dana");
       });
@@ -444,15 +450,15 @@ describe("AssigneeStrip", () => {
           users: [{ login: "dana", name: "Dana" }],
         });
         const { container } = render(<AssigneeStrip assignees={[]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const popover = container.querySelector<HTMLElement>(".assignee-popover")!;
+        const popover = container.querySelector<HTMLElement>("[data-assignee-popover]")!;
         vi.spyOn(popover, "getBoundingClientRect").mockReturnValue(stubRect(0, 0, 100, 40));
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
         const list = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-list]");
           if (!found) throw new Error("no candidate list rendered yet");
           return found;
         });
@@ -464,18 +470,18 @@ describe("AssigneeStrip", () => {
           );
         });
 
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
       });
 
       it("a REAL pointerdown on the PILL itself, while its popover is open, closes it (C3)", () => {
         const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
 
         realClick(pill);
 
-        expect(container.querySelector(".assignee-popover")).toBeNull();
+        expect(container.querySelector("[data-assignee-popover]")).toBeNull();
       });
 
       it("clicking the remove (×) on a row calls removeAssignee exactly once and leaves the popover open (C4)", async () => {
@@ -485,27 +491,29 @@ describe("AssigneeStrip", () => {
         // that was supposed to land on the button ever fired.
         const spy = vi.spyOn(actions, "removeAssignee").mockResolvedValue(undefined);
         const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
-        const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
         realFocus(pill);
-        const removeBtn = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+        const removeBtn = container.querySelector<HTMLButtonElement>(
+          '[data-assignee-action="remove"]',
+        )!;
 
         realClick(removeBtn);
 
         await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
         expect(spy).toHaveBeenCalledWith("octocat");
-        expect(container.querySelector(".assignee-popover")).toBeTruthy();
+        expect(container.querySelector("[data-assignee-popover]")).toBeTruthy();
       });
     });
 
     it("the popover shows an 'Assignees' heading (#10 — what does this pill even mean)", () => {
       const { container } = render(<AssigneeStrip assignees={[]} />);
       const popover = openPopover(container);
-      expect(popover.querySelector(".assignee-popover-heading")?.textContent).toBe("Assignees");
+      expect(popover.querySelector("[data-assignee-heading]")?.textContent).toBe("Assignees");
     });
 
     it("gives the pill itself a hover title, but only while its popover is closed", () => {
       const { container } = render(<AssigneeStrip assignees={[]} />);
-      const pill = container.querySelector<HTMLElement>(".assignee-pill")!;
+      const pill = container.querySelector<HTMLElement>("[data-assignee-pill]")!;
       expect(pill.title).toBe("Assignees");
       realFocus(pill);
       expect(pill.title).toBe("");
@@ -518,18 +526,18 @@ describe("AssigneeStrip", () => {
         <AssigneeStrip assignees={[{ login: "octocat" }, { login: "alice" }]} locked />,
       );
       const popover = openPopover(container);
-      const rows = [...popover.querySelectorAll(".assignee-row")];
+      const rows = [...popover.querySelectorAll("[data-assignee-row]")];
       expect(rows).toHaveLength(2);
       expect(rows[0]!.textContent).toContain("octocat");
-      expect(popover.querySelector(".reviewer-remove-btn")).toBeNull();
-      expect(popover.querySelector(".person-picker-input")).toBeNull();
+      expect(popover.querySelector('[data-assignee-action="remove"]')).toBeNull();
+      expect(popover.querySelector("[data-person-picker-input]")).toBeNull();
     });
 
     it("still shows the normal actions when NOT locked, for contrast", () => {
       const { container } = render(<AssigneeStrip assignees={[{ login: "octocat" }]} />);
       const popover = openPopover(container);
-      expect(popover.querySelector(".reviewer-remove-btn")).toBeTruthy();
-      expect(popover.querySelector(".person-picker-input")).toBeTruthy();
+      expect(popover.querySelector('[data-assignee-action="remove"]')).toBeTruthy();
+      expect(popover.querySelector("[data-person-picker-input]")).toBeTruthy();
     });
   });
 });

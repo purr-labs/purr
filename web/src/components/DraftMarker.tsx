@@ -1,12 +1,37 @@
 import { PenLine } from "lucide-react";
 import type { ReactNode } from "react";
+import { css } from "styled-system/css";
 
 import { jumpToDraft } from "../actions.ts";
-import { cx } from "../lib/cx.ts";
 import type { ResolvedDraft } from "../lib/drafts.ts";
 import { useUi } from "../store.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./DraftMarker.module.css";
+
+const draftMarkerClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  paddingBlock: "0",
+  paddingInlineStart: "4",
+  paddingInlineEnd: "2",
+  border: "none",
+  background: "transparent",
+  color: "yellow",
+  font: "[inherit]",
+  fontSize: "small",
+  fontVariantNumeric: "tabular-nums",
+  lineHeight: "[inherit]",
+  whiteSpace: "nowrap",
+  cursor: "pointer",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
+
+const draftIconClass = css({
+  flex: "none",
+});
 
 const pluralDrafts = (count: number): string =>
   count === 1 ? "1 unsent draft" : `${count} unsent drafts`;
@@ -49,7 +74,8 @@ export const DraftMarker = ({
     <Tooltip content={label}>
       <button
         type="button"
-        className={cx("sb-draft-marker", styles["draft-marker"])}
+        data-draft-marker=""
+        className={draftMarkerClass}
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
@@ -59,7 +85,7 @@ export const DraftMarker = ({
           if (event.key === "Enter" || event.key === " ") event.stopPropagation();
         }}
       >
-        <PenLine size={11} className="inline-icon mark-icon" aria-hidden="true" />
+        <PenLine size={11} className={draftIconClass} aria-hidden="true" />
         {drafts.length}
       </button>
     </Tooltip>

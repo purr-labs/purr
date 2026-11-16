@@ -620,6 +620,64 @@ describe("selectionOccurrences settle & store lifecycle", () => {
     }
   });
 
+  it("excludes <span data-chip-cluster=''> subtrees from codeCellOf and collectCodeTextNodes", () => {
+    host.innerHTML = `
+      <div>
+        <table class="diff-table" data-path="a.ts">
+          <tbody>
+            <tr data-right-key="RIGHT:12">
+              <td class="num">12</td>
+              <td class="code" id="cell-cluster" data-code-cell data-side="RIGHT">
+                <div class="code-body"><span class="marker">+</span><span id="real-code">const sharedWord = 1;</span><span data-chip-cluster=""><span id="cluster-span">sharedWord</span><button id="cluster-btn">chip</button></span></div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    const cleanup = setupSelectionOccurrences();
+    try {
+      const clusterSpan = host.querySelector("#cluster-span")!;
+      const clusterText = clusterSpan.firstChild!;
+      expect(codeCellOf(clusterSpan)).toBeNull();
+      expect(codeCellOf(clusterText)).toBeNull();
+
+      // Selecting text inside a non-button span under [data-chip-cluster] does not publish an occurrence
+      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      selectRange(clusterText, 0, clusterText, 10);
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      vi.advanceTimersByTime(20);
+      expect(useUi.getState().occurrence).toBeNull();
+
+      // Selecting real code in the same cell excludes [data-chip-cluster] text from collectCodeTextNodes
+      // (textLength reflects only "const sharedWord = 1;" = 21 chars, not the chip cluster text)
+      const realCodeText = host.querySelector("#real-code")!.firstChild!;
+      expect(codeCellOf(realCodeText)).toBe(host.querySelector("#cell-cluster"));
+      document.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+      selectRange(realCodeText, 6, realCodeText, 16); // "sharedWord"
+      window.dispatchEvent(new MouseEvent("mouseup", { button: 0, bubbles: true }));
+      vi.advanceTimersByTime(20);
+      expect(useUi.getState().occurrence).toEqual({
+        term: "sharedWord",
+        wholeWord: true,
+        slotKey: "1:sharedWord",
+        at: {
+          kind: "diff",
+          pane: "main",
+          path: "a.ts",
+          side: "RIGHT",
+          line: 12,
+          textLength: 21,
+          anchorOffset: 6,
+          focusOffset: 16,
+        },
+      });
+    } finally {
+      cleanup();
+    }
+  });
+
   it("clears when the selection collapses or on Escape, keeps existing marks on a non-collapsed unqualified selection, and debounces keyboard selectionchange", () => {
     host.innerHTML = `
       <div>

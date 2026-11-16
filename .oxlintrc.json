@@ -4,7 +4,11 @@
     "correctness": "error",
     "suspicious": "error"
   },
-  "jsPlugins": ["@tanstack/eslint-plugin-query", "./lint/purr-plugin.mjs"],
+  "jsPlugins": [
+    "@tanstack/eslint-plugin-query",
+    "./lint/panda-plugin.mjs",
+    "./lint/purr-plugin.mjs"
+  ],
   "rules": {
     "@tanstack/query/exhaustive-deps": "error",
     "@tanstack/query/no-rest-destructuring": "error",
@@ -29,7 +33,13 @@
       }
     ]
   },
-  "ignorePatterns": ["web/dist", ".smoke/run", "desktop", ".claude/helpers/graft-*.cjs"],
+  "ignorePatterns": [
+    "web/dist",
+    "web/styled-system",
+    ".smoke/run",
+    "desktop",
+    ".claude/helpers/graft-*.cjs"
+  ],
   "overrides": [
     {
       "files": ["src/**"],
@@ -120,7 +130,30 @@
         ],
         "purr/query-definitions": "error",
         "purr/jump-discipline": "error",
-        "purr/shortcut-discipline": "error"
+        "purr/shortcut-discipline": "error",
+        "@pandacss/no-invalid-token-paths": "error",
+        "@pandacss/no-invalid-nesting": "error",
+        "@pandacss/no-dynamic-styling": "error",
+        "@pandacss/file-not-included": "error",
+        "@pandacss/extraction-diagnostics": "error",
+        "@pandacss/no-debug": "error",
+        "@pandacss/no-important": "error",
+        "@pandacss/no-margin-properties": "error",
+        "@pandacss/no-shorthand-longhand-mix": "error",
+        "@pandacss/prefer-token": [
+          "error",
+          {
+            "categories": [
+              "colors",
+              "spacing",
+              "radii",
+              "fontSizes",
+              "fontWeights",
+              "shadows",
+              "zIndex"
+            ]
+          }
+        ]
       }
     },
     {

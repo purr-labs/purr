@@ -29,6 +29,9 @@ import { ArrowRight, ChevronDown, ChevronRight, MessageSquare } from "lucide-rea
 import { useQueryClient } from "@tanstack/react-query";
 import type { DiffResponse, FileView } from "@purr/api-types";
 
+import { css, cva } from "styled-system/css";
+import { EmptyState, IconButton } from "@/ui";
+
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { pinnedDraftPathsInScope } from "../lib/drafts.ts";
@@ -105,10 +108,56 @@ const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<s
  * closure: a folder document renders one header per file — including for every
  * placeholdered section — so both of those matter on a scroll-driven re-render.
  */
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+
+const statusDotRecipe = cva({
+  base: {
+    width: "[14px]",
+    textAlign: "center",
+    fontFamily: "mono",
+    fontSize: "small",
+    fontWeight: "semibold",
+    display: "inline-block",
+    flex: "none",
+  },
+  variants: {
+    status: {
+      added: { color: "green" },
+      removed: { color: "red" },
+      renamed: { color: "yellow" },
+      modified: { color: "accent" },
+      copied: { color: "accent" },
+    },
+  },
+  defaultVariants: {
+    status: "modified",
+  },
+});
+
+const revertedBadgeClass = css({
+  fontSize: "small",
+  color: "text.muted",
+  fontStyle: "italic",
+  paddingInlineStart: "2",
+  textDecoration: "none",
+  display: "inline-block",
+});
+
+const reviewedToggleClass = css({
+  display: "flex",
+  gap: "3",
+  alignItems: "center",
+  fontSize: "caption",
+});
+
 // Built once: every file section's header renders these.
-const EXPAND_ICON = <ChevronRight size={14} className="inline-icon" aria-hidden="true" />;
-const COLLAPSE_ICON = <ChevronDown size={14} className="inline-icon" aria-hidden="true" />;
-const RENAME_ARROW = <ArrowRight size={12} className="inline-icon" aria-hidden="true" />;
+const EXPAND_ICON = <ChevronRight size={14} className={inlineIconClass} aria-hidden="true" />;
+const COLLAPSE_ICON = <ChevronDown size={14} className={inlineIconClass} aria-hidden="true" />;
+const RENAME_ARROW = <ArrowRight size={12} className={inlineIconClass} aria-hidden="true" />;
 const FILE_COMMENT_ICON = <MessageSquare size={14} aria-hidden="true" />;
 
 const SectionHeader = memo(function SectionHeader({
@@ -133,7 +182,9 @@ const SectionHeader = memo(function SectionHeader({
       >
         {collapsed ? EXPAND_ICON : COLLAPSE_ICON}
       </button>
-      <span className={`status-dot status-${file.status}`}>{statusLetter[file.status] ?? "M"}</span>
+      <span className={statusDotRecipe({ status: file.status })}>
+        {statusLetter[file.status] ?? "M"}
+      </span>
       <Tooltip
         content={
           file.survivesToHead === false
@@ -144,6 +195,7 @@ const SectionHeader = memo(function SectionHeader({
         }
       >
         <span
+          data-section-path-title=""
           className={`file-section-path${file.survivesToHead === false ? " reverted" : ""}`}
           // A plain click just falls through to the section's own mousedown
           // (below) — that already activates this section in place. ctrl/⌘ or
@@ -157,7 +209,7 @@ const SectionHeader = memo(function SectionHeader({
           }}
         >
           {file.status === "renamed" && Boolean(file.oldPath) && file.oldPath !== file.path ? (
-            <span className="file-section-rename">
+            <span>
               <span className="file-section-old-path">{file.oldPath}</span>
               <span className="file-section-rename-arrow" aria-hidden="true">
                 {" "}
@@ -170,7 +222,7 @@ const SectionHeader = memo(function SectionHeader({
           )}
           {file.survivesToHead === false && (
             <span
-              className="reverted-badge"
+              className={revertedBadgeClass}
               title="Reverted or deleted in a later commit and will not be in the final PR"
             >
               (reverted later)
@@ -186,21 +238,21 @@ const SectionHeader = memo(function SectionHeader({
       <Tooltip content="Add a comment on the whole file">
         {/* Opens the composer — no request of its own, so nothing to guard here;
             the composer's own submit carries the file comment's pending state. */}
-        <button
-          type="button"
-          className="file-comment-button"
+        <IconButton
+          variant="ghost"
+          size="xs"
+          icon={FILE_COMMENT_ICON}
           aria-label={`Add a comment on ${file.path}`}
+          data-file-comment-button=""
           onClick={() => openFileComposer(file.path, panelId)}
-        >
-          {FILE_COMMENT_ICON}
-        </button>
+        />
       </Tooltip>
       <CopyFileMenu file={file} path={file.path} variant="section" />
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
       {!countsForReview(file) ? (
         <NothingToReview />
       ) : (
-        <label className="toggle-hide">
+        <label className={reviewedToggleClass}>
           <input
             type="checkbox"
             checked={file.reviewed}
@@ -620,9 +672,13 @@ const FolderDiffInner = ({
     // its `/range` view lands — this told a user mid-fetch that a folder had
     // nothing in it, when the scope simply hadn't loaded yet.
     if (session && isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) {
-      return <KrakenLoadingLine text="Loading…" className="empty" />;
+      return (
+        <EmptyState>
+          <KrakenLoadingLine text="Loading…" />
+        </EmptyState>
+      );
     }
-    return <div className="empty">No files under {folderViewLabel(dir)}</div>;
+    return <EmptyState>No files under {folderViewLabel(dir)}</EmptyState>;
   }
 
   return (
@@ -752,10 +808,13 @@ const FolderDiffSections = memo(function FolderDiffSections({
           return changed ? next : previous;
         });
       },
-      // The scrollable pane is DiffPane's .diff container; the margin is the
+      // The scrollable pane is DiffPane's [data-diff-root] container; the margin is the
       // lookahead that makes scrolling hit already-mounted (and already
       // fetching) sections.
-      { root: wrap.current?.closest(".diff") ?? null, rootMargin: `${OVERSCAN_PX}px 0px` },
+      {
+        root: wrap.current?.closest("[data-diff-root]") ?? null,
+        rootMargin: `${OVERSCAN_PX}px 0px`,
+      },
     );
     observer.current = io;
     sections.current.forEach((element) => io.observe(element));
@@ -979,7 +1038,8 @@ const FileSection = memo(function FileSection({
     // bailing section-wide would silently skip activation there,
     // leaving stray focus/selection state pointed at a file that
     // was never made active.
-    const onTitle = event.target instanceof Element && event.target.closest(".file-section-path");
+    const onTitle =
+      event.target instanceof Element && event.target.closest("[data-section-path-title]");
     if (onTitle && (isSplitClick(event) || isMiddleClick(event))) return;
     if (!isActive) onActivate(path);
   };

@@ -7,14 +7,15 @@
 
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { basename, dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import pandacss from "@pandacss/vite";
 import react from "@vitejs/plugin-react";
 import { configDefaults, defineConfig } from "vitest/config";
 
-export function generateScopedName(name: string, filename: string): string {
-  return `${basename(filename.split("?")[0] ?? filename).replace(/\.module\.css$/, "")}__${name}`;
-}
+const rootDir = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(rootDir, "..");
+const isVitest = Boolean(process.env.VITEST);
 
 /**
  * Test files that cannot run inside a VM context and keep the ordinary
@@ -76,20 +77,25 @@ const scmAsText = {
 };
 
 export default defineConfig({
-  root: dirname(fileURLToPath(import.meta.url)),
-  plugins: [react(), scmAsText],
+  root: rootDir,
+  resolve: {
+    alias: {
+      "styled-system": resolve(rootDir, "styled-system"),
+      "@/ui": resolve(rootDir, "src/ui/index.ts"),
+    },
+  },
+  plugins: [
+    pandacss({
+      cwd: repoRoot,
+      outdir: "web/styled-system",
+      transform: true,
+      codegen: !isVitest,
+    }),
+    react(),
+    scmAsText,
+  ],
   define: {
     __PURR_PERF__: JSON.stringify(process.env.PURR_PERF === "1"),
-  },
-  css: {
-    modules: {
-      // Readable + greppable in DevTools: `Sheet__sheet-head`. No hash: basenames
-      // of *.module.css are unique (enforced by test, §7.3). A function rather
-      // than "[name]__[local]": `[name]` for Sheet.module.css yields "Sheet.module".
-      generateScopedName,
-      // localsConvention deliberately unset: keys are the kebab-case class names
-      // exactly as written in the CSS, accessed as styles["sheet-head"]. See below.
-    },
   },
   build: {
     outDir: "dist",
@@ -120,9 +126,6 @@ export default defineConfig({
     // (which has no `z`). Node-style ESM/CJS semantics are native in Bun
     // anyway, so the interop is switched off.
     deps: { interopDefault: false },
-    // css.include stays at its default ([]): module files hit Vitest's Proxy,
-    // which returns the accessed key as the class name, unhashed.
-    css: { modules: { classNameStrategy: "non-scoped" } },
     // Read from the root only (a project's own value is ignored): a fork past
     // it is recycled, so a long run cannot grow without bound.
     vmMemoryLimit: "1024MB",

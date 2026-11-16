@@ -18,12 +18,11 @@ describe("Menu primitive", () => {
 
     const menu = screen.getByRole("menu", { name: "Test menu" });
     expect(menu.getAttribute("data-surface")).toBe("menu");
-    expect(menu.classList.contains("surface")).toBe(true);
-    expect(menu.classList.contains("pop")).toBe(true);
+    expect(menu.getAttribute("data-tone")).toBe("pop");
     expect(screen.getByText("Option 1")).toBeTruthy();
   });
 
-  it("renders Group, GroupLabel, and Separator with menu classes", () => {
+  it("renders Group, GroupLabel, and Separator with semantic menu attributes", () => {
     render(
       <Menu.Root open modal={false}>
         <Menu.Portal>
@@ -31,10 +30,14 @@ describe("Menu primitive", () => {
             <Menu.Popup role="menu" aria-label="Grouped menu">
               <Menu.Group>
                 <Menu.GroupLabel>Group Title</Menu.GroupLabel>
-                <Menu.Item label="Item A" />
+                <Menu.Item
+                  label="Item A"
+                  icon={<span data-testid="icon-a">*</span>}
+                  shortcut="⌘A"
+                />
               </Menu.Group>
               <Menu.Separator />
-              <Menu.Item label="Item B" />
+              <Menu.Item label="Item B" className="custom-item" />
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>
@@ -42,9 +45,46 @@ describe("Menu primitive", () => {
     );
 
     const label = screen.getByText("Group Title");
-    expect(label.className).toContain("menu-group-label");
+    expect(label.getAttribute("data-menu-part")).toBe("group-label");
 
     const separator = screen.getByRole("separator");
-    expect(separator.className).toContain("menu-separator");
+    expect(separator.getAttribute("data-menu-part")).toBe("separator");
+
+    const itemA = screen.getByRole("menuitem", { name: /Item A/ });
+    expect(itemA.getAttribute("data-menu-part")).toBe("item");
+    expect(itemA.querySelector('[data-menu-part="item-icon"]')).toBeTruthy();
+    expect(itemA.querySelector('[data-menu-part="item-label"]')?.textContent).toBe("Item A");
+    expect(itemA.querySelector('[data-menu-part="item-shortcut"]')?.textContent).toBe("⌘A");
+
+    const itemB = screen.getByRole("menuitem", { name: "Item B" });
+    expect(itemB.classList.contains("custom-item")).toBe(true);
+  });
+
+  it("renders RadioItem and CheckboxItem with indicators", () => {
+    render(
+      <Menu.Root open modal={false}>
+        <Menu.Portal>
+          <Menu.Positioner>
+            <Menu.Popup role="menu" aria-label="Checkable menu">
+              <Menu.RadioGroup value="a">
+                <Menu.RadioItem value="a" label="Radio A" />
+                <Menu.RadioItem value="b" label="Radio B" />
+              </Menu.RadioGroup>
+              <Menu.CheckboxItem checked label="Check C" />
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>,
+    );
+
+    const radioA = screen.getByRole("menuitemradio", { name: "Radio A" });
+    expect(radioA.getAttribute("data-menu-part")).toBe("radio-item");
+    expect(radioA.getAttribute("aria-checked")).toBe("true");
+    expect(radioA.querySelector('[data-menu-part="indicator"]')).toBeTruthy();
+
+    const checkC = screen.getByRole("menuitemcheckbox", { name: "Check C" });
+    expect(checkC.getAttribute("data-menu-part")).toBe("checkbox-item");
+    expect(checkC.getAttribute("aria-checked")).toBe("true");
+    expect(checkC.querySelector('[data-menu-part="indicator"]')).toBeTruthy();
   });
 });

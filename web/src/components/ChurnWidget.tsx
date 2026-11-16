@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode, RefCallback } from "react";
+import { css, cva, cx } from "styled-system/css";
 import type { ChurnPayload } from "@purr/api-types";
 
 import { placeTooltip, useTooltip, type TooltipPosition } from "../lib/useTooltip.ts";
@@ -7,9 +8,121 @@ import {
   TooltipAncestorsContext,
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
-import { cx } from "../lib/cx.ts";
 import { positionStyle } from "../ui/surface.ts";
-import styles from "./ChurnWidget.module.css";
+
+export const churnTooltipRecipe = cva({
+  base: {
+    zIndex: "tooltip",
+    display: "flex",
+    flexDirection: "column",
+    gap: "2",
+    paddingTop: "3",
+    paddingInline: "4.5",
+    paddingBottom: "4",
+    minWidth: "[220px]",
+    maxWidth: "[360px]",
+    whiteSpace: "normal",
+    background: "bg.raised",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "hairline",
+    borderRadius: "md",
+    boxShadow: "pop",
+  },
+  variants: {
+    above: {
+      true: {
+        paddingTop: "0",
+        paddingBottom: "5.5",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    above: false,
+  },
+});
+
+const churnWidgetClass = css({
+  position: "relative",
+  flex: "none",
+  fontFamily: "mono",
+  fontSize: "small",
+  color: "text.muted",
+  cursor: "default",
+  whiteSpace: "nowrap",
+  "@container (max-width: 160px)": {
+    display: "none",
+  },
+});
+
+const churnPlusClass = css({
+  color: "green",
+});
+
+const churnMinusClass = css({
+  color: "red",
+});
+
+const tooltipPlusClass = css({
+  color: "green",
+});
+
+const tooltipMinusClass = css({
+  color: "red",
+});
+
+const tooltipRowClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "5",
+});
+
+const tooltipSectionClass = css({
+  paddingBlockStart: "2",
+  display: "flex",
+  flexDirection: "column",
+  gap: "4",
+});
+
+const tooltipHeadingClass = css({
+  paddingBlockStart: "2",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "border.muted",
+  color: "text.muted",
+  fontSize: "small",
+  fontWeight: "medium",
+});
+
+const tooltipListClass = css({
+  listStyle: "none",
+  padding: "0",
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  maxHeight: "[220px]",
+  overflowY: "auto",
+  "& li": {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: "5",
+  },
+});
+
+const tooltipPathClass = css({
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "text",
+});
+
+const tooltipMoreClass = css({
+  color: "text.muted",
+  paddingBlockStart: "1",
+});
 
 /** How many generated files the tooltip lists before collapsing into "+N more". */
 export const MAX_LISTED = 10;
@@ -64,56 +177,72 @@ export const ChurnBreakdownContent = ({ breakdown }: { breakdown: ChurnPayload }
   const extra = generated.totalFiles - shown.length;
   return (
     <>
-      <div className={styles["churn-tooltip-row"]}>
+      <div data-churn-row="" className={tooltipRowClass}>
         <span>Hand-written</span>
         <span>
-          <span className={styles["plus"]}>+{handwritten.additions}</span>{" "}
-          <span className={styles["minus"]}>−{handwritten.deletions}</span>
+          <span data-churn-plus="" className={tooltipPlusClass}>
+            +{handwritten.additions}
+          </span>{" "}
+          <span data-churn-minus="" className={tooltipMinusClass}>
+            −{handwritten.deletions}
+          </span>
         </span>
       </div>
       {hasGenerated && (
-        <div className={styles["churn-tooltip-row"]}>
+        <div data-churn-row="" className={tooltipRowClass}>
           <span>Generated</span>
           <span>
-            <span className={styles["plus"]}>+{generated.additions}</span>{" "}
-            <span className={styles["minus"]}>−{generated.deletions}</span>
+            <span data-churn-plus="" className={tooltipPlusClass}>
+              +{generated.additions}
+            </span>{" "}
+            <span data-churn-minus="" className={tooltipMinusClass}>
+              −{generated.deletions}
+            </span>
           </span>
         </div>
       )}
       {showSuffixes && (
-        <>
-          <div className={styles["churn-tooltip-heading"]}>By file type</div>
-          <ul className={styles["churn-tooltip-suffixes"]}>
+        <div className={tooltipSectionClass}>
+          <div className={tooltipHeadingClass}>By file type</div>
+          <ul data-churn-suffixes="" className={tooltipListClass}>
             {suffixes.map((suffix) => (
               <li key={suffix.ext}>
-                <span className={styles["churn-tooltip-path"]}>
+                <span className={tooltipPathClass}>
                   {suffix.ext} · {suffix.files} file{suffix.files === 1 ? "" : "s"}
                 </span>
                 <span>
-                  <span className={styles["plus"]}>+{suffix.additions}</span>{" "}
-                  <span className={styles["minus"]}>−{suffix.deletions}</span>
+                  <span data-churn-plus="" className={tooltipPlusClass}>
+                    +{suffix.additions}
+                  </span>{" "}
+                  <span data-churn-minus="" className={tooltipMinusClass}>
+                    −{suffix.deletions}
+                  </span>
                 </span>
               </li>
             ))}
           </ul>
-        </>
+        </div>
       )}
       {hasGenerated && (
-        <>
-          <div className={styles["churn-tooltip-heading"]}>Generated files</div>
-          <ul className={styles["churn-tooltip-files"]}>
+        <div className={tooltipSectionClass}>
+          <div className={tooltipHeadingClass}>Generated files</div>
+          <ul data-churn-files="" className={tooltipListClass}>
             {shown.map((file) => (
               <li key={file.path}>
-                <span className={styles["churn-tooltip-path"]}>{file.path}</span>
+                <span className={tooltipPathClass}>{file.path}</span>
                 <span>
-                  <span className={styles["plus"]}>+{file.additions}</span>{" "}
-                  <span className={styles["minus"]}>−{file.deletions}</span>
+                  <span data-churn-plus="" className={tooltipPlusClass}>
+                    +{file.additions}
+                  </span>{" "}
+                  <span data-churn-minus="" className={tooltipMinusClass}>
+                    −{file.deletions}
+                  </span>
                 </span>
               </li>
             ))}
           </ul>
-          {extra > 0 && <div className={styles["churn-tooltip-more"]}>+{extra} more</div>}
-        </>
+          {extra > 0 && <div className={tooltipMoreClass}>+{extra} more</div>}
+        </div>
       )}
     </>
   );
@@ -129,13 +258,17 @@ export const churnTooltipProps = (
   role: "tooltip";
   className: string;
   "data-surface": "tooltip";
+  "data-churn-tooltip": "";
+  "data-above"?: "";
   style: CSSProperties;
 } => ({
   id,
   ref: tooltipRef,
   role: "tooltip",
-  className: cx(styles["churn-tooltip"], position?.above && styles["churn-tooltip-above"]),
+  className: churnTooltipRecipe({ above: Boolean(position?.above) }),
   "data-surface": "tooltip",
+  "data-churn-tooltip": "",
+  "data-above": position?.above ? "" : undefined,
   style: positionStyle(position),
 });
 
@@ -198,8 +331,13 @@ export const ChurnWidget = ({
   if (!breakdown) {
     const label = `${additions} addition${additions === 1 ? "" : "s"}, ${deletions} deletion${deletions === 1 ? "" : "s"}${generated ? ", generated file" : ""}`;
     return (
-      <span className={`churn-widget ${className ?? ""}`.trim()} aria-label={label}>
-        <span className="plus">+{additions}</span> <span className="minus">−{deletions}</span>
+      <span data-churn-widget="" className={cx(churnWidgetClass, className)} aria-label={label}>
+        <span data-churn-plus="" className={churnPlusClass}>
+          +{additions}
+        </span>{" "}
+        <span data-churn-minus="" className={churnMinusClass}>
+          −{deletions}
+        </span>
       </span>
     );
   }
@@ -208,11 +346,17 @@ export const ChurnWidget = ({
     <TooltipAncestorsContext.Provider value={descendantAncestors}>
       <span
         ref={triggerRef}
-        className={`churn-widget ${className ?? ""}`.trim()}
+        data-churn-widget=""
+        className={cx(churnWidgetClass, className)}
         {...{ [TOOLTIP_TRIGGER_ATTR]: "" }}
         {...triggerProps}
       >
-        <span className="plus">+{additions}</span> <span className="minus">−{deletions}</span>
+        <span data-churn-plus="" className={churnPlusClass}>
+          +{additions}
+        </span>{" "}
+        <span data-churn-minus="" className={churnMinusClass}>
+          −{deletions}
+        </span>
         {open && (
           <span {...churnTooltipProps(id, position, tooltipRef)}>
             <ChurnBreakdownContent breakdown={breakdown} />

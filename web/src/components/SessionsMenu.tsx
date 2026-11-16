@@ -11,9 +11,11 @@ import {
 import { ArchiveX, ChevronDown, ChevronsUpDown, Layers, LayoutList, Search } from "lucide-react";
 import type { PrIdentity, PrRefPayload } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
+import { css, cva } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
+import { Kbd, Menu, Popover } from "@/ui";
 
 import { activateCommitTab, openPr } from "../actions.ts";
-import { cx } from "../lib/cx.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { matchesShortcut, shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { sessionTitle, unseenSessionCount } from "../lib/sessionRow.ts";
@@ -30,16 +32,215 @@ import {
   useUi,
   type CommitTab,
 } from "../store.ts";
-import { Kbd } from "../ui/Kbd/Kbd.tsx";
-import { Menu } from "../ui/Menu/Menu.tsx";
-import { Popover } from "../ui/Popover/Popover.tsx";
 import { hasOtherOpenSurface } from "../ui/surface.ts";
 import { SessionLedger, type SessionLedgerActions } from "./SessionLedger.tsx";
 import { SessionSubmenu } from "./SessionMenuItems.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./SessionsMenu.module.css";
 
-const MENU_CARET = <ChevronDown size={12} className="inline-icon" aria-hidden="true" />;
+const inlineIconClass = css({
+  display: "inline-block",
+  flex: "none",
+  verticalAlign: "[-0.125em]",
+});
+
+const btnIconClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+});
+
+const triggerRecipe = cva({
+  base: {
+    height: "controlMd",
+    borderRadius: "md",
+    border: "none",
+    background: "transparent",
+    flex: "none",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    position: "relative",
+    cursor: "pointer",
+    font: "[inherit]",
+    userSelect: "none",
+    "&:hover, &[data-popup-open]": {
+      color: "text",
+      background: "control.hover",
+    },
+  },
+  variants: {
+    variant: {
+      capsule: {
+        width: "controlMd",
+        minWidth: "controlMd",
+        padding: "0",
+        color: "text.muted",
+      },
+      browse: {
+        width: "auto",
+        minWidth: "auto",
+        paddingBlock: "0",
+        paddingInline: "4",
+        gap: "2",
+        fontSize: "body",
+        fontWeight: "medium",
+        color: "text",
+      },
+    },
+  },
+  defaultVariants: {
+    variant: "capsule",
+  },
+});
+
+const triggerPillClass = css({
+  position: "absolute",
+  // oxlint-disable-next-line @pandacss/prefer-token -- badge corner offset (-4px) has no negative spacing token
+  top: "[-4px]",
+  // oxlint-disable-next-line @pandacss/prefer-token -- badge corner offset (-4px) has no negative spacing token
+  right: "[-4px]",
+  display: "inline-block",
+  borderRadius: "full",
+  fontSize: "xs",
+  fontWeight: "semibold",
+  height: "[14px]",
+  minWidth: "[14px]",
+  paddingBlock: "0",
+  paddingInline: "2",
+  lineHeight: "[14px]",
+  background: "accent",
+  color: "accent.fg",
+  boxShadow: "[0 0 0 1.5px {colors.chrome}]",
+  fontVariantNumeric: "tabular-nums",
+});
+
+const sessionsPopoverClass = css({
+  padding: "0",
+  width: "[clamp(480px, 44vw, 720px)]",
+  maxWidth: "[calc(100vw - 32px)]",
+  maxHeight: "[calc(100vh - {sizes.toolbarH} - 24px)]",
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+  zIndex: "backdrop",
+});
+
+const headClass = css({
+  flex: "none",
+  display: "flex",
+  alignItems: "baseline",
+  gap: "5",
+  paddingBlock: "3",
+  paddingInline: "5",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline.soft",
+});
+
+const headTitleClass = css({
+  display: "inline-flex",
+  alignItems: "baseline",
+  gap: "3",
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const headCountClass = css({
+  fontWeight: "normal",
+  color: "text.muted",
+  fontVariantNumeric: "tabular-nums",
+});
+
+const headSummaryClass = css({
+  fontSize: "caption",
+  color: "text.muted",
+  "& b": {
+    color: "accent",
+    fontWeight: "semibold",
+  },
+});
+
+const listSlotClass = css({
+  flex: "[1 1 auto]",
+  minHeight: "[0]",
+  overflowY: "auto",
+  scrollbarWidth: "thin",
+  scrollbarColor: "[{colors.border} transparent]",
+});
+
+const footClass = css({
+  flex: "none",
+  paddingBlock: "2.5",
+  paddingInline: "4",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "hairline.soft",
+  background: "[color-mix(in srgb, {colors.bg.sunken} 55%, {colors.bg.raised})]",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: "2",
+});
+
+const footNavClass = css({
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "1",
+});
+
+const footBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    height: "[26px]",
+    paddingBlock: "0",
+    paddingInline: "4",
+    gap: "3",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "transparent",
+    background: "transparent",
+    color: "text.muted",
+    font: "[inherit]",
+    fontSize: "caption",
+    fontWeight: "medium",
+    textAlign: "left",
+    cursor: "pointer",
+    borderRadius: "sm",
+    whiteSpace: "nowrap",
+    "&:hover, &:focus-visible, &[data-popup-open]": {
+      color: "text",
+      background: "control.bg",
+      borderColor: "hairline",
+    },
+    "&:focus": {
+      outline: "[none]",
+    },
+    "&:focus-visible": {
+      outline: "[2px solid color-mix(in srgb, {colors.accent} 75%, transparent)]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- negative focus inset offset (-2px)
+      outlineOffset: "[-2px]",
+    },
+  },
+  variants: {
+    actions: {
+      true: {
+        gap: "2",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    actions: false,
+  },
+});
+
+const MENU_CARET = <ChevronDown size={12} className={inlineIconClass} aria-hidden="true" />;
 const BROWSE_ICON = <LayoutList size={13} aria-hidden="true" />;
 const SEARCH_ICON = <Search size={13} aria-hidden="true" />;
 const AUTO_GROUP_ICON = <Layers size={13} aria-hidden="true" />;
@@ -233,16 +434,14 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
           <Popover.Trigger
             ref={triggerRef}
             type="button"
-            className={cx(
-              "btn btn-icon-btn tb-btn tb-sessions-trigger",
-              styles["tb-sessions-trigger"],
-            )}
+            className={triggerRecipe({ variant: "capsule" })}
+            data-sessions-trigger="capsule"
             data-focus-fallback="sessions-trigger"
             aria-label={triggerAriaLabel}
           >
-            <ChevronsUpDown size={14} aria-hidden="true" className="btn-icon" />
+            <ChevronsUpDown size={14} aria-hidden="true" className={btnIconClass} />
             {unseenCount > 0 && (
-              <span className={cx("pill", styles["pill"])} aria-hidden="true">
+              <span className={triggerPillClass} data-sessions-pill="" aria-hidden="true">
                 {unseenCount}
               </span>
             )}
@@ -251,17 +450,14 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
           <Popover.Trigger
             ref={triggerRef}
             type="button"
-            className={cx(
-              "btn tb-btn tb-sessions-trigger tb-sessions-trigger-browse",
-              styles["tb-sessions-trigger"],
-              styles["tb-sessions-trigger-browse"],
-            )}
+            className={triggerRecipe({ variant: "browse" })}
+            data-sessions-trigger="browse"
             data-focus-fallback="sessions-trigger"
             aria-label={triggerAriaLabel}
           >
             <span>Sessions {MENU_CARET}</span>
             {unseenCount > 0 && (
-              <span className={cx("pill", styles["pill"])} aria-hidden="true">
+              <span className={triggerPillClass} data-sessions-pill="" aria-hidden="true">
                 {unseenCount}
               </span>
             )}
@@ -281,23 +477,23 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
               ref={popupRef}
               role="dialog"
               data-surface="popover"
+              data-sessions-popover=""
               aria-label="Open pull requests"
-              className={styles["sessions-popover"]}
+              className={sessionsPopoverClass}
               initialFocus={resolveInitialFocus}
               finalFocus={resolveFinalFocus}
               onKeyDown={onPopupKeyDown}
             >
-              <div role="status" aria-live="polite" className="visually-hidden">
+              <div role="status" aria-live="polite" className={visuallyHidden()}>
                 {announcement}
               </div>
               {totalSessions > 0 && (
-                <div className={styles["sessions-head"]}>
-                  <span className={styles["sessions-head-title"]}>
-                    Open sessions{" "}
-                    <span className={styles["sessions-head-count"]}>{totalSessions}</span>
+                <div className={headClass}>
+                  <span className={headTitleClass}>
+                    Open sessions <span className={headCountClass}>{totalSessions}</span>
                   </span>
                   {unseenCount > 0 && (
-                    <span className={styles["sessions-head-summary"]}>
+                    <span className={headSummaryClass}>
                       <b>{unseenCount}</b> with new activity
                     </span>
                   )}
@@ -312,17 +508,17 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                 besideOf={popupRef}
                 actionsRef={ledgerActionsRef}
                 emptyMessage="No open pull requests"
-                listClassName={styles["sessions-list"]}
+                listClassName={listSlotClass}
                 onActivatePr={handleActivatePr}
                 onActivateCommit={handleActivateCommit}
                 onAnnounceMove={announceMove}
                 onAllRowsClosedFocusFallback={handleAllRowsClosedFocus}
               />
-              <div className={styles["sessions-foot"]}>
-                <div className={styles["sessions-foot-nav"]}>
+              <div className={footClass}>
+                <div className={footNavClass}>
                   <button
                     type="button"
-                    className={styles["sessions-foot-btn"]}
+                    className={footBtnRecipe({ actions: false })}
                     data-sessions-part="foot"
                     aria-current={variant === "browse" ? "page" : undefined}
                     onClick={handleBrowseAll}
@@ -332,7 +528,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   </button>
                   <button
                     type="button"
-                    className={styles["sessions-foot-btn"]}
+                    className={footBtnRecipe({ actions: false })}
                     data-sessions-part="foot"
                     data-sessions-foot="find"
                     onClick={handleFindPr}
@@ -343,7 +539,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   </button>
                 </div>
                 <SessionSubmenu
-                  triggerClassName={styles["sessions-foot-actions-btn"]}
+                  triggerClassName={footBtnRecipe({ actions: true })}
                   triggerAriaLabel="More session actions"
                   triggerPart="foot-menu"
                   triggerChildren={

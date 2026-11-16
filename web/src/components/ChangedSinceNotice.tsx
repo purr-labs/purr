@@ -14,18 +14,186 @@ import {
   openChangedSinceHead,
   switchScope,
 } from "../actions.ts";
+import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
 import { closeSinceNotice, openSinceNotice, prTabKey, showAllSince, useUi } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import { formatLocation } from "./MoveMarkers.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./ChangedSinceNotice.module.css";
+
+const sinceChipWrapClass = css({
+  display: "inline-flex",
+  paddingInlineStart: "3",
+});
+
+const sinceRecipe = sva({
+  slots: [
+    "chip",
+    "popover",
+    "list",
+    "entry",
+    "entryHead",
+    "path",
+    "status",
+    "group",
+    "groupHead",
+    "renameRow",
+    "movedRow",
+    "snippet",
+    "snippetCode",
+    "actions",
+    "note",
+    "footer",
+  ],
+  base: {
+    chip: {
+      fontSize: "small",
+      fontFamily: "[inherit]",
+      lineHeight: "[inherit]",
+      color: "yellow",
+      background: "[color-mix(in srgb, {colors.yellow} 15%, transparent)]",
+      borderWidth: "0",
+      // oxlint-disable-next-line @pandacss/prefer-token -- 1px/5px padding preserves ChangedSinceNotice.module.css pill geometry
+      paddingBlock: "[1px]",
+      // oxlint-disable-next-line @pandacss/prefer-token -- 1px/5px padding preserves ChangedSinceNotice.module.css pill geometry
+      paddingInline: "[5px]",
+      borderRadius: "full",
+      cursor: "pointer",
+      display: "inline-flex",
+      alignItems: "center",
+      "&:focus-visible": {
+        outline: "[2px solid {colors.accent}]",
+        // oxlint-disable-next-line @pandacss/prefer-token -- 1px offset matches ChangedSinceNotice.module.css focus ring
+        outlineOffset: "[1px]",
+      },
+    },
+    popover: {
+      background: "bg.raised",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      borderRadius: "md",
+      boxShadow: "pop",
+      // oxlint-disable-next-line @pandacss/prefer-token -- 14px vertical padding preserves ChangedSinceNotice.module.css geometry
+      paddingBlock: "[14px]",
+      paddingInline: "6",
+      width: "[560px]",
+      maxWidth: "[calc(100vw - 32px)]",
+      maxHeight: "[calc(100vh - var(--toolbar-h) - 24px)]",
+      overflowY: "auto",
+      overflowX: "hidden",
+      boxSizing: "border-box",
+      zIndex: "backdrop",
+      fontSize: "caption",
+      color: "text",
+      display: "flex",
+      flexDirection: "column",
+      gap: "5",
+    },
+    list: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "5",
+    },
+    entry: {
+      paddingBlock: "3",
+      paddingInline: "4",
+      borderRadius: "sm",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      '&[aria-current="true"]': {
+        background: "[color-mix(in srgb, {colors.accent} 8%, transparent)]",
+      },
+    },
+    entryHead: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "baseline",
+      gap: "4",
+    },
+    path: {
+      fontFamily: "mono",
+      fontWeight: "semibold",
+      overflowWrap: "anywhere",
+    },
+    status: {
+      color: "text.muted",
+      flex: "none",
+    },
+    group: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+    },
+    groupHead: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "4",
+    },
+    renameRow: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "4",
+    },
+    movedRow: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: "4",
+    },
+    snippet: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    snippetCode: {
+      overflowX: "auto",
+    },
+    actions: {
+      display: "flex",
+      justifyContent: "flex-end",
+      alignItems: "center",
+      gap: "4",
+    },
+    note: {
+      color: "text.muted",
+    },
+    footer: {
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "flex-start",
+      gap: "4",
+      color: "text.muted",
+    },
+  },
+  variants: {
+    separated: {
+      true: {
+        footer: {
+          // oxlint-disable-next-line @pandacss/prefer-token -- 10px top inset preserves ChangedSinceNotice.module.css geometry
+          paddingTop: "[10px]",
+          borderTopWidth: "1px",
+          borderTopStyle: "solid",
+          borderTopColor: "hairline.soft",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    separated: false,
+  },
+});
 
 /** The most lines one snippet shows; Open shows the rest in the since view. */
 const SNIPPET_MAX_LINES = 80;
@@ -129,6 +297,7 @@ export const ChangedSinceNotice = (): ReactNode => {
     tip = unplacedSentence(unplaced);
   }
   const since = sinceScopeOf(session);
+  const classes = sinceRecipe({ separated: shown.length > 0 });
 
   return (
     <Popover.Root
@@ -140,16 +309,13 @@ export const ChangedSinceNotice = (): ReactNode => {
       guardNested
       modal={false}
     >
-      <Tooltip content={tip} suppressed={open}>
-        <Popover.Trigger
-          ref={triggerRef}
-          type="button"
-          tabIndex={0}
-          className={styles["since-chip"]}
-        >
-          {label}
-        </Popover.Trigger>
-      </Tooltip>
+      <span className={sinceChipWrapClass}>
+        <Tooltip content={tip} suppressed={open}>
+          <Popover.Trigger ref={triggerRef} type="button" tabIndex={0} className={classes.chip}>
+            {label}
+          </Popover.Trigger>
+        </Tooltip>
+      </span>
       {open && (
         <Popover.Portal>
           <Popover.Positioner
@@ -162,11 +328,11 @@ export const ChangedSinceNotice = (): ReactNode => {
             <Popover.Popup
               role="dialog"
               aria-label="Changed since your review"
-              className={styles["since-popover"]}
+              className={classes.popover}
               finalFocus={triggerRef}
             >
               {shown.length > 0 && (
-                <ul className={styles["since-list"]}>
+                <div role="list" className={classes.list}>
                   {shown.map((entry) => (
                     <SinceEntry
                       key={entry.headPath ?? entry.path}
@@ -176,7 +342,7 @@ export const ChangedSinceNotice = (): ReactNode => {
                       onCompareWitness={(w) => setCompareWitness(w)}
                     />
                   ))}
-                </ul>
+                </div>
               )}
               {(offerAll ||
                 carried !== null ||
@@ -184,33 +350,28 @@ export const ChangedSinceNotice = (): ReactNode => {
                 since !== null ||
                 isPending ||
                 isIncomplete) && (
-                <div className={styles["since-footer"]}>
+                <div className={classes.footer}>
                   {offerAll && (
-                    <button type="button" className="btn btn-ghost" onClick={showAllSince}>
+                    <Button variant="ghost" onClick={showAllSince}>
                       Show all {entries.length}
-                    </button>
+                    </Button>
                   )}
-                  {carried !== null && <p className={styles["since-note"]}>{carried}</p>}
-                  {isPending && <p className={styles["since-note"]}>Looking for moved code…</p>}
+                  {carried !== null && <div className={classes.note}>{carried}</div>}
+                  {isPending && <div className={classes.note}>Looking for moved code…</div>}
                   {isIncomplete && (
-                    <p className={styles["since-note"]}>
-                      Some reviews were not checked for moved code
-                    </p>
+                    <div className={classes.note}>Some reviews were not checked for moved code</div>
                   )}
-                  {unplaced > 0 && (
-                    <p className={styles["since-note"]}>{unplacedSentence(unplaced)}</p>
-                  )}
+                  {unplaced > 0 && <div className={classes.note}>{unplacedSentence(unplaced)}</div>}
                   {since !== null && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
+                    <Button
+                      variant="ghost"
                       onClick={() => {
                         closeSinceNotice();
                         switchScope(since);
                       }}
                     >
                       Since my review
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -251,17 +412,18 @@ const SinceEntry = ({
           : "mode changed since your review"
         : plural(entry.lines, "line no longer stands", "lines no longer stand");
   const headPath = entry.headPath ?? entry.path;
+  const classes = sinceRecipe();
 
   return (
-    <li className={styles["since-entry"]}>
-      <div className={styles["since-entry-head"]}>
-        <span className={styles["since-path"]}>
+    <div role="listitem" className={classes.entry}>
+      <div className={classes.entryHead}>
+        <span className={classes.path}>
           {renamed ? `${entry.path} → ${entry.headPath}` : entry.path}
         </span>
-        <span className={styles["since-status"]}>{statusText}</span>
+        <span className={classes.status}>{statusText}</span>
       </div>
       {(entry.renamedFrom || entry.modeFrom) && (
-        <div className={styles["since-rename-row"]}>
+        <div className={classes.renameRow}>
           <span>
             {entry.renamedFrom && entry.modeFrom ? (
               <>
@@ -278,21 +440,13 @@ const SinceEntry = ({
               </>
             )}
           </span>
-          <div className={styles["since-actions"]}>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => void markRenameReviewed(headPath)}
-            >
+          <div className={classes.actions}>
+            <Button variant="ghost" onClick={() => void markRenameReviewed(headPath)}>
               Mark reviewed
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => openChangedSinceHead(headPath)}
-            >
+            </Button>
+            <Button variant="ghost" onClick={() => openChangedSinceHead(headPath)}>
               Open
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -305,7 +459,7 @@ const SinceEntry = ({
           onCompareWitness={onCompareWitness}
         />
       ))}
-    </li>
+    </div>
   );
 };
 
@@ -320,6 +474,7 @@ const SinceGroup = ({
   witnesses: readonly MovedSinceReview[];
   onCompareWitness: (witness: MovedSinceReview) => void;
 }): ReactNode => {
+  const classes = sinceRecipe();
   const viewPath = group.viewPath;
   const diff = useScopeDiff(group.since, viewPath ?? group.path);
   const parsed = parseScope(group.since);
@@ -335,7 +490,7 @@ const SinceGroup = ({
   });
 
   const movedRow = movedWitness ? (
-    <div className={styles["since-moved-row"]}>
+    <div className={classes.movedRow}>
       <span>
         Moved to{" "}
         {movedWitness.target.path === group.path ? (
@@ -344,33 +499,25 @@ const SinceGroup = ({
           <code>{formatLocation(movedWitness.target)}</code>
         )}
       </span>
-      <button
-        type="button"
-        className="btn btn-ghost"
-        onClick={() => onCompareWitness(movedWitness)}
-      >
+      <Button variant="ghost" onClick={() => onCompareWitness(movedWitness)}>
         Compare
-      </button>
+      </Button>
     </div>
   ) : null;
 
   if (viewPath === null) {
     return (
-      <section className={styles["since-group"]} aria-label={`Reviewed at ${short}`}>
-        <div className={styles["since-group-head"]}>
+      <section className={classes.group} aria-label={`Reviewed at ${short}`}>
+        <div className={classes.groupHead}>
           <span>
             Reviewed at <code>{short}</code>
           </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => openChangedSince(group, group.path)}
-          >
+          <Button variant="ghost" onClick={() => openChangedSince(group, group.path)}>
             Open
-          </button>
+          </Button>
         </div>
         {movedRow}
-        <p className={styles["since-note"]}>Open shows this change</p>
+        <div className={classes.note}>Open shows this change</div>
       </section>
     );
   }
@@ -384,11 +531,9 @@ const SinceGroup = ({
     file?.hunks.filter((hunk) => hunk.lines.some((line) => lineInRows(line, group.viewRows))) ?? [];
 
   let body: ReactNode;
-  if (diff.isPending)
-    body = <LoadingLine text="Loading…" size="sm" className={styles["since-note"]} />;
-  else if (diff.isError) body = <p className={styles["since-note"]}>Couldn't load this change</p>;
-  else if (hunks.length === 0)
-    body = <p className={styles["since-note"]}>Open shows this change</p>;
+  if (diff.isPending) body = <LoadingLine text="Loading…" size="sm" className={classes.note} />;
+  else if (diff.isError) body = <div className={classes.note}>Couldn't load this change</div>;
+  else if (hunks.length === 0) body = <div className={classes.note}>Open shows this change</div>;
   else {
     body = hunks.map((hunk) => (
       <SinceSnippet
@@ -402,18 +547,14 @@ const SinceGroup = ({
   }
 
   return (
-    <section className={styles["since-group"]} aria-label={`Reviewed at ${short}`}>
-      <div className={styles["since-group-head"]}>
+    <section className={classes.group} aria-label={`Reviewed at ${short}`}>
+      <div className={classes.groupHead}>
         <span>
           Reviewed at <code>{short}</code>
         </span>
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => openChangedSince(group, fileKey)}
-        >
+        <Button variant="ghost" onClick={() => openChangedSince(group, fileKey)}>
           Open
-        </button>
+        </Button>
       </div>
       {movedRow}
       {body}
@@ -432,28 +573,25 @@ const SinceSnippet = ({
   hunk: DiffHunk;
   rows: SinceRows;
 }): ReactNode => {
+  const classes = sinceRecipe();
   const first = hunk.lines.findIndex((line) => lineInRows(line, rows));
   const start = Math.max(0, first - SNIPPET_CONTEXT);
   const lines = hunk.lines.slice(start, start + SNIPPET_MAX_LINES);
   const hidden = hunk.lines.length - lines.length;
   return (
-    <div className={styles["since-snippet"]}>
-      <div className={styles["since-snippet-code"]}>
+    <div className={classes.snippet}>
+      <div className={classes.snippetCode}>
         <ExcerptTable excerpt={{ lines, anchorStart: -1, anchorEnd: -1 }} />
       </div>
-      <div className={styles["since-actions"]}>
+      <div className={classes.actions}>
         {hidden > 0 && (
-          <p className={styles["since-note"]}>
+          <div className={classes.note}>
             {`${plural(hidden, "more line", "more lines")} in this change; Open shows ${hidden === 1 ? "it" : "them"}`}
-          </p>
+          </div>
         )}
-        <button
-          type="button"
-          className="btn btn-ghost"
-          onClick={() => void markChangedSinceReviewed(since, path, hunk)}
-        >
+        <Button variant="ghost" onClick={() => void markChangedSinceReviewed(since, path, hunk)}>
           Mark reviewed
-        </button>
+        </Button>
       </div>
     </div>
   );

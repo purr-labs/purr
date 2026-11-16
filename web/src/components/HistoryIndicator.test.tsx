@@ -120,7 +120,7 @@ describe("HistoryIndicator", () => {
 
   it("renders nothing at all for a complete clone, and makes no request", () => {
     const { fetchSpy, rendered } = mount({ managed: true, history: "full" });
-    expect(rendered.container.querySelector(".history-indicator")).toBeNull();
+    expect(rendered.container.querySelector("[data-history-indicator]")).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -293,12 +293,12 @@ describe("HistoryIndicator", () => {
       { managed: true, history: "shallow" },
       clonePayload({ state: "full" }),
     );
-    expect(rendered.container.querySelector(".history-indicator")).toBeNull();
+    expect(rendered.container.querySelector("[data-history-indicator]")).toBeNull();
   });
 
   it("an UNMANAGED shallow clone is reported but offers no action", () => {
     const { rendered } = mount({ managed: false, history: "shallow" });
-    expect(rendered.container.querySelector(".history-indicator")).toBeTruthy();
+    expect(rendered.container.querySelector("[data-history-indicator]")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 

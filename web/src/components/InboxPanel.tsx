@@ -16,8 +16,11 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Check, Copy, CornerUpRight, PenLine, Trash2, X } from "lucide-react";
+import { cva, cx, sva } from "styled-system/css";
+import { button } from "styled-system/recipes";
 import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
 
+import { Badge, Button, EmptyState, HStack, IconButton, Pill, Toggle, Tooltip, Wrap } from "@/ui";
 import {
   discardDraft,
   jumpToDraft,
@@ -80,7 +83,309 @@ import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
 import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+
+const inboxRecipe = sva({
+  slots: [
+    "panel",
+    "header",
+    "title",
+    "closeBtn",
+    "progress",
+    "filters",
+    "list",
+    "listLoading",
+    "file",
+    "itemHead",
+    "itemLoc",
+    "check",
+    "itemSnippet",
+    "detail",
+    "excerptMissing",
+    "threadTruncated",
+    "draftsGroup",
+    "draftsHeading",
+    "draftRow",
+    "draftIcon",
+    "draftActions",
+    "replyBox",
+    "replyBoxHeader",
+    "discardBtn",
+    "keys",
+  ],
+  base: {
+    panel: {
+      display: "flex",
+      flexDirection: "column",
+      borderStyle: "solid",
+      borderColor: "hairline",
+      overflow: "hidden",
+      outline: "[none]",
+    },
+    header: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingBottom: "2",
+    },
+    title: {
+      fontSize: "body",
+      fontWeight: "semibold",
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+    },
+    closeBtn: {
+      display: "inline-flex",
+    },
+    progress: {
+      fontSize: "caption",
+      color: "text.muted",
+      paddingBottom: "4",
+    },
+    filters: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: "3",
+      paddingBottom: "4",
+    },
+    list: {
+      flex: "[1]",
+      minHeight: "[0]",
+      overflowY: "auto",
+      paddingRight: "4",
+      scrollbarGutter: "stable",
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      scrollbarColor: "[color-mix(in srgb, {colors.text} 24%, transparent) transparent]",
+      scrollbarWidth: "thin",
+    },
+    listLoading: {
+      flex: "[1]",
+      display: "flex",
+      flexDirection: "column",
+      gap: "4.5",
+      paddingBlock: "2",
+    },
+    file: {
+      flexShrink: "0",
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "text.muted",
+      paddingTop: "3",
+      wordBreak: "break-all",
+    },
+    itemHead: {
+      display: "flex",
+      flexDirection: "column",
+      alignItems: "stretch",
+      gap: "1",
+      width: "full",
+      textAlign: "left",
+      background: "transparent",
+      borderWidth: "0",
+      paddingBlock: "3",
+      paddingInline: "4",
+      color: "text",
+      cursor: "pointer",
+      font: "[inherit]",
+      "&:hover": {
+        background: "bg.sunken",
+      },
+    },
+    itemLoc: {
+      display: "flex",
+      alignItems: "center",
+      gap: "3",
+      fontFamily: "mono",
+      fontSize: "small",
+      color: "text.muted",
+    },
+    check: {
+      color: "green",
+      fontWeight: "semibold",
+      display: "inline-flex",
+      alignItems: "center",
+    },
+    itemSnippet: {
+      fontSize: "caption",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    },
+    detail: {
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border.muted",
+      padding: "4",
+      display: "flex",
+      flexDirection: "column",
+      gap: "4",
+    },
+    excerptMissing: {
+      fontSize: "caption",
+      color: "text.muted",
+      background: "bg",
+      borderWidth: "1px",
+      borderStyle: "dashed",
+      borderColor: "border.muted",
+      borderRadius: "control",
+      paddingBlock: "3",
+      paddingInline: "4",
+    },
+    threadTruncated: {
+      color: "text.muted",
+      fontSize: "caption",
+      fontStyle: "italic",
+      paddingBlock: "2",
+    },
+    draftsGroup: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "2",
+    },
+    draftsHeading: {
+      fontSize: "caption",
+      fontWeight: "medium",
+      color: "yellow",
+      paddingTop: "1",
+    },
+    draftRow: {
+      display: "flex",
+      alignItems: "center",
+      gap: "1",
+      "& > [data-inbox-item-head]": {
+        flex: "[1 1 auto]",
+        minWidth: "[0]",
+      },
+    },
+    draftIcon: {
+      color: "yellow",
+      flex: "none",
+    },
+    draftActions: {
+      flex: "none",
+      paddingRight: "2",
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "2",
+    },
+    replyBox: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "3",
+      paddingTop: "2",
+    },
+    replyBoxHeader: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: "2",
+      color: "text.muted",
+      fontSize: "caption",
+    },
+    discardBtn: {
+      "&:hover:not(:disabled)": {
+        color: "red",
+      },
+    },
+    keys: {
+      fontSize: "small",
+      color: "text.muted",
+      paddingTop: "4",
+      borderTopWidth: "1px",
+      borderTopStyle: "solid",
+      borderTopColor: "border.muted",
+    },
+  },
+  variants: {
+    inInspector: {
+      true: {
+        panel: {
+          position: "static",
+          width: "full",
+          height: "full",
+          flex: "[1]",
+          borderWidth: "0",
+          borderRadius: "none",
+          boxShadow: "none",
+          background: "transparent",
+          paddingTop: "4.5",
+          paddingBottom: "5",
+          paddingInline: "5",
+          minHeight: "[0]",
+        },
+        closeBtn: {
+          display: "none",
+        },
+      },
+      false: {
+        panel: {
+          position: "fixed",
+          // oxlint-disable-next-line @pandacss/prefer-token -- 60px top offset clears toolbar below header
+          top: "[60px]",
+          right: "6",
+          bottom: "6",
+          width: "[440px]",
+          background: "bg.raised",
+          borderWidth: "1px",
+          borderRadius: "lg",
+          paddingBlock: "5",
+          paddingInline: "5.5",
+          zIndex: "overlay",
+          boxShadow: "pop",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    inInspector: false,
+  },
+});
+
+const inboxItemRecipe = cva({
+  base: {
+    flexShrink: "0",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "border",
+    borderRadius: "card",
+    overflow: "hidden",
+  },
+  variants: {
+    active: {
+      true: {
+        borderColor: "accent",
+      },
+      false: {},
+    },
+    draft: {
+      true: {
+        borderStyle: "dashed",
+        borderColor: "[color-mix(in srgb, {colors.yellow} 65%, {colors.border})]",
+        background: "[color-mix(in srgb, {colors.yellow} 4%, transparent)]",
+      },
+      false: {},
+    },
+  },
+  compoundVariants: [
+    {
+      draft: true,
+      active: true,
+      css: {
+        borderStyle: "solid",
+        borderColor: "yellow",
+      },
+    },
+  ],
+  defaultVariants: {
+    active: false,
+    draft: false,
+  },
+});
+
+const inboxClasses = inboxRecipe();
 
 const FILTER_LABELS: Record<InboxFilter, string> = {
   unresolved: "Unresolved",
@@ -137,18 +442,18 @@ const ExcerptView = ({
   // caller skips the excerpt fetch entirely for one). `subjectType`, not
   // `line`, is what tells it apart from a LINE thread (see lib/threads.ts).
   if (thread.subjectType === "FILE") {
-    return <div className="inbox-excerpt-missing">File-level comment — no diff slice to show.</div>;
+    return (
+      <div className={inboxClasses.excerptMissing}>File-level comment — no diff slice to show.</div>
+    );
   }
   if (error) {
-    return <div className="inbox-excerpt-missing">Couldn't load the diff excerpt.</div>;
+    return <div className={inboxClasses.excerptMissing}>Couldn't load the diff excerpt.</div>;
   }
   if (loading || placement === undefined) {
     return (
-      <LoadingLine
-        text="Loading excerpt…"
-        size="sm"
-        className="inbox-excerpt-missing loading-line-inline"
-      />
+      <div className={inboxClasses.excerptMissing}>
+        <LoadingLine text="Loading excerpt…" size="sm" inline />
+      </div>
     );
   }
   const live =
@@ -159,14 +464,14 @@ const ExcerptView = ({
   const original = originalExcerpt(thread);
   if (!original) {
     return (
-      <div className="inbox-excerpt-missing">
+      <div className={inboxClasses.excerptMissing}>
         This line is no longer part of the current diff, and GitHub has no snippet of the original.
       </div>
     );
   }
   return (
     <>
-      <div className="inbox-excerpt-missing">
+      <div className={inboxClasses.excerptMissing}>
         {thread.isOutdated ? "Outdated — " : ""}this line is no longer part of the current diff.
         Showing GitHub's snippet of the diff it was written against
         {thread.originalCommit ? ` (${thread.originalCommit.slice(0, 7)})` : ""}.
@@ -222,25 +527,27 @@ const InboxReplyBox = ({
     if (raw.trim()) copyCommentMarkdown(raw);
   };
   return (
-    <div className="reply-box">
+    <div data-reply-box="" className={inboxClasses.replyBox}>
       {hasSavedDraft && (
-        <header className="reply-box-header">
+        <header className={inboxClasses.replyBoxHeader}>
           <span>Draft reply</span>
-          <span className="btn-row btn-row-tight">
+          <HStack gap="2" justify="end">
             <Tooltip content="Copy markdown">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<Copy size={13} aria-hidden="true" />}
                 aria-label="Copy draft"
                 onClick={copyLiveDraft}
-              >
-                <Copy size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
             <Tooltip content="Delete draft">
               <button
                 type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                className={cx(
+                  button({ variant: "ghost", size: "sm", icon: true }),
+                  inboxClasses.discardBtn,
+                )}
                 aria-label="Delete draft"
                 disabled={busy}
                 onClick={() => {
@@ -251,11 +558,12 @@ const InboxReplyBox = ({
                 <Trash2 size={13} aria-hidden="true" />
               </button>
             </Tooltip>
-          </span>
+          </HStack>
         </header>
       )}
       <MarkdownEditor
         placeholder="Reply…"
+        editorSize="compact"
         autoFocus
         readOnly={busy}
         defaultValue={draft.initial}
@@ -271,29 +579,24 @@ const InboxReplyBox = ({
           if (!busy) cancel();
         }}
       />
-      <div className="btn-row">
-        <button className="btn" onClick={cancel} disabled={busy}>
+      <Wrap gap="4" justify="end" align="center">
+        <Button onClick={cancel} disabled={busy}>
           Cancel
-        </button>
-        <button
-          className="btn"
-          disabled={busy}
-          aria-busy={busy || undefined}
-          onClick={() => void send(false)}
-        >
+        </Button>
+        <Button disabled={busy} aria-busy={busy || undefined} onClick={() => void send(false)}>
           <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
-        </button>
+        </Button>
         {!thread.isResolved && thread.viewerCanResolve && (
-          <button
-            className="btn btn-primary"
+          <Button
+            variant="primary"
             disabled={busy}
             aria-busy={busy || undefined}
             onClick={() => void send(true)}
           >
             <ButtonProgress busy={busy} idleLabel="Reply & resolve" busyLabel="Replying…" />
-          </button>
+          </Button>
         )}
-      </div>
+      </Wrap>
     </div>
   );
 };
@@ -357,7 +660,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
     : undefined;
   return (
     <SuggestionAnchorProvider value={anchor}>
-      <div className="inbox-detail">
+      <div className={inboxClasses.detail}>
         <ExcerptView
           thread={thread}
           file={file}
@@ -377,7 +680,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
           <ThreadComment key={comment.id} comment={comment} isReply onQuoteReply={quoteReply} />
         ))}
         {thread.commentsTruncated && (
-          <div className="thread-truncated">
+          <div className={inboxClasses.threadTruncated}>
             Some comments could not be loaded — see this thread on GitHub for the rest.
           </div>
         )}
@@ -444,32 +747,43 @@ const InboxItem = ({
     ),
   );
   return (
-    <div ref={cardRef} className={`inbox-item${active ? " active" : ""}`}>
+    <div ref={cardRef} className={inboxItemRecipe({ active })}>
       <button
         type="button"
-        className="inbox-item-head"
+        data-inbox-item-head=""
+        className={inboxClasses.itemHead}
         aria-expanded={active}
         onClick={() => setInboxCursor(active ? null : thread.id)}
       >
-        <span className="inbox-item-loc">
+        <span className={inboxClasses.itemLoc}>
           {thread.isResolved && (
-            <span className="inbox-check" role="img" aria-label="resolved">
-              <Check size={12} className="inline-icon" aria-hidden="true" />
+            <span className={inboxClasses.check} role="img" aria-label="resolved">
+              <Check size={12} aria-hidden="true" />
             </span>
           )}
           {locationLabel(thread)}
-          {thread.isOutdated && <span className="chip outdated-chip">Outdated</span>}
+          {thread.isOutdated && (
+            <Badge tone="neutral" variant="outline" size="sm">
+              Outdated
+            </Badge>
+          )}
           {isLocalThread(thread) && (
-            <span className="chip local-chip">
+            <Badge tone="warning" variant="outline" size="sm">
               <CloudOffIcon /> pending sync
-            </span>
+            </Badge>
           )}
           {!isLocalThread(thread) && root?.pending && (
-            <span className="chip pending-chip">pending</span>
+            <Badge tone="warning" variant="outline" size="sm">
+              pending
+            </Badge>
           )}
-          {hasThreadDraft && <span className="chip pending-chip">draft</span>}
+          {hasThreadDraft && (
+            <Badge tone="warning" variant="outline" size="sm">
+              draft
+            </Badge>
+          )}
         </span>
-        <span className="inbox-item-snippet">
+        <span className={inboxClasses.itemSnippet}>
           {root?.author ? `${root.author}: ` : ""}
           {commentSnippet(root?.body ?? "")}
         </span>
@@ -514,11 +828,9 @@ const LineDraftDetail = ({
   if (!excerpt.isError && headPath) {
     if (!excerpt.data || draftPlacements.pending.includes(entry.key)) {
       excerptNode = (
-        <LoadingLine
-          text="Loading excerpt…"
-          size="sm"
-          className="inbox-excerpt-missing loading-line-inline"
-        />
+        <div className={inboxClasses.excerptMissing}>
+          <LoadingLine text="Loading excerpt…" size="sm" inline />
+        </div>
       );
     } else {
       let placed = null;
@@ -564,47 +876,51 @@ const InboxDraftItem = ({
       ? "Open in conversation"
       : "Open in diff";
   return (
-    <div ref={cardRef} className={`inbox-item inbox-draft-item${active ? " active" : ""}`}>
-      <div className="inbox-draft-row">
+    <div ref={cardRef} className={inboxItemRecipe({ active, draft: true })}>
+      <div className={inboxClasses.draftRow}>
         <button
           type="button"
-          className="inbox-item-head"
+          data-inbox-item-head=""
+          className={inboxClasses.itemHead}
           aria-expanded={active}
           onClick={() => setInboxCursor(active ? null : cursorId)}
         >
-          <span className="inbox-item-loc">
-            <PenLine size={11} className="inline-icon inbox-draft-icon" aria-hidden="true" />
+          <span className={inboxClasses.itemLoc}>
+            <PenLine size={11} className={inboxClasses.draftIcon} aria-hidden="true" />
             {draft.locationLabel}
-            <span className="chip pending-chip">draft</span>
+            <Badge tone="warning" variant="outline" size="sm">
+              draft
+            </Badge>
           </span>
-          <span className="inbox-item-snippet">{draft.snippet}</span>
+          <span className={inboxClasses.itemSnippet}>{draft.snippet}</span>
         </button>
         {!active && (
-          <span className="btn-row btn-row-tight inbox-draft-actions">
+          <span className={inboxClasses.draftActions}>
             <Tooltip content={jumpLabel}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<CornerUpRight size={13} aria-hidden="true" />}
                 aria-label={`${jumpLabel} (${draft.locationLabel})`}
                 onClick={() => jumpToDraft(draft)}
-              >
-                <CornerUpRight size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
             <Tooltip content="Copy markdown">
-              <button
-                type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-action"
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon={<Copy size={13} aria-hidden="true" />}
                 aria-label={`Copy draft on ${draft.locationLabel}`}
                 onClick={() => copyCommentMarkdown(draft.entry.text)}
-              >
-                <Copy size={13} aria-hidden="true" />
-              </button>
+              />
             </Tooltip>
             <Tooltip content="Discard draft">
               <button
                 type="button"
-                className="btn btn-ghost btn-icon-btn draft-banner-discard"
+                className={cx(
+                  button({ variant: "ghost", size: "sm", icon: true }),
+                  inboxClasses.discardBtn,
+                )}
                 aria-label={`Discard draft on ${draft.locationLabel}`}
                 onClick={() => discardDraft(draft.key)}
               >
@@ -615,7 +931,7 @@ const InboxDraftItem = ({
         )}
       </div>
       {active && (
-        <div className="inbox-detail">
+        <div className={inboxClasses.detail}>
           {draft.entry.kind === "line" ? (
             <LineDraftDetail
               resolved={draft}
@@ -634,11 +950,11 @@ const InboxDraftItem = ({
 export const InboxPanel = ({
   open: openProp,
   onClose,
-  className,
+  inInspector = false,
 }: {
   open?: boolean;
   onClose?: () => void;
-  className?: string;
+  inInspector?: boolean;
 } = {}): ReactNode => {
   const storeOpen = useUi((state) => state.inboxOpen);
   const open = openProp ?? storeOpen;
@@ -651,6 +967,7 @@ export const InboxPanel = ({
   const session = useSession().data;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const handleClose = onClose ?? close;
+  const panelClasses = inboxRecipe({ inInspector });
 
   useLayoutEffect(() => {
     if (open) flushActiveDrafts();
@@ -676,30 +993,32 @@ export const InboxPanel = ({
 
   if (query.isError || !query.data) {
     return (
-      <div
-        className={`inbox-panel${className ? ` ${className}` : ""}`}
-        data-inbox-panel=""
-        ref={rootRef}
-        tabIndex={-1}
-      >
-        <header>
-          <h3>Review inbox</h3>
-          <button className="btn btn-ghost" aria-label="Close review inbox" onClick={handleClose}>
-            <X size={16} aria-hidden="true" />
-          </button>
+      <div className={panelClasses.panel} data-inbox-panel="" ref={rootRef} tabIndex={-1}>
+        <header className={panelClasses.header}>
+          <div role="heading" aria-level={3} className={panelClasses.title}>
+            Review inbox
+          </div>
+          <div className={panelClasses.closeBtn}>
+            <IconButton
+              variant="ghost"
+              icon={<X size={16} aria-hidden="true" />}
+              aria-label="Close review inbox"
+              onClick={handleClose}
+            />
+          </div>
         </header>
         {query.isError ? (
-          <div className="empty">
-            Couldn't load review data from GitHub
-            {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
-            <button className="btn" onClick={() => void query.refetch()}>
-              Retry
-            </button>
-          </div>
+          <EmptyState compact>
+            <span>
+              Couldn't load review data from GitHub
+              {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
+            </span>
+            <Button onClick={() => void query.refetch()}>Retry</Button>
+          </EmptyState>
         ) : (
-          <div className="inbox-list-loading">
-            <LoadingLine text="Loading review data…" size="sm" className="loading-line-inline" />
-            <SkeletonRows count={5} widths={[70, 45]} />
+          <div className={panelClasses.listLoading}>
+            <LoadingLine text="Loading review data…" size="sm" inline inset="sm" />
+            <SkeletonRows count={5} widths={[70, 45]} inset="sm" />
           </div>
         )}
       </div>
@@ -803,57 +1122,61 @@ export const InboxPanel = ({
   return (
     // The keys are panel-scoped by focus, not global — see the design doc.
     <div
-      className={`inbox-panel${className ? ` ${className}` : ""}`}
+      className={panelClasses.panel}
       data-inbox-panel=""
       ref={rootRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
-      <header>
-        <h3>
+      <header className={panelClasses.header}>
+        <div role="heading" aria-level={3} className={panelClasses.title}>
           Review inbox
           {progress.unresolved > 0 && (
             <Tooltip content="Unresolved threads">
-              <span className="pill">{progress.unresolved}</span>
+              <Pill>{progress.unresolved}</Pill>
             </Tooltip>
           )}
           {resolvedDrafts.length > 0 && (
             <Tooltip content="Unsent drafts">
-              <span className="chip pending-chip">
+              <Badge tone="warning" variant="outline" size="sm">
                 {resolvedDrafts.length} draft{resolvedDrafts.length === 1 ? "" : "s"}
-              </span>
+              </Badge>
             </Tooltip>
           )}
-        </h3>
-        <button className="btn btn-ghost" aria-label="Close review inbox" onClick={handleClose}>
-          <X size={16} aria-hidden="true" />
-        </button>
+        </div>
+        <div className={panelClasses.closeBtn}>
+          <IconButton
+            variant="ghost"
+            icon={<X size={16} aria-hidden="true" />}
+            aria-label="Close review inbox"
+            onClick={handleClose}
+          />
+        </div>
       </header>
-      <div className="inbox-progress">
+      <div className={panelClasses.progress}>
         {progress.total === 0
           ? "No review threads yet."
           : progress.unresolved === 0
             ? `All ${progress.total} threads resolved 🎉`
             : `${progress.resolved} of ${progress.total} resolved · ${progress.unresolved} to go`}
       </div>
-      <div className="inbox-filters" role="radiogroup" aria-label="Thread filter">
+      <div className={panelClasses.filters} role="radiogroup" aria-label="Thread filter">
         {INBOX_FILTERS.filter((value) => value !== "drafts" || resolvedDrafts.length > 0).map(
           (value) => (
-            <button
+            <Toggle
               key={value}
-              className="btn btn-toggle"
-              aria-pressed={filter === value}
-              onClick={() => setInboxFilter(value)}
+              pressed={filter === value}
+              onPressedChange={() => setInboxFilter(value)}
             >
               {value === "drafts" ? `Drafts (${resolvedDrafts.length})` : FILTER_LABELS[value]}
-            </button>
+            </Toggle>
           ),
         )}
       </div>
-      <div className="inbox-list">
+      <div className={panelClasses.list}>
         {visibleDrafts.length > 0 && (
-          <div className="inbox-drafts-group" role="region" aria-label="Unsent drafts">
-            <div className="inbox-drafts-heading">Unsent drafts ({visibleDrafts.length})</div>
+          <div className={panelClasses.draftsGroup} role="region" aria-label="Unsent drafts">
+            <div className={panelClasses.draftsHeading}>Unsent drafts ({visibleDrafts.length})</div>
             {visibleDrafts.map((draft) => (
               <InboxDraftItem
                 key={draft.key}
@@ -864,22 +1187,24 @@ export const InboxPanel = ({
           </div>
         )}
         {items.length === 0 && visibleDrafts.length === 0 && (
-          <div className="empty">
+          <EmptyState compact>
             {filter === "unresolved" && progress.total > 0
               ? "Nothing unresolved — switch the filter to see the rest."
               : "No threads match this filter."}
-          </div>
+          </EmptyState>
         )}
         {items.map((thread, index) => (
           <Fragment key={thread.id}>
             {(index === 0 || items[index - 1]!.path !== thread.path) && (
-              <div className="inbox-file">{thread.path}</div>
+              <div data-inbox-file="" className={panelClasses.file}>
+                {thread.path}
+              </div>
             )}
             <InboxItem thread={thread} active={thread.id === cursor} />
           </Fragment>
         ))}
       </div>
-      <div className="inbox-keys">n / p next · o open in diff · e resolve · y copy link</div>
+      <div className={panelClasses.keys}>n / p next · o open in diff · e resolve · y copy link</div>
     </div>
   );
 };

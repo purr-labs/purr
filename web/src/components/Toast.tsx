@@ -1,7 +1,37 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { css } from "styled-system/css";
 
 import { dismissToast, useUi } from "../store.ts";
+
+const toastClass = css({
+  position: "fixed",
+  bottom: "6",
+  // oxlint-disable-next-line @pandacss/prefer-token -- viewport centering offset, not a spacing token
+  left: "[50%]",
+  transform: "[translateX(-50%)]",
+  background: "text",
+  color: "bg",
+  paddingBlock: "4",
+  paddingInline: "6",
+  borderRadius: "full",
+  zIndex: "toast",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "5",
+});
+
+const toastActionClass = css({
+  paddingBlock: "0",
+  paddingInline: "0",
+  border: "none",
+  background: "transparent",
+  color: "inherit",
+  font: "[inherit]",
+  fontWeight: "semibold",
+  textDecoration: "underline",
+  cursor: "pointer",
+});
 
 /**
  * Portaled to <body>: `#root` is an isolated stacking context and sheets
@@ -13,12 +43,12 @@ export const Toast = (): ReactNode => {
   if (current === null) return null;
   const { message, action } = current;
   return createPortal(
-    <div className="toast" role="status">
+    <div className={toastClass} role="status">
       {message}
       {action && (
         <button
           type="button"
-          className="toast-action"
+          className={toastActionClass}
           onClick={() => {
             action.run();
             dismissToast();

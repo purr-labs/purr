@@ -1,7 +1,40 @@
 import type { ReactNode } from "react";
+import { cva } from "styled-system/css";
 
 import type { CourtVerdict } from "../lib/court.ts";
-import { Tooltip } from "./Tooltip.tsx";
+import { Tooltip } from "@/ui";
+
+const courtChipRecipe = cva({
+  base: {
+    fontFamily: "[inherit]",
+    fontSize: "small",
+    height: "[18px]",
+    lineHeight: "[18px]",
+    cursor: "default",
+    display: "inline-block",
+    maxWidth: "[180px]",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    verticalAlign: "middle",
+    background: "transparent",
+    border: "none",
+    padding: "0",
+    color: "text.muted",
+  },
+  variants: {
+    yours: {
+      true: {
+        fontWeight: "medium",
+        color: "accent",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    yours: false,
+  },
+});
 
 /** The chip's own terse text is lowercase ("your court"); the tooltip's
  * first line reads better sentence-cased ("Your court") — see
@@ -36,7 +69,9 @@ export const CourtIndicator = ({ verdict }: { verdict: CourtVerdict }): ReactNod
           into that same path, same as `ReviewStatusPill`'s sibling pill
           (which gets it for free from `useTooltip`'s own `triggerProps`). */}
       <span
-        className={`chip court-chip${verdict.yours ? " court-yours" : ""}`}
+        data-court-chip=""
+        data-yours={verdict.yours ? "true" : undefined}
+        className={courtChipRecipe({ yours: verdict.yours })}
         aria-label={`Whose court: ${verdict.headline}`}
         tabIndex={0}
       >

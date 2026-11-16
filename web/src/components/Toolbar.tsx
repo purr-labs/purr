@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, PenLine } from "lucide-react";
 import type { PrIdentity, PrLifecyclePayload, PrRefPayload } from "@purr/api-types";
+import { css, cva, sva } from "styled-system/css";
 
 import { refresh, openPr, openPrBackground, returnToPrReview } from "../actions.ts";
 import { deriveCourt } from "../lib/court.ts";
@@ -36,6 +37,7 @@ import {
   toggleSidebar,
   useUi,
 } from "../store.ts";
+import { Badge, type BadgeTone, Pill, Tooltip } from "@/ui";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
@@ -56,13 +58,524 @@ import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { PrDetailsPopover } from "./PrDetailsPopover.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
-import { cx } from "../lib/cx.ts";
-import styles from "./Toolbar.module.css";
+
+const stateBadgeTone = (kind: string): BadgeTone => {
+  switch (kind) {
+    case "open":
+      return "success";
+    case "merged":
+      return "done";
+    case "closed":
+      return "danger";
+    default:
+      return "neutral";
+  }
+};
+
+const toolbarClass = css({
+  height: "toolbarH",
+  background: "chrome",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  paddingBlock: "0",
+  paddingInlineStart: "toolbarStart",
+  paddingInlineEnd: "toolbarEnd",
+  position: "relative",
+  zIndex: "sticky",
+  flex: "none",
+  boxSizing: "border-box",
+  "html[data-shell='desktop'] &": {
+    userSelect: "none",
+  },
+  "& > *": {
+    "html[data-shell='desktop'][data-platform='macos'][data-window-inactive] &": {
+      opacity: "[0.72]",
+    },
+  },
+});
+
+const leadRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "2",
+    flex: "none",
+  },
+  variants: {
+    browse: {
+      true: {
+        flex: "[1 1 auto]",
+        gap: "5",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    browse: false,
+  },
+});
+
+const browseHeadingClass = css({
+  padding: "0",
+  fontSize: "body",
+  fontWeight: "semibold",
+  color: "text",
+  lineHeight: "[1]",
+  "&:focus": {
+    outline: "[none]",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    borderRadius: "sm",
+  },
+});
+
+const returnBtnClass = css({
+  fontSize: "caption",
+  paddingBlock: "0",
+  paddingInline: "4.5",
+  height: "controlMd",
+  color: "text",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  borderRadius: "md",
+  fontWeight: "medium",
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: "2",
+  "&:hover": {
+    background: "control.hover",
+    color: "text",
+  },
+  "&:focus-visible": {
+    outline: "[2px solid {colors.accent}]",
+    outlineOffset: "px",
+  },
+});
+
+const centreClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  paddingBlock: "0",
+  paddingInline: "5",
+  containerType: "inline-size",
+  containerName: "tb-centre",
+  "@media (max-width: 1080px)": {
+    paddingInline: "4",
+  },
+});
+
+const capsuleRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    gap: "4",
+    height: "controlMd",
+    maxWidth: "[960px]",
+    width: "full",
+    borderRadius: "md",
+    background: "control.bg",
+    paddingBlock: "0",
+    paddingInline: "5",
+    fontSize: "caption",
+    boxSizing: "border-box",
+    minWidth: "[0]",
+    position: "relative",
+    overflow: "hidden",
+    "& [data-pr-state-chip]": {
+      flex: "none",
+    },
+    "@container tb-centre (max-width: 760px)": {
+      gap: "3",
+      paddingInline: "4",
+    },
+  },
+  variants: {
+    commit: {
+      true: {
+        width: "auto",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    commit: false,
+  },
+});
+
+const stackChipClass = css({
+  font: "[inherit]",
+  fontSize: "small",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  height: "[18px]",
+  background: "control.bg",
+  border: "none",
+  borderRadius: "full",
+  paddingBlock: "0",
+  paddingInline: "3.5",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+  boxSizing: "border-box",
+  cursor: "pointer",
+  flex: "none",
+});
+
+const prTitleClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  minWidth: "[96px]",
+  flex: "[0 1 auto]",
+  maxWidth: "[460px]",
+  textDecoration: "none",
+  color: "text",
+  fontSize: "body",
+  fontWeight: "semibold",
+  overflow: "hidden",
+  whiteSpace: "nowrap",
+  textOverflow: "ellipsis",
+  "&:is(a):hover, &:is(a):focus-visible": {
+    textDecoration: "underline",
+  },
+  "&:is(a):hover [data-pr-title-text], &:is(a):focus-visible [data-pr-title-text]": {
+    textDecoration: "underline",
+  },
+});
+
+const prRepoMutedClass = css({
+  color: "text.muted",
+  fontWeight: "medium",
+  "@container tb-centre (max-width: 540px)": {
+    display: "none",
+  },
+});
+
+const prNumberClass = css({
+  color: "text.muted",
+  fontWeight: "medium",
+  // 2px trailing space after #N inside flex gap
+  paddingInlineEnd: "1",
+});
+
+const prTitleTextClass = css({
+  fontWeight: "semibold",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  "& [data-spinner]": {
+    // Tight inline gap between spinner and "Loading…"
+    // oxlint-disable-next-line @pandacss/no-margin-properties
+    marginInlineEnd: "loadingGapTight",
+    verticalAlign: "[-1px]",
+  },
+});
+
+const prAuthorClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  flex: "none",
+  whiteSpace: "nowrap",
+  maxWidth: "[140px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  "&:hover": {
+    color: "text",
+  },
+  "@container tb-centre (max-width: 620px)": {
+    display: "none",
+  },
+});
+
+const capsuleMetaClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  fontSize: "small",
+  color: "text.muted",
+  whiteSpace: "nowrap",
+  minWidth: "[0]",
+  flex: "none",
+  // Push metadata cluster to the right edge of the capsule
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInlineStart: "auto",
+  "& > *": {
+    flex: "none",
+    display: "inline-flex",
+    alignItems: "center",
+  },
+  "& > * + *::before": {
+    content: '""',
+    display: "inline-block",
+    width: "[1px]",
+    height: "[12px]",
+    background: "hairline",
+    // Separator divider trailing gap
+    // oxlint-disable-next-line @pandacss/no-margin-properties
+    marginInlineEnd: "4",
+    flex: "none",
+  },
+  "& [data-offline-chip], & [data-checks-chip], & [data-reviewer-pill]": {
+    background: "transparent",
+    border: "none",
+    paddingInline: "0",
+  },
+  "& [data-court-chip]": {
+    display: "inline-block",
+  },
+  "@container tb-centre (max-width: 470px)": {
+    "& [data-court-chip]": {
+      display: "none",
+    },
+  },
+  "@container tb-centre (max-width: 760px)": {
+    gap: "3",
+  },
+});
+
+const sessionsSlotClass = css({
+  display: "flex",
+  alignItems: "center",
+  flex: "none",
+  paddingInlineEnd: "4",
+});
+
+const trailClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  gap: "2",
+  flex: "none",
+});
+
+const tbSegRecipe = sva({
+  slots: ["root", "item"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      background: "control.bg",
+      borderRadius: "md",
+      padding: "1",
+      gap: "px",
+      height: "controlMd",
+      // Matches legacy .tb-seg right offset before trailing action buttons
+      // oxlint-disable-next-line @pandacss/no-margin-properties
+      marginInlineEnd: "2",
+      border: "none",
+      boxSizing: "border-box",
+    },
+    item: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      height: "controlSm",
+      paddingBlock: "0",
+      paddingInline: "3.5",
+      borderRadius: "sm",
+      border: "none",
+      background: "transparent",
+      color: "text.quiet",
+      cursor: "pointer",
+      "&:hover": {
+        color: "text",
+      },
+      '&[aria-pressed="true"]': {
+        background: "control.raised",
+        color: "text",
+        boxShadow: "segActive",
+        fontWeight: "medium",
+      },
+    },
+  },
+});
+
+const toolbarBtnRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    flex: "none",
+    whiteSpace: "nowrap",
+    height: "controlMd",
+    minWidth: "[28px]",
+    paddingBlock: "0",
+    paddingInline: "3",
+    borderRadius: "md",
+    border: "none",
+    background: "transparent",
+    color: "text.quiet",
+    cursor: "pointer",
+    font: "[inherit]",
+    fontSize: "caption",
+    userSelect: "none",
+    position: "relative",
+    gap: "3",
+    "&:hover": {
+      background: "control.hover",
+      color: "text",
+    },
+    '&:disabled:not([aria-busy="true"])': {
+      opacity: "[0.55]",
+      cursor: "default",
+    },
+    '&[aria-busy="true"], &:disabled[aria-busy="true"]': {
+      opacity: "[1]",
+      cursor: "default",
+    },
+    '&[aria-pressed="true"]': {
+      background: "control.bg",
+      color: "text",
+    },
+  },
+  variants: {
+    primary: {
+      true: {
+        background: "primary",
+        color: "primary.fg",
+        fontWeight: "medium",
+        fontSize: "caption",
+        paddingBlock: "0",
+        paddingInline: "5",
+        height: "controlMd",
+        // Preserves legacy .tb-btn-primary spacing next to Inspector toggle
+        // oxlint-disable-next-line @pandacss/no-margin-properties
+        marginInlineStart: "2",
+        borderRadius: "md",
+        boxShadow: "tbPrimary",
+        border: "none",
+        "&:hover": {
+          background: "primary.hover",
+          color: "primary.fg",
+        },
+        "& [data-pill]": {
+          background: "pillBg",
+          color: "primary.fg",
+          fontSize: "small",
+          fontWeight: "semibold",
+        },
+      },
+      false: {},
+    },
+    spinning: {
+      true: {
+        "& svg": {
+          animationName: "spinnerSpin",
+          animationDuration: "[0.85s]",
+          animationTimingFunction: "[linear]",
+          animationIterationCount: "[infinite]",
+          transformOrigin: "[50% 50%]",
+          "@media (prefers-reduced-motion: reduce)": {
+            animationName: "spinnerPulse",
+            animationDuration: "[1.4s]",
+            animationTimingFunction: "[ease-in-out]",
+            animationIterationCount: "[infinite]",
+          },
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    primary: false,
+    spinning: false,
+  },
+});
+
+const draftPillClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1.5",
+  height: "[18px]",
+  lineHeight: "[1]",
+  paddingBlock: "0",
+  paddingInline: "3",
+  borderRadius: "full",
+  background: "pillBg",
+  color: "primary.fg",
+  fontSize: "small",
+  fontWeight: "semibold",
+  fontVariantNumeric: "tabular-nums",
+  borderWidth: "1px",
+  borderStyle: "dashed",
+  borderColor: "[color-mix(in srgb, {colors.primary.fg} 65%, transparent)]",
+});
+
+const progressGroupClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  flex: "none",
+});
+
+const progressBtnClass = css({
+  background: "transparent",
+  border: "none",
+  padding: "0",
+  font: "[inherit]",
+  fontSize: "small",
+  color: "text.muted",
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+const progressBarClass = css({
+  width: "[40px]",
+  height: "[5px]",
+  borderRadius: "full",
+  background: "control.bg",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  overflow: "hidden",
+  flex: "none",
+  display: "inline-block",
+  verticalAlign: "middle",
+  "& span": {
+    display: "block",
+    height: "full",
+    width: "[0%]",
+    background: "green",
+    borderRadius: "full",
+    transition: "[width 120ms ease-out]",
+  },
+});
+
+const progressLabelClass = css({
+  fontVariantNumeric: "tabular-nums",
+  fontWeight: "medium",
+});
+
+const refreshDotClass = css({
+  position: "absolute",
+  top: "2.5",
+  right: "2.5",
+  width: "[6px]",
+  height: "[6px]",
+  borderRadius: "full",
+  background: "accent",
+  boxShadow: "[0 0 0 1.5px {colors.chrome}]",
+});
 
 /**
  * The Refresh button's tooltip, differentiating new commits from other PR
@@ -285,20 +798,18 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   };
 
   const progressElement = (
-    <div className={cx("tb-progress-group", styles["tb-progress-group"])}>
+    <div data-progress-group="" className={progressGroupClass}>
       <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
         <button
           type="button"
-          className={cx("tb-progress-btn", styles["tb-progress-btn"])}
+          className={progressBtnClass}
           aria-label={progressTooltip}
           onClick={cycleProgressMode}
         >
-          <span className="progress-bar tb-progress-bar">
+          <span data-progress-bar="" className={progressBarClass}>
             <span style={{ width: `${progressPercent}%` }} />
           </span>
-          <span className={cx("tb-progress-label progress-label", styles["tb-progress-label"])}>
-            {progressLabel}
-          </span>
+          <span className={progressLabelClass}>{progressLabel}</span>
         </button>
       </Tooltip>
       <ChangedSinceNotice />
@@ -315,21 +826,13 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
   const macDragToolbar = isMacDesktopShell() ? { "data-tauri-drag-region": "deep" } : {};
   const macNoDrag = isMacDesktopShell() ? { "data-tauri-drag-region": "false" } : {};
+  const segStyles = tbSegRecipe();
 
   if (auth?.state === "signed-out") {
     return (
-      <header
-        className={cx(
-          "tb-toolbar tb-toolbar-browse",
-          styles["tb-toolbar"],
-          styles["tb-toolbar-browse"],
-        )}
-        data-toolbar=""
-        {...macDragToolbar}
-        aria-label="Toolbar"
-      >
-        <div className={cx("tb-lead", styles["tb-lead"])} />
-        <div className={cx("tb-trail", styles["tb-trail"])}>
+      <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
+        <div data-lead="" className={leadRecipe({ browse: true })} />
+        <div data-trail="" className={trailClass}>
           <HeaderSettingsSlot />
         </div>
       </header>
@@ -354,24 +857,15 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     const returnLabel = returnTarget ? `Return to PR #${returnTarget.number}` : "Return to PR";
 
     return (
-      <header
-        className={cx("tb-toolbar", styles["tb-toolbar"])}
-        data-toolbar=""
-        {...macDragToolbar}
-        aria-label="Toolbar"
-      >
-        <div className={cx("tb-lead", styles["tb-lead"])}>
+      <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
+        <div data-lead="" className={leadRecipe()}>
           {returnTarget && (
             <Tooltip
               content={returnTooltip ? `Return to review: ${returnTooltip}` : "Return to review"}
             >
               <button
                 type="button"
-                className={cx(
-                  "btn tb-btn tb-btn-return",
-                  styles["tb-btn"],
-                  styles["tb-btn-return"],
-                )}
+                className={returnBtnClass}
                 aria-label={returnLabel}
                 onClick={returnToPrReview}
               >
@@ -382,22 +876,17 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           )}
         </div>
 
-        <div className={cx("tb-centre", styles["tb-centre"])}>
+        <div data-centre="" className={centreClass}>
           <div
-            className={cx(
-              "tb-capsule tb-capsule-commit",
-              styles["tb-capsule"],
-              styles["tb-capsule-commit"],
-            )}
+            data-capsule=""
+            data-capsule-commit="true"
+            className={capsuleRecipe({ commit: true })}
           >
-            <span
-              className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
-              {...macNoDrag}
-            >
-              <span className={cx("pr-number", styles["pr-number"])}>
+            <span data-pr-title="" className={prTitleClass} {...macNoDrag}>
+              <span data-pr-number="" className={prNumberClass}>
                 @{activeCommit.oid.slice(0, 7)}
               </span>
-              <span className={cx("pr-title-text", styles["pr-title-text"])}>
+              <span data-pr-title-text="" className={prTitleTextClass}>
                 {commitDetail.data ? (
                   commitDetail.data.subject
                 ) : (
@@ -409,24 +898,22 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               </span>
             </span>
             {commitDetail.data?.author && (
-              <span
-                className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}
-                {...macNoDrag}
-              >
+              <span className={prAuthorClass} {...macNoDrag}>
                 {commitDetail.data.author}
               </span>
             )}
           </div>
         </div>
 
-        <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+        <div data-sessions-slot="" className={sessionsSlotClass}>
           <SessionsMenu variant="capsule" onOpen={() => setDetailsOpen(false)} />
         </div>
 
-        <div className={cx("tb-trail", styles["tb-trail"])}>
+        <div data-trail="" className={trailClass}>
           {/* Unified/Split segmented control (v) */}
           <span
-            className={cx("tb-seg", styles["tb-seg"])}
+            data-view-seg=""
+            className={segStyles.root}
             role="group"
             aria-label="View mode"
             {...macNoDrag}
@@ -434,7 +921,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
               <button
                 type="button"
-                className={view === "unified" ? "on" : ""}
+                className={segStyles.item}
                 aria-pressed={view === "unified"}
                 aria-label="Unified view"
                 onClick={() => setView("unified")}
@@ -445,7 +932,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             <Tooltip content={withShortcut("Split view", "pr.toggleView")}>
               <button
                 type="button"
-                className={view === "split" ? "on" : ""}
+                className={segStyles.item}
                 aria-pressed={view === "split"}
                 aria-label="Split view"
                 onClick={() => setView("split")}
@@ -457,7 +944,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
-              className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+              className={toolbarBtnRecipe()}
               aria-label="Open a pull request"
               onClick={() => openExclusiveModal("selector")}
             >
@@ -488,29 +975,16 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       : "Return to review";
 
     return (
-      <header
-        className={cx(
-          "tb-toolbar tb-toolbar-browse",
-          styles["tb-toolbar"],
-          styles["tb-toolbar-browse"],
-        )}
-        data-toolbar=""
-        {...macDragToolbar}
-        aria-label="Toolbar"
-      >
-        <div className={cx("tb-lead", styles["tb-lead"])}>
-          <h1 className={cx("tb-browse-heading", styles["tb-browse-heading"])} tabIndex={-1}>
+      <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
+        <div data-lead="" className={leadRecipe({ browse: true })}>
+          <h1 data-browse-heading="" className={browseHeadingClass} tabIndex={-1}>
             Browse
           </h1>
           {returnTarget && (
             <Tooltip content={returnTooltip}>
               <button
                 type="button"
-                className={cx(
-                  "btn tb-btn tb-btn-return",
-                  styles["tb-btn"],
-                  styles["tb-btn-return"],
-                )}
+                className={returnBtnClass}
                 aria-label={returnAriaLabel}
                 onClick={() => openPr(returnTarget)}
               >
@@ -519,14 +993,14 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             </Tooltip>
           )}
         </div>
-        <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+        <div data-sessions-slot="" className={sessionsSlotClass}>
           <SessionsMenu variant="browse" onOpen={() => setDetailsOpen(false)} />
         </div>
-        <div className={cx("tb-trail", styles["tb-trail"])}>
+        <div data-trail="" className={trailClass}>
           <Tooltip content={withShortcut("Open a pull request", "global.finder")}>
             <button
               type="button"
-              className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+              className={toolbarBtnRecipe()}
               aria-label="Open a pull request"
               onClick={() => openExclusiveModal("selector")}
             >
@@ -553,23 +1027,15 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   );
 
   return (
-    <header
-      className={cx("tb-toolbar", styles["tb-toolbar"])}
-      data-toolbar=""
-      {...macDragToolbar}
-      aria-label="Toolbar"
-    >
+    <header className={toolbarClass} data-toolbar="" {...macDragToolbar} aria-label="Toolbar">
       {/* Leading controls */}
-      <div className={cx("tb-lead", styles["tb-lead"])}>
+      <div data-lead="" className={leadRecipe()}>
         <Tooltip content={sidebarTooltip}>
           <button
             type="button"
             id="side-toggle"
-            className={cx(
-              "btn btn-icon-btn btn-toggle tb-btn",
-              styles["tb-btn"],
-              sidebarOpen && styles["on"],
-            )}
+            data-toggle=""
+            className={toolbarBtnRecipe()}
             aria-pressed={sidebarOpen}
             aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             onClick={toggleSidebar}
@@ -580,7 +1046,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         <Tooltip content="Browse pull requests">
           <button
             type="button"
-            className={cx("btn btn-icon-btn tb-btn", styles["tb-btn"])}
+            className={toolbarBtnRecipe()}
             aria-label="Browse"
             onClick={showLanding}
           >
@@ -590,8 +1056,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
       </div>
 
       {/* Centre Activity Capsule */}
-      <div className={cx("tb-centre", styles["tb-centre"])}>
-        <div className={cx("tb-capsule", styles["tb-capsule"])}>
+      <div data-centre="" className={centreClass}>
+        <div data-capsule="" className={capsuleRecipe()}>
           {pr && (
             <PrDetailsPopover
               open={detailsOpen}
@@ -622,22 +1088,29 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           {stateChip &&
             (stateChipTooltip ? (
               <Tooltip content={stateChipTooltip}>
-                <span
-                  className={`chip pr-state-chip pr-state-${stateChip.kind}`}
+                <Badge
+                  tone={stateBadgeTone(stateChip.kind)}
+                  data-pr-state-chip=""
+                  data-pr-state={stateChip.kind}
                   tabIndex={0}
                   {...macNoDrag}
                 >
                   {stateChip.label}
-                </span>
+                </Badge>
               </Tooltip>
             ) : (
-              <span className={`chip pr-state-chip pr-state-${stateChip.kind}`} {...macNoDrag}>
+              <Badge
+                tone={stateBadgeTone(stateChip.kind)}
+                data-pr-state-chip=""
+                data-pr-state={stateChip.kind}
+                {...macNoDrag}
+              >
                 {stateChip.label}
-              </span>
+              </Badge>
             ))}
 
           {stack && (
-            <button type="button" className="chip stack-chip" onClick={() => setDetailsOpen(true)}>
+            <button type="button" className={stackChipClass} onClick={() => setDetailsOpen(true)}>
               {stackChipLabel(stack)}
             </button>
           )}
@@ -648,18 +1121,21 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                 <Tooltip content={effectiveTitle}>
                   <a
                     ref={titleRef}
-                    className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                    data-pr-title=""
+                    className={prTitleClass}
                     href={prUrl}
                     target="_blank"
                     rel="noreferrer"
                   >
                     {repoLabel ? (
-                      <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>
+                      <span data-pr-repo-muted="" className={prRepoMutedClass}>
                         {repoLabel}{" "}
                       </span>
                     ) : null}
-                    <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
-                    <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                    <span data-pr-number="" className={prNumberClass}>
+                      #{displayNumber}
+                    </span>
+                    <span data-pr-title-text="" className={prTitleTextClass}>
                       {effectiveTitle}
                     </span>
                   </a>
@@ -667,48 +1143,52 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               ) : (
                 <a
                   ref={titleRef}
-                  className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                  data-pr-title=""
+                  className={prTitleClass}
                   href={prUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
                   {repoLabel ? (
-                    <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>
+                    <span data-pr-repo-muted="" className={prRepoMutedClass}>
                       {repoLabel}{" "}
                     </span>
                   ) : null}
-                  <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
-                  <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                  <span data-pr-number="" className={prNumberClass}>
+                    #{displayNumber}
+                  </span>
+                  <span data-pr-title-text="" className={prTitleTextClass}>
                     {effectiveTitle}
                   </span>
                 </a>
               )
             ) : (
-              <span
-                ref={titleRef}
-                className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
-                {...macNoDrag}
-              >
+              <span ref={titleRef} data-pr-title="" className={prTitleClass} {...macNoDrag}>
                 {repoLabel ? (
-                  <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>{repoLabel} </span>
+                  <span data-pr-repo-muted="" className={prRepoMutedClass}>
+                    {repoLabel}{" "}
+                  </span>
                 ) : null}
-                <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
-                <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                <span data-pr-number="" className={prNumberClass}>
+                  #{displayNumber}
+                </span>
+                <span data-pr-title-text="" className={prTitleTextClass}>
                   {effectiveTitle}
                 </span>
               </span>
             )
           ) : (
             <span
-              className={cx("pr-title", styles["pr-title"], styles["tb-loading"])}
+              data-pr-title=""
+              className={prTitleClass}
               role="status"
               aria-live="polite"
               {...macNoDrag}
             >
-              <span className={cx("pr-number", styles["pr-number"])}>
+              <span data-pr-number="" className={prNumberClass}>
                 #{displayNumber !== null ? displayNumber : "—"}
               </span>
-              <span className={cx("pr-title-text", styles["pr-title-text"])}>
+              <span data-pr-title-text="" className={prTitleTextClass}>
                 <Spinner size="sm" />
                 Loading…
               </span>
@@ -720,14 +1200,14 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               login={pr.author}
               kind={pr.authorIsBot ? "bot" : undefined}
               url={pr.authorUrl}
-              className={cx("pr-author tb-author", styles["pr-author"], styles["tb-author"])}
+              className={prAuthorClass}
             >
               {pr.author}
             </UserHoverTrigger>
           )}
 
           {pr && (
-            <div className={cx("tb-capsule-meta", styles["tb-capsule-meta"])} {...macNoDrag}>
+            <div data-capsule-meta="" className={capsuleMetaClass} {...macNoDrag}>
               <OfflineIndicator />
               {session?.churn && <ChurnIndicator churn={session.churn} />}
               <ChecksIndicator
@@ -743,15 +1223,16 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </div>
       </div>
 
-      <div className={cx("tb-sessions-slot", styles["tb-sessions-slot"])}>
+      <div data-sessions-slot="" className={sessionsSlotClass}>
         <SessionsMenu variant="capsule" onOpen={() => setDetailsOpen(false)} />
       </div>
 
       {/* Trailing controls */}
-      <div className={cx("tb-trail", styles["tb-trail"])}>
+      <div data-trail="" className={trailClass}>
         {/* Unified/Split segmented control (v) */}
         <span
-          className={cx("tb-seg", styles["tb-seg"])}
+          data-view-seg=""
+          className={segStyles.root}
           role="group"
           aria-label="View mode"
           {...macNoDrag}
@@ -759,7 +1240,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <Tooltip content={withShortcut("Unified view", "pr.toggleView")}>
             <button
               type="button"
-              className={view === "unified" ? "on" : ""}
+              className={segStyles.item}
               aria-pressed={view === "unified"}
               aria-label="Unified view"
               onClick={() => setView("unified")}
@@ -770,7 +1251,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <Tooltip content={withShortcut("Split view", "pr.toggleView")}>
             <button
               type="button"
-              className={view === "split" ? "on" : ""}
+              className={segStyles.item}
               aria-pressed={view === "split"}
               aria-label="Split view"
               onClick={() => setView("split")}
@@ -784,11 +1265,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         <Tooltip content={withShortcut("Search the PR diff or repo", "pr.search")}>
           <button
             type="button"
-            className={cx(
-              "btn btn-icon-btn btn-toggle tb-btn",
-              styles["tb-btn"],
-              searchPanelOpen && "on",
-            )}
+            data-toggle=""
+            className={toolbarBtnRecipe()}
             aria-pressed={searchPanelOpen}
             aria-label="Search"
             onClick={() => useUi.setState((state) => ({ searchPanelOpen: !state.searchPanelOpen }))}
@@ -801,11 +1279,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         <Tooltip content={refreshTitle(status, elsewhereNotice)}>
           <button
             type="button"
-            className={cx(
-              "btn btn-icon-btn tb-btn",
-              styles["tb-btn"],
-              refreshing && "btn-icon-spinning",
-            )}
+            className={toolbarBtnRecipe({ spinning: refreshing })}
             disabled={refreshing}
             aria-busy={refreshing || undefined}
             aria-label={refreshLabel}
@@ -813,7 +1287,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           >
             <SyncIcon />
             {(status?.changed || Boolean(elsewhereNotice)) && (
-              <span className={cx("refresh-dot", styles["refresh-dot"])} aria-hidden="true" />
+              <span data-refresh-dot="" className={refreshDotClass} aria-hidden="true" />
             )}
           </button>
         </Tooltip>
@@ -823,17 +1297,14 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           <button
             type="button"
             id="insp-toggle"
-            className={cx(
-              "btn btn-icon-btn btn-toggle tb-btn",
-              styles["tb-btn"],
-              inspectorOpen && "on",
-            )}
+            data-toggle=""
+            className={toolbarBtnRecipe()}
             aria-pressed={inspectorOpen}
             aria-label={conversationAriaLabel(conversationCount)}
             onClick={toggleConversation}
           >
             <CommentDiscussionIcon />
-            {conversationCount > 0 && <span className="pill">{conversationCount}</span>}
+            {conversationCount > 0 && <Pill count={conversationCount} />}
           </button>
         </Tooltip>
 
@@ -841,11 +1312,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         <Tooltip content={withShortcut("Submit review", "pr.openReviewBar")}>
           <button
             type="button"
-            className={cx(
-              "btn btn-primary tb-btn tb-btn-primary",
-              styles["tb-btn"],
-              styles["tb-btn-primary"],
-            )}
+            className={toolbarBtnRecipe({ primary: true })}
             onClick={() => {
               flushActiveDrafts();
               useUi.setState({ drawerOpen: true });
@@ -854,12 +1321,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             Review
             {pendingCount > 0 && (
               <Tooltip content="Unsubmitted pending comments">
-                <span className="pill">{pendingCount}</span>
+                <Pill count={pendingCount} />
               </Tooltip>
             )}
             {draftCount > 0 && (
               <Tooltip content={`${draftCount} unsent ${draftCount === 1 ? "draft" : "drafts"}`}>
-                <span className={cx("pill", styles["tb-draft-pill"])} data-draft-pill="">
+                <span className={draftPillClass} data-draft-pill="">
                   <PenLine size={10} aria-hidden="true" />
                   {draftCount}
                 </span>

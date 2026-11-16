@@ -1,0 +1,224 @@
+/* ---------- rendered GitHub-Flavored Markdown (.comment-body & alerts) ---------- */
+
+/* No `white-space: pre-wrap` here, deliberately: the markdown parser emits real
+   <p> and <br> elements. */
+.comment-body {
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+.comment-body a {
+  color: var(--accent);
+}
+
+/* A link purr will open in-app rather than handing to the browser. */
+.comment-body a.in-purr-link {
+  text-decoration: underline dotted;
+  text-underline-offset: var(--space-1);
+}
+
+.comment-body a.in-purr-link::after {
+  content: "\21B3";
+  margin-left: var(--space-1);
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+
+.comment-body h1 {
+  font-size: 1.5em;
+  font-weight: var(--w-semibold);
+  margin: 16px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.comment-body h2 {
+  font-size: 1.3em;
+  font-weight: var(--w-semibold);
+  margin: 14px 0 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.comment-body h3 {
+  font-size: 1.15em;
+  font-weight: var(--w-semibold);
+  margin: 12px 0 6px;
+}
+
+.comment-body h4 {
+  font-size: 1em;
+  font-weight: var(--w-semibold);
+  margin: 10px 0 4px;
+}
+
+.comment-body h5 {
+  font-size: 0.875em;
+  font-weight: var(--w-semibold);
+  margin: 8px 0 4px;
+}
+
+.comment-body h6 {
+  font-size: 0.85em;
+  font-weight: var(--w-semibold);
+  margin: 8px 0 4px;
+  color: var(--text-muted);
+}
+
+/* Attachment images: never let a full-resolution screenshot blow out the
+   comment column or the diff table's width. */
+.comment-image {
+  display: block;
+  cursor: pointer;
+  max-width: 100%;
+  height: auto;
+  margin: 6px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-control);
+}
+
+.comment-image-error-box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--del-bg);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-md);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  margin: var(--space-3) 0;
+}
+
+.comment-image-error-box::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background-color: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3'/%3E%3Cpath d='M12 9v4'/%3E%3Cpath d='M12 17h.01'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  .comment-image-error-box::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
+.comment-body ul {
+  list-style-type: disc;
+  margin: 6px 0;
+  padding-left: 22px;
+}
+
+.comment-body ol {
+  list-style-type: decimal;
+  margin: 6px 0;
+  padding-left: 22px;
+}
+
+.comment-body li {
+  margin: 2px 0;
+}
+
+.comment-body .task-list-item {
+  list-style: none;
+}
+
+.comment-body blockquote {
+  margin: 8px 0;
+  padding: 0 12px;
+  color: var(--text-muted);
+  border-left: 3px solid var(--border-muted);
+}
+
+.comment-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 8px 0;
+}
+
+.comment-body th {
+  font-weight: var(--w-semibold);
+  padding: 6px 12px;
+  border: 1px solid var(--border-muted);
+  background: var(--bg-sunken);
+}
+
+/* Scoped to cells with NO align attribute, so GFM align="center"/"right" wins. */
+.comment-body th:not([align]) {
+  text-align: left;
+}
+
+.comment-body td {
+  padding: 6px 12px;
+  border: 1px solid var(--border-muted);
+}
+
+.comment-body pre {
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-control);
+  padding: 8px 10px;
+  overflow-x: auto;
+}
+
+.comment-body code {
+  font-family: var(--mono);
+  font-size: var(--fs-code);
+}
+
+.comment-body :not(pre) > code {
+  padding: 1px var(--space-2);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--border) 28%, transparent);
+}
+
+.comment-body hr {
+  border: none;
+  border-top: 1px solid var(--border-muted);
+  margin: 16px 0;
+}
+
+.comment-body p {
+  margin: 0 0 8px;
+}
+
+.comment-body p:last-child {
+  margin-bottom: 0;
+}
+
+.comment-body summary {
+  cursor: pointer;
+  color: var(--text-muted);
+}
+
+/* GitHub-Flavored Markdown alert blocks (used in rendered comments and markdown diffs) */
+.markdown-alert {
+  border-left: 3px solid var(--accent);
+  padding-left: var(--space-4);
+}
+
+.markdown-alert-title {
+  font-weight: var(--w-semibold);
+}
+
+.markdown-alert-warning {
+  border-left-color: var(--yellow);
+}
+
+.markdown-alert-caution {
+  border-left-color: var(--red);
+}
+
+.markdown-alert-tip {
+  border-left-color: var(--green);
+}
+
+.markdown-alert-important {
+  border-left-color: var(--purple);
+}

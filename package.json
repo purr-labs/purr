@@ -32,7 +32,8 @@
     "dev:server": "bun --use-system-ca bin/purr.ts",
     "dev:desktop": "cd desktop && tauri dev",
     "dev": "vite --config web/vite.config.ts",
-    "prepare": "git config core.hooksPath .githooks && bun run build:web"
+    "codegen": "panda codegen --log-level warn",
+    "prepare": "panda codegen --log-level warn && git config core.hooksPath .githooks && bun run build:web"
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",
@@ -62,6 +63,10 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@pandacss/dev": "2.5.0",
+    "@pandacss/eslint-plugin": "2.5.0",
+    "@pandacss/preset-base": "2.5.0",
+    "@pandacss/vite": "2.5.0",
     "@tanstack/eslint-plugin-query": "^5.102.8",
     "@tauri-apps/cli": "^2.12.2",
     "@testing-library/dom": "^10.4.1",

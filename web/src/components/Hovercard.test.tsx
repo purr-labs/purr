@@ -98,7 +98,7 @@ describe("UserHoverTrigger", () => {
     expect(card.textContent).toContain("Building purr");
     expect(card.textContent).toContain("@github");
     expect(card.textContent).toContain("San Francisco");
-    const avatar = card.querySelector("img.hovercard-avatar");
+    const avatar = card.querySelector("img");
     expect(avatar).toBeTruthy();
     expect(avatar?.getAttribute("loading")).toBe("lazy");
     // The avatar comes from `github.com/<login>.png` (no `gh` call, no
@@ -124,7 +124,7 @@ describe("UserHoverTrigger", () => {
     fireEvent.focus(screen.getByText("octocat"));
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("Loading");
-    const avatar = card.querySelector("img.hovercard-avatar");
+    const avatar = card.querySelector("img");
     expect(avatar).toBeTruthy();
     expect(avatar?.getAttribute("src")).toBe("https://github.com/octocat.png?size=80");
     vi.unstubAllGlobals();
@@ -134,11 +134,11 @@ describe("UserHoverTrigger", () => {
     renderWithClient(<UserHoverTrigger login="octocat">octocat</UserHoverTrigger>);
     fireEvent.focus(screen.getByText("octocat"));
     const card = screen.getByRole("tooltip");
-    const avatar = card.querySelector("img.hovercard-avatar");
+    const avatar = card.querySelector("img");
     expect(avatar).toBeTruthy();
     fireEvent.error(avatar!);
-    expect(card.querySelector("img.hovercard-avatar")).toBeNull();
-    expect(card.querySelector(".avatar-fallback")?.textContent).toBe("O");
+    expect(card.querySelector("img")).toBeNull();
+    expect(card.querySelector("[data-avatar-fallback]")?.textContent).toBe("O");
   });
 
   it("dismisses on Escape without requiring the pointer to move away", () => {
@@ -186,7 +186,7 @@ describe("UserHoverTrigger", () => {
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("GitHub App");
     expect(card.textContent).toContain("@dependabot");
-    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
     // Never even attempted — not "attempted and ignored".
     expect(fetchStub).not.toHaveBeenCalled();
@@ -200,7 +200,9 @@ describe("UserHoverTrigger", () => {
       </UserHoverTrigger>,
     );
     fireEvent.focus(screen.getByText("codecov"));
-    const link = screen.getByRole("tooltip").querySelector<HTMLAnchorElement>("a.hovercard-login");
+    const link = screen
+      .getByRole("tooltip")
+      .querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/codecov");
   });
 
@@ -209,7 +211,7 @@ describe("UserHoverTrigger", () => {
     fireEvent.focus(screen.getByText("octocat"));
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("The Octocat");
-    expect(card.querySelector(".hovercard-app-label")).toBeNull();
+    expect(card.querySelector("[data-hovercard-app-label]")).toBeNull();
   });
 });
 
@@ -308,7 +310,7 @@ describe("useMentionHovercards", () => {
     });
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("GitHub App");
-    const link = card.querySelector<HTMLAnchorElement>("a.hovercard-login");
+    const link = card.querySelector<HTMLAnchorElement>("a[data-hovercard-login]");
     expect(link?.getAttribute("href")).toBe("https://github.com/apps/dependabot");
     expect(fetchStub).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
@@ -319,7 +321,7 @@ describe("useMentionHovercards", () => {
     fireEvent.focusIn(screen.getByText("@octocat"));
     const card = screen.getByRole("tooltip");
     expect(card.textContent).toContain("The Octocat");
-    expect(card.querySelector(".hovercard-app-label")).toBeNull();
+    expect(card.querySelector("[data-hovercard-app-label]")).toBeNull();
   });
 });
 
@@ -354,7 +356,7 @@ describe("Escape dismissal shares one stack with other popovers (lib/dismissStac
     fireEvent.keyDown(document, { key: "Escape" });
     const remaining = screen.getAllByRole("tooltip");
     expect(remaining).toHaveLength(1);
-    expect(remaining[0]?.className).toContain("hovercard");
+    expect(remaining[0]?.getAttribute("data-surface")).toBe("hovercard");
 
     // A second Escape closes the hovercard too.
     fireEvent.keyDown(document, { key: "Escape" });
@@ -442,6 +444,8 @@ it("mention hovercards keep their DOM listeners across renders", () => {
   expect(callsAfter).toBe(1);
 });
 
+const NOOP = () => {};
+
 describe("HoverSurface viewport positioning", () => {
   it("HoverSurface clamps right/bottom overflow on mount and re-places when ResizeObserver fires", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
@@ -509,5 +513,76 @@ describe("HoverSurface viewport positioning", () => {
 
     rectSpy.mockRestore();
     vi.unstubAllGlobals();
+  });
+
+  it("renders each HoverSurface variant with non-clobbered atomic sizing and spacing classes", () => {
+    const { rerender } = render(
+      <HoverSurface onPointerEnter={NOOP} onPointerLeave={NOOP}>
+        <span>user</span>
+      </HoverSurface>,
+    );
+    let surface = screen.getByRole("tooltip");
+    expect(surface.getAttribute("data-variant")).toBe("user");
+    expect(surface.classList.contains("max-w_[min(300px,_calc(100vw_-_16px))]")).toBe(true);
+    expect(surface.classList.contains("gap_4")).toBe(true);
+
+    rerender(
+      <HoverSurface
+        variant="peek"
+        role="dialog"
+        aria-label="Peek"
+        onPointerEnter={NOOP}
+        onPointerLeave={NOOP}
+      >
+        <span>peek</span>
+      </HoverSurface>,
+    );
+    surface = screen.getByRole("dialog", { name: "Peek" });
+    expect(surface.getAttribute("data-variant")).toBe("peek");
+    expect(surface.classList.contains("max-w_[min(680px,_calc(100vw_-_24px))]")).toBe(true);
+    expect(surface.classList.contains("max-w_[min(300px,_calc(100vw_-_16px))]")).toBe(false);
+    expect(surface.classList.contains("gap_3")).toBe(true);
+    expect(surface.classList.contains("gap_4")).toBe(false);
+
+    rerender(
+      <HoverSurface
+        variant="selectionToolbar"
+        role="toolbar"
+        aria-label="Selection"
+        onPointerEnter={NOOP}
+        onPointerLeave={NOOP}
+      >
+        <span>toolbar</span>
+      </HoverSurface>,
+    );
+    surface = screen.getByRole("toolbar", { name: "Selection" });
+    expect(surface.getAttribute("data-variant")).toBe("selectionToolbar");
+    expect(surface.classList.contains("max-w_none")).toBe(true);
+    expect(surface.classList.contains("px_1")).toBe(true);
+    expect(surface.classList.contains("px_5")).toBe(false);
+    expect(surface.classList.contains("gap_0")).toBe(true);
+    expect(surface.classList.contains("gap_4")).toBe(false);
+
+    rerender(
+      <HoverSurface variant="symbol" onPointerEnter={NOOP} onPointerLeave={NOOP}>
+        <span>symbol</span>
+      </HoverSurface>,
+    );
+    surface = screen.getByRole("tooltip");
+    expect(surface.getAttribute("data-variant")).toBe("symbol");
+    expect(surface.classList.contains("max-w_[min(560px,_calc(100vw_-_16px))]")).toBe(true);
+    expect(surface.classList.contains("gap_2")).toBe(true);
+    expect(surface.classList.contains("gap_4")).toBe(false);
+
+    rerender(
+      <HoverSurface variant="dependency" onPointerEnter={NOOP} onPointerLeave={NOOP}>
+        <span>dependency</span>
+      </HoverSurface>,
+    );
+    surface = screen.getByRole("tooltip");
+    expect(surface.getAttribute("data-variant")).toBe("dependency");
+    expect(surface.classList.contains("min-w_[min(320px,_calc(100vw_-_16px))]")).toBe(true);
+    expect(surface.classList.contains("max-w_[min(400px,_calc(100vw_-_16px))]")).toBe(true);
+    expect(surface.classList.contains("max-w_[min(300px,_calc(100vw_-_16px))]")).toBe(false);
   });
 });

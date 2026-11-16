@@ -22,7 +22,6 @@ import { escapeHtml } from "@purr/highlight";
 import { identifierAt, type IdentifierSpan } from "@purr/symbols";
 
 import { jumpToDefinition } from "../actions.ts";
-import { cx } from "../lib/cx.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import { isTypingTarget } from "../lib/keyTarget.ts";
@@ -45,11 +44,241 @@ import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useDefinition } from "../queries/definition.ts";
 import { useBlob, useConsumerSession, type DefinitionParams } from "../queries.ts";
 import { openFindUses, useUi, type OccurrenceAt, type OccurrenceState } from "../store.ts";
-import { Button } from "../ui/Button/Button.tsx";
-import { Kbd } from "../ui/Kbd/Kbd.tsx";
+import { css, cva } from "styled-system/css";
+import { Button, Kbd } from "@/ui";
 import { HoverSurface } from "./Hovercard.tsx";
 import { LoadingLine } from "./Spinner.tsx";
-import styles from "./DefinitionPeek.module.css";
+
+const peekHeaderClass = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "4",
+  minWidth: "[0]",
+});
+
+const peekHeaderMainClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "3",
+  minWidth: "[0]",
+  flexWrap: "wrap",
+  fontSize: "caption",
+});
+
+const peekLabelClass = css({
+  color: "text.muted",
+  fontSize: "small",
+});
+
+const peekKindClass = css({
+  color: "text.muted",
+  fontFamily: "mono",
+  fontSize: "small",
+});
+
+const peekPathClass = css({
+  fontFamily: "mono",
+  fontSize: "caption",
+  fontWeight: "semibold",
+  color: "text",
+  wordBreak: "break-all",
+});
+
+const peekTitleClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+});
+
+const peekIdentClass = css({
+  fontFamily: "mono",
+  fontWeight: "semibold",
+  color: "text",
+});
+
+const peekActionsClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "2",
+  flexShrink: "[0]",
+});
+
+const peekBadgeRecipe = cva({
+  base: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "1",
+    paddingBlock: "px",
+    paddingInline: "3",
+    borderRadius: "sm",
+    fontSize: "small",
+    fontWeight: "medium",
+    lineHeight: "[16px]",
+    whiteSpace: "nowrap",
+  },
+  variants: {
+    status: {
+      added: {
+        background: "add.bg",
+        color: "green",
+      },
+      modified: {
+        background: "[color-mix(in srgb, {colors.yellow} 18%, transparent)]",
+        color: "yellow",
+      },
+    },
+  },
+});
+
+const peekSnippetClass = css({
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  borderRadius: "control",
+  background: "bg",
+  overflowX: "auto",
+  fontFamily: "mono",
+  fontSize: "caption",
+  lineHeight: "[18px]",
+});
+
+const peekSnippetRowRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "baseline",
+    minWidth: "max-content",
+  },
+  variants: {
+    target: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 12%, transparent)]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    target: false,
+  },
+});
+
+const peekSnippetNumClass = css({
+  flexShrink: "[0]",
+  minWidth: "[3em]",
+  paddingBlock: "px",
+  paddingInline: "3",
+  textAlign: "right",
+  color: "text.muted",
+  userSelect: "none",
+  fontVariantNumeric: "tabular-nums",
+  borderRightWidth: "1px",
+  borderRightStyle: "solid",
+  borderRightColor: "border.muted",
+});
+
+const peekSnippetCodeClass = css({
+  flex: "[1]",
+  paddingBlock: "px",
+  paddingInline: "4",
+  whiteSpace: "pre",
+  color: "text",
+});
+
+const peekListClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "1",
+  maxHeight: "[240px]",
+  overflowY: "auto",
+});
+
+const peekCandidateRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: "4",
+    width: "full",
+    paddingBlock: "2",
+    paddingInline: "3",
+    border: "none",
+    borderRadius: "control",
+    background: "transparent",
+    color: "text",
+    textAlign: "left",
+    cursor: "pointer",
+    fontFamily: "mono",
+    fontSize: "caption",
+    lineHeight: "[18px]",
+    "&:hover": {
+      background: "bg.sunken",
+    },
+  },
+  variants: {
+    active: {
+      true: {
+        background: "bg.sunken",
+        boxShadow: "[inset 0 0 0 1px {colors.accent}]",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    active: false,
+  },
+});
+
+const peekCandidateLeftClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flexShrink: "[0]",
+});
+
+const peekCandidateLocClass = css({
+  fontFamily: "mono",
+  color: "text",
+});
+
+const peekCandidatePreviewClass = css({
+  flex: "[1]",
+  minWidth: "[0]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  color: "text.muted",
+});
+
+const peekEmptyClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  paddingBlock: "2",
+  paddingInline: "0",
+});
+
+const peekFooterClass = css({
+  display: "flex",
+  alignItems: "center",
+  gap: "4",
+  paddingBlockStart: "2",
+  borderTopWidth: "1px",
+  borderTopStyle: "solid",
+  borderTopColor: "border.muted",
+  color: "text.muted",
+  fontSize: "small",
+});
+
+const peekKeyClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+});
+
+const selectionActionsClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "1",
+  whiteSpace: "nowrap",
+});
 
 const SNIPPET_LINES = 6;
 export const MAX_LIST_HIGHLIGHT_REQUESTS = 8;
@@ -122,7 +351,7 @@ interface CodeCellText {
 const codeTextWalkerFilter: NodeFilter = {
   acceptNode(node: Node): number {
     if (node instanceof Element) {
-      if (node.classList.contains("marker") || node.classList.contains("chip-cluster")) {
+      if (node.classList.contains("marker") || node.hasAttribute("data-chip-cluster")) {
         return NodeFilter.FILTER_REJECT;
       }
       return NodeFilter.FILTER_SKIP;
@@ -609,16 +838,13 @@ const PrStatusBadge = ({
   if (status === "none") return null;
   if (status === "added") {
     return (
-      <span className={cx(styles["peek-badge"], styles["peek-badge-added"])} data-pr-status="added">
+      <span className={peekBadgeRecipe({ status: "added" })} data-pr-status="added">
         {compact ? "A" : `A added in this ${subject}`}
       </span>
     );
   }
   return (
-    <span
-      className={cx(styles["peek-badge"], styles["peek-badge-modified"])}
-      data-pr-status="modified"
-    >
+    <span className={peekBadgeRecipe({ status: "modified" })} data-pr-status="modified">
       {compact ? "M" : `M modified in this ${subject}`}
     </span>
   );
@@ -702,21 +928,15 @@ const DefinitionSnippet = ({
   }
 
   return (
-    <div className={styles["peek-snippet"]} data-definition-snippet="">
+    <div className={peekSnippetClass} data-definition-snippet="">
       {rows.map((row) => (
         <div
           key={row.line}
           data-snippet-line={row.line}
-          className={cx(
-            styles["peek-snippet-row"],
-            row.line === candidate.line && styles["peek-snippet-row-target"],
-          )}
+          className={peekSnippetRowRecipe({ target: row.line === candidate.line })}
         >
-          <span className={styles["peek-snippet-num"]}>{row.line}</span>
-          <span
-            className={styles["peek-snippet-code"]}
-            dangerouslySetInnerHTML={{ __html: row.html }}
-          />
+          <span className={peekSnippetNumClass}>{row.line}</span>
+          <span className={peekSnippetCodeClass} dangerouslySetInnerHTML={{ __html: row.html }} />
         </div>
       ))}
     </div>
@@ -742,16 +962,16 @@ const CandidateLinePreview = ({
   if (rawHtml !== undefined) {
     return (
       <span
-        className={styles["peek-candidate-preview"]}
+        className={peekCandidatePreviewClass}
         dangerouslySetInnerHTML={{ __html: sanitizeHtml(rawHtml.trim()) }}
       />
     );
   }
   if (plainText !== undefined) {
-    return <span className={styles["peek-candidate-preview"]}>{plainText.trim()}</span>;
+    return <span className={peekCandidatePreviewClass}>{plainText.trim()}</span>;
   }
   return (
-    <span className={styles["peek-candidate-preview"]}>
+    <span className={peekCandidatePreviewClass}>
       {candidate.kind} {candidate.name}
     </span>
   );
@@ -875,24 +1095,24 @@ export const DefinitionPeekCard = ({
       role="dialog"
       aria-label={`Definition of ${effectiveName}`}
       position={target.position}
-      className={styles["peek-surface"]}
+      variant="peek"
       onPointerEnter={NOOP}
       onPointerLeave={NOOP}
     >
       <div ref={cardRef} data-definition-peek="">
         {query.isPending ? (
-          <div className={styles["peek-header"]}>
+          <div className={peekHeaderClass}>
             <LoadingLine text={`Looking up ${effectiveName}…`} size="sm" />
-            <div className={styles["peek-actions"]}>
+            <div className={peekActionsClass}>
               <Button variant="ghost" onClick={handleFindUses}>
                 Find uses
               </Button>
             </div>
           </div>
         ) : query.isError ? (
-          <div className={styles["peek-header"]}>
-            <span className={styles["peek-empty"]}>Could not look up {effectiveName}</span>
-            <div className={styles["peek-actions"]}>
+          <div className={peekHeaderClass}>
+            <span className={peekEmptyClass}>Could not look up {effectiveName}</span>
+            <div className={peekActionsClass}>
               <Button variant="ghost" onClick={() => void query.refetch()}>
                 Retry
               </Button>
@@ -903,19 +1123,19 @@ export const DefinitionPeekCard = ({
           </div>
         ) : single ? (
           <>
-            <div className={styles["peek-header"]}>
-              <div className={styles["peek-header-main"]}>
-                <span className={styles["peek-label"]}>Definition</span>
-                <span className={styles["peek-kind"]}>{single.kind}</span>
-                <code className={styles["peek-path"]}>
+            <div className={peekHeaderClass}>
+              <div className={peekHeaderMainClass}>
+                <span className={peekLabelClass}>Definition</span>
+                <span className={peekKindClass}>{single.kind}</span>
+                <code className={peekPathClass}>
                   {single.path}:{single.line}
                 </code>
                 <PrStatusBadge status={single.prStatus} subject={subject} />
                 {single.match === "name" && (
-                  <span className={styles["peek-label"]}>· matched by name</span>
+                  <span className={peekLabelClass}>· matched by name</span>
                 )}
               </div>
-              <div className={styles["peek-actions"]}>
+              <div className={peekActionsClass}>
                 <Button
                   variant="ghost"
                   onClick={(event) => handleOpen(single, event.metaKey || event.ctrlKey)}
@@ -931,11 +1151,11 @@ export const DefinitionPeekCard = ({
           </>
         ) : candidates.length > 1 ? (
           <>
-            <div className={styles["peek-header"]}>
-              <div className={styles["peek-header-main"]}>
-                <span className={styles["peek-title"]}>
+            <div className={peekHeaderClass}>
+              <div className={peekHeaderMainClass}>
+                <span className={peekTitleClass}>
                   {candidates.length} definitions named{" "}
-                  <code className={styles["peek-ident"]}>{effectiveName}</code>
+                  <code className={peekIdentClass}>{effectiveName}</code>
                   {allNameMatches ? " · matched by name" : ""}
                   {query.data && !query.data.complete
                     ? query.data.filesCapped
@@ -944,13 +1164,13 @@ export const DefinitionPeekCard = ({
                     : ""}
                 </span>
               </div>
-              <div className={styles["peek-actions"]}>
+              <div className={peekActionsClass}>
                 <Button variant="ghost" onClick={handleFindUses}>
                   Find uses
                 </Button>
               </div>
             </div>
-            <div className={styles["peek-list"]} role="listbox" aria-label="Definitions">
+            <div className={peekListClass} role="listbox" aria-label="Definitions">
               {candidates.map((cand, idx) => (
                 <button
                   key={`${cand.path}:${cand.line}:${cand.kind}:${idx}`}
@@ -958,20 +1178,17 @@ export const DefinitionPeekCard = ({
                   role="option"
                   aria-selected={idx === activeIndex}
                   data-candidate-index={idx}
-                  className={cx(
-                    styles["peek-candidate"],
-                    idx === activeIndex && styles["peek-candidate-active"],
-                  )}
+                  className={peekCandidateRecipe({ active: idx === activeIndex })}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={(event) => handleOpen(cand, event.metaKey || event.ctrlKey)}
                 >
-                  <span className={styles["peek-candidate-left"]}>
-                    <code className={styles["peek-candidate-loc"]}>
+                  <span className={peekCandidateLeftClass}>
+                    <code className={peekCandidateLocClass}>
                       {cand.path}:{cand.line}
                     </code>
                     <PrStatusBadge status={cand.prStatus} subject={subject} compact />
                     {!allNameMatches && (cand.match ?? "name") === "name" && (
-                      <span className={styles["peek-label"]}>matched by name</span>
+                      <span className={peekLabelClass}>matched by name</span>
                     )}
                   </span>
                   <CandidateLinePreview
@@ -984,39 +1201,39 @@ export const DefinitionPeekCard = ({
             </div>
           </>
         ) : (
-          <div className={styles["peek-header"]}>
-            <span className={styles["peek-empty"]}>
-              No definition found for <code className={styles["peek-ident"]}>{effectiveName}</code>
+          <div className={peekHeaderClass}>
+            <span className={peekEmptyClass}>
+              No definition found for <code className={peekIdentClass}>{effectiveName}</code>
             </span>
-            <div className={styles["peek-actions"]}>
+            <div className={peekActionsClass}>
               <Button variant="ghost" onClick={handleFindUses}>
                 Find uses
               </Button>
             </div>
           </div>
         )}
-        <div className={styles["peek-footer"]}>
+        <div className={peekFooterClass}>
           {candidates.length > 1 && (
-            <span className={styles["peek-key"]}>
+            <span className={peekKeyClass}>
               <Kbd>{`${formatChord({ key: "ArrowUp" })}${formatChord({ key: "ArrowDown" })}`}</Kbd>{" "}
               move
             </span>
           )}
           {candidates.length > 0 && (
             <>
-              <span className={styles["peek-key"]}>
+              <span className={peekKeyClass}>
                 <Kbd>{shortcutText("peek.open")}</Kbd>{" "}
                 {target.surface === "blob" ? "open" : "open in diff"}
               </span>
-              <span className={styles["peek-key"]}>
+              <span className={peekKeyClass}>
                 <Kbd>{shortcutText("peek.openSplit")}</Kbd> open in split
               </span>
             </>
           )}
-          <span className={styles["peek-key"]}>
+          <span className={peekKeyClass}>
             <Kbd>{shortcutText("peek.findUses")}</Kbd> find uses
           </span>
-          <span className={styles["peek-key"]}>
+          <span className={peekKeyClass}>
             <Kbd>{formatChord({ key: "Escape" })}</Kbd> close
           </span>
         </div>
@@ -1240,12 +1457,12 @@ const SelectionActionsBar = ({
       role="toolbar"
       aria-label={`Actions for ${target.token.ident.name}`}
       position={target.position}
-      className={styles["selection-actions-surface"]}
+      variant="selectionToolbar"
       onPointerEnter={NOOP}
       onPointerLeave={NOOP}
     >
       <div
-        className={styles["selection-actions"]}
+        className={selectionActionsClass}
         data-selection-actions=""
         onMouseDown={(event) => {
           event.preventDefault();

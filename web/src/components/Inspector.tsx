@@ -1,17 +1,97 @@
 import { useMemo, type ReactNode, type RefObject } from "react";
+import { cx, sva } from "styled-system/css";
 
+import { Tooltip } from "@/ui";
 import { resolveDrafts } from "../lib/drafts.ts";
 import { inboxProgress } from "../lib/inbox.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 import { useNotes, useReview, useSession } from "../queries.ts";
 import { setInspectorTab, useUi, type InspectorTab } from "../store.ts";
-import { cx } from "../lib/cx.ts";
 import { ConversationPane, conversationAriaLabel } from "./ConversationPane.tsx";
 import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
-import { Tooltip } from "./Tooltip.tsx";
 import { CommentDiscussionIcon, InboxIcon, NoteIcon } from "./icons.tsx";
-import styles from "./Inspector.module.css";
+
+const inspectorRecipe = sva({
+  slots: ["insp", "icontabs", "tab", "badge", "badgeQuiet"],
+  base: {
+    insp: {
+      flex: "none",
+      display: "flex",
+      flexDirection: "column",
+      minHeight: "[0]",
+      minWidth: "[0]",
+      borderLeftWidth: "1px",
+      borderLeftStyle: "solid",
+      borderLeftColor: "hairline",
+      background: "bg.sunken",
+      outline: "[none]",
+    },
+    icontabs: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: "1",
+      height: "[30px]",
+      flex: "none",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "hairline",
+      background: "bg.sunken",
+    },
+    tab: {
+      width: "[30px]",
+      height: "controlSm",
+      borderRadius: "sm",
+      display: "grid",
+      placeItems: "center",
+      color: "text.muted",
+      position: "relative",
+      background: "transparent",
+      borderWidth: "0",
+      cursor: "pointer",
+      padding: "0",
+      "&:hover": {
+        color: "text",
+        background: "control.hover",
+      },
+      '&[aria-selected="true"]': {
+        color: "accent",
+      },
+      '&[aria-selected="true"]::after': {
+        content: '""',
+        position: "absolute",
+        left: "3.5",
+        right: "3.5",
+        // oxlint-disable-next-line @pandacss/prefer-token -- -4px bottom offset sits on tab bar hairline
+        bottom: "[-4px]",
+        // oxlint-disable-next-line @pandacss/prefer-token -- 2px indicator height
+        height: "[2px]",
+        background: "accent",
+        // oxlint-disable-next-line @pandacss/prefer-token -- 1px active indicator radius
+        borderRadius: "[1px]",
+      },
+    },
+    badge: {
+      position: "absolute",
+      top: "px",
+      right: "px",
+      fontSize: "2xs",
+      fontWeight: "semibold",
+      background: "red",
+      color: "red.fg",
+      borderRadius: "control",
+      paddingBlock: "0",
+      paddingInline: "1.5",
+      lineHeight: "[12px]",
+    },
+    badgeQuiet: {
+      background: "text.muted",
+    },
+  },
+});
+
+const inspectorClasses = inspectorRecipe();
 
 export interface InspectorProps {
   width?: number;
@@ -37,34 +117,26 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
 
   return (
     <aside
-      className={cx("insp inspector-pane conversation-pane", styles["insp"])}
+      data-inspector=""
+      className={inspectorClasses.insp}
       aria-label="Inspector"
       tabIndex={-1}
       ref={paneRef}
       style={width !== undefined ? { width: `${width}px` } : undefined}
     >
-      <div
-        className={cx("icontabs insp-tabs", styles["icontabs"])}
-        role="tablist"
-        aria-label="Inspector tabs"
-      >
+      <div className={inspectorClasses.icontabs} role="tablist" aria-label="Inspector tabs">
         <Tooltip content={withShortcut("Conversation", "pr.toggleConversation")}>
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === "convo"}
             aria-label={conversationAriaLabel(conversationCount)}
-            className={cx(
-              "insp-tab",
-              activeTab === "convo" && "on",
-              styles["insp-tab"],
-              activeTab === "convo" && styles["on"],
-            )}
+            className={inspectorClasses.tab}
             onClick={() => setInspectorTab("convo")}
           >
             <CommentDiscussionIcon />
             {conversationCount > 0 && (
-              <span className={cx("n quiet", styles["n"], styles["quiet"])}>
+              <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
                 {conversationCount}
               </span>
             )}
@@ -76,20 +148,17 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             role="tab"
             aria-selected={activeTab === "inbox"}
             aria-label={`Review inbox${unresolvedCount > 0 ? `, ${unresolvedCount} unresolved` : ""}${draftCount > 0 ? `, ${draftCount} draft${draftCount === 1 ? "" : "s"}` : ""}`}
-            className={cx(
-              "insp-tab",
-              activeTab === "inbox" && "on",
-              styles["insp-tab"],
-              activeTab === "inbox" && styles["on"],
-            )}
+            className={inspectorClasses.tab}
             onClick={() => setInspectorTab("inbox")}
           >
             <InboxIcon />
             {unresolvedCount > 0 ? (
-              <span className={cx("n", styles["n"])}>{unresolvedCount}</span>
+              <span className={inspectorClasses.badge}>{unresolvedCount}</span>
             ) : (
               draftCount > 0 && (
-                <span className={cx("n quiet", styles["n"], styles["quiet"])}>{draftCount}</span>
+                <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
+                  {draftCount}
+                </span>
               )
             )}
           </button>
@@ -100,38 +169,25 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             role="tab"
             aria-selected={activeTab === "notes"}
             aria-label={`Notes${notesCount > 0 ? `, ${notesCount} note${notesCount === 1 ? "" : "s"}` : ""}`}
-            className={cx(
-              "insp-tab",
-              activeTab === "notes" && "on",
-              styles["insp-tab"],
-              activeTab === "notes" && styles["on"],
-            )}
+            className={inspectorClasses.tab}
             onClick={() => setInspectorTab("notes")}
           >
             <NoteIcon />
             {notesCount > 0 && (
-              <span className={cx("n quiet", styles["n"], styles["quiet"])}>{notesCount}</span>
+              <span className={cx(inspectorClasses.badge, inspectorClasses.badgeQuiet)}>
+                {notesCount}
+              </span>
             )}
           </button>
         </Tooltip>
       </div>
 
-      {activeTab === "convo" && (
-        <ConversationPane className={cx("insp-convo", styles["insp-convo"])} />
-      )}
+      {activeTab === "convo" && <ConversationPane inInspector />}
       {activeTab === "inbox" && (
-        <InboxPanel
-          open={true}
-          className={cx("insp-inbox", styles["insp-inbox"])}
-          onClose={() => setInspectorTab("convo")}
-        />
+        <InboxPanel open={true} inInspector onClose={() => setInspectorTab("convo")} />
       )}
       {activeTab === "notes" && (
-        <NotesPanel
-          open={true}
-          className={cx("insp-notes", styles["insp-notes"])}
-          onClose={() => setInspectorTab("convo")}
-        />
+        <NotesPanel open={true} inInspector onClose={() => setInspectorTab("convo")} />
       )}
     </aside>
   );

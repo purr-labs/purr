@@ -1,24 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ChurnPayload } from "@purr/api-types";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-
-import { ChurnWidget } from "./ChurnWidget.tsx";
-
-const currentDir = dirname(fileURLToPath(import.meta.url));
-const churnCss = readFileSync(join(currentDir, "ChurnWidget.module.css"), "utf-8");
-
-const churnRuleBody = (selector: string, source: string = churnCss): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
-  if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
-  return match[1] ?? "";
-};
+import { ChurnWidget, churnTooltipRecipe } from "./ChurnWidget.tsx";
 
 const findWidget = (container: HTMLElement): HTMLElement => {
-  const widget = container.querySelector<HTMLElement>(".churn-widget");
+  const widget = container.querySelector<HTMLElement>("[data-churn-widget]");
   if (!widget) throw new Error("churn widget not found");
   return widget;
 };
@@ -80,11 +66,11 @@ describe("ChurnWidget", () => {
   });
 
   it("renders the tooltip on an opaque surface (not transparent)", () => {
-    const surface = churnRuleBody(".churn-tooltip");
-    expect(surface).toMatch(/background:\s*var\(--bg-raised\)/);
-    expect(surface).toMatch(/border:\s*1px solid var\(--hairline\)/);
-    expect(surface).toMatch(/border-radius:\s*var\(--r-md\)/);
-    expect(surface).toMatch(/box-shadow:\s*var\(--shadow-pop\)/);
+    const raw = churnTooltipRecipe.raw();
+    expect(raw.background).toBe("bg.raised");
+    expect(raw.borderColor).toBe("hairline");
+    expect(raw.borderRadius).toBe("md");
+    expect(raw.boxShadow).toBe("pop");
   });
 
   it("with a breakdown, is keyboard-focusable (there's a tooltip to reveal)", () => {
@@ -165,7 +151,7 @@ describe("ChurnWidget", () => {
     );
     fireEvent.mouseEnter(findWidget(container));
     const tooltip = screen.getByRole("tooltip");
-    expect(tooltip.querySelectorAll(".churn-tooltip-files li")).toHaveLength(10);
+    expect(tooltip.querySelectorAll("[data-churn-files] li")).toHaveLength(10);
     expect(tooltip.textContent).toContain("+4 more");
   });
 
@@ -186,7 +172,7 @@ describe("ChurnWidget", () => {
         <ChurnWidget additions={2} deletions={0} breakdown={minimalBreakdown} />
       </>,
     );
-    const widgets = document.querySelectorAll<HTMLElement>(".churn-widget");
+    const widgets = document.querySelectorAll<HTMLElement>("[data-churn-widget]");
     expect(widgets).toHaveLength(2);
     fireEvent.mouseEnter(widgets[0]!);
     fireEvent.mouseEnter(widgets[1]!);
@@ -210,7 +196,7 @@ describe("ChurnWidget", () => {
     fireEvent.mouseEnter(findWidget(container));
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).toContain("By file type");
-    const rows = tooltip.querySelectorAll(".churn-tooltip-suffixes li");
+    const rows = tooltip.querySelectorAll("[data-churn-suffixes] li");
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain(".ts");
     expect(rows[0]?.textContent).toContain("2 files");
@@ -230,7 +216,7 @@ describe("ChurnWidget", () => {
     fireEvent.mouseEnter(findWidget(container));
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).not.toContain("By file type");
-    expect(tooltip.querySelectorAll(".churn-tooltip-suffixes li")).toHaveLength(0);
+    expect(tooltip.querySelectorAll("[data-churn-suffixes] li")).toHaveLength(0);
   });
 
   it("hides the 'By file type' section when there are no suffixes at all", () => {
@@ -261,7 +247,7 @@ describe("ChurnWidget", () => {
     );
     fireEvent.mouseEnter(findWidget(container));
     const tooltip = screen.getByRole("tooltip");
-    const rows = tooltip.querySelectorAll(".churn-tooltip-suffixes li");
+    const rows = tooltip.querySelectorAll("[data-churn-suffixes] li");
     expect(rows).toHaveLength(3);
     expect(rows[2]?.textContent).toContain("other");
     expect(rows[2]?.textContent).toContain("5 files");
@@ -302,8 +288,15 @@ describe("ChurnWidget", () => {
     it("positions the tooltip fixed, below the trigger when there's room", () => {
       setViewport(1200, 800);
       mockRects({
-        ".churn-widget": { top: 100, left: 50, bottom: 120, right: 150, width: 100, height: 20 },
-        ".churn-tooltip": { width: 220, height: 80 },
+        "[data-churn-widget]": {
+          top: 100,
+          left: 50,
+          bottom: 120,
+          right: 150,
+          width: 100,
+          height: 20,
+        },
+        "[data-churn-tooltip]": { width: 220, height: 80 },
       });
       const { container } = render(
         <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
@@ -313,14 +306,21 @@ describe("ChurnWidget", () => {
       expect(tooltip.style.position).toBe("fixed");
       expect(tooltip.style.top).toBe("120px"); // trigger.bottom
       expect(tooltip.style.left).toBe("50px"); // trigger.left
-      expect(tooltip.className).not.toContain("churn-tooltip-above");
+      expect(tooltip.hasAttribute("data-above")).toBe(false);
     });
 
     it("flips above the trigger when there's no room below", () => {
       setViewport(1200, 200);
       mockRects({
-        ".churn-widget": { top: 150, left: 50, bottom: 170, right: 150, width: 100, height: 20 },
-        ".churn-tooltip": { width: 220, height: 80 },
+        "[data-churn-widget]": {
+          top: 150,
+          left: 50,
+          bottom: 170,
+          right: 150,
+          width: 100,
+          height: 20,
+        },
+        "[data-churn-tooltip]": { width: 220, height: 80 },
       });
       const { container } = render(
         <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
@@ -329,14 +329,21 @@ describe("ChurnWidget", () => {
       const tooltip = screen.getByRole("tooltip");
       // bottom(170) + height(80) = 250 > innerHeight(200) -> flips above.
       expect(tooltip.style.top).toBe("70px"); // trigger.top(150) - height(80)
-      expect(tooltip.className).toContain("churn-tooltip-above");
+      expect(tooltip.hasAttribute("data-above")).toBe(true);
     });
 
     it("clamps left/right into the viewport with a margin", () => {
       setViewport(300, 800);
       mockRects({
-        ".churn-widget": { top: 100, left: 250, bottom: 120, right: 350, width: 100, height: 20 },
-        ".churn-tooltip": { width: 220, height: 80 },
+        "[data-churn-widget]": {
+          top: 100,
+          left: 250,
+          bottom: 120,
+          right: 350,
+          width: 100,
+          height: 20,
+        },
+        "[data-churn-tooltip]": { width: 220, height: 80 },
       });
       const { container } = render(
         <ChurnWidget additions={1} deletions={0} breakdown={minimalBreakdown} />,
@@ -394,7 +401,7 @@ describe("ChurnWidget", () => {
       );
       fireEvent.mouseEnter(findWidget(container));
       const tooltip = screen.getByRole("tooltip");
-      const filesList = tooltip.querySelector(".churn-tooltip-files");
+      const filesList = tooltip.querySelector("[data-churn-files]");
       if (!filesList) throw new Error("generated-files list not found");
 
       // Scrolling the list INSIDE the tooltip must not be mistaken for the
@@ -436,11 +443,18 @@ describe("ChurnWidget", () => {
         // above it (no room below in a 300px-tall viewport).
         const tooltipSize = { width: 220, height: 50 };
         mockRects({
-          ".churn-widget": { top: 260, left: 50, bottom: 280, right: 150, width: 100, height: 20 },
+          "[data-churn-widget]": {
+            top: 260,
+            left: 50,
+            bottom: 280,
+            right: 150,
+            width: 100,
+            height: 20,
+          },
         });
         vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
           function (this: HTMLElement) {
-            if (this.matches(".churn-widget")) {
+            if (this.matches("[data-churn-widget]")) {
               return domRect({
                 top: 260,
                 left: 50,
@@ -450,7 +464,7 @@ describe("ChurnWidget", () => {
                 height: 20,
               });
             }
-            if (this.matches(".churn-tooltip")) return domRect(tooltipSize);
+            if (this.matches("[data-churn-tooltip]")) return domRect(tooltipSize);
             return domRect({});
           },
         );
@@ -462,7 +476,7 @@ describe("ChurnWidget", () => {
         const tooltip = screen.getByRole("tooltip");
         // Flipped above: top = trigger.top(260) - height(50) = 210.
         expect(tooltip.style.top).toBe("210px");
-        expect(tooltip.className).toContain("churn-tooltip-above");
+        expect(tooltip.hasAttribute("data-above")).toBe(true);
 
         // Content grows (e.g. a mid-hover session refresh adds rows) —
         // without a re-measure this would stay at top:210, so the taller
@@ -480,10 +494,20 @@ describe("ChurnWidget", () => {
     });
   });
 
-  describe("churn breakdown tooltip colors", () => {
-    it("pins green and red on .churn-tooltip .plus and .minus", () => {
-      expect(churnRuleBody(".churn-tooltip .plus")).toMatch(/color:\s*var\(--green\)/);
-      expect(churnRuleBody(".churn-tooltip .minus")).toMatch(/color:\s*var\(--red\)/);
+  describe("churn breakdown tooltip markers", () => {
+    it("marks plus and minus spans with data-churn-plus and data-churn-minus inside the tooltip", () => {
+      const breakdown: ChurnPayload = {
+        handwritten: { additions: 10, deletions: 4 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      };
+      const { container } = render(
+        <ChurnWidget additions={10} deletions={4} breakdown={breakdown} />,
+      );
+      fireEvent.mouseEnter(findWidget(container));
+      const tooltip = screen.getByRole("tooltip");
+      expect(tooltip.querySelector("[data-churn-plus]")?.textContent).toBe("+10");
+      expect(tooltip.querySelector("[data-churn-minus]")?.textContent).toBe("−4");
     });
   });
 });

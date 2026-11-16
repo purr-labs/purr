@@ -1499,7 +1499,7 @@ describe("FilePane checkbox indeterminate state", () => {
       </QueryClientProvider>,
     );
 
-    const check = document.querySelector<HTMLInputElement>("input.file-check");
+    const check = document.querySelector<HTMLInputElement>("input[data-file-check]");
     expect(check).toBeTruthy();
     expect(check?.indeterminate).toBe(true);
     expect(check?.checked).toBe(false);

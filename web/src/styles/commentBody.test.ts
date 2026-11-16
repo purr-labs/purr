@@ -22,7 +22,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const read = (name: string): string => readFileSync(join(dirname(__filename), name), "utf-8");
-const css = read("conversation.css") + read("diff.css");
+const css = read("prose.css") + read("diff-canvas.css");
 
 /** The declaration block for `selector`, or a thrown error naming it. */
 const ruleBody = (selector: string, source: string = css): string => {
@@ -190,12 +190,16 @@ describe("comment body constructs that could not previously render", () => {
 });
 
 describe("comment body selection", () => {
-  it("transforms every box holding a comment body, so WebKit paints only the selected text", () => {
-    expect(
-      decl(
-        ruleBody(".comment-card,\n.timeline-event,\n.overview-description-section"),
-        "transform",
-      ),
-    ).toBe("translate(0)");
+  it("transforms comment cards, timeline events, and description sections so WebKit paints only selected text", () => {
+    const diffPane = readFileSync(
+      join(dirname(__filename), "..", "components", "DiffPane.tsx"),
+      "utf-8",
+    );
+    expect(diffPane).toContain('transform: "[translate(0)]"');
+    const convo = readFileSync(
+      join(dirname(__filename), "..", "components", "ConversationPane.tsx"),
+      "utf-8",
+    );
+    expect(convo).toContain('transform: "[translate(0)]"');
   });
 });

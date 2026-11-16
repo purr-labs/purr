@@ -37,11 +37,175 @@ import {
 } from "../store.ts";
 import { registerPane } from "../navRegistry.ts";
 import { openCommitSession } from "../actions.ts";
+import { css, cva, sva } from "styled-system/css";
+import { Badge, Button, EmptyState, HStack, IconButton, Text, Toggle } from "@/ui";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./BlobPane.module.css";
-import { Notice } from "../styles/notice.tsx";
+import { Notice } from "@/ui";
+
+const blobPaneRecipe = sva({
+  slots: [
+    "container",
+    "header",
+    "pinIcon",
+    "scrollArea",
+    "table",
+    "lineno",
+    "code",
+    "blameCell",
+    "blameBlock",
+    "blameSha",
+    "blameAuthor",
+  ],
+  base: {
+    container: {
+      display: "flex",
+      flexDirection: "column",
+      height: "full",
+      width: "full",
+      overflow: "hidden",
+      background: "bg",
+      boxSizing: "border-box",
+    },
+    header: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingBlock: "3",
+      paddingInline: "5",
+      background: "bg.sunken",
+      borderBottomWidth: "1px",
+      borderBottomStyle: "solid",
+      borderBottomColor: "border.muted",
+      fontSize: "small",
+      minHeight: "renderedRawToolbarH",
+      boxSizing: "border-box",
+      flexShrink: "0",
+    },
+    pinIcon: {
+      color: "accent",
+      display: "flex",
+      alignItems: "center",
+      flexShrink: "0",
+    },
+    scrollArea: {
+      flex: "[1]",
+      overflow: "auto",
+      position: "relative",
+      background: "bg",
+      "& > [data-find-document]": {
+        paddingBottom: "[var(--find-tail, 0px)]",
+      },
+      "&[data-find-open] > [data-find-document]": {
+        // oxlint-disable-next-line @pandacss/prefer-token -- runtime find-bar CSS variable expression
+        paddingBottom:
+          "[max(var(--find-bar-h, 64px), calc(var(--find-pane-h, 0px) / 2), var(--find-tail, 0px))]",
+      },
+    },
+    table: {
+      width: "full",
+      borderCollapse: "collapse",
+      fontFamily: "mono",
+      fontSize: "code",
+      lineHeight: "[20px]",
+    },
+    lineno: {
+      width: "[50px]",
+      minWidth: "[50px]",
+      maxWidth: "[50px]",
+      textAlign: "right",
+      paddingBlock: "0",
+      paddingInline: "4",
+      userSelect: "none",
+      color: "[color-mix(in srgb, {colors.text.muted} 75%, transparent)]",
+      borderRightWidth: "1px",
+      borderRightStyle: "solid",
+      borderRightColor: "border.muted",
+      verticalAlign: "top",
+      fontSize: "small",
+    },
+    code: {
+      paddingBlock: "0",
+      paddingInline: "5",
+      whiteSpace: "pre",
+      overflowWrap: "normal",
+      verticalAlign: "top",
+      color: "text",
+    },
+    blameCell: {
+      width: "[1%]",
+      whiteSpace: "nowrap",
+      paddingBlock: "0",
+      paddingInline: "4",
+      fontSize: "small",
+      color: "text.muted",
+      borderRightWidth: "1px",
+      borderRightStyle: "solid",
+      borderRightColor: "border.muted",
+      verticalAlign: "top",
+    },
+    blameBlock: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "3",
+    },
+    blameSha: {
+      fontFamily: "mono",
+    },
+    blameAuthor: {
+      maxWidth: "[10em]",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+    },
+  },
+});
+
+const blobClasses = blobPaneRecipe();
+
+const blobRowRecipe = cva({
+  base: {},
+  variants: {
+    target: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 18%, transparent)]",
+        "& td[data-lineno]": {
+          color: "accent",
+          fontWeight: "semibold",
+        },
+      },
+      false: {},
+    },
+    added: {
+      true: {
+        background: "add.bg",
+        "& td[data-lineno]": {
+          background: "add.gutter",
+          color: "green",
+          fontWeight: "semibold",
+        },
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    target: false,
+    added: false,
+  },
+});
+
+const emptyWrapperClass = css({
+  height: "full",
+});
+
+const headerLeftClass = css({
+  minWidth: "[0]",
+  overflow: "hidden",
+});
+
+const headerActionsClass = css({
+  flexShrink: "0",
+});
 
 export interface BlobPaneProps {
   panelId: string;
@@ -120,43 +284,42 @@ const BlobRow = memo(function BlobRow({
   const kept = useCachedLineBefore(ask);
   const why =
     kept?.kind === "none" ? NONE[kept.reason] : blamed?.noEarlier ? NONE[blamed.noEarlier] : null;
-  const rowClass = [isTarget ? styles.targetLine : "", isAdded ? styles.diffAddedLine : ""]
-    .filter(Boolean)
-    .join(" ");
+  const rowClass = isTarget || isAdded ? blobRowRecipe({ target: isTarget, added: isAdded }) : "";
 
   return (
     <tr key={lineNum} ref={isTarget ? targetLineRef : undefined} className={rowClass || undefined}>
       {blameOn && (
-        <td className={styles.blameCell}>
+        <td className={blobClasses.blameCell}>
           {blockStart && blamed && (
-            <span className={styles.blameBlock}>
+            <span className={blobClasses.blameBlock}>
               <Tooltip content={blamed.summary}>
-                <span className={styles.blameSha}>
+                <span className={blobClasses.blameSha}>
                   {blamed.shallow ? `≤ ${blamed.short}` : blamed.short}
                 </span>
               </Tooltip>
-              <span className={styles.blameAuthor}>{blamed.author}</span>
+              <span className={blobClasses.blameAuthor}>{blamed.author}</span>
               <Tooltip content={why ?? "Blame before this change"}>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-ghost"
+                <IconButton
+                  variant="ghost"
+                  size="xs"
                   aria-label="Blame before this change"
                   disabled={why !== null}
                   onClick={() => void blameBefore(blamed)}
-                >
-                  <Undo2 size={12} />
-                </button>
+                  icon={<Undo2 size={12} />}
+                />
               </Tooltip>
             </span>
           )}
         </td>
       )}
-      <td className={styles.lineno}>{lineNum}</td>
+      <td data-lineno="" className={blobClasses.lineno}>
+        {lineNum}
+      </td>
       <td
         data-code-cell
         data-side="RIGHT"
         data-line={lineNum}
-        className={styles.code}
+        className={blobClasses.code}
         dangerouslySetInnerHTML={innerHtml}
       />
       {hasOccurrenceMark(marksKey) && (
@@ -386,8 +549,8 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
 
   if (!panel || !path || !rev || !place) {
     return (
-      <div className={styles.container}>
-        <div className={styles.emptyState}>No file or revision specified.</div>
+      <div className={blobClasses.container}>
+        <EmptyState>No file or revision specified.</EmptyState>
       </div>
     );
   }
@@ -404,7 +567,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     <div
       ref={paneRef}
       data-panel-id={panelId}
-      className={styles.container}
+      className={blobClasses.container}
       role="region"
       aria-label={`${path} at ${shortRev}`}
       onPointerDownCapture={() => {
@@ -416,74 +579,70 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
         }
       }}
     >
-      <header className={styles.header}>
-        <div className={styles.headerLeft}>
+      <header className={blobClasses.header}>
+        <HStack gap="4" className={headerLeftClass}>
           <Tooltip content="Pinned snapshot (immune to PR scope changes)">
-            <span className={styles.pinIcon} aria-label="Pinned snapshot">
+            <span className={blobClasses.pinIcon} aria-label="Pinned snapshot">
               <Pin size={14} />
             </span>
           </Tooltip>
-          <span className={styles.path} title={path}>
+          <Text size="small" weight="semibold" truncate title={path}>
             {path}
-          </span>
-          <span className={styles.revBadge}>@{shortRev}</span>
+          </Text>
+          <Badge tone="neutral" mono size="sm">
+            @{shortRev}
+          </Badge>
           {commitAddedLines.size > 0 && (
-            <span className={styles.diffBadge}>+{commitAddedLines.size} in this commit</span>
+            <Badge tone="success" mono size="sm">
+              +{commitAddedLines.size} in this commit
+            </Badge>
           )}
-        </div>
-        <div className={styles.headerActions}>
+        </HStack>
+        <HStack gap="3" className={headerActionsClass}>
           {visits.stack.length > 1 && (
             <>
               <Tooltip content="Back to the previous place you opened">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
+                <IconButton
+                  variant="ghost"
+                  size="sm"
                   aria-label="Back"
                   disabled={visits.at === 0}
                   onClick={() => step(-1)}
-                >
-                  <ArrowLeft size={14} />
-                </button>
+                  icon={<ArrowLeft size={14} />}
+                />
               </Tooltip>
               <Tooltip content="Forward to the next place you opened">
-                <button
-                  type="button"
-                  className="btn btn-ghost"
+                <IconButton
+                  variant="ghost"
+                  size="sm"
                   aria-label="Forward"
                   disabled={visits.at >= visits.stack.length - 1}
                   onClick={() => step(1)}
-                >
-                  <ArrowRight size={14} />
-                </button>
+                  icon={<ArrowRight size={14} />}
+                />
               </Tooltip>
             </>
           )}
           <Tooltip content={blameOn ? "Hide blame" : "Who last changed each line"}>
-            <button
-              type="button"
-              className="btn btn-ghost btn-labelled"
-              aria-pressed={blameOn}
-              onClick={() => setBlameOn(!blameOn)}
-            >
+            <Toggle variant="ghost" pressed={blameOn} onPressedChange={setBlameOn}>
               <History size={14} />
               <span>Blame</span>
-            </button>
+            </Toggle>
           </Tooltip>
           <Tooltip content="This commit's changes, in a commit tab">
-            <button type="button" className="btn btn-ghost btn-labelled" onClick={handleOpenCommit}>
+            <Button variant="ghost" size="sm" onClick={handleOpenCommit}>
               <GitCommit size={14} />
               <span>Open commit</span>
-            </button>
+            </Button>
           </Tooltip>
-          <button
-            type="button"
-            className="btn btn-ghost"
+          <IconButton
+            variant="ghost"
+            size="sm"
             onClick={() => closePanelById(panelId)}
             aria-label="Close snapshot panel"
-          >
-            <X size={14} />
-          </button>
-        </div>
+            icon={<X size={14} />}
+          />
+        </HStack>
       </header>
 
       {place.notice && <Notice>{place.notice}</Notice>}
@@ -495,13 +654,9 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           ) : (
             <>
               <span>Couldn't load blame: {blame.error.message}</span>{" "}
-              <button
-                type="button"
-                className="btn btn-xs btn-ghost"
-                onClick={() => void blame.refetch()}
-              >
+              <Button variant="ghost" size="sm" onClick={() => void blame.refetch()}>
                 Retry
-              </button>
+              </Button>
             </>
           )}
         </Notice>
@@ -520,42 +675,43 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                   ` (${blame.data.ignoredUnavailable} not downloaded, so not ignored)`}
               </span>
             )}{" "}
-            <button
-              type="button"
-              className="btn btn-xs btn-ghost"
-              onClick={() => setShowIgnored(!showIgnored)}
-            >
+            <Button variant="ghost" size="sm" onClick={() => setShowIgnored(!showIgnored)}>
               {showIgnored ? "Hide ignored changes" : "Show ignored changes"}
-            </button>
+            </Button>
           </Notice>
         )}
       <div
-        className={styles.scrollArea}
+        className={blobClasses.scrollArea}
         ref={scroller}
         data-find-root
         data-find-open={findOpen || undefined}
       >
-        <div data-find-document>
+        <div
+          data-find-document
+          className={
+            query.isPending || query.isError || query.data?.binary ? emptyWrapperClass : undefined
+          }
+        >
           {query.isPending && (
-            <div className={styles.emptyState}>
+            <EmptyState>
               <LoadingLine text="Loading historical snapshot…" />
-            </div>
+            </EmptyState>
           )}
           {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
-            <div className={styles.emptyState}>
+            <EmptyState>
               {isSnapshotChangedError(query.error)
                 ? SNAPSHOT_CHANGED_NOTICE
                 : `Failed to load file at ${shortRev}: ${query.error.message}`}
-            </div>
+            </EmptyState>
           )}
           {query.data && query.data.binary && (
-            <div className={styles.emptyState}>Binary file cannot be displayed in text viewer.</div>
+            <EmptyState>Binary file cannot be displayed in text viewer.</EmptyState>
           )}
           {(!query.isError || isSnapshotChangedError(query.error)) &&
             query.data &&
             !query.data.binary && (
               <table
-                className={styles.table}
+                className={blobClasses.table}
                 data-owner={owner}
                 data-repo={repo}
                 data-panel-id={panelId}

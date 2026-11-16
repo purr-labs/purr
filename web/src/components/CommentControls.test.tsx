@@ -13,7 +13,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { Sheet } from "../ui/Sheet/Sheet.tsx";
-import { CommentControls, ThreadActions } from "./CommentControls.tsx";
+import { CommentControls, ThreadActions, commentControlsRecipe } from "./CommentControls.tsx";
 
 const noop = (): void => {};
 
@@ -137,6 +137,11 @@ describe("CommentControls", () => {
 
     const deletingBtn = await screen.findByRole("button", { name: "Deleting…" });
     expect(deletingBtn.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("lifts comment-controls menu positioner to --z-popover-layer so menus open above Sheet and InboxPanel", () => {
+    const raw = commentControlsRecipe.raw();
+    expect(raw.menuLayer).toMatchObject({ zIndex: "popoverLayer" });
   });
 });
 

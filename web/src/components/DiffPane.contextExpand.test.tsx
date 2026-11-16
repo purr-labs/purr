@@ -262,7 +262,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
       await screen.findByText("L4");
       // Before the rows arrive the thread is "still locating", never listed as unplaced.
-      expect(document.querySelector(".unplaced-reason")).toBeNull();
+      expect(document.querySelector("[data-unplaced-reason]")).toBeNull();
       await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
       expect(requested).toEqual(["lines head-sha 17-23"]);
       expect(rowText("RIGHT:20")).toContain("L20");
@@ -274,7 +274,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       expect(heads).toHaveLength(2);
       expect(heads[0]).toContain("fn a()");
       expect(heads[1]).toContain("context expanded around a comment");
-      expect(document.querySelector(".unplaced-threads")).toBeNull();
+      expect(document.querySelector("[data-unplaced-threads]")).toBeNull();
     });
 
     it("a thread inside an existing hunk's margin extends that hunk — no duplicate rows", async () => {
@@ -311,7 +311,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       // Head's line 6 was inserted after C1 — the map has no line for it.
       renderScope(C1, C1_DIFF, [makeThread({ id: "T", line: 6, side: "RIGHT" })]);
       const reason = await screen.findByText(/This line isn't in commit c1oid00/);
-      expect(reason.className).toBe("unplaced-reason");
+      expect(reason.hasAttribute("data-unplaced-reason")).toBe(true);
       expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
       expect(requested).toEqual(["linemap"]);
     });
@@ -331,10 +331,10 @@ describe("context expansion around a thread on an unchanged line", () => {
       // route's cap). Nothing ever resolves that query again — `retry: false`,
       // `staleTime: Infinity` — so the thread must NOT be left mid-air.
       const reason = await screen.findByText(/the request for the context rows around it failed/);
-      expect(reason.className).toBe("unplaced-reason");
+      expect(reason.hasAttribute("data-unplaced-reason")).toBe(true);
       expect(requested).toEqual(["lines head-sha 17-23"]);
       expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
-      expect(document.querySelector(".unplaced-threads-pending")).toBeNull();
+      expect(document.querySelector("[data-unplaced-pending]")).toBeNull();
       expect(screen.queryByText(/still locating/)).toBeNull();
       // The sentence promises a retry; the button has to deliver one.
       fail.ranges = [];
@@ -343,8 +343,8 @@ describe("context expansion around a thread on an unchanged line", () => {
       });
       await waitFor(() => expect(threadUnder("RIGHT:20")).toContain("a comment"));
       expect(rowText("RIGHT:20")).toContain("L20");
-      expect(document.querySelector(".unplaced-threads")).toBeNull();
-      expect(document.querySelector(".unplaced-failed")).toBeNull();
+      expect(document.querySelector("[data-unplaced-threads]")).toBeNull();
+      expect(document.querySelector("[data-unplaced-failed]")).toBeNull();
       expect(requested).toEqual(["lines head-sha 17-23", "lines head-sha 17-23"]);
     });
 
@@ -353,7 +353,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       stubFetch(requested, { ranges: ["17-23"] });
       renderScope("head", HEAD_DIFF, [makeThread({ id: "T", line: 20, side: "RIGHT" })]);
       const live = await waitFor(() => {
-        const node = document.querySelector(".unplaced-failed");
+        const node = document.querySelector("[data-unplaced-failed]");
         expect(node).not.toBeNull();
         return node!;
       });
@@ -363,7 +363,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       expect(live.getAttribute("aria-live")).toBe("polite");
       expect(live.textContent).toContain("1 comment thread couldn't be located");
       expect(live.querySelector("button")?.textContent).toContain("Retry");
-      const details = document.querySelector("details.unplaced-threads")!;
+      const details = document.querySelector("details[data-unplaced-threads]")!;
       expect(details.contains(live)).toBe(false);
       expect(details.hasAttribute("open")).toBe(false);
     });
@@ -452,7 +452,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       // row" — but the binary branch renders no table at all, so it can only
       // be reported here.
       const reason = await screen.findByText(/This file is binary in the PR's current diff/);
-      expect(reason.className).toBe("unplaced-reason");
+      expect(reason.hasAttribute("data-unplaced-reason")).toBe(true);
       expect(screen.getByText(/1 comment thread on lines not in this view/)).toBeTruthy();
       expect(requested).toEqual([]);
       expect(screen.queryByText(/still locating/)).toBeNull();

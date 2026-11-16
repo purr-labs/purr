@@ -172,7 +172,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
 
     expect(document.querySelector("td.code.right.draft-range")).toBeTruthy();
     const splitBanner = document.querySelector(
-      'tr.comment-row-split td[data-comment-side="RIGHT"] .draft-banner',
+      'tr.comment-row-split td[data-comment-side="RIGHT"] [data-draft-banner]',
     );
     expect(splitBanner?.textContent).toContain("split view draft note");
   });
@@ -213,7 +213,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
 
     // Collapsed resolved thread carries a "Draft reply" chip
     const collapsedSummary = document.querySelector(
-      '[data-thread-id="T_collapsed"] .thread-summary',
+      '[data-thread-id="T_collapsed"] [data-thread-summary]',
     );
     expect(collapsedSummary?.textContent).toContain("Draft reply");
 
@@ -388,7 +388,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(useUi.getState().composer).toBeNull();
     expect(useUi.getState().drafts[key]).toBeUndefined();
-    expect(document.querySelector(".draft-banner")).toBeNull();
+    expect(document.querySelector("[data-draft-banner]")).toBeNull();
   });
 
   it("does not create a phantom edit draft when blurring CommentEditor with unchanged baseline text", () => {
@@ -410,7 +410,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-comment-card] textarea")!;
     expect(textarea.value).toBe("Original text");
     // Blur without modifying anything -> must NOT record a draft
     fireEvent.blur(textarea);
@@ -582,7 +582,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
       screen.getByRole("button", { name: /Continue file draft on src\/widget\.ts/i }),
     );
     const fileTextarea = document.querySelector<HTMLTextAreaElement>(
-      ".file-comment-composer textarea",
+      "[data-file-comment-composer] textarea",
     )!;
     expect(fileTextarea.value).toBe("Saved file draft");
     fileTextarea.value = "Edited file draft";
@@ -734,7 +734,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     // 2. Click the draft inside InboxPanel -> opens inline editor with caret at the END of the text!
     const inboxPanel = document.querySelector<HTMLElement>("[data-inbox-panel]")!;
     const inboxDraftHead = [
-      ...inboxPanel.querySelectorAll<HTMLButtonElement>(".inbox-item-head"),
+      ...inboxPanel.querySelectorAll<HTMLButtonElement>("[data-inbox-item-head]"),
     ].find((btn) => btn.textContent?.includes("src/widget.ts:7"))!;
     fireEvent.click(inboxDraftHead);
 
@@ -755,7 +755,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     fireEvent.click(screen.getByRole("button", { name: "Edit draft on src/widget.ts:8" }));
     const dialog = screen.getByRole("dialog", { name: "Review" });
     const drawerTextarea = dialog.querySelector<HTMLTextAreaElement>(
-      ".comment-card.draft textarea",
+      '[data-comment-card][data-draft="true"] textarea',
     )!;
     expect(drawerTextarea.value).toBe("Draft in ReviewBar");
     expect(drawerTextarea.selectionStart).toBe("Draft in ReviewBar".length);
@@ -808,7 +808,7 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     fireEvent.click(screen.getByRole("button", { name: "Edit draft on src/widget.ts:8" }));
     const dialog = screen.getByRole("dialog", { name: "Review" });
     const drawerTextarea = dialog.querySelector<HTMLTextAreaElement>(
-      ".comment-card.draft textarea",
+      '[data-comment-card][data-draft="true"] textarea',
     )!;
     drawerTextarea.value = "Updated inside ReviewBar";
     fireEvent.blur(drawerTextarea);

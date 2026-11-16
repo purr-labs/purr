@@ -10,13 +10,13 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 import { ArrowRight, ChevronDown } from "lucide-react";
+import { css, cx } from "styled-system/css";
 
 import { deriveCourt } from "../lib/court.ts";
 import { mergedIntoLabel } from "../lib/tabIdentity.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
-import { cx } from "../lib/cx.ts";
 import { isInsideSurface } from "../ui/surface.ts";
-import { Popover, type PopoverRoot } from "../ui/Popover/Popover.tsx";
+import { Badge, type BadgeTone, Chip, Popover, type PopoverRoot, Stack, Tooltip } from "@/ui";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
@@ -25,8 +25,225 @@ import { CourtIndicator } from "./CourtIndicator.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 import { StackMap } from "./StackMap.tsx";
-import { Tooltip } from "./Tooltip.tsx";
-import styles from "./PrDetailsPopover.module.css";
+
+const stateBadgeTone = (kind: string): BadgeTone => {
+  switch (kind) {
+    case "open":
+      return "success";
+    case "merged":
+      return "done";
+    case "closed":
+      return "danger";
+    default:
+      return "neutral";
+  }
+};
+
+const detailsTriggerClass = css({
+  position: "relative",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  flex: "none",
+  border: "none",
+  background: "transparent",
+  // Negative horizontal margins pull chevron flush inside Toolbar's capsule padding
+  // oxlint-disable-next-line @pandacss/no-margin-properties
+  marginInlineStart: "[calc(-1 * {spacing.4})]",
+  // oxlint-disable-next-line @pandacss/no-margin-properties, @pandacss/prefer-token
+  marginInlineEnd: "[-2px]",
+  height: "iconXs",
+  width: "iconXs",
+  minWidth: "iconXs",
+  padding: "0",
+  borderRadius: "sm",
+  color: "text.muted",
+  cursor: "pointer",
+  font: "[inherit]",
+  "&:hover": {
+    color: "text",
+    background: "control.hover",
+  },
+  "@container tb-centre (max-width: 760px)": {
+    // oxlint-disable-next-line @pandacss/no-margin-properties
+    marginInlineStart: "[calc(-1 * {spacing.2})]",
+    // oxlint-disable-next-line @pandacss/no-margin-properties
+    marginInlineEnd: "0",
+  },
+});
+
+const detailsTriggerIconClass = css({
+  flex: "none",
+});
+
+const detailsPopoverClass = css({
+  paddingBlock: "5.5",
+  paddingInline: "6",
+  width: "[440px]",
+  maxWidth: "[calc(100vw - 32px)]",
+  maxHeight: "[calc(100vh - {sizes.toolbarH} - 24px)]",
+  overflowY: "auto",
+  overflowX: "hidden",
+  zIndex: "backdrop",
+});
+
+const detailsHeaderClass = css({
+  paddingBlockEnd: "4.5",
+  borderBottomWidth: "1px",
+  borderBottomStyle: "solid",
+  borderBottomColor: "hairline.soft",
+});
+
+const detailsTitleLinkClass = css({
+  color: "text",
+  textDecoration: "none",
+  fontSize: "title",
+  fontWeight: "semibold",
+  lineHeight: "[1.4]",
+  display: "block",
+  wordBreak: "break-word",
+  "&:hover": {
+    textDecoration: "underline",
+  },
+});
+
+const detailsNumberClass = css({
+  color: "text.muted",
+  fontWeight: "normal",
+  paddingInlineEnd: "3",
+});
+
+const detailsGridClass = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4.5",
+  padding: "0",
+});
+
+const detailsRowClass = css({
+  display: "flex",
+  alignItems: "baseline",
+  justifyContent: "space-between",
+  gap: "5",
+  minHeight: "controlSm",
+});
+
+const detailsLabelClass = css({
+  color: "text.muted",
+  fontSize: "caption",
+  fontWeight: "medium",
+  flex: "[0 0 85px]",
+});
+
+const detailsValueClass = css({
+  color: "text",
+  fontSize: "caption",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  display: "flex",
+  alignItems: "center",
+  flexWrap: "wrap",
+  gap: "3",
+});
+
+const detailsStateValueClass = css({
+  color: "text",
+  fontSize: "caption",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "2",
+});
+
+const detailsBranchesValueClass = css({
+  color: "text",
+  fontSize: "caption",
+  flex: "[1 1 auto]",
+  minWidth: "[0]",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "2",
+  flexWrap: "wrap",
+});
+
+const detailsStackValueClass = css({
+  width: "full",
+});
+
+const detailsLifecycleTextClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  lineHeight: "[1.3]",
+});
+
+const detailsArrowClass = css({
+  color: "text.muted",
+  fontSize: "small",
+  display: "inline-flex",
+  alignItems: "center",
+});
+
+const detailsMutedClass = css({
+  color: "text.muted",
+  fontStyle: "italic",
+  fontSize: "caption",
+});
+
+const detailsProgressClass = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "4",
+});
+
+const detailsProgressBtnClass = css({
+  background: "transparent",
+  border: "none",
+  padding: "0",
+  font: "[inherit]",
+  fontSize: "small",
+  color: "text.muted",
+  cursor: "pointer",
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "4",
+  "&:hover": {
+    color: "text",
+  },
+});
+
+export const detailsProgressBarClass = css({
+  width: "[120px]",
+  height: "[6px]",
+  borderRadius: "xs",
+  background: "bg.sunken",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "border.muted",
+  overflow: "hidden",
+  flex: "none",
+  display: "inline-block",
+  verticalAlign: "middle",
+  "& span": {
+    display: "block",
+    height: "full",
+    background: "green",
+    borderRadius: "xs",
+    transition: "[width 120ms ease-out]",
+  },
+});
+
+const detailsProgressLabelClass = css({
+  color: "text.muted",
+  fontVariantNumeric: "tabular-nums",
+  fontWeight: "medium",
+});
+
+const detailsProgressPercentClass = css({
+  color: "text.muted",
+  fontSize: "small",
+});
 
 export interface PrDetailsPopoverProps {
   open: boolean;
@@ -66,7 +283,7 @@ export const renderLifecycleDetails = (
     const { by, at, commitOid } = lifecycle.merged;
     const into = mergedInto ?? lifecycle.merged.into;
     return (
-      <span className={styles["pr-details-lifecycle-text"]}>
+      <span className={detailsLifecycleTextClass}>
         Merged by {by ?? "someone"} into <code>{into}</code> · {relativeTime(at)} ({exactTime(at)})
         {commitOid &&
           (repoUrl ? (
@@ -87,16 +304,11 @@ export const renderLifecycleDetails = (
   }
   if (kind === "closed" && lifecycle.closedAt) {
     return (
-      <span className={styles["pr-details-lifecycle-text"]}>
-        Closed · {relativeTime(lifecycle.closedAt)}
-      </span>
+      <span className={detailsLifecycleTextClass}>Closed · {relativeTime(lifecycle.closedAt)}</span>
     );
   }
   return null;
 };
-
-export const NESTED_POPUP_SELECTOR =
-  ".reviewer-popover, .assignee-popover, .person-picker, .person-picker-list, .hovercard, .checks-popover, .churn-tooltip, .tooltip";
 
 export const PrDetailsPopover = ({
   open,
@@ -176,10 +388,11 @@ export const PrDetailsPopover = ({
         <Popover.Trigger
           ref={triggerRef}
           type="button"
-          className={cx("btn btn-icon-btn tb-btn", styles["tb-details-btn"])}
+          data-details-trigger=""
+          className={detailsTriggerClass}
           aria-label="PR details"
         >
-          <ChevronDown size={14} aria-hidden="true" className="btn-icon" />
+          <ChevronDown size={14} aria-hidden="true" className={detailsTriggerIconClass} />
         </Popover.Trigger>
       </Tooltip>
       {open && (
@@ -187,155 +400,157 @@ export const PrDetailsPopover = ({
           <Popover.Positioner anchor={triggerRef} side="bottom" align="start" sideOffset={6}>
             <Popover.Popup
               ref={popupRef}
+              tone="card"
               role="dialog"
               aria-label="PR details"
-              className={styles["pr-details-popover"]}
+              data-details-popover=""
+              className={detailsPopoverClass}
             >
-              <div className={styles["pr-details-header"]}>
-                <a
-                  className={styles["pr-details-title-link"]}
-                  href={pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={`${repoLabel ? `${repoLabel} ` : ""}#${pr.number}: ${pr.title}`}
-                >
-                  {repoLabel ? <span className="pr-repo-muted">{repoLabel} </span> : null}
-                  <span className="pr-number">#{pr.number}</span>
-                  <span className="pr-title-text">{pr.title}</span>
-                </a>
-              </div>
-              <dl className={styles["pr-details-grid"]}>
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>State</dt>
-                  <dd className={cx(styles["pr-details-value"], styles["pr-details-state"])}>
-                    {stateChip && (
-                      <span className={`chip pr-state-chip pr-state-${stateChip.kind}`}>
-                        {stateChip.label}
-                      </span>
-                    )}
-                    {lifecycleDetails}
-                  </dd>
+              <Stack gap="5">
+                <div className={detailsHeaderClass}>
+                  <a
+                    className={detailsTitleLinkClass}
+                    href={pr.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`${repoLabel ? `${repoLabel} ` : ""}#${pr.number}: ${pr.title}`}
+                  >
+                    {repoLabel ? <span>{repoLabel} </span> : null}
+                    <span className={detailsNumberClass}>#{pr.number}</span>
+                    <span>{pr.title}</span>
+                  </a>
                 </div>
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Author</dt>
-                  <dd className={styles["pr-details-value"]}>
-                    {pr.author ? (
-                      <UserHoverTrigger
-                        login={pr.author}
-                        kind={pr.authorIsBot ? "bot" : undefined}
-                        url={pr.authorUrl}
-                        className="pr-author"
-                      >
-                        {pr.author}
-                      </UserHoverTrigger>
+                <dl data-details-grid="" className={detailsGridClass}>
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>State</dt>
+                    <dd className={detailsStateValueClass}>
+                      {stateChip && (
+                        <Badge tone={stateBadgeTone(stateChip.kind)}>{stateChip.label}</Badge>
+                      )}
+                      {lifecycleDetails}
+                    </dd>
+                  </div>
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>Author</dt>
+                    <dd className={detailsValueClass}>
+                      {pr.author ? (
+                        <UserHoverTrigger
+                          login={pr.author}
+                          kind={pr.authorIsBot ? "bot" : undefined}
+                          url={pr.authorUrl}
+                        >
+                          {pr.author}
+                        </UserHoverTrigger>
+                      ) : (
+                        <span>unknown</span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className={detailsRowClass}>
+                    {activeRef && stack && stackAsOf !== undefined && openKeys && onOpenLayer ? (
+                      <dd className={cx(detailsBranchesValueClass, detailsStackValueClass)}>
+                        <StackMap
+                          ref={activeRef}
+                          stack={stack}
+                          asOf={stackAsOf}
+                          openKeys={openKeys}
+                          onOpen={onOpenLayer}
+                        />
+                      </dd>
                     ) : (
-                      <span>unknown</span>
+                      <>
+                        <dt className={detailsLabelClass}>Branches</dt>
+                        <dd className={detailsBranchesValueClass}>
+                          <Chip>{pr.headRefName}</Chip>
+                          <CopyBranchButton branch={pr.headRefName} />{" "}
+                          <span className={detailsArrowClass} aria-hidden="true">
+                            <ArrowRight size={12} />
+                          </span>{" "}
+                          <Chip>{pr.baseRefName}</Chip>
+                        </dd>
+                      </>
                     )}
-                  </dd>
-                </div>
-                <div className={styles["pr-details-row"]}>
-                  {activeRef && stack && stackAsOf !== undefined && openKeys && onOpenLayer ? (
-                    <dd
-                      className={cx(styles["pr-details-value"], styles["pr-details-branches"])}
-                      style={{ width: "100%" }}
-                    >
-                      <StackMap
-                        ref={activeRef}
-                        stack={stack}
-                        asOf={stackAsOf}
-                        openKeys={openKeys}
-                        onOpen={onOpenLayer}
+                  </div>
+                  {session?.churn && (
+                    <div className={detailsRowClass}>
+                      <dt className={detailsLabelClass}>Churn</dt>
+                      <dd className={detailsValueClass}>
+                        <ChurnIndicator churn={session.churn} />
+                      </dd>
+                    </div>
+                  )}
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>Checks</dt>
+                    <dd className={detailsValueClass}>
+                      {hasChecks ? (
+                        <ChecksIndicator rollup={checksRollup} portal />
+                      ) : (
+                        <span className={detailsMutedClass}>No checks</span>
+                      )}
+                    </dd>
+                  </div>
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>Reviewers</dt>
+                    <dd className={detailsValueClass}>
+                      <ReviewStatusPill
+                        review={checks?.review ?? pr.review}
+                        viewerLogin={viewerLogin}
+                        authorLogin={pr.author ?? null}
+                        locked={reviewManagementLocked}
+                        reviewRequiredApplies={reviewRequiredApplies}
+                        portal
                       />
                     </dd>
-                  ) : (
-                    <>
-                      <dt className={styles["pr-details-label"]}>Branches</dt>
-                      <dd className={cx(styles["pr-details-value"], styles["pr-details-branches"])}>
-                        <span className="chip branch-chip">{pr.headRefName}</span>
-                        <CopyBranchButton branch={pr.headRefName} />{" "}
-                        <span className={styles["pr-details-arrow"]} aria-hidden="true">
-                          <ArrowRight size={12} className="inline-icon" />
-                        </span>{" "}
-                        <span className="chip branch-chip">{pr.baseRefName}</span>
+                  </div>
+                  {courtVerdict && (
+                    <div className={detailsRowClass}>
+                      <dt className={detailsLabelClass}>Court</dt>
+                      <dd className={detailsValueClass}>
+                        <CourtIndicator verdict={courtVerdict} />
                       </dd>
-                    </>
-                  )}
-                </div>
-                {session?.churn && (
-                  <div className={styles["pr-details-row"]}>
-                    <dt className={styles["pr-details-label"]}>Churn</dt>
-                    <dd className={styles["pr-details-value"]}>
-                      <ChurnIndicator churn={session.churn} />
-                    </dd>
-                  </div>
-                )}
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Checks</dt>
-                  <dd className={styles["pr-details-value"]}>
-                    {hasChecks ? (
-                      <ChecksIndicator rollup={checksRollup} portal />
-                    ) : (
-                      <span className={styles["pr-details-muted"]}>No checks</span>
-                    )}
-                  </dd>
-                </div>
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Reviewers</dt>
-                  <dd className={styles["pr-details-value"]}>
-                    <ReviewStatusPill
-                      review={checks?.review ?? pr.review}
-                      viewerLogin={viewerLogin}
-                      authorLogin={pr.author ?? null}
-                      locked={reviewManagementLocked}
-                      reviewRequiredApplies={reviewRequiredApplies}
-                      portal
-                    />
-                  </dd>
-                </div>
-                {courtVerdict && (
-                  <div className={styles["pr-details-row"]}>
-                    <dt className={styles["pr-details-label"]}>Court</dt>
-                    <dd className={styles["pr-details-value"]}>
-                      <CourtIndicator verdict={courtVerdict} />
-                    </dd>
-                  </div>
-                )}
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Assignees</dt>
-                  <dd className={styles["pr-details-value"]}>
-                    <AssigneeStrip
-                      assignees={checks?.assignees ?? pr.assignees}
-                      locked={reviewManagementLocked}
-                      portal
-                    />
-                  </dd>
-                </div>
-                <div className={styles["pr-details-row"]}>
-                  <dt className={styles["pr-details-label"]}>Reviewed</dt>
-                  <dd className={styles["pr-details-value"]}>
-                    <div className={styles["pr-details-progress"]}>
-                      <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
-                        <button
-                          type="button"
-                          className={styles["pr-details-progress-btn"]}
-                          aria-label={progressTooltip}
-                          onClick={cycleProgressMode}
-                        >
-                          <span className={styles["pr-details-progress-bar"]}>
-                            <span style={{ width: `${progressPercent}%` }} />
-                          </span>
-                          <span className={styles["pr-details-progress-label"]}>
-                            {progressLabel}
-                          </span>
-                        </button>
-                      </Tooltip>
-                      <span className={styles["pr-details-progress-percent"]}>
-                        ({Math.floor(progressPercent)}%)
-                      </span>
                     </div>
-                  </dd>
-                </div>
-              </dl>
+                  )}
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>Assignees</dt>
+                    <dd className={detailsValueClass}>
+                      <AssigneeStrip
+                        assignees={checks?.assignees ?? pr.assignees}
+                        locked={reviewManagementLocked}
+                        portal
+                      />
+                    </dd>
+                  </div>
+                  <div className={detailsRowClass}>
+                    <dt className={detailsLabelClass}>Reviewed</dt>
+                    <dd className={detailsValueClass}>
+                      <div className={detailsProgressClass}>
+                        <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
+                          <button
+                            type="button"
+                            data-details-progress-btn=""
+                            className={detailsProgressBtnClass}
+                            aria-label={progressTooltip}
+                            onClick={cycleProgressMode}
+                          >
+                            <span data-details-progress-bar="" className={detailsProgressBarClass}>
+                              <span style={{ width: `${progressPercent}%` }} />
+                            </span>
+                            <span
+                              data-details-progress-label=""
+                              className={detailsProgressLabelClass}
+                            >
+                              {progressLabel}
+                            </span>
+                          </button>
+                        </Tooltip>
+                        <span className={detailsProgressPercentClass}>
+                          ({Math.floor(progressPercent)}%)
+                        </span>
+                      </div>
+                    </dd>
+                  </div>
+                </dl>
+              </Stack>
             </Popover.Popup>
           </Popover.Positioner>
         </Popover.Portal>

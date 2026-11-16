@@ -218,7 +218,7 @@ describe("MoveComparison", () => {
     expect(dialog).toBeTruthy();
 
     // The title row shows the path once
-    const titleGroup = document.querySelector(".move-comparison-title-group");
+    const titleGroup = document.querySelector("[data-move-comparison-title-group]");
     expect(titleGroup).toBeTruthy();
     expect(titleGroup!.textContent).toContain("src/config/parse.ts");
 
@@ -231,7 +231,7 @@ describe("MoveComparison", () => {
     expect(screen.getByText("L35–L40")).toBeTruthy();
     expect(screen.getByText("Source (L4–L9)")).toBeTruthy();
     expect(screen.getByText("Destination (L35–L40)")).toBeTruthy();
-    expect(dialog.querySelector(".endpoint-path")).toBeNull();
+    expect(dialog.querySelector("[data-endpoint-path]")).toBeNull();
   });
 
   it("cross-file: both paths in subhead and table heads, none in the title row", () => {
@@ -252,7 +252,7 @@ describe("MoveComparison", () => {
     renderComparison(crossMove, comparison);
 
     // None in the title row
-    const titleGroup = document.querySelector(".move-comparison-title-group");
+    const titleGroup = document.querySelector("[data-move-comparison-title-group]");
     expect(titleGroup).toBeTruthy();
     expect(titleGroup!.textContent).not.toContain("src/old-file.ts");
     expect(titleGroup!.textContent).not.toContain("src/new-file.ts");
@@ -720,7 +720,7 @@ describe("MoveComparison", () => {
     renderComparison(editedMove, comparison, false, vi.fn(), marks);
 
     // 1. Check that the rows have NO data-reviewed attribute
-    const rows = document.querySelectorAll("tr.move-compare-row");
+    const rows = document.querySelectorAll("tr[data-move-row]");
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       expect(row.getAttribute("data-reviewed")).toBeNull();
@@ -859,7 +859,7 @@ describe("MoveComparison", () => {
       const threeLinesBtn = screen.getByRole("button", { name: /3 lines/i });
       fireEvent.click(threeLinesBtn);
 
-      const contextRows = document.querySelectorAll("tr.move-compare-row.context");
+      const contextRows = document.querySelectorAll('tr[data-move-context="true"]');
       expect(contextRows.length).toBe(6); // 3 leading + 3 trailing
 
       for (const row of contextRows) {
@@ -927,7 +927,7 @@ describe("MoveComparison", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /3 lines/i }));
 
-      const contextRows = document.querySelectorAll("tr.move-compare-row.context");
+      const contextRows = document.querySelectorAll('tr[data-move-context="true"]');
       expect(contextRows.length).toBe(4); // 2 leading + 2 trailing
 
       // Leading row 0: source spacer, target line 1
@@ -981,7 +981,7 @@ describe("MoveComparison", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /move only/i }));
       expect(screen.queryByText("// leading src 7")).toBeNull();
-      expect(document.querySelectorAll("tr.move-compare-row.context").length).toBe(0);
+      expect(document.querySelectorAll('tr[data-move-context="true"]').length).toBe(0);
     });
 
     it("expands and reduces context with + and - buttons", () => {
@@ -1086,7 +1086,7 @@ describe("MoveComparison", () => {
 
       renderComparison(exactMove, comparison);
 
-      const body = document.querySelector(".move-comparison-body");
+      const body = document.querySelector("[data-move-comparison-body]");
       expect(body instanceof HTMLElement).toBe(true);
       if (!(body instanceof HTMLElement)) return;
 
@@ -1192,7 +1192,7 @@ describe("MoveComparison", () => {
 
       renderComparison(exactMove, comparison);
 
-      const body = document.querySelector(".move-comparison-body");
+      const body = document.querySelector("[data-move-comparison-body]");
       expect(body instanceof HTMLElement).toBe(true);
       if (!(body instanceof HTMLElement)) return;
 
@@ -1391,8 +1391,8 @@ describe("MoveComparison", () => {
     it("renders start and end boundary rows around the moved block with accessible labels", () => {
       renderComparison(exactMove, comparison);
 
-      const startBoundary = document.querySelector("tr.move-boundary-start");
-      const endBoundary = document.querySelector("tr.move-boundary-end");
+      const startBoundary = document.querySelector('tr[data-boundary="start"]');
+      const endBoundary = document.querySelector('tr[data-boundary="end"]');
       expect(startBoundary).toBeTruthy();
       expect(endBoundary).toBeTruthy();
 
@@ -1428,8 +1428,8 @@ describe("MoveComparison", () => {
       expect(tbody).toBeTruthy();
       const allDomRows = Array.from(tbody?.children ?? []);
 
-      const startIndex = allDomRows.findIndex((r) => r.classList.contains("move-boundary-start"));
-      const endIndex = allDomRows.findIndex((r) => r.classList.contains("move-boundary-end"));
+      const startIndex = allDomRows.findIndex((r) => r.getAttribute("data-boundary") === "start");
+      const endIndex = allDomRows.findIndex((r) => r.getAttribute("data-boundary") === "end");
 
       expect(startIndex).toBeGreaterThan(0);
       expect(endIndex).toBeGreaterThan(startIndex);
@@ -1438,39 +1438,39 @@ describe("MoveComparison", () => {
       const leadingRows = allDomRows.slice(0, startIndex);
       expect(leadingRows.length).toBe(3);
       for (const row of leadingRows) {
-        expect(row.classList.contains("context")).toBe(true);
+        expect(row.getAttribute("data-move-context")).toBe("true");
         // Excluded from boundary outline
-        expect(row.querySelector('td.num[data-side="LEFT"]')?.className).not.toMatch(
-          /movedNumLeft/i,
-        );
-        expect(row.querySelector('td.code[data-side="RIGHT"]')?.className).not.toMatch(
-          /movedCodeRight/i,
-        );
+        expect(
+          row.querySelector('td.num[data-side="LEFT"]')?.hasAttribute("data-moved-num-left"),
+        ).toBe(false);
+        expect(
+          row.querySelector('td.code[data-side="RIGHT"]')?.hasAttribute("data-moved-code-right"),
+        ).toBe(false);
       }
 
       // Rows between start and end must be moved block rows
       const movedBlockRows = allDomRows.slice(startIndex + 1, endIndex);
       expect(movedBlockRows.length).toBe(3);
       for (const row of movedBlockRows) {
-        expect(row.classList.contains("context")).toBe(false);
+        expect(row.hasAttribute("data-move-context")).toBe(false);
         // Has outline styling on leftmost and rightmost cells
         const leftCell = row.querySelector('td.num[data-side="LEFT"]');
         const rightCell = row.querySelector('td.code[data-side="RIGHT"]');
-        expect(leftCell?.className).toMatch(/movedNumLeft/i);
-        expect(rightCell?.className).toMatch(/movedCodeRight/i);
+        expect(leftCell?.getAttribute("data-moved-num-left")).toBe("true");
+        expect(rightCell?.getAttribute("data-moved-code-right")).toBe("true");
       }
 
       // All rows after endIndex must be trailing context rows
       const trailingRows = allDomRows.slice(endIndex + 1);
       expect(trailingRows.length).toBe(3);
       for (const row of trailingRows) {
-        expect(row.classList.contains("context")).toBe(true);
-        expect(row.querySelector('td.num[data-side="LEFT"]')?.className).not.toMatch(
-          /movedNumLeft/i,
-        );
-        expect(row.querySelector('td.code[data-side="RIGHT"]')?.className).not.toMatch(
-          /movedCodeRight/i,
-        );
+        expect(row.getAttribute("data-move-context")).toBe("true");
+        expect(
+          row.querySelector('td.num[data-side="LEFT"]')?.hasAttribute("data-moved-num-left"),
+        ).toBe(false);
+        expect(
+          row.querySelector('td.code[data-side="RIGHT"]')?.hasAttribute("data-moved-code-right"),
+        ).toBe(false);
       }
     });
 
@@ -1530,8 +1530,8 @@ describe("MoveComparison", () => {
       expect(tbody).toBeTruthy();
       const allDomRows = Array.from(tbody?.children ?? []);
 
-      const startIndex = allDomRows.findIndex((r) => r.classList.contains("move-boundary-start"));
-      const endIndex = allDomRows.findIndex((r) => r.classList.contains("move-boundary-end"));
+      const startIndex = allDomRows.findIndex((r) => r.getAttribute("data-boundary") === "start");
+      const endIndex = allDomRows.findIndex((r) => r.getAttribute("data-boundary") === "end");
 
       // 1. Context spacers (leading target spacer due to BOF) are in leading rows before startIndex
       const leadingRows = allDomRows.slice(0, startIndex);
@@ -1539,7 +1539,7 @@ describe("MoveComparison", () => {
       // Target cell in leading row is empty context spacer outside frame
       const contextSpacerCell = leadingRows[0]?.querySelector('td.num[data-side="RIGHT"]');
       expect(contextSpacerCell?.classList.contains("empty")).toBe(true);
-      expect(contextSpacerCell?.className).not.toMatch(/movedCodeRight/i);
+      expect(contextSpacerCell?.hasAttribute("data-moved-code-right")).toBe(false);
 
       // 2. Aligned spacer inside the move (source spacer for 2nd target line) is INSIDE the boundary rows
       const moveRows = allDomRows.slice(startIndex + 1, endIndex);
@@ -1548,7 +1548,7 @@ describe("MoveComparison", () => {
       const moveSpacerLeftCell = moveSpacerRow.querySelector('td.num[data-side="LEFT"]');
       expect(moveSpacerLeftCell?.classList.contains("empty")).toBe(true);
       // Move spacer still carries the left outline framing of the moved block
-      expect(moveSpacerLeftCell?.className).toMatch(/movedNumLeft/i);
+      expect(moveSpacerLeftCell?.getAttribute("data-moved-num-left")).toBe("true");
     });
 
     it("preserves review marking semantics strictly constrained to the move lines", async () => {
@@ -1570,20 +1570,20 @@ describe("MoveComparison", () => {
       );
 
       // 2. Boundary rows do not contain mark buttons
-      const startBoundary = document.querySelector("tr.move-boundary-start");
-      const endBoundary = document.querySelector("tr.move-boundary-end");
+      const startBoundary = document.querySelector('tr[data-boundary="start"]');
+      const endBoundary = document.querySelector('tr[data-boundary="end"]');
       expect(startBoundary?.querySelector("button.mark-button")).toBeNull();
       expect(endBoundary?.querySelector("button.mark-button")).toBeNull();
 
       // 3. Context rows do not contain mark buttons
-      const contextRows = document.querySelectorAll("tr.move-compare-row.context");
+      const contextRows = document.querySelectorAll('tr[data-move-context="true"]');
       for (const row of contextRows) {
         expect(row.querySelector("button.mark-button")).toBeNull();
       }
 
       // 4. Moved rows still have functional mark buttons
       const movedLeftButtons = document.querySelectorAll(
-        'tr.move-compare-row:not(.context) td.num[data-side="LEFT"] button.mark-button',
+        'tr[data-move-row]:not([data-move-context="true"]) td.num[data-side="LEFT"] button.mark-button',
       );
       expect(movedLeftButtons.length).toBe(3);
       fireEvent.click(movedLeftButtons[0]!);
@@ -1645,7 +1645,6 @@ describe("MoveComparison", () => {
       const prefixEl = codeCell10?.querySelector('[data-surviving-text="prefix"]');
       expect(prefixEl).toBeTruthy();
       expect(prefixEl?.textContent).toBe("const arr = ");
-      expect(prefixEl?.className).toContain("move-surviving-code");
 
       // Moved slice must be present
       const movedEl10 = codeCell10?.querySelector("[data-moved-slice]");
@@ -1654,16 +1653,18 @@ describe("MoveComparison", () => {
 
       // Start line num gutter cell must NOT have movedNumLeft because prefix is outside outline
       const numCell10 = leftRow10?.querySelector('td.num[data-side="LEFT"]');
-      expect(numCell10?.className).not.toMatch(/movedNumLeft/i);
+      expect(numCell10?.hasAttribute("data-moved-num-left")).toBe(false);
 
       // Middle line (L11): fully moved, has movedNumLeft and movedCodeRight
       const leftRow11 = document.querySelector('tr[data-left-key="LEFT:11"]');
-      expect(leftRow11?.querySelector('td.num[data-side="LEFT"]')?.className).toMatch(
-        /movedNumLeft/i,
-      );
-      expect(leftRow11?.querySelector('td.code[data-side="RIGHT"]')?.className).toMatch(
-        /movedCodeRight/i,
-      );
+      expect(
+        leftRow11?.querySelector('td.num[data-side="LEFT"]')?.getAttribute("data-moved-num-left"),
+      ).toBe("true");
+      expect(
+        leftRow11
+          ?.querySelector('td.code[data-side="RIGHT"]')
+          ?.getAttribute("data-moved-code-right"),
+      ).toBe("true");
 
       // End line (L12 LEFT & RIGHT):
       const rightRow12 = document.querySelector('tr[data-right-key="RIGHT:52"]');
@@ -1674,7 +1675,6 @@ describe("MoveComparison", () => {
       const suffixEl = codeCell52?.querySelector('[data-surviving-text="suffix"]');
       expect(suffixEl).toBeTruthy();
       expect(suffixEl?.textContent).toBe(".map(a => {");
-      expect(suffixEl?.className).toContain("move-surviving-code");
 
       // Moved slice must be present
       const movedEl52 = codeCell52?.querySelector("[data-moved-slice]");
@@ -1682,7 +1682,7 @@ describe("MoveComparison", () => {
       expect(movedEl52?.textContent).toBe("  baz: 5 }]");
 
       // End code cell on RIGHT must NOT have movedCodeRight because suffix is outside outline
-      expect(codeCell52?.className).not.toMatch(/movedCodeRight/i);
+      expect(codeCell52?.hasAttribute("data-moved-code-right")).toBe(false);
     });
 
     it("confines intra-line pair highlight to the moved slice only", () => {
@@ -2158,7 +2158,7 @@ describe("MoveComparison", () => {
         </div>,
       );
 
-      const dialogRow = document.querySelector("tr.move-compare-row")!;
+      const dialogRow = document.querySelector("tr[data-move-row]")!;
       expect(dialogRow).toBeTruthy();
 
       // Hover over row inside dialog
@@ -2951,7 +2951,7 @@ describe("MoveComparison", () => {
         'tr[data-left-key="LEFT:291"][data-right-key="RIGHT:266"]',
       )!;
       expect(row291).toBeTruthy();
-      expect(row291.classList.contains("unchanged")).toBe(true);
+      expect(row291.getAttribute("data-move-row")).toBe("unchanged");
       expect(row291.querySelectorAll("mark.intraline")).toHaveLength(0);
 
       // Parameterized line (294/269: shown -> files) stays edited and marks only the changed identifier
@@ -2959,7 +2959,7 @@ describe("MoveComparison", () => {
         'tr[data-left-key="LEFT:294"][data-right-key="RIGHT:269"]',
       )!;
       expect(row294).toBeTruthy();
-      expect(row294.classList.contains("edited")).toBe(true);
+      expect(row294.getAttribute("data-move-row")).toBe("edited");
       const leftMarks294 = [...row294.querySelectorAll('td[data-side="LEFT"] mark.intraline')].map(
         (el) => el.textContent,
       );

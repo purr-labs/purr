@@ -3,11 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 import { Toggle } from "./Toggle.tsx";
 
 describe("Toggle primitive", () => {
-  it("renders with aria-pressed attribute", () => {
+  it("renders with aria-pressed, data-tone, and data-variant attributes", () => {
     render(<Toggle pressed={false}>Feature</Toggle>);
     const btn = screen.getByRole("button", { name: "Feature" });
     expect(btn.getAttribute("aria-pressed")).toBe("false");
-    expect(btn.classList.contains("btn-toggle")).toBe(true);
+    expect(btn.getAttribute("data-tone")).toBe("solid");
+    expect(btn.getAttribute("data-variant")).toBe("default");
+    expect(btn.className.length).toBeGreaterThan(0);
   });
 
   it("calls onPressedChange on click", () => {
@@ -22,15 +24,25 @@ describe("Toggle primitive", () => {
     expect(handlePressedChange).toHaveBeenCalledWith(true);
   });
 
-  it("applies tone='tint' class", () => {
-    render(
+  it("applies tone='tint' and variant styles", () => {
+    const { rerender } = render(
       <Toggle pressed tone="tint">
         Tinted
       </Toggle>,
     );
 
-    const btn = screen.getByRole("button", { name: "Tinted" });
+    let btn = screen.getByRole("button", { name: "Tinted" });
     expect(btn.getAttribute("aria-pressed")).toBe("true");
-    expect(btn.classList.contains("tone-tint")).toBe(true);
+    expect(btn.getAttribute("data-tone")).toBe("tint");
+    const tintClass = btn.className;
+
+    rerender(
+      <Toggle pressed={false} variant="ghost">
+        Ghost
+      </Toggle>,
+    );
+    btn = screen.getByRole("button", { name: "Ghost" });
+    expect(btn.getAttribute("data-variant")).toBe("ghost");
+    expect(btn.className).not.toBe(tintClass);
   });
 });

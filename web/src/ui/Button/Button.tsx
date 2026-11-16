@@ -1,12 +1,18 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
-import { cx } from "../../lib/cx.ts";
+import { css } from "styled-system/css";
+import { button, type ButtonVariantProps } from "styled-system/recipes";
 
-export type ButtonVariant = "default" | "primary" | "verdict" | "ghost" | "quiet" | "danger";
-export type ButtonSize = "sm" | "md";
+export type ButtonVariant = NonNullable<ButtonVariantProps["variant"]>;
+export type ButtonSize = NonNullable<ButtonVariantProps["size"]>;
+export type ButtonShape = NonNullable<ButtonVariantProps["shape"]>;
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends Omit<
+  ButtonHTMLAttributes<HTMLButtonElement>,
+  "className" | "style"
+> {
   variant?: ButtonVariant;
   size?: ButtonSize;
+  shape?: ButtonShape;
   icon?: boolean;
   pressed?: boolean;
   children?: ReactNode;
@@ -14,13 +20,20 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   ref?: Ref<HTMLButtonElement>;
 }
 
+const iconSlotClass = css({
+  flex: "none",
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+});
+
 export function Button({
   variant = "default",
-  size,
+  size = "md",
+  shape = "default",
   icon = false,
   pressed,
   type = "button",
-  className,
   children,
   ...rest
 }: ButtonProps) {
@@ -28,13 +41,9 @@ export function Button({
     <button
       type={type}
       aria-pressed={pressed}
-      className={cx(
-        "btn",
-        variant !== "default" && `btn-${variant}`,
-        size === "sm" && "btn-sm",
-        icon && "btn-icon-btn",
-        className,
-      )}
+      data-variant={variant}
+      data-size={size}
+      className={button({ variant, size, shape, icon })}
       {...rest}
     >
       {children}
@@ -42,7 +51,7 @@ export function Button({
   );
 }
 
-export interface IconButtonProps extends Omit<ButtonProps, "icon"> {
+export interface IconButtonProps extends Omit<ButtonProps, "icon" | "children"> {
   "aria-label": string;
   icon: ReactNode;
   tooltip?: ReactNode;
@@ -52,12 +61,13 @@ export function IconButton({
   "aria-label": ariaLabel,
   icon,
   tooltip: _tooltip,
-  className,
   ...rest
 }: IconButtonProps) {
   return (
-    <Button aria-label={ariaLabel} icon className={className} {...rest}>
-      <span className="btn-icon">{icon}</span>
+    <Button aria-label={ariaLabel} icon {...rest}>
+      <span data-button-icon="" className={iconSlotClass}>
+        {icon}
+      </span>
     </Button>
   );
 }

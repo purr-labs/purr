@@ -24,15 +24,8 @@ import { SessionsMenu } from "./SessionsMenu.tsx";
 import { iconText } from "../test/iconText.ts";
 
 const currentDir = dirname(fileURLToPath(import.meta.url));
-const sessionsCss = readFileSync(join(currentDir, "SessionsMenu.module.css"), "utf-8");
-const ledgerCss = readFileSync(join(currentDir, "SessionLedger.module.css"), "utf-8");
-
-const sessionsRuleBody = (selector: string, source: string = sessionsCss): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
-  if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
-  return match[1] ?? "";
-};
+const sessionsSrc = readFileSync(join(currentDir, "SessionsMenu.tsx"), "utf-8");
+const ledgerSrc = readFileSync(join(currentDir, "SessionLedger.tsx"), "utf-8");
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prB: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
@@ -100,7 +93,7 @@ const renderMenu = (
 };
 
 const layOutRows = (): void => {
-  const rows = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+  const rows = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
   for (const [index, row] of rows.entries()) {
     const top = 10 + index * 40;
     row.getBoundingClientRect = () => new DOMRect(0, top, 360, 36);
@@ -201,15 +194,16 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB]);
       const trigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
       expect(trigger).toBeTruthy();
-      expect(trigger.classList.contains("tb-sessions-trigger")).toBe(true);
-      expect(trigger.querySelector(".pill")).toBeNull();
+      expect(trigger.getAttribute("data-sessions-trigger")).toBe("capsule");
+      expect(trigger.getAttribute("data-focus-fallback")).toBe("sessions-trigger");
+      expect(trigger.querySelector("[data-sessions-pill]")).toBeNull();
     });
 
     it("renders trigger in browse variant with the Sessions caret label", () => {
       resetUi({ pr: null, tabs: [prA, prB], sessionsMenuOpen: false });
       renderMenu("browse", [prA, prB]);
       const trigger = screen.getByRole("button", { name: "Open pull requests: 2 open" });
-      expect(trigger.classList.contains("tb-sessions-trigger-browse")).toBe(true);
+      expect(trigger.getAttribute("data-sessions-trigger")).toBe("browse");
       expect(iconText(trigger)).toContain("Sessions [chevron-down]");
     });
 
@@ -232,7 +226,7 @@ describe("SessionsMenu", () => {
         name: "Open pull requests: 2 open, 1 with new activity",
       });
       expect(trigger).toBeTruthy();
-      const pill = trigger.querySelector(".pill");
+      const pill = trigger.querySelector("[data-sessions-pill]");
       expect(pill?.textContent).toBe("1");
       expect(pill?.getAttribute("aria-hidden")).toBe("true");
     });
@@ -318,22 +312,22 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowA = screen.getByText("purr#7").closest(".sessions-row");
-      const rowB = screen.getByText("widgets#3").closest(".sessions-row");
+      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
+      const rowB = screen.getByText("widgets#3").closest("[data-session-row]");
       expect(rowA).toBeTruthy();
       expect(rowB).toBeTruthy();
 
-      expect(rowA?.classList.contains("active")).toBe(true);
-      expect(rowB?.classList.contains("active")).toBe(false);
+      expect(rowA?.hasAttribute("data-active")).toBe(true);
+      expect(rowB?.hasAttribute("data-active")).toBe(false);
 
-      const mainA = rowA?.querySelector(".sessions-row-main");
+      const mainA = rowA?.querySelector('[data-sessions-part="row-main"]');
       expect(mainA?.getAttribute("aria-current")).toBe("true");
       expect(mainA?.getAttribute("aria-label")).toBe("octo/purr#7 — Fix crash on reload");
 
-      const mainB = rowB?.querySelector(".sessions-row-main");
+      const mainB = rowB?.querySelector('[data-sessions-part="row-main"]');
       expect(mainB?.getAttribute("aria-current")).toBeNull();
 
-      const closeA = rowA?.querySelector(".sessions-row-close");
+      const closeA = rowA?.querySelector('[data-sessions-part="close"]');
       expect(closeA).toBeTruthy();
       expect(closeA?.getAttribute("aria-label")).toBe("Close octo/purr#7");
       // Close button is a sibling, NOT child of main button
@@ -363,8 +357,8 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowA = screen.getByText("purr#7").closest(".sessions-row");
-      const mainA = rowA?.querySelector(".sessions-row-main");
+      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
+      const mainA = rowA?.querySelector('[data-sessions-part="row-main"]');
       expect(mainA?.getAttribute("aria-label")).toBe(`octo/purr#7 — ${longTitle}`);
     });
 
@@ -385,7 +379,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const mainB = screen.getByText("widgets#3").closest(".sessions-row-main")!;
+      const mainB = screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]')!;
       fireEvent.click(mainB);
 
       expect(openPrSpy).toHaveBeenCalledWith(prB, expect.anything());
@@ -403,7 +397,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowB = screen.getByText("widgets#3").closest(".sessions-row")!;
+      const rowB = screen.getByText("widgets#3").closest("[data-session-row]")!;
       Object.defineProperty(rowB, "setPointerCapture", {
         value: captureSpy,
         configurable: true,
@@ -411,7 +405,7 @@ describe("SessionsMenu", () => {
       fireEvent.pointerDown(rowB, { button: 0, pointerId: 1, clientY: 100 });
       expect(captureSpy).not.toHaveBeenCalled();
 
-      const mainB = rowB.querySelector(".sessions-row-main")!;
+      const mainB = rowB.querySelector('[data-sessions-part="row-main"]')!;
       fireEvent.click(mainB);
       expect(openPrSpy).toHaveBeenCalledWith(prB, expect.anything());
       expect(useUi.getState().sessionsMenuOpen).toBe(false);
@@ -437,7 +431,7 @@ describe("SessionsMenu", () => {
         expect(screen.getByRole("dialog", { name: "Open pull requests" })).toBeTruthy();
       });
 
-      const rowB = screen.getByText("widgets#3").closest(".sessions-row")!;
+      const rowB = screen.getByText("widgets#3").closest("[data-session-row]")!;
       fireEvent(rowB, new MouseEvent("auxclick", { button: 1, bubbles: true }));
 
       expect(useUi.getState().tabs).toEqual([prA]);
@@ -490,9 +484,15 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prA, prB, prC]);
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
-      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
-      const mainC = asElement(screen.getByText("gadgets#9").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
+      const mainB = asElement(
+        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+      );
+      const mainC = asElement(
+        screen.getByText("gadgets#9").closest('[data-sessions-part="row-main"]'),
+      );
       const browseBtn = screen.getByRole("button", { name: "Browse all pull requests" });
       const findBtn = screen.getByRole("button", { name: /Find a pull request…/ });
       const actionsBtn = screen.getByRole("button", { name: "More session actions" });
@@ -545,7 +545,9 @@ describe("SessionsMenu", () => {
 
       // ArrowDown inside the portaled menu must not be hijacked by SessionsMenu's focus walk
       fireEvent.keyDown(autoGroupItem, { key: "ArrowDown" });
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
       expect(document.activeElement).not.toBe(mainA);
       expect(screen.getByRole("menu")).toContain(document.activeElement);
 
@@ -563,7 +565,9 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
       const liveRegion = popup.querySelector('[role="status"]');
 
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
       mainA.focus();
 
       // Top edge: ⌥⇧↑ should not move or announce
@@ -614,7 +618,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -638,7 +642,7 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
 
       // Move past threshold to row 1
@@ -666,7 +670,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -684,7 +688,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -706,7 +710,7 @@ describe("SessionsMenu", () => {
       layOutRows();
       vi.useFakeTimers();
 
-      const list = document.querySelector<HTMLElement>(".sessions-list")!;
+      const list = document.querySelector<HTMLElement>("[data-session-ledger]")!;
       expect(list).toBeTruthy();
 
       Object.defineProperty(list, "scrollHeight", { value: 600, configurable: true });
@@ -731,7 +735,7 @@ describe("SessionsMenu", () => {
         configurable: true,
       });
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
 
       // Move past DRAG_THRESHOLD_PX into bottom autoscroll band (bottom is 200, edge is 36, so > 164)
@@ -780,7 +784,7 @@ describe("SessionsMenu", () => {
     it("opens hover card to the right beside popover without horizontal overlap when right fits", async () => {
       setViewport(1400, 900);
       mockRects({
-        ".sessions-popover": {
+        "[data-sessions-popover]": {
           top: 40,
           left: 400,
           width: 560,
@@ -788,7 +792,7 @@ describe("SessionsMenu", () => {
           right: 960,
           bottom: 340,
         },
-        ".sessions-row-main": {
+        '[data-sessions-part="row-main"]': {
           top: 80,
           left: 408,
           width: 500,
@@ -796,22 +800,22 @@ describe("SessionsMenu", () => {
           right: 908,
           bottom: 110,
         },
-        ".tooltip": { width: 360, height: 140 },
+        '[role="tooltip"]': { width: 360, height: 140 },
       });
       renderMenu("capsule", [prA, prB]);
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
       expect(popup).toBeTruthy();
 
-      const rowMain = screen.getByText("purr#7").closest(".sessions-row-main")!;
+      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
         vi.advanceTimersByTime(400);
       });
 
-      const card = document.body.querySelector<HTMLElement>(".tooltip-wide")!;
+      const card = document.body.querySelector<HTMLElement>('[role="tooltip"][data-width="wide"]')!;
       expect(card).toBeTruthy();
-      expect(card.classList.contains("tooltip-beside")).toBe(true);
+      expect(card.hasAttribute("data-beside")).toBe(true);
       expect(card.getAttribute("data-side")).toBe("right");
 
       const left = parseFloat(card.style.left);
@@ -834,7 +838,7 @@ describe("SessionsMenu", () => {
     it("flips hover card to left side when right does not fit", async () => {
       setViewport(1000, 900);
       mockRects({
-        ".sessions-popover": {
+        "[data-sessions-popover]": {
           top: 40,
           left: 400,
           width: 580,
@@ -842,7 +846,7 @@ describe("SessionsMenu", () => {
           right: 980,
           bottom: 340,
         },
-        ".sessions-row-main": {
+        '[data-sessions-part="row-main"]': {
           top: 80,
           left: 408,
           width: 500,
@@ -850,32 +854,32 @@ describe("SessionsMenu", () => {
           right: 908,
           bottom: 110,
         },
-        ".tooltip": { width: 360, height: 140 },
+        '[role="tooltip"]': { width: 360, height: 140 },
       });
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest(".sessions-row-main")!;
+      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
         vi.advanceTimersByTime(400);
       });
 
-      const card = document.body.querySelector<HTMLElement>(".tooltip-wide")!;
+      const card = document.body.querySelector<HTMLElement>('[role="tooltip"][data-width="wide"]')!;
       expect(card).toBeTruthy();
-      expect(card.classList.contains("tooltip-beside")).toBe(true);
+      expect(card.hasAttribute("data-beside")).toBe(true);
       expect(card.getAttribute("data-side")).toBe("left");
 
       const left = parseFloat(card.style.left);
       expect(left).toBe(400 - 360 - 6);
     });
 
-    it("falls back to below placement and applies .tooltip-layer-popover when neither side fits", async () => {
+    it("falls back to below placement and applies data-layer='popover' when neither side fits", async () => {
       setViewport(700, 900);
       const rowRect = { top: 80, left: 48, width: 500, height: 30, right: 548, bottom: 110 };
       mockRects({
-        ".sessions-popover": {
+        "[data-sessions-popover]": {
           top: 40,
           left: 40,
           width: 620,
@@ -883,23 +887,23 @@ describe("SessionsMenu", () => {
           right: 660,
           bottom: 340,
         },
-        ".sessions-row-main": rowRect,
-        ".tooltip": { width: 360, height: 140 },
+        '[data-sessions-part="row-main"]': rowRect,
+        '[role="tooltip"]': { width: 360, height: 140 },
       });
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest(".sessions-row-main")!;
+      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
         vi.advanceTimersByTime(400);
       });
 
-      const card = document.body.querySelector<HTMLElement>(".tooltip-wide")!;
+      const card = document.body.querySelector<HTMLElement>('[role="tooltip"][data-width="wide"]')!;
       expect(card).toBeTruthy();
-      expect(card.classList.contains("tooltip-layer-popover")).toBe(true);
-      expect(card.classList.contains("tooltip-beside")).toBe(false);
+      expect(card.getAttribute("data-layer")).toBe("popover");
+      expect(card.hasAttribute("data-beside")).toBe(false);
 
       const top = parseFloat(card.style.top);
       expect(top).toBe(rowRect.bottom);
@@ -908,7 +912,7 @@ describe("SessionsMenu", () => {
     it("positions close button tooltip beside the popover with same anchoring", async () => {
       setViewport(1400, 900);
       mockRects({
-        ".sessions-popover": {
+        "[data-sessions-popover]": {
           top: 40,
           left: 400,
           width: 560,
@@ -916,7 +920,7 @@ describe("SessionsMenu", () => {
           right: 960,
           bottom: 340,
         },
-        ".sessions-row-close": {
+        '[data-sessions-part="close"]': {
           top: 80,
           left: 920,
           width: 28,
@@ -924,12 +928,12 @@ describe("SessionsMenu", () => {
           right: 948,
           bottom: 108,
         },
-        ".tooltip": { width: 120, height: 28 },
+        '[role="tooltip"]': { width: 120, height: 28 },
       });
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const closeBtn = document.querySelector<HTMLElement>(".sessions-row-close")!;
+      const closeBtn = document.querySelector<HTMLElement>('[data-sessions-part="close"]')!;
       expect(closeBtn).toBeTruthy();
 
       vi.useFakeTimers();
@@ -938,9 +942,11 @@ describe("SessionsMenu", () => {
         vi.advanceTimersByTime(400);
       });
 
-      const tip = document.body.querySelector<HTMLElement>(".tooltip-layer-popover")!;
+      const tip = document.body.querySelector<HTMLElement>(
+        '[role="tooltip"][data-layer="popover"]',
+      )!;
       expect(tip).toBeTruthy();
-      expect(tip.classList.contains("tooltip-beside")).toBe(true);
+      expect(tip.hasAttribute("data-beside")).toBe(true);
       expect(tip.getAttribute("data-side")).toBe("right");
       expect(parseFloat(tip.style.left)).toBe(960 + 6);
     });
@@ -948,7 +954,7 @@ describe("SessionsMenu", () => {
     it("outside-press on the hovercard does not close the sessions menu", async () => {
       setViewport(1400, 900);
       mockRects({
-        ".sessions-popover": {
+        "[data-sessions-popover]": {
           top: 40,
           left: 400,
           width: 560,
@@ -956,7 +962,7 @@ describe("SessionsMenu", () => {
           right: 960,
           bottom: 340,
         },
-        ".sessions-row-main": {
+        '[data-sessions-part="row-main"]': {
           top: 80,
           left: 408,
           width: 500,
@@ -964,19 +970,19 @@ describe("SessionsMenu", () => {
           right: 908,
           bottom: 110,
         },
-        ".tooltip": { width: 360, height: 140 },
+        '[role="tooltip"]': { width: 360, height: 140 },
       });
       renderMenu("capsule", [prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowMain = screen.getByText("purr#7").closest(".sessions-row-main")!;
+      const rowMain = screen.getByText("purr#7").closest('[data-sessions-part="row-main"]')!;
       vi.useFakeTimers();
       fireEvent.mouseEnter(rowMain);
       act(() => {
         vi.advanceTimersByTime(400);
       });
 
-      const card = document.body.querySelector<HTMLElement>(".tooltip-wide")!;
+      const card = document.body.querySelector<HTMLElement>('[role="tooltip"][data-width="wide"]')!;
       expect(card).toBeTruthy();
 
       // Outside-press on the card target
@@ -986,47 +992,29 @@ describe("SessionsMenu", () => {
     });
   });
 
-  describe("SessionsMenu and SessionLedger CSS modules", () => {
+  describe("SessionsMenu and SessionLedger Panda styles", () => {
     it("truncates sessions row title with an ellipsis", () => {
-      const title = sessionsRuleBody(".sessions-row-title", ledgerCss);
-      expect(title).toMatch(/overflow:\s*hidden/);
-      expect(title).toMatch(/text-overflow:\s*ellipsis/);
-      expect(title).toMatch(/white-space:\s*nowrap/);
+      expect(ledgerSrc).toMatch(/overflow:\s*"hidden"/);
+      expect(ledgerSrc).toMatch(/textOverflow:\s*"ellipsis"/);
+      expect(ledgerSrc).toMatch(/whiteSpace:\s*"nowrap"/);
     });
 
     it("highlights hovered and keyboard-focused session rows and group headers", () => {
-      expect(
-        sessionsRuleBody(".sessions-row:hover,\n.sessions-row:focus-within", ledgerCss),
-      ).toMatch(/background:\s*var\(--control-hover\)/);
-      expect(
-        sessionsRuleBody(
-          ".sessions-row:has(.sessions-row-main:focus-visible),\n.commit-row:has(.sessions-row-main:focus-visible)",
-          ledgerCss,
-        ),
-      ).toMatch(/outline:/);
-      expect(
-        sessionsRuleBody(
-          ".group-header:hover,\n.group-header:focus-visible,\n.group-header:focus-within",
-          ledgerCss,
-        ),
-      ).toMatch(/background:\s*var\(--control-hover\)/);
+      expect(ledgerSrc).toMatch(/background:\s*"control\.hover"/);
+      expect(ledgerSrc).toMatch(/outline:/);
     });
 
     it("sizes sessions popover with responsive clamp and hidden overflow", () => {
-      const popover = sessionsRuleBody(".sessions-popover");
-      expect(popover).toMatch(/width:\s*clamp\(480px,\s*44vw,\s*720px\)/);
-      expect(popover).toMatch(/max-width:\s*calc\(100vw\s*-\s*32px\)/);
-      expect(popover).toMatch(/max-height:\s*calc\(100vh\s*-\s*var\(--toolbar-h\)\s*-\s*24px\)/);
-      expect(popover).toMatch(/overflow:\s*hidden/);
+      expect(sessionsSrc).toMatch(/clamp\(480px,\s*44vw,\s*720px\)/);
+      expect(sessionsSrc).toMatch(/calc\(100vw\s*-\s*32px\)/);
+      expect(sessionsSrc).toMatch(/calc\(100vh\s*-\s*\{sizes\.toolbarH\}\s*-\s*24px\)/);
+      expect(sessionsSrc).toMatch(/overflow:\s*"hidden"/);
     });
 
-    it("configures .sessions-list to scroll internally and pins .sessions-foot", () => {
-      const list = sessionsRuleBody(".sessions-list");
-      expect(list).toMatch(/overflow-y:\s*auto/);
-      expect(list).toMatch(/min-height:\s*0/);
-
-      const foot = sessionsRuleBody(".sessions-foot");
-      expect(foot).toMatch(/flex:\s*none/);
+    it("configures list slot to scroll internally and pins footer", () => {
+      expect(sessionsSrc).toMatch(/overflowY:\s*"auto"/);
+      expect(sessionsSrc).toMatch(/minHeight:\s*"\[0\]"/);
+      expect(sessionsSrc).toMatch(/flex:\s*"none"/);
     });
   });
 
@@ -1060,8 +1048,8 @@ describe("SessionsMenu", () => {
       expect(screen.getByText("2 of 5 open · lands on main")).toBeTruthy();
       const memberRow = screen
         .getByRole("button", { name: "octo/purr#7 — current layer" })
-        .closest(".sessions-row")!;
-      expect(memberRow.classList.contains("stack-group-member")).toBe(true);
+        .closest("[data-session-row]")!;
+      expect(memberRow.hasAttribute("data-group-member")).toBe(true);
       expect(screen.getByText("purr#7")).toBeTruthy();
       expect(screen.getByLabelText("Layer 2").textContent).toBe("2");
       expect(screen.getByText("purr#129")).toBeTruthy();
@@ -1074,14 +1062,14 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
         new PointerEvent("pointermove", { pointerId: 1, clientY: centerOfRow(2), bubbles: true }),
       );
       expect(rowA.classList.contains("dragging")).toBe(true);
-      const rowD = asElement(screen.getByText("purr#129").closest(".sessions-row"));
+      const rowD = asElement(screen.getByText("purr#129").closest("[data-session-row]"));
       expect(rowD.classList.contains("dragging")).toBe(true);
 
       fireEvent(
@@ -1114,7 +1102,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(1), button: 0 });
       fireEvent(
         window,
@@ -1151,7 +1139,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
       fireEvent(
         window,
@@ -1198,7 +1186,7 @@ describe("SessionsMenu", () => {
         await screen.findByRole("dialog", { name: "Open pull requests" });
         layOutRows();
         // Sanity: the rows really do render regrouped, not in tabs[] order.
-        const rows = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        const rows = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
         expect(rows.map((row) => row.dataset.sessionKey)).toEqual([
           "octo/purr#7",
           "octo/purr#129",
@@ -1211,7 +1199,7 @@ describe("SessionsMenu", () => {
 
         // prB is display row 2 but tabs[] index 1 — exactly the collision
         // that used to make `to === from` and drop the move on the floor.
-        const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
+        const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
         fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
         fireEvent(
           window,
@@ -1225,7 +1213,7 @@ describe("SessionsMenu", () => {
         // Dropped above the group's second row on an upward drag: prB lands
         // before the whole group, both in tabs[] and on screen.
         expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
-        const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
         expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
           "octo/widgets#3",
           "octo/purr#7",
@@ -1236,7 +1224,7 @@ describe("SessionsMenu", () => {
       it("drags the whole group past the singleton below it", async () => {
         await renderNonContiguous();
 
-        const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+        const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
         fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
         fireEvent(
           window,
@@ -1248,7 +1236,7 @@ describe("SessionsMenu", () => {
         );
 
         expect(useUi.getState().tabs).toEqual([prB, prD, prA]);
-        const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+        const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
         expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
           "octo/widgets#3",
           "octo/purr#7",
@@ -1259,8 +1247,8 @@ describe("SessionsMenu", () => {
       it("highlights the row the pointer is actually over", async () => {
         await renderNonContiguous();
 
-        const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
-        const rowD = asElement(screen.getByText("purr#129").closest(".sessions-row"));
+        const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
+        const rowD = asElement(screen.getByText("purr#129").closest("[data-session-row]"));
         fireEvent.pointerDown(rowB, { pointerId: 1, clientY: centerOfRow(2), button: 0 });
         fireEvent(
           window,
@@ -1268,7 +1256,7 @@ describe("SessionsMenu", () => {
         );
 
         expect(rowD.classList.contains("drop-before")).toBe(true);
-        const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+        const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
         expect(rowA.classList.contains("drop-before")).toBe(false);
         expect(rowA.classList.contains("drop-after")).toBe(false);
 
@@ -1318,7 +1306,7 @@ describe("SessionsMenu", () => {
       // And back up over prB again.
       fireEvent.keyDown(popup, { key: "ArrowUp", altKey: true, shiftKey: true });
       expect(useUi.getState().tabs).toEqual([prA, prD, prB]);
-      const rowsAfter = [...document.querySelectorAll<HTMLElement>(".sessions-row")];
+      const rowsAfter = [...document.querySelectorAll<HTMLElement>("[data-session-row]")];
       expect(rowsAfter.map((row) => row.dataset.sessionKey)).toEqual([
         "octo/purr#7",
         "octo/purr#129",
@@ -1347,7 +1335,7 @@ describe("SessionsMenu", () => {
       // open, so the group has exactly one member — groupKeys stays [prA's
       // key], the same as Task 105's literal, and the drop still goes
       // through commitMove/moveTab rather than moveTabs.
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -1396,10 +1384,10 @@ describe("SessionsMenu", () => {
       ).toBe(true);
 
       // Both rows are rendered as indented group members
-      const rowA = screen.getByText("purr#7").closest(".sessions-row");
-      const rowB = screen.getByText("widgets#3").closest(".sessions-row");
-      expect(rowA?.classList.contains("stack-group-member")).toBe(true);
-      expect(rowB?.classList.contains("stack-group-member")).toBe(true);
+      const rowA = screen.getByText("purr#7").closest("[data-session-row]");
+      const rowB = screen.getByText("widgets#3").closest("[data-session-row]");
+      expect(rowA?.hasAttribute("data-group-member")).toBe(true);
+      expect(rowB?.hasAttribute("data-group-member")).toBe(true);
 
       // Collapse group: clicking collapse button
       const collapseBtn = screen.getByRole("button", { name: /Collapse Backend Auth/ });
@@ -1433,7 +1421,9 @@ describe("SessionsMenu", () => {
       const popup = await screen.findByRole("dialog", { name: "Open pull requests" });
 
       // ⌥⇧← on prA removes it from group-1
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
       mainA.focus();
       fireEvent.keyDown(popup, { key: "ArrowLeft", altKey: true, shiftKey: true });
 
@@ -1445,7 +1435,9 @@ describe("SessionsMenu", () => {
       });
 
       // ⌥⇧→ on prB joins group-1 (the group above it)
-      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+      const mainB = asElement(
+        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+      );
       mainB.focus();
       fireEvent.keyDown(popup, { key: "ArrowRight", altKey: true, shiftKey: true });
 
@@ -1589,7 +1581,7 @@ describe("SessionsMenu", () => {
       );
 
       // Drop line appears on target group header
-      expect(header2.className).toContain("drop-after");
+      expect(header2.classList.contains("drop-after")).toBe(true);
 
       fireEvent(
         window,
@@ -1614,10 +1606,10 @@ describe("SessionsMenu", () => {
       renderMenu("capsule", [prC, prA, prB]);
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
-      const rowC = asElement(screen.getByText("gadgets#9").closest(".sessions-row"));
+      const rowC = asElement(screen.getByText("gadgets#9").closest("[data-session-row]"));
       const header1 = screen.getByTestId("group-header-g1");
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
-      const rowB = asElement(screen.getByText("widgets#3").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
+      const rowB = asElement(screen.getByText("widgets#3").closest("[data-session-row]"));
 
       rowC.getBoundingClientRect = () => new DOMRect(0, 0, 360, 30);
       header1.getBoundingClientRect = () => new DOMRect(0, 30, 360, 30);
@@ -1632,7 +1624,7 @@ describe("SessionsMenu", () => {
       );
 
       // Drop line appears before rowC
-      expect(rowC.className).toContain("drop-before");
+      expect(rowC.classList.contains("drop-before")).toBe(true);
 
       fireEvent(
         window,
@@ -1663,7 +1655,7 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
       layOutRows();
 
-      const rowA = asElement(screen.getByText("purr#7").closest(".sessions-row"));
+      const rowA = asElement(screen.getByText("purr#7").closest("[data-session-row]"));
       fireEvent.pointerDown(rowA, { pointerId: 1, clientY: centerOfRow(0), button: 0 });
       fireEvent(
         window,
@@ -1700,8 +1692,12 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
       const header = screen.getByTestId("group-header-group-1");
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
-      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
+      const mainB = asElement(
+        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+      );
 
       header.focus();
       expect(document.activeElement).toBe(header);
@@ -1764,7 +1760,9 @@ describe("SessionsMenu", () => {
       expect(useUi.getState().tabGroups[0]?.collapsed).toBe(false);
 
       // ArrowRight on expanded header enters group (focuses first member row)
-      const mainA = asElement(screen.getByText("purr#7").closest(".sessions-row-main"));
+      const mainA = asElement(
+        screen.getByText("purr#7").closest('[data-sessions-part="row-main"]'),
+      );
       fireEvent.keyDown(header, { key: "ArrowRight" });
       expect(document.activeElement).toBe(mainA);
     });
@@ -1791,7 +1789,9 @@ describe("SessionsMenu", () => {
       await screen.findByRole("dialog", { name: "Open pull requests" });
 
       const header = screen.getByTestId("group-header-group-1");
-      const mainB = asElement(screen.getByText("widgets#3").closest(".sessions-row-main"));
+      const mainB = asElement(
+        screen.getByText("widgets#3").closest('[data-sessions-part="row-main"]'),
+      );
 
       mainB.focus();
       expect(document.activeElement).toBe(mainB);

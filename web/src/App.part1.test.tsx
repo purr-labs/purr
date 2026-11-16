@@ -60,7 +60,8 @@ const onLanding = (): HTMLElement => screen.getByRole("group", { name: "Involvem
  * tab strip's label now carries the same title (tab-identity design §6), which
  * makes a bare `getByText("Add widgets")` ambiguous.
  */
-const prTitle = (): HTMLElement => screen.getByText("Add widgets", { selector: ".pr-title-text" });
+const prTitle = (): HTMLElement =>
+  screen.getByText("Add widgets", { selector: "[data-pr-title-text]" });
 
 /** Every currently-open modal overlay (the finder dialog, Settings) — for
  * asserting that at most ONE is ever mounted at a time. */
@@ -72,7 +73,7 @@ const dialogs = (): NodeListOf<Element> => document.querySelectorAll('[role="dia
  * shape of every hidden live region in the app (the PR tab strip has one for
  * its reorder announcements), and matched them all. */
 const busyAnnouncers = (): NodeListOf<Element> =>
-  document.querySelectorAll('[role="status"].busy-announcer');
+  document.querySelectorAll('[role="status"][data-busy-announcer]');
 
 const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
@@ -276,7 +277,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
     renderLoading("after-open");
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Opening slow/repo#1…");
-    expect(status.querySelector(".spinner")).toBeNull();
+    expect(status.querySelector("[data-spinner]")).toBeNull();
     expect(status.querySelector('[style*="--kraken-sprite"]')).toBeTruthy();
     // The full loop, bubbles first: this wait is long enough to see all of it.
     expect(
@@ -381,10 +382,10 @@ describe("selector shortcut", () => {
   it("opens the dialog finder from the landing on ⌘K — never an inline box", async () => {
     renderApp({ initialPr: null });
     await waitFor(() => expect(onLanding()).toBeDefined());
-    expect(document.querySelector(".pr-selector-overlay")).toBeNull();
+    expect(document.querySelector("[data-pr-selector-overlay]")).toBeNull();
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
     expect(useUi.getState().activeModal).toBe("selector");
-    expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
+    expect(document.querySelector("[data-pr-selector-overlay]")).not.toBeNull();
     expect(screen.getByRole("combobox", { name: "Open a pull request" })).toBeDefined();
   });
 
@@ -393,7 +394,7 @@ describe("selector shortcut", () => {
     await waitFor(() => expect(onLanding()).toBeDefined());
     fireEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
     expect(useUi.getState().activeModal).toBe("selector");
-    expect(document.querySelector(".pr-selector-overlay")).not.toBeNull();
+    expect(document.querySelector("[data-pr-selector-overlay]")).not.toBeNull();
   });
 
   /**
@@ -542,7 +543,7 @@ describe("only one modal overlay is ever open at a time", () => {
     expect(useUi.getState().activeModal).toBe("help");
     // Help is a bare panel (Help.tsx), not a `role="dialog"` — the finder's
     // own dialog is what must be gone.
-    expect(document.querySelector(".pr-selector-overlay")).toBeNull();
+    expect(document.querySelector("[data-pr-selector-overlay]")).toBeNull();
     expect(screen.getByText("Keyboard")).toBeDefined();
   });
 
@@ -603,7 +604,7 @@ describe("the finder and Help share the dismiss stack with other popovers", () =
     fireEvent.click(startButton);
     // Step 1 → step 2: the editor is expanded, and its OWN collapse is now
     // the topmost dismissible (MergeBox.tsx's own `pushDismissible`).
-    expect(document.querySelector(".merge-confirm")).not.toBeNull();
+    expect(document.querySelector("[data-merge-confirm]")).not.toBeNull();
 
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
     expect(useUi.getState().activeModal).toBe("selector");
@@ -615,7 +616,7 @@ describe("the finder and Help share the dismiss stack with other popovers", () =
     // editor's), so Escape peels it off first.
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(useUi.getState().activeModal).toBeNull();
-    expect(document.querySelector(".merge-confirm")).not.toBeNull();
+    expect(document.querySelector("[data-merge-confirm]")).not.toBeNull();
   });
 
   it("a hover-open tooltip + ⌘K + Escape → the finder closes, the tooltip stays open", async () => {

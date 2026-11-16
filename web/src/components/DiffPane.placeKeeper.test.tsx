@@ -282,9 +282,9 @@ describe("DiffPane and the place keeper: blocks", () => {
       hideWhitespace: true,
     });
     renderPane(emptyReview, "c1oid");
-    const banner = document.querySelector(".scope-context-banner");
+    const banner = document.querySelector("[data-scope-context-banner]");
     expect(banner).toBeTruthy();
-    expect(registeredAs(banner!.closest(".place-block"))).toBeTruthy();
+    expect(registeredAs(banner!.closest('[data-place-block="block"]'))).toBeTruthy();
   });
 
   it("each file-level thread card is a block; a card in a table row is not", () => {
@@ -309,7 +309,7 @@ describe("DiffPane and the place keeper: blocks", () => {
         ],
       }),
     );
-    const fileCard = document.querySelector('.file-threads-block [data-thread-id="T_file"]');
+    const fileCard = document.querySelector('[data-file-threads-block] [data-thread-id="T_file"]');
     const lineCard = document.querySelector('table [data-thread-id="T_line"]');
     expect(fileCard).toBeTruthy();
     expect(lineCard).toBeTruthy();
@@ -327,7 +327,9 @@ describe("DiffPane and the place keeper: blocks", () => {
     });
     renderPane();
     act(() => useUi.setState({ fileComposerPath: "src/widget.ts" }));
-    expect(registeredAs(document.querySelector(".file-comment-composer"))?.kind).toBe("block");
+    expect(registeredAs(document.querySelector("[data-file-comment-composer]"))?.kind).toBe(
+      "block",
+    );
   });
 
   it("each unplaced thread is a block of its own", async () => {
@@ -349,8 +351,8 @@ describe("DiffPane and the place keeper: blocks", () => {
       "head",
       { "src/widget.ts": binary },
     );
-    await waitFor(() => expect(document.querySelector(".unplaced-thread")).toBeTruthy());
-    const item = document.querySelector(".unplaced-thread");
+    await waitFor(() => expect(document.querySelector("[data-unplaced-thread]")).toBeTruthy());
+    const item = document.querySelector("[data-unplaced-thread]");
     expect(registeredAs(item)?.kind).toBe("block");
   });
 
@@ -734,8 +736,10 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
         skippedPaths: [],
       });
     });
-    await waitFor(() => expect(blocks.chunk.querySelector("tr.move-marker-row")).toBeTruthy());
-    const row = blocks.chunk.querySelector("tr.move-marker-row")!;
+    await waitFor(() =>
+      expect(blocks.chunk.querySelector("tr[data-move-marker-row]")).toBeTruthy(),
+    );
+    const row = blocks.chunk.querySelector("tr[data-move-marker-row]")!;
     boxes.set(row, { top: -300, height: 28 });
     for (const block of [blocks.root, blocks.wrap, blocks.chunk]) {
       const box = boxes.get(block)!;

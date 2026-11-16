@@ -86,22 +86,22 @@ const heldRequest = (): {
 /** Focus opens the pill's popover instantly (hoverDelayMs: 0), same as the
  * checks chip — the per-reviewer rows and their actions live inside it. */
 const openPopover = (container: HTMLElement): HTMLElement => {
-  const pill = container.querySelector<HTMLElement>(".reviewer-pill");
+  const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]");
   if (!pill) throw new Error("no review pill rendered");
   fireEvent.focus(pill);
-  const popover = container.querySelector<HTMLElement>(".reviewer-popover");
+  const popover = container.querySelector<HTMLElement>("[data-reviewer-popover]");
   if (!popover) throw new Error("popover did not open");
   return popover;
 };
 
 const requestButton = (container: HTMLElement): HTMLButtonElement => {
-  const button = container.querySelector<HTMLButtonElement>(".reviewer-request-btn");
+  const button = container.querySelector<HTMLButtonElement>('[data-reviewer-action="rerequest"]');
   if (!button) throw new Error("no re-request button rendered");
   return button;
 };
 
 const removeButton = (container: HTMLElement): HTMLButtonElement => {
-  const button = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn");
+  const button = container.querySelector<HTMLButtonElement>('[data-reviewer-action="remove"]');
   if (!button) throw new Error("no remove button rendered");
   return button;
 };
@@ -114,7 +114,7 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
  * `aria-hidden` is the one actually visible/announced.
  */
 const activeLabel = (button: HTMLElement): string | null =>
-  button.querySelector(".visually-hidden")?.textContent ??
+  button.querySelector("[data-visually-hidden], .visually-hidden")?.textContent ??
   button.querySelector('[aria-hidden="false"]')?.textContent ??
   null;
 
@@ -288,7 +288,7 @@ describe("ReviewStatusPill", () => {
     const { container } = render(
       <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
     );
-    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("Add reviewer");
+    expect(container.querySelector("[data-reviewer-pill]")!.textContent).toBe("Add reviewer");
   });
 
   // F7 (adversarial review): the "Add reviewer" invitation makes no sense
@@ -299,9 +299,9 @@ describe("ReviewStatusPill", () => {
     const { container } = render(
       <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" locked />,
     );
-    expect(container.querySelector(".reviewer-pill")!.textContent).toBe("No reviewers");
+    expect(container.querySelector("[data-reviewer-pill]")!.textContent).toBe("No reviewers");
     const popover = openPopover(container);
-    expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(0);
+    expect(popover.querySelectorAll("[data-reviewer-row]")).toHaveLength(0);
     expect(popover.textContent).not.toContain("Add reviewer");
   });
 
@@ -317,14 +317,14 @@ describe("ReviewStatusPill", () => {
           viewerLogin="octouser"
         />,
       );
-      const pill = container.querySelector(".reviewer-pill")!;
+      const pill = container.querySelector("[data-reviewer-pill]")!;
       expect(pill.getAttribute("aria-label")).toBeNull();
       expect(pill.getAttribute("aria-describedby")).toBeNull();
       expect(pill.getAttribute("aria-haspopup")).toBe("dialog");
       expect(pill.getAttribute("aria-expanded")).toBe("false");
       fireEvent.focus(pill);
       expect(pill.getAttribute("aria-expanded")).toBe("true");
-      const popover = container.querySelector(".reviewer-popover")!;
+      const popover = container.querySelector("[data-reviewer-popover]")!;
       expect(popover.getAttribute("role")).toBe("dialog");
       expect(popover.getAttribute("aria-label")).toBe("Reviewers");
       expect(pill.getAttribute("aria-controls")).toBe(popover.id);
@@ -345,7 +345,9 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const rows = [...popover.querySelectorAll(".reviewer-row")].map((row) => row.textContent);
+      const rows = [...popover.querySelectorAll("[data-reviewer-row]")].map(
+        (row) => row.textContent,
+      );
       expect(rows).toHaveLength(3);
       expect(rows[0]).toContain("bob");
       expect(rows[0]).toContain("requested changes");
@@ -362,7 +364,7 @@ describe("ReviewStatusPill", () => {
           viewerLogin="octouser"
         />,
       );
-      expect(container.querySelector(".reviewer-pill-stale")).toBeTruthy();
+      expect(container.querySelector("[data-stale]")).toBeTruthy();
       expect(openPopover(container).textContent).toContain("stale");
     });
 
@@ -382,10 +384,10 @@ describe("ReviewStatusPill", () => {
           />,
         );
         const popover = openPopover(container);
-        const aliceRow = [...popover.querySelectorAll(".reviewer-row")].find((row) =>
+        const aliceRow = [...popover.querySelectorAll("[data-reviewer-row]")].find((row) =>
           row.textContent?.includes("alice"),
         )!;
-        expect(aliceRow.querySelector(".reviewer-request-btn"), state).toBeNull();
+        expect(aliceRow.querySelector('[data-reviewer-action="rerequest"]'), state).toBeNull();
         unmount();
       }
     });
@@ -396,7 +398,7 @@ describe("ReviewStatusPill", () => {
           <ReviewStatusPill review={reviewWith([reviewer({ state })])} viewerLogin="octouser" />,
         );
         openPopover(container);
-        expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
+        expect(container.querySelector('[data-reviewer-action="rerequest"]'), state).toBeTruthy();
         unmount();
       }
     });
@@ -412,10 +414,10 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const rows = [...popover.querySelectorAll(".reviewer-row")];
+      const rows = [...popover.querySelectorAll("[data-reviewer-row]")];
       expect(rows[0]!.textContent).toContain("octouser (you)");
-      expect(rows[0]!.querySelector(".reviewer-request-btn")).toBeNull();
-      expect(rows[1]!.querySelector(".reviewer-request-btn")).toBeTruthy();
+      expect(rows[0]!.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+      expect(rows[1]!.querySelector('[data-reviewer-action="rerequest"]')).toBeTruthy();
     });
 
     // F6 (adversarial review): the "(you)" mark and the re-request gate
@@ -432,9 +434,9 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const row = popover.querySelector(".reviewer-row")!;
+      const row = popover.querySelector("[data-reviewer-row]")!;
       expect(row.textContent).toContain("(you)");
-      expect(row.querySelector(".reviewer-request-btn")).toBeNull();
+      expect(row.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
     });
 
     it("offers NO re-request actions while the viewer is unknown — any row could be the viewer's own", () => {
@@ -448,8 +450,8 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      expect(popover.querySelectorAll(".reviewer-row")).toHaveLength(2);
-      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
+      expect(popover.querySelectorAll("[data-reviewer-row]")).toHaveLength(2);
+      expect(popover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
     });
 
     it("shows the latest-review summary line above the reviewer rows", () => {
@@ -511,7 +513,7 @@ describe("ReviewStatusPill", () => {
           viewerLogin="octouser"
         />,
       );
-      expect(iconText(container.querySelector(".reviewer-pill")!)).toBe("[check]approved");
+      expect(iconText(container.querySelector("[data-reviewer-pill]")!)).toBe("[check]approved");
       expect(openPopover(container).textContent).toContain("per GitHub; reviewer not listed");
     });
   });
@@ -653,7 +655,7 @@ describe("ReviewStatusPill", () => {
         />,
       );
       openPopover(requested);
-      expect(requested.querySelector(".reviewer-remove-btn")).toBeTruthy();
+      expect(requested.querySelector('[data-reviewer-action="remove"]')).toBeTruthy();
 
       for (const state of ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"] as const) {
         const { container, unmount } = render(
@@ -662,8 +664,8 @@ describe("ReviewStatusPill", () => {
         openPopover(container);
         // Honest UI: GitHub has no "un-submit a review" API, so a completed
         // review's row offers re-request, never removal.
-        expect(container.querySelector(".reviewer-remove-btn"), state).toBeNull();
-        expect(container.querySelector(".reviewer-request-btn"), state).toBeTruthy();
+        expect(container.querySelector('[data-reviewer-action="remove"]'), state).toBeNull();
+        expect(container.querySelector('[data-reviewer-action="rerequest"]'), state).toBeTruthy();
         unmount();
       }
     });
@@ -683,8 +685,8 @@ describe("ReviewStatusPill", () => {
         />,
       );
       openPopover(container);
-      expect(container.querySelector(".reviewer-remove-btn")).toBeNull();
-      expect(container.querySelector(".reviewer-request-btn")).toBeNull();
+      expect(container.querySelector('[data-reviewer-action="remove"]')).toBeNull();
+      expect(container.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
     });
 
     it("clicking remove calls removeReviewer with that login", async () => {
@@ -751,10 +753,12 @@ describe("ReviewStatusPill", () => {
         />,
       );
       openPopover(container);
-      expect(removeButton(container).querySelector(".spinner")).toBeNull();
+      expect(removeButton(container).querySelector("[data-spinner]")).toBeNull();
       expect(iconText(removeButton(container))).toBe("[x]");
       fireEvent.click(removeButton(container));
-      await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeTruthy());
+      await waitFor(() =>
+        expect(removeButton(container).querySelector("[data-spinner]")).toBeTruthy(),
+      );
       expect(iconText(removeButton(container))).not.toContain("[x]");
       expect(removeButton(container).getAttribute("aria-label")).toBe(
         "Remove the review request for alice",
@@ -763,7 +767,9 @@ describe("ReviewStatusPill", () => {
       // A genuine network failure rolls the optimistic removal back — the
       // row survives, so the button returns to its static "×".
       unblock({ ok: false, json: () => Promise.resolve({ error: "boom" }) });
-      await waitFor(() => expect(removeButton(container).querySelector(".spinner")).toBeNull());
+      await waitFor(() =>
+        expect(removeButton(container).querySelector("[data-spinner]")).toBeNull(),
+      );
       expect(iconText(removeButton(container))).toBe("[x]");
       expect(removeButton(container).getAttribute("aria-label")).toBe(
         "Remove the review request for alice",
@@ -777,7 +783,7 @@ describe("ReviewStatusPill", () => {
         <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
       );
       const popover = openPopover(container);
-      expect(popover.querySelector<HTMLInputElement>(".person-picker-input")).toBeTruthy();
+      expect(popover.querySelector<HTMLInputElement>("[data-person-picker-input]")).toBeTruthy();
     });
 
     it("picking a candidate calls addReviewer with the picked login, via the SAME /mentionable data every composer uses (no extra gh call)", async () => {
@@ -789,7 +795,7 @@ describe("ReviewStatusPill", () => {
         <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
       );
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       fireEvent.change(input, { target: { value: "dan" } });
       // Portaled to `document.body` (see PersonPicker.tsx's module doc) —
@@ -797,7 +803,7 @@ describe("ReviewStatusPill", () => {
       // escaping the popover's own `overflow: auto` row list so the
       // candidates aren't clipped/scrolled inside it.
       const option = await waitFor(() => {
-        const found = document.body.querySelector<HTMLButtonElement>(".person-picker-option");
+        const found = document.body.querySelector<HTMLButtonElement>("[data-person-picker-option]");
         if (!found) throw new Error("no candidate rendered yet");
         return found;
       });
@@ -811,18 +817,18 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
 
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
 
         // The click must not have unmounted the popover (and, with it, the
         // input it just focused) — `useTooltip`'s `onPointerDown`/`onBlur`
         // used to fire from this bubbled pointerdown/focusout, closing the
         // whole dialog before the input was ever reachable.
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
         expect(document.activeElement).toBe(input);
       });
 
@@ -837,24 +843,26 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
 
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
 
         typeInto(input, "am");
         const options = await waitFor(() => {
-          const found = [...document.body.querySelectorAll<HTMLElement>(".person-picker-option")];
+          const found = [
+            ...document.body.querySelectorAll<HTMLElement>("[data-person-picker-option]"),
+          ];
           if (found.length < 2) throw new Error("candidates not rendered yet");
           return found;
         });
         // Still open through typing — the fix's whole point.
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
         const secondOption = options[1];
         if (!secondOption) throw new Error("only one candidate rendered");
-        const secondLoginEl = secondOption.querySelector(".person-picker-login");
+        const secondLoginEl = secondOption.querySelector("[data-person-picker-login]");
         if (!secondLoginEl) throw new Error("no login span in the second candidate");
         const secondLogin = (secondLoginEl.textContent ?? "").slice(1);
 
@@ -864,16 +872,16 @@ describe("ReviewStatusPill", () => {
         pressKey(input, "ArrowDown");
         expect(
           document.body
-            .querySelector(".person-picker-option.active")
-            ?.querySelector(".person-picker-login")?.textContent,
+            .querySelector("[data-person-picker-option][data-active]")
+            ?.querySelector("[data-person-picker-login]")?.textContent,
         ).toBe(`@${secondLogin}`);
         pressKey(input, "Enter");
 
         await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
         // The pick left both the candidate list (so another reviewer can be
         // picked) and the popover it lives inside open.
-        expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(document.body.querySelector("[data-person-picker-list]")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
       });
 
       it("a REJECTED add-reviewer request (the real action, not mocked) still leaves the popover open — the toast reports failure, the dialog doesn't vanish along with it", async () => {
@@ -889,13 +897,13 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
         await waitFor(() => {
-          if (!document.body.querySelector(".person-picker-option")) {
+          if (!document.body.querySelector("[data-person-picker-option]")) {
             throw new Error("no candidate yet");
           }
         });
@@ -908,8 +916,8 @@ describe("ReviewStatusPill", () => {
         // the whole popover down with it — only the picker's own dropdown
         // closes when a candidate is chosen; the dialog stays reachable so
         // the user can immediately try again.
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
-        expect(container.querySelector(".person-picker-input")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
+        expect(container.querySelector("[data-person-picker-input]")).toBeTruthy();
       });
 
       it("a focus shift OUTSIDE the popover closes it; the SAME shift onto the pill's own trigger text does too (clicking the trigger dismisses, per useTooltip's own contract)", () => {
@@ -919,18 +927,18 @@ describe("ReviewStatusPill", () => {
             viewerLogin="octouser"
           />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realFocus(input);
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
 
         // A real, unrelated focusable element OUTSIDE the whole trigger+
         // tooltip subtree steals focus — this must close the popover.
         const outside = document.createElement("button");
         document.body.appendChild(outside);
         realFocus(outside);
-        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeNull();
         outside.remove();
       });
 
@@ -941,18 +949,18 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
 
         const list = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-list]");
           if (!found) throw new Error("no candidate list yet");
           return found;
         });
-        const popoverRowList = container.querySelector<HTMLElement>(".reviewer-popover-list")!;
+        const popoverRowList = container.querySelector<HTMLElement>("[data-reviewer-list]")!;
         expect(popoverRowList.contains(list)).toBe(false);
         expect(list.parentElement).toBe(document.body);
       });
@@ -964,9 +972,9 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
 
@@ -977,13 +985,13 @@ describe("ReviewStatusPill", () => {
         act(() => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
-        expect(document.body.querySelector(".person-picker-list")).toBeNull();
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(document.body.querySelector("[data-person-picker-list]")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
 
         act(() => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
-        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeNull();
       });
 
       it("Escape does NOT steal focus from an unrelated textarea when the popover was only HOVER-opened, never focused (R1, adversarial review)", () => {
@@ -996,7 +1004,7 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
 
         const textarea = document.createElement("textarea");
         document.body.appendChild(textarea);
@@ -1010,14 +1018,14 @@ describe("ReviewStatusPill", () => {
         // at the root, synthesizing `onMouseEnter` itself — a bare
         // `dispatchEvent(new MouseEvent("mouseenter"))` never reaches it.
         fireEvent.mouseEnter(pill);
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
         expect(document.activeElement).toBe(textarea);
 
         act(() => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
 
-        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeNull();
         expect(document.activeElement).toBe(textarea);
         textarea.remove();
       });
@@ -1029,9 +1037,9 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
 
@@ -1045,7 +1053,7 @@ describe("ReviewStatusPill", () => {
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
         });
 
-        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeNull();
         expect(document.activeElement).toBe(pill);
       });
 
@@ -1066,21 +1074,21 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
 
         const option = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-option");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-option]");
           if (!found) throw new Error("no candidate rendered yet");
           return found;
         });
 
         realClick(option);
 
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
         await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
         expect(spy).toHaveBeenCalledWith("dana");
       });
@@ -1107,11 +1115,11 @@ describe("ReviewStatusPill", () => {
         const { container } = render(
           <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const popover = container.querySelector<HTMLElement>(".reviewer-popover")!;
+        const popover = container.querySelector<HTMLElement>("[data-reviewer-popover]")!;
         vi.spyOn(popover, "getBoundingClientRect").mockReturnValue(stubRect(0, 0, 100, 40));
-        const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+        const input = container.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
         realClick(input);
         typeInto(input, "d");
 
@@ -1120,7 +1128,7 @@ describe("ReviewStatusPill", () => {
         // individual candidate `<button>` inside it; that's the rect the
         // backstop's own `pointInsideRect` loop actually reads.
         const list = await waitFor(() => {
-          const found = document.body.querySelector<HTMLElement>(".person-picker-list");
+          const found = document.body.querySelector<HTMLElement>("[data-person-picker-list]");
           if (!found) throw new Error("no candidate list rendered yet");
           return found;
         });
@@ -1132,7 +1140,7 @@ describe("ReviewStatusPill", () => {
           );
         });
 
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
       });
 
       it("a REAL pointerdown on the PILL itself, while its popover is open, closes it (C3)", () => {
@@ -1142,9 +1150,9 @@ describe("ReviewStatusPill", () => {
             viewerLogin="octouser"
           />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
 
         // The trigger itself, NOT anything inside the popover — clicking
         // the chip is the one case `onPointerDown` must still dismiss (see
@@ -1152,7 +1160,7 @@ describe("ReviewStatusPill", () => {
         // still dismiss").
         realClick(pill);
 
-        expect(container.querySelector(".reviewer-popover")).toBeNull();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeNull();
       });
 
       it("clicking the remove (×) on a pending row calls removeReviewer exactly once and leaves the popover open (C4)", async () => {
@@ -1169,15 +1177,17 @@ describe("ReviewStatusPill", () => {
             viewerLogin="octouser"
           />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const removeBtn = container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!;
+        const removeBtn = container.querySelector<HTMLButtonElement>(
+          '[data-reviewer-action="remove"]',
+        )!;
 
         realClick(removeBtn);
 
         await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
         expect(spy).toHaveBeenCalledWith("alice");
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
       });
 
       it("hovering the row's relative-time text keeps the popover open, and shows the exact time as a plain title (R2, adversarial review)", () => {
@@ -1195,14 +1205,16 @@ describe("ReviewStatusPill", () => {
             viewerLogin="octouser"
           />,
         );
-        const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+        const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
         realFocus(pill);
-        const timeText = container.querySelector<HTMLElement>(".reviewer-row-state span[title]")!;
+        const timeText = container.querySelector<HTMLElement>(
+          "[data-reviewer-state-label] span[title]",
+        )!;
         expect(timeText.title).toBe(exactTime(submittedAt));
 
         fireEvent.mouseEnter(timeText);
 
-        expect(container.querySelector(".reviewer-popover")).toBeTruthy();
+        expect(container.querySelector("[data-reviewer-popover]")).toBeTruthy();
         expect(screen.queryByRole("tooltip")).toBeNull();
       });
     });
@@ -1212,14 +1224,14 @@ describe("ReviewStatusPill", () => {
         <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
       );
       const popover = openPopover(container);
-      expect(popover.querySelector(".reviewer-popover-heading")?.textContent).toBe("Reviewers");
+      expect(popover.querySelector("[data-reviewer-heading]")?.textContent).toBe("Reviewers");
     });
 
     it("gives the pill itself a hover title, but only while its popover is closed", () => {
       const { container } = render(
         <ReviewStatusPill review={reviewWith([])} viewerLogin="octouser" />,
       );
-      const pill = container.querySelector<HTMLElement>(".reviewer-pill")!;
+      const pill = container.querySelector<HTMLElement>("[data-reviewer-pill]")!;
       expect(pill.title).toBe("Reviewers");
       realFocus(pill);
       expect(pill.title).toBe("");
@@ -1240,11 +1252,11 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       // Portaled to `document.body` — see the "SAME /mentionable data" test
       // above for why this isn't scoped to `popover` any more.
-      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+      const logins = [...document.body.querySelectorAll("[data-person-picker-login]")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -1269,11 +1281,11 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       // Portaled to `document.body` — see the "SAME /mentionable data" test
       // above for why this isn't scoped to `popover` any more.
-      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+      const logins = [...document.body.querySelectorAll("[data-person-picker-login]")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -1294,11 +1306,11 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      const input = popover.querySelector<HTMLInputElement>(".person-picker-input")!;
+      const input = popover.querySelector<HTMLInputElement>("[data-person-picker-input]")!;
       fireEvent.focus(input);
       // Portaled to `document.body` — see the "SAME /mentionable data" test
       // above for why this isn't scoped to `popover` any more.
-      const logins = [...document.body.querySelectorAll(".person-picker-login")].map(
+      const logins = [...document.body.querySelectorAll("[data-person-picker-login]")].map(
         (el) => el.textContent,
       );
       expect(logins).toEqual(["@dana"]);
@@ -1319,14 +1331,14 @@ describe("ReviewStatusPill", () => {
       );
       const popover = openPopover(container);
       // The rows themselves are still there, informative...
-      const rows = [...popover.querySelectorAll(".reviewer-row")];
+      const rows = [...popover.querySelectorAll("[data-reviewer-row]")];
       expect(rows).toHaveLength(2);
       expect(rows[0]!.textContent).toContain("alice");
       expect(rows[1]!.textContent).toContain("bob");
       // ...but every action is gone, not merely disabled-looking.
-      expect(popover.querySelector(".reviewer-request-btn")).toBeNull();
-      expect(popover.querySelector(".reviewer-remove-btn")).toBeNull();
-      expect(popover.querySelector(".person-picker-input")).toBeNull();
+      expect(popover.querySelector('[data-reviewer-action="rerequest"]')).toBeNull();
+      expect(popover.querySelector('[data-reviewer-action="remove"]')).toBeNull();
+      expect(popover.querySelector("[data-person-picker-input]")).toBeNull();
     });
 
     it("still shows the normal actions when NOT locked, for contrast", () => {
@@ -1340,9 +1352,9 @@ describe("ReviewStatusPill", () => {
         />,
       );
       const popover = openPopover(container);
-      expect(popover.querySelector(".reviewer-request-btn")).toBeTruthy();
-      expect(popover.querySelector(".reviewer-remove-btn")).toBeTruthy();
-      expect(popover.querySelector(".person-picker-input")).toBeTruthy();
+      expect(popover.querySelector('[data-reviewer-action="rerequest"]')).toBeTruthy();
+      expect(popover.querySelector('[data-reviewer-action="remove"]')).toBeTruthy();
+      expect(popover.querySelector("[data-person-picker-input]")).toBeTruthy();
     });
   });
 });

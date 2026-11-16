@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Copy, ExternalLink, Link2, MoreHorizontal, Quote, Trash2 } from "lucide-react";
 import type { ReviewThreadPayload, SessionPayload } from "@purr/api-types";
+import { cx, sva } from "styled-system/css";
 
 import { jumpToChangesSince, jumpToOriginalCommit, jumpToThread } from "../actions.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
-import { cx } from "../lib/cx.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { withShortcut } from "../lib/shortcuts.ts";
 import {
@@ -22,10 +22,40 @@ import {
   threadAnchorLine,
 } from "../lib/threads.ts";
 import { saveDraft, toast } from "../store.ts";
+import { Button } from "../ui/Button/Button.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import styles from "./CommentControls.module.css";
+
+export const commentControlsRecipe = sva({
+  slots: ["controls", "menuLayer", "menu", "threadActions"],
+  base: {
+    controls: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      gap: "2",
+      flex: "[1 0 auto]",
+      flexWrap: "nowrap",
+    },
+    menuLayer: {
+      zIndex: "popoverLayer",
+    },
+    menu: {
+      minWidth: "[168px]",
+      fontSize: "caption",
+    },
+    threadActions: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "flex-start",
+      gap: "2",
+      flexWrap: "wrap",
+    },
+  },
+});
+
+const commentControlsClasses = commentControlsRecipe();
 
 /**
  * Copies a comment's canonical GitHub URL (including synced pending review
@@ -158,20 +188,20 @@ export const CommentControls = ({
 
   if (canDelete && (confirmingDelete || deleting)) {
     return (
-      <span className={cx("btn-row btn-row-tight", styles["controls"], className)}>
+      <span className={cx(commentControlsClasses.controls, className)}>
         {confirmingDelete && (
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => setConfirmingDelete(false)}
             disabled={deleting}
           >
             Cancel
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
-          className="btn btn-danger btn-sm"
+        <Button
+          variant="danger"
+          size="sm"
           disabled={deleting}
           aria-busy={deleting || undefined}
           onClick={() => {
@@ -179,7 +209,7 @@ export const CommentControls = ({
           }}
         >
           <ButtonProgress busy={deleting} idleLabel="Delete" busyLabel="Deleting…" />
-        </button>
+        </Button>
       </span>
     );
   }
@@ -189,18 +219,18 @@ export const CommentControls = ({
   }
 
   return (
-    <span className={cx("btn-row btn-row-tight", styles["controls"], className)}>
+    <span className={cx(commentControlsClasses.controls, className)}>
       {canEdit && (
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
+        <Button
+          variant="ghost"
+          size="sm"
           aria-label={editAriaLabel}
           disabled={saving}
           aria-busy={saving || undefined}
           onClick={onEdit}
         >
           <ButtonProgress busy={saving} idleLabel="Edit" busyLabel="Saving…" />
-        </button>
+        </Button>
       )}
       {hasMenuItems && (
         <Menu.Root
@@ -213,7 +243,7 @@ export const CommentControls = ({
         >
           <Tooltip content="Comment actions">
             <Menu.Trigger
-              className="btn btn-ghost btn-sm btn-icon-btn"
+              render={<Button variant="ghost" size="sm" icon />}
               aria-label="Comment actions"
             >
               {ICON_MORE}
@@ -224,12 +254,12 @@ export const CommentControls = ({
               side="bottom"
               align="end"
               sideOffset={4}
-              className={styles["menu-layer"]}
+              className={commentControlsClasses.menuLayer}
             >
               <Menu.Popup
                 role="menu"
                 aria-label="Comment actions"
-                className={styles["menu"]}
+                className={commentControlsClasses.menu}
                 finalFocus={() => !suppressReturnFocusRef.current}
               >
                 {url && (
@@ -269,7 +299,7 @@ export const CommentControls = ({
                   <Menu.Item
                     icon={ICON_DELETE}
                     label="Delete"
-                    className={styles["danger-item"]}
+                    tone="danger"
                     onClick={() => {
                       suppressReturnFocusRef.current = true;
                       setConfirmingDelete(true);
@@ -331,56 +361,56 @@ export const ThreadActions = ({
   const canViewCommit = hasOriginalCommitInPr(thread, session);
 
   const resolveBtn = (
-    <button
-      type="button"
-      className="btn btn-ghost btn-sm"
+    <Button
+      variant="ghost"
+      size="sm"
       disabled={resolving}
       aria-busy={resolving || undefined}
       onClick={onResolve}
     >
       <ButtonProgress busy={resolving} idleLabel="Resolve" busyLabel={resolvingLabel} />
-    </button>
+    </Button>
   );
 
   return (
-    <div className="btn-row btn-row-tight btn-row-start thread-actions">
+    <div data-thread-actions="" className={commentControlsClasses.threadActions}>
       {!local && (
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
+        <Button
+          variant="ghost"
+          size="sm"
           disabled={sendingReply}
           aria-busy={sendingReply || undefined}
           onClick={onOpenReply}
         >
           <ButtonProgress busy={sendingReply} idleLabel="Reply" busyLabel="Replying…" />
-        </button>
+        </Button>
       )}
       {!local && !thread.isResolved && thread.viewerCanResolve && (
         <>
           <Tooltip content={'Reply "Done" and resolve'}>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
+            <Button
+              variant="ghost"
+              size="sm"
               disabled={sendingReply}
               aria-busy={sendingReply || undefined}
               onClick={onDone}
             >
               <ButtonProgress busy={sendingReply} idleLabel="Done" busyLabel="Sending…" />
-            </button>
+            </Button>
           </Tooltip>
           {resolveTooltip ? <Tooltip content={resolveTooltip}>{resolveBtn}</Tooltip> : resolveBtn}
         </>
       )}
       {!local && thread.isResolved && thread.viewerCanUnresolve && (
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
+        <Button
+          variant="ghost"
+          size="sm"
           disabled={resolving}
           aria-busy={resolving || undefined}
           onClick={onUnresolve}
         >
           <ButtonProgress busy={resolving} idleLabel="Unresolve" busyLabel={resolvingLabel} />
-        </button>
+        </Button>
       )}
       {showOutdatedNavigation && canCompareSince ? (
         <>
@@ -391,15 +421,15 @@ export const ThreadActions = ({
                 : `Show changes since ${commitShort} (rewritten) to HEAD — ⌘-click splits`
             }
           >
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={(event) =>
                 jumpToChangesSince(thread, { split: event.metaKey || event.ctrlKey })
               }
             >
               Changes since {commitShort}
-            </button>
+            </Button>
           </Tooltip>
           {canViewCommit && (
             <Tooltip
@@ -409,15 +439,15 @@ export const ThreadActions = ({
                   : `View the file as of commit ${commitShort} — ⌘-click splits`
               }
             >
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
+              <Button
+                variant="ghost"
+                size="sm"
                 onClick={(event) =>
                   jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
                 }
               >
                 View commit {viewCommitShort}
-              </button>
+              </Button>
             </Tooltip>
           )}
         </>
@@ -435,13 +465,13 @@ export const ThreadActions = ({
                   : `${withShortcut("Open this line in the diff", "inbox.open")} — ⌘-click splits`
             }
           >
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
+            <Button
+              variant="ghost"
+              size="sm"
               onClick={(event) => jumpToThread(thread, { split: event.metaKey || event.ctrlKey })}
             >
               Jump to diff
-            </button>
+            </Button>
           </Tooltip>
         )
       )}

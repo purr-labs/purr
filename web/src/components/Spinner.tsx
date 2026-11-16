@@ -37,8 +37,189 @@
 // writes its busy label into; `BusyAnnouncer`, mounted ONCE near the app
 // root, is the one shared `role="status"` region that actually announces it.
 import { useEffect, useId, useSyncExternalStore, type ReactNode } from "react";
+import { cva, cx, sva } from "styled-system/css";
+import { visuallyHidden } from "styled-system/patterns";
 
 export type SpinnerSize = "sm" | "md" | "lg";
+export type SpinnerTone = "muted" | "current";
+
+export const spinnerRecipe = sva({
+  slots: ["svg", "track", "arc"],
+  base: {
+    svg: {
+      flex: "none",
+      display: "inline-block",
+    },
+    track: {
+      stroke: "current",
+      opacity: "[0.25]",
+    },
+    arc: {
+      stroke: "current",
+      transformOrigin: "[50% 50%]",
+      animationName: "spinnerSpin",
+      animationDuration: "[0.85s]",
+      animationTimingFunction: "[linear]",
+      animationIterationCount: "[infinite]",
+      "@media (prefers-reduced-motion: reduce)": {
+        animationName: "spinnerPulse",
+        animationDuration: "[1.4s]",
+        animationTimingFunction: "[ease-in-out]",
+        animationIterationCount: "[infinite]",
+      },
+    },
+  },
+  variants: {
+    size: {
+      sm: {
+        svg: {
+          width: "[11px]",
+          height: "[11px]",
+        },
+      },
+      md: {
+        svg: {
+          width: "[16px]",
+          height: "[16px]",
+        },
+      },
+      lg: {
+        svg: {
+          width: "[28px]",
+          height: "[28px]",
+        },
+      },
+    },
+    tone: {
+      muted: {
+        svg: {
+          color: "text.muted",
+        },
+      },
+      current: {
+        svg: {
+          color: "current",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    size: "md",
+    tone: "muted",
+  },
+});
+
+export type LoadingInset = "none" | "sm" | "md";
+
+export const loadingLineRecipe = cva({
+  base: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "loadingGap",
+    color: "text.muted",
+  },
+  variants: {
+    inline: {
+      true: {
+        display: "inline-flex",
+        justifyContent: "flex-start",
+      },
+      false: {},
+    },
+    inset: {
+      none: {
+        paddingInline: "loadingInset",
+      },
+      sm: {
+        paddingInline: "4",
+      },
+      md: {
+        paddingInline: "5",
+      },
+    },
+  },
+  defaultVariants: {
+    inline: false,
+    inset: "none",
+  },
+});
+
+export const btnProgressRecipe = sva({
+  slots: ["root", "slot"],
+  base: {
+    root: {
+      display: "inline-grid",
+    },
+    slot: {
+      gridArea: "[1 / 1]",
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: "loadingGapTight",
+      whiteSpace: "nowrap",
+      '&[aria-hidden="true"]': {
+        visibility: "hidden",
+      },
+    },
+  },
+});
+
+const btnProgressClasses = btnProgressRecipe();
+
+export const skeletonRecipe = sva({
+  slots: ["rows", "row", "bar"],
+  base: {
+    rows: {
+      display: "flex",
+      flexDirection: "column",
+    },
+    row: {
+      display: "flex",
+      alignItems: "center",
+      gap: "4.5",
+      boxSizing: "border-box",
+      paddingBlock: "2",
+      minHeight: "skeletonRowH",
+    },
+    bar: {
+      height: "[10px]",
+      borderRadius: "xs",
+      background: "bg.sunken",
+      animationName: "skeletonPulse",
+      animationDuration: "[1.2s]",
+      animationTimingFunction: "[ease-in-out]",
+      animationIterationCount: "[infinite]",
+      animationDirection: "[alternate]",
+      "@media (prefers-reduced-motion: reduce)": {
+        animationName: "[none]",
+        opacity: "[0.6]",
+      },
+    },
+  },
+  variants: {
+    inset: {
+      none: {
+        row: {
+          paddingInline: "loadingInset",
+        },
+      },
+      sm: {
+        row: {
+          paddingInline: "4",
+        },
+      },
+      md: {
+        row: {
+          paddingInline: "5",
+        },
+      },
+    },
+  },
+  defaultVariants: {
+    inset: "none",
+  },
+});
 
 type Listener = () => void;
 
@@ -88,12 +269,12 @@ const busyAnnouncer = (() => {
 export const BusyAnnouncer = (): ReactNode => {
   const text = useSyncExternalStore(busyAnnouncer.subscribe, busyAnnouncer.getSnapshot);
   return (
-    // `busy-announcer`: a class of its OWN, not just `visually-hidden` +
+    // `data-busy-announcer`: a marker of its OWN, not just `visuallyHidden` +
     // `role=status`. That pair is what ANY hidden live region looks like (the
     // PR tab strip has one for its reorder announcements), so the "exactly
     // one BusyAnnouncer" invariant in App.part*.test.tsx needs a marker that names
     // THIS component rather than the shape it happens to share.
-    <div className="visually-hidden busy-announcer" role="status" aria-live="polite">
+    <div className={visuallyHidden()} data-busy-announcer="" role="status" aria-live="polite">
       {text}
     </div>
   );
@@ -104,23 +285,35 @@ export const BusyAnnouncer = (): ReactNode => {
  * nothing a screen reader user can act on — it is decoration for whichever
  * text names the operation, never a standalone status.
  */
-export const Spinner = ({ size = "md" }: { size?: SpinnerSize }): ReactNode => (
-  <svg
-    className={`spinner spinner-${size}`}
-    viewBox="0 0 32 32"
-    aria-hidden="true"
-    focusable="false"
-  >
-    <circle className="spinner-track" cx="16" cy="16" r="13" fill="none" strokeWidth="4" />
-    <path
-      className="spinner-arc"
-      d="M16 3a13 13 0 0 1 13 13"
-      fill="none"
-      strokeWidth="4"
-      strokeLinecap="round"
-    />
-  </svg>
-);
+export const Spinner = ({
+  size = "md",
+  tone = "muted",
+}: {
+  size?: SpinnerSize;
+  tone?: SpinnerTone;
+}): ReactNode => {
+  const classes = spinnerRecipe({ size, tone });
+  return (
+    <svg
+      className={classes.svg}
+      data-spinner=""
+      data-size={size}
+      data-tone={tone}
+      viewBox="0 0 32 32"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle className={classes.track} cx="16" cy="16" r="13" fill="none" strokeWidth="4" />
+      <path
+        className={classes.arc}
+        d="M16 3a13 13 0 0 1 13 13"
+        fill="none"
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+};
 
 /**
  * A spinner plus its text, as the ONE live region a screen reader announces —
@@ -135,16 +328,21 @@ export const Spinner = ({ size = "md" }: { size?: SpinnerSize }): ReactNode => (
 export const LoadingLine = ({
   text,
   size = "md",
+  inline = false,
+  inset = "none",
   className,
   indicator,
 }: {
   text: string;
   size?: SpinnerSize;
+  inline?: boolean;
+  inset?: LoadingInset;
   className?: string;
   indicator?: ReactNode;
 }): ReactNode => (
   <div
-    className={["loading-line", className].filter(Boolean).join(" ")}
+    data-loading-line=""
+    className={cx(loadingLineRecipe({ inline, inset }), className)}
     role="status"
     aria-live="polite"
   >
@@ -180,14 +378,16 @@ export const ButtonProgress = ({
   }, [busy, busyLabel, id]);
 
   return (
-    <span className="btn-progress">
-      <span className="btn-progress-slot" aria-hidden={busy}>
+    <span className={btnProgressClasses.root} data-btn-progress="">
+      <span className={btnProgressClasses.slot} data-btn-progress-slot="idle" aria-hidden={busy}>
         {idleLabel}
       </span>
       {busy && (
-        <span className="btn-progress-slot btn-progress-busy">
-          <Spinner size={size} />
-          <span className="visually-hidden">{busyLabel}</span>
+        <span className={btnProgressClasses.slot} data-btn-progress-slot="busy">
+          <Spinner size={size} tone="current" />
+          <span className={visuallyHidden()} data-visually-hidden="">
+            {busyLabel}
+          </span>
         </span>
       )}
     </span>
@@ -206,19 +406,29 @@ export const ButtonProgress = ({
 export const SkeletonRows = ({
   count = 6,
   widths = [60, 15, 12],
+  inset = "none",
 }: {
   count?: number;
   /** Column widths as percentages — same shape for every row, so the columns
    * still read as columns while they're empty. */
   widths?: readonly number[];
-}): ReactNode => (
-  <div className="skeleton-rows" aria-hidden="true">
-    {Array.from({ length: count }, (_, row) => (
-      <div className="skeleton-row" key={row}>
-        {widths.map((width, col) => (
-          <span className="skeleton-bar" key={col} style={{ width: `${width}%` }} />
-        ))}
-      </div>
-    ))}
-  </div>
-);
+  inset?: LoadingInset;
+}): ReactNode => {
+  const classes = skeletonRecipe({ inset });
+  return (
+    <div className={classes.rows} data-skeleton-rows="" aria-hidden="true">
+      {Array.from({ length: count }, (_, row) => (
+        <div className={classes.row} data-skeleton-row="" key={row}>
+          {widths.map((width, col) => (
+            <span
+              className={classes.bar}
+              data-skeleton-bar=""
+              key={col}
+              style={{ width: `${width}%` }}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+};

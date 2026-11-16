@@ -370,7 +370,7 @@ describe("what wins the active tab", () => {
       // The HEADER's title — every restored tab's LABEL carries the same text
       // now (tab-identity design §6), so text alone no longer names one node.
       await waitFor(() =>
-        expect(screen.getByText("Add widgets", { selector: ".pr-title-text" })).toBeDefined(),
+        expect(screen.getByText("Add widgets", { selector: "[data-pr-title-text]" })).toBeDefined(),
       );
       expect(useUi.getState().pr).toEqual(prB);
       expect(useUi.getState().tabs).toEqual([prA, prB]);

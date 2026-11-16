@@ -65,7 +65,7 @@ const openInbox = (
 };
 
 const panelOf = (result: ReturnType<typeof renderWithData>): HTMLElement => {
-  const panel = result.container.querySelector<HTMLElement>(".inbox-panel");
+  const panel = result.container.querySelector<HTMLElement>("[data-inbox-panel]");
   if (!panel) throw new Error("inbox panel not rendered");
   return panel;
 };
@@ -92,7 +92,7 @@ describe("InboxPanel list and progress", () => {
   it("renders nothing while closed", () => {
     resetUi({ inboxOpen: false });
     const { container } = renderWithData(<InboxPanel />, { review: makeReview() });
-    expect(container.querySelector(".inbox-panel")).toBeNull();
+    expect(container.querySelector("[data-inbox-panel]")).toBeNull();
   });
 
   it("shows filter-independent progress and the unresolved queue grouped by file", () => {
@@ -103,7 +103,7 @@ describe("InboxPanel list and progress", () => {
     expect(screen.getByText(/why not a map\?/)).toBeTruthy();
     expect(screen.queryByText(/already fixed/)).toBeNull();
     // Grouped by file, in path order.
-    const files = [...result.container.querySelectorAll(".inbox-file")].map(
+    const files = [...result.container.querySelectorAll("[data-inbox-file]")].map(
       (node) => node.textContent,
     );
     expect(files).toEqual(["a.ts", "b.ts"]);
@@ -547,7 +547,7 @@ describe("InboxPanel file-level threads", () => {
         ],
       });
       const result = openInbox({ inboxCursor: "T_link" }, [thread]);
-      const actions = result.container.querySelector<HTMLElement>(".thread-actions");
+      const actions = result.container.querySelector<HTMLElement>("[data-thread-actions]");
       expect(actions).toBeTruthy();
       expect(within(actions!).queryByRole("button", { name: "Copy link" })).toBeNull();
 
@@ -628,9 +628,11 @@ describe("InboxPanel excerpt", () => {
     );
     const result = openInbox({ inboxCursor: "T_a" });
     await screen.findByText("const anchor = 1;");
-    const anchorRow = result.container.querySelector(".inbox-excerpt tr.excerpt-anchor");
+    const anchorRow = result.container.querySelector(
+      '[data-excerpt-table] tr[data-excerpt-anchor="true"]',
+    );
     expect(anchorRow?.textContent).toContain("const anchor = 1;");
-    expect(anchorRow?.className).toContain("excerpt-add");
+    expect(anchorRow?.getAttribute("data-excerpt-type")).toBe("add");
   });
 
   it("says so when the anchor line is gone from the current diff", async () => {
@@ -682,9 +684,11 @@ describe("InboxPanel excerpt", () => {
 
 /** The mini-diff table's code cells on one side. */
 const suggestionCode = (kind: string): string[] =>
-  [...document.querySelectorAll(`table.suggestion-diff tr.excerpt-${kind} .excerpt-code`)].map(
-    (node) => node.textContent ?? "",
-  );
+  [
+    ...document.querySelectorAll(
+      `table[data-suggestion-diff] tr[data-row-kind="${kind}"] [data-excerpt-code]`,
+    ),
+  ].map((node) => node.textContent ?? "");
 
 describe("InboxPanel suggestion blocks", () => {
   /** The file the excerpt renders from doubles as the suggestion anchor's source. */
@@ -770,7 +774,7 @@ describe("InboxPanel suggestion blocks", () => {
     ]);
     await screen.findByText(/const a = 1;/);
     fireEvent.click(screen.getByText("Reply"));
-    const textarea = document.querySelector<HTMLTextAreaElement>(".reply-box textarea")!;
+    const textarea = document.querySelector<HTMLTextAreaElement>("[data-reply-box] textarea")!;
     textarea.setSelectionRange(0, 0);
     fireEvent.click(screen.getByRole("button", { name: "Suggest a change" }));
     expect(textarea.value).toBe("```suggestion\n  const a = 1;\n```\n");
@@ -841,8 +845,12 @@ describe("InboxPanel suggestion blocks", () => {
     ]);
 
     await waitFor(() => {
-      const delCode = document.querySelector("table.suggestion-diff tr.excerpt-del .excerpt-code");
-      const addCode = document.querySelector("table.suggestion-diff tr.excerpt-add .excerpt-code");
+      const delCode = document.querySelector(
+        'table[data-suggestion-diff] tr[data-row-kind="del"] [data-excerpt-code]',
+      );
+      const addCode = document.querySelector(
+        'table[data-suggestion-diff] tr[data-row-kind="add"] [data-excerpt-code]',
+      );
       expect(delCode?.querySelector(".hl-keyword")?.textContent).toBe("const");
       expect(delCode?.querySelector(".hl-attr")?.textContent).toBe("1");
       expect(addCode?.querySelector(".hl-keyword")?.textContent).toBe("const");
@@ -1010,7 +1018,7 @@ describe("InboxPanel first-load skeleton", () => {
       </QueryClientProvider>,
     );
     expect(screen.getByRole("status").textContent).toBe("Loading review data…");
-    expect(container.querySelectorAll(".skeleton-row").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("[data-skeleton-row]").length).toBeGreaterThan(0);
   });
 });
 
@@ -1033,7 +1041,7 @@ describe("InboxPanel button focus & resolve Undo toast", () => {
     expect(useUi.getState().path).toBeNull();
 
     // ⌘↵ on a focused thread header button opens the thread in a split pane
-    const threadHeadBtn = document.querySelector<HTMLElement>(".inbox-item-head")!;
+    const threadHeadBtn = document.querySelector<HTMLElement>("[data-inbox-item-head]")!;
     threadHeadBtn.focus();
     const panelsBefore = useUi.getState().panels.panels.length;
     fireEvent.keyDown(threadHeadBtn, { key: "Enter", metaKey: true });

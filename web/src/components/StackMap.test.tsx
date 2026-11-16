@@ -176,12 +176,12 @@ describe("StackMap", () => {
     const marker = rowInner.querySelector("[data-testid=stack-map-open-marker]")!;
     expect(rowInner.lastElementChild).toBe(marker);
 
-    const title = rowInner.querySelector(".stack-map-title")!;
-    const branch = rowInner.querySelector(".stack-map-branch")!;
+    const title = rowInner.querySelector("[data-stack-map-title]")!;
+    const branch = rowInner.querySelector("[data-stack-map-branch]")!;
     expect(title.textContent).toBe("feat(web): tab reorder");
     expect(branch.textContent).toBe("v211/tab-reorder");
-    expect(title.classList.contains("stack-map-title")).toBe(true);
-    expect(branch.classList.contains("stack-map-branch")).toBe(true);
+    expect(title.hasAttribute("data-stack-map-title")).toBe(true);
+    expect(branch.hasAttribute("data-stack-map-branch")).toBe(true);
   });
 
   it("shows a trailing '… and N more' row when the stack exceeds the fetched layers", () => {

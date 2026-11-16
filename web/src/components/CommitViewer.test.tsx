@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
@@ -247,15 +250,15 @@ describe("CommitViewer", () => {
     const blameItem = screen.getByText("src/blame.ts").closest("li")!;
     const viewerItem = screen.getByText("src/viewer.ts").closest("li")!;
 
-    expect(blameItem.className).toMatch(/selected/);
-    expect(viewerItem.className).not.toMatch(/selected/);
+    expect(blameItem.getAttribute("aria-pressed")).toBe("true");
+    expect(viewerItem.getAttribute("aria-pressed")).toBe("false");
 
     // Switch to second file
     fireEvent.click(viewerItem);
 
     await waitFor(() => {
-      expect(viewerItem.className).toMatch(/selected/);
-      expect(blameItem.className).not.toMatch(/selected/);
+      expect(viewerItem.getAttribute("aria-pressed")).toBe("true");
+      expect(blameItem.getAttribute("aria-pressed")).toBe("false");
     });
 
     await waitFor(() =>
@@ -273,8 +276,8 @@ describe("CommitViewer", () => {
     fireEvent.keyDown(blameItem, { key: "Enter" });
 
     await waitFor(() => {
-      expect(blameItem.className).toMatch(/selected/);
-      expect(viewerItem.className).not.toMatch(/selected/);
+      expect(blameItem.getAttribute("aria-pressed")).toBe("true");
+      expect(viewerItem.getAttribute("aria-pressed")).toBe("false");
     });
   });
 
@@ -297,7 +300,7 @@ describe("CommitViewer", () => {
 
     const blameItem = screen.getByText("src/blame.ts").closest("li")!;
     await waitFor(() => {
-      expect(blameItem.className).toMatch(/selected/);
+      expect(blameItem.getAttribute("aria-pressed")).toBe("true");
     });
   });
 
@@ -322,14 +325,25 @@ describe("CommitViewer", () => {
     await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
     const blameItem = screen.getByText("src/blame.ts").closest("li")!;
     const viewerItem = screen.getByText("src/viewer.ts").closest("li")!;
-    expect(blameItem.className).toMatch(/selected/);
+    expect(blameItem.getAttribute("aria-pressed")).toBe("true");
 
     rerender(<CommitViewer commit={{ ...commitRef, path: "src/viewer.ts" }} />);
 
     await waitFor(() => {
-      expect(viewerItem.className).toMatch(/selected/);
-      expect(blameItem.className).not.toMatch(/selected/);
+      expect(viewerItem.getAttribute("aria-pressed")).toBe("true");
+      expect(blameItem.getAttribute("aria-pressed")).toBe("false");
     });
+  });
+
+  it("CommitViewer reuses DiffPane's diff-table CSS (no separate .diffTable or .codeCell rules)", () => {
+    const commitSource = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "CommitViewer.tsx"),
+      "utf-8",
+    );
+    expect(commitSource).not.toMatch(/from\s+["']\.\/CommitViewer\.module\.css["']/);
+    expect(commitSource).not.toMatch(/\.diffTable\b/);
+    expect(commitSource).not.toMatch(/\.codeCell\b/);
+    expect(commitSource).toContain("CommitDiffPane");
   });
 
   it("isolates split view selection side via data-selecting-side", async () => {
@@ -712,10 +726,12 @@ describe("CommitViewer stepping through a line's history", () => {
     const { rerender } = renderWithData(<CommitViewer commit={first} />, { session });
     const other = (await screen.findByText("src/viewer.ts")).closest("li")!;
     fireEvent.click(other);
-    await waitFor(() => expect(other.className).toMatch(/selected/));
+    await waitFor(() => expect(other.getAttribute("aria-pressed")).toBe("true"));
     rerender(<CommitViewer commit={{ ...first, focus: { path: "src/blame.ts", line: 1 } }} />);
     await waitFor(() =>
-      expect(screen.getByText("src/blame.ts").closest("li")!.className).toMatch(/selected/),
+      expect(screen.getByText("src/blame.ts").closest("li")!.getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
     );
   });
 
@@ -1910,15 +1926,14 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
   try {
     const { container } = renderWithData(<CommitViewer commit={tab} />);
 
-    // 1. Canonical JumpBar classes on the file bar & its controls (Bug #1)
+    // 1. File bar & its semantic controls (Bug #1)
     const fileBar = await waitFor(() => {
       const el = container.querySelector<HTMLElement>("[data-commit-file-bar]");
       expect(el).toBeTruthy();
       return el!;
     });
-    expect(fileBar.classList.contains("jumpbar")).toBe(true);
-    expect(fileBar.querySelector(".jb-actions")).toBeTruthy();
-    expect(fileBar.querySelector(".jb-context-seg")).toBeTruthy();
+    expect(fileBar.querySelector("[data-commit-file-actions]")).toBeTruthy();
+    expect(fileBar.querySelector('[role="group"][aria-label="Diff context"]')).toBeTruthy();
 
     // 2. Scroll the viewport down to line 105 (chunk 2) so chunk 0 no longer holds the reader anchor
     await waitFor(() =>
