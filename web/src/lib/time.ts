@@ -106,3 +106,18 @@ export const exactTime = (iso: string): string => {
   }).format(date);
   return `${datePart}, ${timePart} ${gmtOffset(date)}`;
 };
+
+/**
+ * Age bucket (0 = newest <1d … 4 = ≥180d) for blame heatmap stripes, shared by
+ * `DiffPane` and `BlobPane` so both gutters color commit recency identically.
+ */
+export const blameAgeBucket = (authorTime: string, now: number = Date.now()): 0 | 1 | 2 | 3 | 4 => {
+  const then = Date.parse(authorTime);
+  if (Number.isNaN(then)) return 4;
+  const ageDays = Math.max(0, now - then) / (1000 * 60 * 60 * 24);
+  if (ageDays < 1) return 0;
+  if (ageDays < 7) return 1;
+  if (ageDays < 30) return 2;
+  if (ageDays < 180) return 3;
+  return 4;
+};

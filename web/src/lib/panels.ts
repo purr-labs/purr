@@ -9,6 +9,18 @@ import { prRefKey } from "./prRef.ts";
 
 export type PanelKind = "diff" | "blob";
 
+export interface BlobVisit {
+  readonly path: string;
+  readonly rev: string;
+  readonly line: number | null;
+  readonly notice?: string;
+}
+
+export interface BlobHistoryState {
+  readonly stack: readonly BlobVisit[];
+  readonly at: number;
+}
+
 export interface PanelState {
   readonly id: string;
   readonly kind?: PanelKind;
@@ -26,6 +38,8 @@ export interface PanelState {
   readonly jumpSeq?: number;
   /** Pinned panels are exempt from PR scopeMemory retargeting. */
   readonly pinned?: boolean;
+  /** Back/Forward snapshot stack for `BlobPane`, persisted across tab switches. */
+  readonly blobHistory?: BlobHistoryState;
 }
 
 export interface PanelLayout {
@@ -98,6 +112,74 @@ export const openSplit = (layout: PanelLayout, path: string | null): PanelLayout
   return { panels, active: id };
 };
 
+const initialBlobHistory = (path: string, rev: string, line: number | null): BlobHistoryState => ({
+  stack: [{ path, rev, line }],
+  at: 0,
+});
+
+/** Pushes a new snapshot visit onto a blob panel's history stack and syncs `path`/`rev`/`line`. */
+export const pushPanelBlobVisit = (panel: PanelState, next: BlobVisit): PanelState => {
+  const activeVisit = panel.blobHistory?.stack[panel.blobHistory.at];
+  const currentHistory =
+    panel.blobHistory && activeVisit?.path === panel.path && activeVisit?.rev === panel.rev
+      ? panel.blobHistory
+      : panel.path && panel.rev
+        ? initialBlobHistory(panel.path, panel.rev, panel.line ?? null)
+        : { stack: [], at: -1 };
+  const head = currentHistory.stack[currentHistory.at];
+  if (head && head.path === next.path && head.rev === next.rev) {
+    const resolvedLine = next.line ?? head.line;
+    const updatedHead: BlobVisit = {
+      path: next.path,
+      rev: next.rev,
+      line: resolvedLine,
+      ...(next.notice !== undefined
+        ? { notice: next.notice }
+        : head.notice !== undefined
+          ? { notice: head.notice }
+          : {}),
+    };
+    const stack = currentHistory.stack.map((v, idx) =>
+      idx === currentHistory.at ? updatedHead : v,
+    );
+    return {
+      ...panel,
+      path: next.path,
+      rev: next.rev,
+      line: resolvedLine,
+      jumpSeq: (panel.jumpSeq ?? 0) + 1,
+      blobHistory: { stack, at: currentHistory.at },
+    };
+  }
+  const stack = [...currentHistory.stack.slice(0, currentHistory.at + 1), next];
+  const at = stack.length - 1;
+  return {
+    ...panel,
+    path: next.path,
+    rev: next.rev,
+    line: next.line,
+    jumpSeq: (panel.jumpSeq ?? 0) + 1,
+    blobHistory: { stack, at },
+  };
+};
+
+/** Steps `-1` (Back) or `+1` (Forward) within a blob panel's history stack. */
+export const stepPanelBlobVisit = (panel: PanelState, by: -1 | 1): PanelState => {
+  const history = panel.blobHistory;
+  if (!history || history.stack.length <= 1) return panel;
+  const nextAt = Math.min(history.stack.length - 1, Math.max(0, history.at + by));
+  if (nextAt === history.at) return panel;
+  const target = history.stack[nextAt]!;
+  return {
+    ...panel,
+    path: target.path,
+    rev: target.rev,
+    line: target.line,
+    jumpSeq: (panel.jumpSeq ?? 0) + 1,
+    blobHistory: { stack: history.stack, at: nextAt },
+  };
+};
+
 /** Adds or focuses a pinned blob panel displaying a file at a commit rev. */
 export const openBlobSplit = (
   layout: PanelLayout,
@@ -107,10 +189,16 @@ export const openBlobSplit = (
 ): PanelLayout => {
   const existing = layout.panels.find((p) => p.kind === "blob" && p.path === path && p.rev === rev);
   if (existing) {
+    const resolvedLine = line === undefined ? (existing.line ?? null) : line;
     return {
       panels: layout.panels.map((p) =>
         p.id === existing.id
-          ? { ...p, line: line === undefined ? p.line : line, jumpSeq: (p.jumpSeq ?? 0) + 1 }
+          ? {
+              ...p,
+              line: resolvedLine,
+              jumpSeq: (p.jumpSeq ?? 0) + 1,
+              blobHistory: initialBlobHistory(path, rev, resolvedLine),
+            }
           : p,
       ),
       active: existing.id,
@@ -120,17 +208,52 @@ export const openBlobSplit = (
   const index = layout.panels.findIndex((panel) => panel.id === layout.active);
   const panels = [...layout.panels];
   const insertIndex = index === -1 ? panels.length : index + 1;
+  const resolvedLine = line ?? null;
   panels.splice(insertIndex, 0, {
     id,
     kind: "blob",
     path,
     dir: null,
     rev,
-    line: line ?? null,
+    line: resolvedLine,
     jumpSeq: 1,
     pinned: true,
+    blobHistory: initialBlobHistory(path, rev, resolvedLine),
   });
   return { panels, active: id };
+};
+
+/** Updates or creates the standalone blob panel for a CommitViewer tab without touching PR panels. */
+export const nextCommitBlobPanel = (
+  current: PanelState | null | undefined,
+  path: string,
+  rev: string,
+  line?: number | null,
+): PanelState => {
+  if (current && current.kind === "blob") {
+    const sameTarget = current.path === path && current.rev === rev;
+    const resolvedLine = sameTarget && line === undefined ? (current.line ?? null) : (line ?? null);
+    return {
+      ...current,
+      path,
+      rev,
+      line: resolvedLine,
+      jumpSeq: (current.jumpSeq ?? 0) + 1,
+      blobHistory: initialBlobHistory(path, rev, resolvedLine),
+    };
+  }
+  const resolvedLine = line ?? null;
+  return {
+    id: newPanelId(),
+    kind: "blob",
+    path,
+    dir: null,
+    rev,
+    line: resolvedLine,
+    jumpSeq: 1,
+    pinned: true,
+    blobHistory: initialBlobHistory(path, rev, resolvedLine),
+  };
 };
 
 /**

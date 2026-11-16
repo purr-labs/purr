@@ -1,22 +1,51 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommitRefPayload } from "@purr/api-types";
-import { ArrowUpDown, ChevronLeft, ChevronRight, FileCode, GitCommit, Split } from "lucide-react";
+import {
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  FileCode,
+  GitCommit,
+  Split,
+} from "lucide-react";
+import { css, cva, sva } from "styled-system/css";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  HStack,
+  Notice,
+  Popover,
+  Segmented,
+  Text,
+  TextInput,
+  Tooltip,
+  type SegmentedOption,
+} from "@/ui";
 
 import {
+  closeBlame,
   selectCommitFile,
+  selectCommitParent,
   stepToCommit,
   stepToEarlierCommit,
   stepToLaterCommit,
+  syncCommitDesiredPath,
+  toggleFileHistory,
   toggleWhitespace,
   toggleWrap,
   viewFileAtCommit,
 } from "../actions.ts";
 import { isSnapshotChangedError } from "../api.ts";
+import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
+import { copyCommitHash } from "./CommitRail.tsx";
 import { CommitDiffPane, useCommitDiffSource } from "./DiffPane.tsx";
+import { HistoryIcon } from "./icons.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
-import { relativeTimeLong } from "../lib/time.ts";
+import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { DiffSurfaceContext, type DiffSurface } from "../lib/diffSurface.ts";
 import { COMMIT_MAIN_PANEL_ID } from "../lib/findSources.ts";
@@ -24,21 +53,14 @@ import { withShortcut } from "../lib/shortcuts.ts";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
 import { fetchNextCommit, useCommitDetail, useLineHistoryStep } from "../queries.ts";
-import { effectiveContext, setCommitActiveSurface, toggleBlameGutter, useUi } from "../store.ts";
-import { css, cva, sva } from "styled-system/css";
 import {
-  Badge,
-  Button,
-  EmptyState,
-  HStack,
-  Segmented,
-  Spacer,
-  Text,
-  TextInput,
-  type SegmentedOption,
-} from "@/ui";
+  effectiveContext,
+  setCommitActiveSurface,
+  toggleDiffBlameGutter,
+  useUi,
+} from "../store.ts";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+import { sbNameClass, sbRowBaseStyles } from "./sidebarListStyles.ts";
 
 const CONTEXT_OPTIONS: ReadonlyArray<SegmentedOption> = [
   { value: "3", label: "3 lines" },
@@ -53,11 +75,12 @@ const commitViewerRecipe = sva({
     "sidebarHeader",
     "sidebarControls",
     "fileList",
-    "filePath",
     "mainContent",
     "commitCard",
+    "commitTopRow",
     "commitSubject",
     "commitBody",
+    "commitMetaRow",
     "commitMeta",
     "fileBar",
     "fileBarPath",
@@ -74,56 +97,60 @@ const commitViewerRecipe = sva({
       background: "bg",
       boxSizing: "border-box",
     },
+    /* Native macOS 260px sunken Navigator rail, matching DESIGN.md */
     sidebar: {
-      width: "[280px]",
+      width: "[260px]",
       minWidth: "[220px]",
-      maxWidth: "[400px]",
+      maxWidth: "[380px]",
       borderRightWidth: "1px",
       borderRightStyle: "solid",
-      borderRightColor: "border",
+      borderRightColor: "hairline",
       background: "bg.sunken",
       display: "flex",
       flexDirection: "column",
       overflow: "hidden",
       flexShrink: "0",
+      "&:focus-within [data-selected='true']": {
+        background: "accent",
+        color: "accent.fg",
+      },
+      "&:focus-within [data-selected='true'] [data-file-icon], &:focus-within [data-selected='true'] [data-file-churn] *":
+        {
+          color: "accent.fg",
+        },
     },
     sidebarHeader: {
-      paddingBlock: "4.5",
-      paddingInline: "5.5",
+      paddingTop: "4.5",
+      paddingBottom: "3",
+      paddingInline: "5",
       fontSize: "small",
       fontWeight: "semibold",
       color: "text.muted",
-      borderBottomWidth: "1px",
-      borderBottomStyle: "solid",
-      borderBottomColor: "border.muted",
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
+      userSelect: "none",
     },
     sidebarControls: {
-      paddingBlock: "4",
-      paddingInline: "4.5",
+      paddingTop: "0",
+      paddingBottom: "4",
+      paddingInline: "4",
       display: "flex",
       alignItems: "center",
-      gap: "3",
+      gap: "2",
       borderBottomWidth: "1px",
       borderBottomStyle: "solid",
-      borderBottomColor: "border.muted",
+      borderBottomColor: "hairline",
       background: "bg.sunken",
     },
     fileList: {
       flex: "[1]",
       overflowY: "auto",
+      scrollbarGutter: "stable",
       listStyle: "none",
-      paddingBlock: "2",
-      paddingInline: "2",
-    },
-    filePath: {
-      flex: "[1]",
-      minWidth: "[0]",
-      overflow: "hidden",
-      textOverflow: "ellipsis",
-      whiteSpace: "nowrap",
+      paddingTop: "3",
+      paddingBottom: "4",
+      paddingInline: "3",
     },
     mainContent: {
       position: "relative",
@@ -134,41 +161,65 @@ const commitViewerRecipe = sva({
       minWidth: "[0]",
     },
     commitCard: {
-      paddingBlock: "5.5",
-      paddingInline: "7",
-      background: "bg",
+      paddingTop: "5",
+      paddingBottom: "4.5",
+      paddingInline: "6",
+      background: "chrome",
       borderBottomWidth: "1px",
       borderBottomStyle: "solid",
-      borderBottomColor: "border",
+      borderBottomColor: "hairline",
       flexShrink: "0",
       display: "flex",
       flexDirection: "column",
       gap: "3",
     },
+    commitTopRow: {
+      display: "flex",
+      alignItems: "flex-start",
+      justifyContent: "space-between",
+      gap: "5",
+      minWidth: "[0]",
+    },
     commitSubject: {
       fontSize: "body",
       fontWeight: "semibold",
+      lineHeight: "[1.4]",
       color: "text",
+      minWidth: "[0]",
+      textWrap: "balance",
     },
     commitBody: {
-      fontSize: "small",
+      fontSize: "caption",
+      lineHeight: "[1.45]",
       color: "text.muted",
       whiteSpace: "pre-wrap",
-      maxHeight: "[120px]",
+      maxWidth: "[68ch]",
+      maxHeight: "[112px]",
       overflowY: "auto",
+      paddingLeft: "4",
+      borderLeftWidth: "1px",
+      borderLeftStyle: "solid",
+      borderLeftColor: "hairline",
+    },
+    commitMetaRow: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "4",
+      flexWrap: "wrap",
     },
     commitMeta: {
       display: "flex",
       alignItems: "center",
-      gap: "5",
-      fontSize: "small",
+      gap: "4",
+      fontSize: "caption",
       color: "text.muted",
       flexWrap: "wrap",
     },
     fileBar: {
       display: "flex",
       alignItems: "center",
-      gap: "2",
+      gap: "4",
       paddingBlock: "0",
       paddingInline: "4.5",
       height: "controlMd",
@@ -188,7 +239,8 @@ const commitViewerRecipe = sva({
       alignItems: "center",
       gap: "2",
       minWidth: "[0]",
-      flex: "[1]",
+      flex: "[1 1 0]",
+      overflow: "hidden",
     },
     fileBarRule: {
       width: "[1px]",
@@ -211,7 +263,7 @@ const commitViewerRecipe = sva({
       height: "full",
       borderLeftWidth: "1px",
       borderLeftStyle: "solid",
-      borderLeftColor: "border",
+      borderLeftColor: "hairline",
       overflow: "hidden",
     },
   },
@@ -219,27 +271,17 @@ const commitViewerRecipe = sva({
 
 const commitClasses = commitViewerRecipe();
 
+/* Canonical 26px macOS source-list row shared with `FilePane` and `CommitRail` */
 const fileItemRecipe = cva({
   base: {
-    display: "flex",
-    alignItems: "center",
-    gap: "4",
-    paddingBlock: "3",
-    paddingInline: "5.5",
-    fontSize: "small",
-    cursor: "pointer",
-    color: "text",
-    borderRadius: "sm",
-    userSelect: "none",
-    "&:hover": {
-      background: "control.hover",
-    },
+    ...sbRowBaseStyles,
+    fontSize: "caption",
   },
   variants: {
     selected: {
       true: {
-        background: "[color-mix(in srgb, {colors.accent} 15%, transparent)]",
-        color: "accent",
+        background: "selection.quiet",
+        color: "text",
         fontWeight: "semibold",
       },
       false: {},
@@ -250,36 +292,145 @@ const fileItemRecipe = cva({
   },
 });
 
-const fileBarToggleClass = css({
-  height: "[20px]",
-  fontSize: "small",
-  paddingBlock: "0",
-  paddingInline: "3.5",
-  borderRadius: "sm",
-  borderWidth: "1px",
-  borderStyle: "solid",
-  borderColor: "transparent",
-  background: "transparent",
-  color: "text.muted",
-  cursor: "pointer",
-  whiteSpace: "nowrap",
+const fileBarToggleRecipe = cva({
+  base: {
+    height: "[20px]",
+    fontSize: "small",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    borderRadius: "sm",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "transparent",
+    background: "transparent",
+    color: "text.muted",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2",
+    "&:hover": {
+      background: "control.bg",
+      color: "text",
+    },
+    '&[aria-pressed="true"]': {
+      background: "control.bg",
+      color: "text",
+      borderColor: "hairline",
+      fontWeight: "medium",
+    },
+  },
+  variants: {
+    icon: {
+      true: {
+        flex: "none",
+        minWidth: "iconXs",
+        paddingInline: "2",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    icon: false,
+  },
+});
+
+/* Precision joined stepper capsule for Commit & Line-history stepping */
+const stepGroupRecipe = sva({
+  slots: ["root", "divider", "button"],
+  base: {
+    root: {
+      display: "inline-flex",
+      alignItems: "center",
+      height: "controlSm",
+      paddingBlock: "px",
+      paddingInline: "px",
+      borderRadius: "control",
+      background: "control.bg",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: "hairline.soft",
+      boxSizing: "border-box",
+    },
+    divider: {
+      width: "[1px]",
+      height: "[14px]",
+      background: "hairline",
+      flexShrink: "0",
+    },
+    button: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "1",
+      height: "[20px]",
+      paddingBlock: "0",
+      paddingInline: "3",
+      border: "none",
+      borderRadius: "sm",
+      background: "transparent",
+      color: "text",
+      font: "[inherit]",
+      fontSize: "small",
+      fontWeight: "medium",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      "&:hover:not(:disabled)": {
+        background: "control.hover",
+      },
+      "&:disabled": {
+        color: "text.muted",
+        opacity: "[0.45]",
+        cursor: "default",
+      },
+    },
+  },
+});
+
+const stepGroupClasses = stepGroupRecipe();
+
+const shaBadgeClass = css({
   display: "inline-flex",
   alignItems: "center",
   gap: "2",
+  fontFamily: "mono",
+  fontSize: "small",
+  fontVariantNumeric: "tabular-nums",
+  height: "iconXs",
+  paddingBlock: "0",
+  paddingInline: "3",
+  borderRadius: "control",
+  borderWidth: "1px",
+  borderStyle: "solid",
+  borderColor: "hairline",
+  background: "control.bg",
+  color: "text",
+  cursor: "pointer",
   "&:hover": {
-    background: "control.bg",
+    background: "control.hover",
+  },
+  "& [data-copy-icon]": {
+    color: "text.muted",
+    opacity: "[0.7]",
+  },
+  "&:hover [data-copy-icon]": {
+    opacity: "[1]",
     color: "text",
   },
-  '&[aria-pressed="true"]': {
-    background: "control.bg",
-    color: "text",
-    borderColor: "hairline",
-    fontWeight: "medium",
-  },
+});
+
+const commitAuthorClass = css({
+  fontWeight: "medium",
+  color: "text",
+});
+
+const tabularNumsClass = css({
+  fontVariantNumeric: "tabular-nums",
 });
 
 const fileIconClass = css({
   flex: "none",
+  color: "text.muted",
 });
 
 const wrapRowClass = css({
@@ -291,12 +442,21 @@ const flexOneMinZeroClass = css({
   minWidth: "[0]",
 });
 
+const flexNoneTabularClass = css({
+  flex: "none",
+  fontVariantNumeric: "tabular-nums",
+});
+
 const flexNoneClass = css({
   flex: "none",
 });
 
 const inlineFlexClass = css({
   display: "inline-flex",
+});
+
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
 });
 
 export interface CommitViewerProps {
@@ -343,30 +503,38 @@ const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
   };
   return (
     <HStack gap="3" className={wrapRowClass}>
-      <Tooltip content={why ?? "The previous change to this line"}>
-        <Button variant="ghost" size="sm" disabled={!next} onClick={earlier}>
-          <ChevronLeft size={14} />
-          <span>Earlier change to this line</span>
-        </Button>
-      </Tooltip>
+      <span className={stepGroupClasses.root} role="group" aria-label="Line history steps">
+        <Tooltip content={why ?? "The previous change to this line"}>
+          <button
+            type="button"
+            className={stepGroupClasses.button}
+            disabled={!next}
+            onClick={earlier}
+          >
+            <ChevronLeft size={13} />
+            <span>Earlier change to this line</span>
+          </button>
+        </Tooltip>
+        <span className={stepGroupClasses.divider} aria-hidden="true" />
+        <button
+          type="button"
+          className={stepGroupClasses.button}
+          disabled={(commit.later?.length ?? 0) === 0}
+          onClick={stepToLaterCommit}
+        >
+          <span>Later change to this line</span>
+          <ChevronRight size={13} />
+        </button>
+      </span>
       {retryable && (
         <Button variant="ghost" size="sm" onClick={() => void step.refetch()}>
           Retry
         </Button>
       )}
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={(commit.later?.length ?? 0) === 0}
-        onClick={stepToLaterCommit}
-      >
-        <span>Later change to this line</span>
-        <ChevronRight size={14} />
-      </Button>
       {nav.label && (
-        <Text size="small" tone="muted">
+        <Badge tone="neutral" size="sm">
           {nav.label}
-        </Text>
+        </Badge>
       )}
     </HStack>
   );
@@ -378,7 +546,10 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrap = useUi((state) => state.wrap);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+  const blamePanelOpen = useUi((state) => state.blamePanelOpen);
+  const blameTarget = useUi((state) => state.blameTarget);
   const baseContext = useUi(effectiveContext);
+  const historyButtonRef = useRef<HTMLButtonElement | null>(null);
   const detailQuery = useCommitDetail(commit.owner, commit.repo, commit.oid, true, commit.parent);
   const [selectedPath, setSelectedPath] = useState<string | null>(
     commit.focus?.path ?? commit.path ?? null,
@@ -389,19 +560,6 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   const [filterQuery, setFilterQuery] = useState("");
   const [nextAsked, setNextAsked] = useState<{ oid: string; why: string | null } | null>(null);
   const nextWhy = nextAsked?.oid === commit.oid ? nextAsked.why : null;
-  const goToNext = async (): Promise<void> => {
-    const from = commit.oid;
-    try {
-      const next = await fetchNextCommit(commit.owner, commit.repo, from);
-      if (next) stepToCommit(next, selectedPath ?? undefined);
-      else setNextAsked({ oid: from, why: "This is the latest commit on this line" });
-    } catch (error) {
-      setNextAsked({
-        oid: from,
-        why: `Couldn't find the next commit — ${error instanceof Error ? error.message : String(error)}`,
-      });
-    }
-  };
   const [sortBy, setSortBy] = useState<"path" | "churn">("path");
 
   const prevCommitOidRef = useRef(commit.oid);
@@ -440,17 +598,37 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
         const hit = detail.files.find((f) => f.path === candidate || f.oldPath === candidate);
         return hit ? hit.path : null;
       };
+      const resolvedDesired = resolveInCommit(commit.desiredPath);
       const resolvedCurrent = resolveInCommit(selectedPath);
       const resolvedProp = resolveInCommit(commit.focus?.path ?? commit.path);
-      const next = resolvedCurrent ?? resolvedProp ?? detail.files[0]!.path;
+      const next = resolvedDesired ?? resolvedCurrent ?? resolvedProp ?? detail.files[0]!.path;
       if (next !== selectedPath) {
         setSelectedPath(next);
         if (fullContextPath !== null && next !== fullContextPath) {
           setFullContextPath(next);
         }
       }
+      if (
+        resolvedDesired &&
+        commit.desiredPath &&
+        resolvedDesired !== commit.desiredPath &&
+        useUi.getState().activeCommit?.oid === commit.oid
+      ) {
+        syncCommitDesiredPath(resolvedDesired);
+      }
+    } else if (detail && detail.files.length === 0 && selectedPath !== null) {
+      setSelectedPath(null);
+      if (fullContextPath !== null) setFullContextPath(null);
     }
-  }, [detail, commit.path, commit.focus?.path, selectedPath, fullContextPath]);
+  }, [
+    detail,
+    commit.oid,
+    commit.path,
+    commit.desiredPath,
+    commit.focus?.path,
+    selectedPath,
+    fullContextPath,
+  ]);
 
   const handleSelectPath = (path: string): void => {
     setSelectedPath(path);
@@ -509,18 +687,87 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   );
 
   const openBlobId = useUi((s) =>
-    s.commitBlobPanelId !== null &&
-    s.panels.panels.some((p) => p.id === s.commitBlobPanelId && p.kind === "blob")
-      ? s.commitBlobPanelId
-      : null,
+    s.activeCommit !== null
+      ? (s.activeCommit.blob?.id ?? null)
+      : s.commitBlobPanelId !== null &&
+          s.panels.panels.some((p) => p.id === s.commitBlobPanelId && p.kind === "blob")
+        ? s.commitBlobPanelId
+        : null,
   );
   const blobFindOpen = useUi((s) => !!(openBlobId && s.find[openBlobId]?.open));
   const diffActive = useUi((s) => s.commitActiveSurface !== "blob" || openBlobId === null);
 
-  const parentShort =
+  const hasMultipleParents = (detail?.parents.length ?? 0) > 1;
+  const nonFirstParentShort =
     detail?.parent && detail.parents[0] && detail.parent !== detail.parents[0]
       ? detail.parent.slice(0, 7)
       : null;
+
+  const parentOptions = useMemo<ReadonlyArray<SegmentedOption>>(
+    () =>
+      (detail?.parents ?? []).map((p, idx) => {
+        const short = p.slice(0, 7);
+        return {
+          value: p,
+          label: short,
+          tooltip: `Compare against parent ${idx + 1} (${short})`,
+        };
+      }),
+    [detail?.parents],
+  );
+
+  const untouchedDesiredPath =
+    detail &&
+    commit.desiredPath &&
+    !detail.files.some((f) => f.path === commit.desiredPath || f.oldPath === commit.desiredPath)
+      ? commit.desiredPath
+      : null;
+
+  const handleStepPrevious = (): void => {
+    if (!detail?.parent) return;
+    if (untouchedDesiredPath) {
+      stepToCommit(detail.parent, untouchedDesiredPath, { mode: "preserve" });
+      return;
+    }
+    if (currentDetailFile) {
+      if (currentDetailFile.status === "added") {
+        stepToCommit(detail.parent, undefined, { mode: "clear" });
+        return;
+      }
+      const prevPath =
+        currentDetailFile.status === "renamed" ? currentDetailFile.oldPath : currentDetailFile.path;
+      stepToCommit(detail.parent, prevPath, { mode: "replace" });
+      return;
+    }
+    stepToCommit(detail.parent, selectedPath ?? undefined, { mode: "preserve" });
+  };
+
+  const goToNext = async (): Promise<void> => {
+    const from = commit.oid;
+    try {
+      const next = await fetchNextCommit(commit.owner, commit.repo, from);
+      if (!next) {
+        setNextAsked({ oid: from, why: "This is the latest commit in this branch" });
+        return;
+      }
+      if (untouchedDesiredPath) {
+        stepToCommit(next, untouchedDesiredPath, { mode: "preserve" });
+      } else if (currentDetailFile) {
+        if (currentDetailFile.status === "removed") {
+          stepToCommit(next, undefined, { mode: "clear" });
+        } else {
+          stepToCommit(next, currentDetailFile.path, { mode: "replace" });
+        }
+      } else {
+        stepToCommit(next, selectedPath ?? undefined, { mode: "preserve" });
+      }
+    } catch (error) {
+      setNextAsked({
+        oid: from,
+        why: `Couldn't find the next commit — ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  };
 
   if (detailQuery.isPending) {
     return (
@@ -543,6 +790,12 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
   if (!detail) return null;
 
   const isRemovedFile = currentDetailFile?.status === "removed";
+  const canViewFileBefore = Boolean(
+    selectedPath && detail.parent && currentDetailFile?.status !== "added",
+  );
+  const fileBeforePath = currentDetailFile?.oldPath || selectedPath || "";
+  const historyOpen =
+    blamePanelOpen && blameTarget?.line === null && blameTarget?.path === currentFilePath;
 
   return (
     <main
@@ -553,7 +806,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
       <aside className={commitClasses.sidebar}>
         <div className={commitClasses.sidebarHeader}>
           <span>Files Changed ({detail.files.length})</span>
-          <HStack gap="2">
+          <HStack gap="2" className={flexNoneTabularClass}>
             <Text mono size="small" tone="success">
               +{detail.churn.handwritten.additions}
             </Text>
@@ -581,7 +834,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
             onClick={() => setSortBy((s) => (s === "path" ? "churn" : "path"))}
             title={`Sort by ${sortBy === "path" ? "churn size" : "file path"}`}
           >
-            <ArrowUpDown size={12} />
+            <ArrowUpDown size={11} />
             <span>{sortBy === "path" ? "A-Z" : "Size"}</span>
           </Button>
         </div>
@@ -604,11 +857,11 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
                   }
                 }}
               >
-                <FileCode size={14} className={fileIconClass} />
-                <span className={commitClasses.filePath} title={file.path}>
+                <FileCode size={13} data-file-icon="" className={fileIconClass} />
+                <span className={sbNameClass} title={file.path}>
                   {file.path}
                 </span>
-                <HStack gap="2" className={flexNoneClass}>
+                <HStack gap="2" data-file-churn="" className={flexNoneTabularClass}>
                   {file.additions > 0 && (
                     <Text mono size="small" tone="success">
                       +{file.additions}
@@ -633,66 +886,125 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
           onPointerDownCapture={() => setCommitActiveSurface("diff")}
         >
           <div className={commitClasses.commitCard}>
-            <h2 className={commitClasses.commitSubject}>{detail.subject}</h2>
-            {detail.body && <div className={commitClasses.commitBody}>{detail.body}</div>}
-            <div className={commitClasses.commitMeta}>
-              <Badge tone="neutral" mono size="sm">
-                <GitCommit size={12} />
-                {detail.short}
-              </Badge>
-              <span>{detail.author}</span>
-              <span>{relativeTimeLong(detail.authorTime)}</span>
-              {parentShort && <span>Compared with parent {parentShort}</span>}
-              <Spacer />
-              {selectedPath && !isRemovedFile && (
-                <Tooltip
-                  content={`All of ${selectedPath} just after ${detail.short}, in a panel beside this one`}
-                >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => viewFileAtCommit(selectedPath, detail.oid)}
-                  >
-                    <Split size={14} />
-                    <span>File after</span>
-                  </Button>
-                </Tooltip>
+            <div className={commitClasses.commitTopRow}>
+              <h2 className={commitClasses.commitSubject}>{detail.subject}</h2>
+              {(canViewFileBefore || (selectedPath && !isRemovedFile)) && (
+                <HStack gap="2" className={flexNoneClass}>
+                  {canViewFileBefore && detail.parent && (
+                    <Tooltip
+                      content={`All of ${fileBeforePath} right before ${detail.short}, in a panel beside this one`}
+                    >
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => viewFileAtCommit(fileBeforePath, detail.parent!)}
+                      >
+                        <Split size={13} />
+                        <span>File before</span>
+                      </Button>
+                    </Tooltip>
+                  )}
+                  {selectedPath && !isRemovedFile && (
+                    <Tooltip
+                      content={`All of ${selectedPath} just after ${detail.short}, in a panel beside this one`}
+                    >
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => viewFileAtCommit(selectedPath, detail.oid)}
+                      >
+                        <Split size={13} />
+                        <span>File after</span>
+                      </Button>
+                    </Tooltip>
+                  )}
+                </HStack>
               )}
             </div>
-            <HStack gap="3" className={wrapRowClass}>
-              <Tooltip
-                content={
-                  detail.parent
-                    ? `The commit before this one (${detail.parent.slice(0, 7)})`
-                    : "This is the first commit"
-                }
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={!detail.parent}
-                  onClick={() =>
-                    detail.parent && stepToCommit(detail.parent, selectedPath ?? undefined)
+            {detail.body && <div className={commitClasses.commitBody}>{detail.body}</div>}
+            <div className={commitClasses.commitMetaRow}>
+              <div className={commitClasses.commitMeta}>
+                <Tooltip content="Copy full commit SHA">
+                  <button
+                    type="button"
+                    className={shaBadgeClass}
+                    onClick={(event) => void copyCommitHash(detail.oid, event)}
+                  >
+                    <GitCommit size={12} />
+                    <span>{detail.short}</span>
+                    <Copy size={10} data-copy-icon="" />
+                  </button>
+                </Tooltip>
+                <span className={commitAuthorClass}>{detail.author}</span>
+                <Tooltip content={exactTime(detail.authorTime)}>
+                  <span className={tabularNumsClass}>{relativeTimeLong(detail.authorTime)}</span>
+                </Tooltip>
+                {hasMultipleParents && detail.parent ? (
+                  <HStack gap="2" className={tabularNumsClass}>
+                    <span>Compared with parent {detail.parent.slice(0, 7)}</span>
+                    <Segmented
+                      size="mini"
+                      itemRole="button"
+                      aria-label="Compare parent"
+                      value={detail.parent}
+                      onValueChange={selectCommitParent}
+                      options={parentOptions}
+                    />
+                  </HStack>
+                ) : (
+                  nonFirstParentShort && <span>Compared with parent {nonFirstParentShort}</span>
+                )}
+              </div>
+
+              <span className={stepGroupClasses.root} role="group" aria-label="Commit navigation">
+                <Tooltip
+                  content={
+                    detail.parent
+                      ? `The commit before this one (${detail.parent.slice(0, 7)})`
+                      : "This is the first commit"
                   }
                 >
-                  <ChevronLeft size={14} />
-                  <span>Previous commit</span>
-                </Button>
-              </Tooltip>
-              <Tooltip content={nextWhy ?? "The commit after this one"}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={nextWhy !== null}
-                  onClick={() => void goToNext()}
-                >
-                  <span>Next commit</span>
-                  <ChevronRight size={14} />
-                </Button>
-              </Tooltip>
-            </HStack>
+                  <button
+                    type="button"
+                    className={stepGroupClasses.button}
+                    disabled={!detail.parent}
+                    onClick={handleStepPrevious}
+                  >
+                    <ChevronLeft size={13} />
+                    <span>Previous commit</span>
+                  </button>
+                </Tooltip>
+                <span className={stepGroupClasses.divider} aria-hidden="true" />
+                <Tooltip content={nextWhy ?? "The commit after this one"}>
+                  <button
+                    type="button"
+                    className={stepGroupClasses.button}
+                    disabled={nextWhy !== null}
+                    onClick={() => void goToNext()}
+                  >
+                    <span>Next commit</span>
+                    <ChevronRight size={13} />
+                  </button>
+                </Tooltip>
+              </span>
+            </div>
             <LineSteps commit={commit} />
           </div>
+
+          {untouchedDesiredPath && (
+            <Notice>
+              <span>
+                <code>{untouchedDesiredPath}</code> was not modified in {detail.short}.
+              </span>{" "}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => viewFileAtCommit(untouchedDesiredPath, detail.oid)}
+              >
+                View file at {detail.short}
+              </Button>
+            </Notice>
+          )}
 
           {selectedPath && (
             <div className={commitClasses.fileBar} data-commit-file-bar>
@@ -704,15 +1016,55 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
                 )}
                 <ChangedSymbolsMenu path={currentFilePath} file={currentDetailFile} />
               </div>
-              <HStack gap="3" className={flexNoneClass} data-commit-file-actions>
+              <HStack gap="2" className={flexNoneClass} data-commit-file-actions>
+                <Tooltip content="Commits that touched this file up to this commit">
+                  <button
+                    ref={historyButtonRef}
+                    type="button"
+                    className={fileBarToggleRecipe({ icon: true })}
+                    aria-pressed={historyOpen}
+                    aria-label="History"
+                    onClick={() => toggleFileHistory(currentFilePath)}
+                  >
+                    <HistoryIcon />
+                  </button>
+                </Tooltip>
+                {historyOpen && (
+                  <Popover.Root
+                    open={historyOpen}
+                    onOpenChange={(next) => {
+                      if (!next) closeBlame();
+                    }}
+                  >
+                    <Popover.Portal>
+                      <Popover.Positioner
+                        anchor={historyButtonRef}
+                        side="bottom"
+                        align="end"
+                        sideOffset={6}
+                        className={popoverLayerClass}
+                      >
+                        <Popover.Popup
+                          className={blamePopoverClass}
+                          data-blame-popover=""
+                          role="dialog"
+                          aria-label="History"
+                          initialFocus={false}
+                        >
+                          <HistoryPopoverContent path={currentFilePath} onClose={closeBlame} />
+                        </Popover.Popup>
+                      </Popover.Positioner>
+                    </Popover.Portal>
+                  </Popover.Root>
+                )}
                 <Tooltip
                   content={withShortcut("Toggle commit heatmap gutter", "pr.toggleBlameGutter")}
                 >
                   <button
                     type="button"
-                    className={fileBarToggleClass}
+                    className={fileBarToggleRecipe()}
                     aria-pressed={blameGutterOpen}
-                    onClick={toggleBlameGutter}
+                    onClick={toggleDiffBlameGutter}
                   >
                     Blame
                   </button>
@@ -721,7 +1073,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
                 <Tooltip content="Wrap long lines (off: each side scrolls horizontally)">
                   <button
                     type="button"
-                    className={fileBarToggleClass}
+                    className={fileBarToggleRecipe()}
                     aria-pressed={wrap}
                     onClick={toggleWrap}
                   >
@@ -731,7 +1083,7 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
                 <Tooltip content="Hide whitespace-only changes">
                   <button
                     type="button"
-                    className={fileBarToggleClass}
+                    className={fileBarToggleRecipe()}
                     aria-pressed={hideWhitespace}
                     onClick={toggleWhitespace}
                   >
@@ -767,14 +1119,14 @@ export const CommitViewer = ({ commit, panelId }: CommitViewerProps): ReactNode 
             {findOpen && <FindBar panelId={pane} />}
           </div>
         </div>
-      </DiffSurfaceContext.Provider>
 
-      {openBlobId && (
-        <aside className={commitClasses.blobSplit} data-panel-id={openBlobId}>
-          <BlobPane panelId={openBlobId} />
-          {blobFindOpen && <FindBar panelId={openBlobId} />}
-        </aside>
-      )}
+        {openBlobId && (
+          <aside className={commitClasses.blobSplit} data-panel-id={openBlobId}>
+            <BlobPane key={openBlobId} panelId={openBlobId} />
+            {blobFindOpen && <FindBar panelId={openBlobId} />}
+          </aside>
+        )}
+      </DiffSurfaceContext.Provider>
     </main>
   );
 };

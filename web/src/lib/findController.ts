@@ -501,12 +501,17 @@ const watchPanels = (): void => {
     // A copy of the ids: disposing deletes from the map.
     const ids = [...controllers.keys()];
     for (const id of ids) {
+      const isCommitBlob =
+        state.activeCommit !== null &&
+        (state.activeCommit.blob?.id === id || state.commitBlobPanelId === id);
       const gone =
         id === COMMIT_MAIN_PANEL_ID
           ? state.activeCommit === null
-          : prChanged ||
-            (!state.panels.panels.some((panel) => panel.id === id) &&
-              !(id === "main" && state.panels.panels.length === 0));
+          : isCommitBlob
+            ? false
+            : prChanged ||
+              (!state.panels.panels.some((panel) => panel.id === id) &&
+                !(id === "main" && state.panels.panels.length === 0));
       if (gone) disposeFindController(id);
     }
   });

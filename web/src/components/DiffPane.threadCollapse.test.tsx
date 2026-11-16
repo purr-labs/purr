@@ -348,12 +348,22 @@ describe("typed text survives collapsing its thread", () => {
     await screen.findByText("Good catch, will do.");
     vi.stubGlobal(
       "fetch",
-      vi.fn(() =>
-        Promise.resolve({
+      vi.fn((input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const body = url.includes("/diff")
+          ? DIFF
+          : url.includes("/session")
+            ? makeSession()
+            : url.includes("/notes")
+              ? emptyNotes
+              : makeReview({ threads: [discussed] });
+        return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve(makeReview({ threads: [discussed] })),
-        }),
-      ),
+          headers: new Headers({ "content-type": "application/json" }),
+          json: () => Promise.resolve(body),
+        });
+      }),
     );
     fireEvent.click(within(card("T_OPEN")).getByRole("button", { name: "Reply" }));
     typeInto(replyBox()!, "sent reply");

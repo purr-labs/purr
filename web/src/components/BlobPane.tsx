@@ -5,17 +5,22 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import type { BlameLine, LineBeforePayload } from "@purr/api-types";
-import { ArrowLeft, ArrowRight, History, Pin, GitCommit, Undo2, X } from "lucide-react";
+import type { BlameLine } from "@purr/api-types";
+import { ArrowLeft, ArrowRight, FileCode, GitCommit, History, Pin, Undo2, X } from "lucide-react";
+import { css, cva, sva } from "styled-system/css";
+import { Badge, Button, EmptyState, HStack, Notice, Popover, Text, Tooltip } from "@/ui";
 
-import { retryText } from "../lib/lineHistory.ts";
+import { LINE_BEFORE_NONE_TEXT, retryText } from "../lib/lineHistory.ts";
 import { cellMarksKey, renderMarkedCellHtml, hasOccurrenceMark } from "../lib/findMarks.ts";
 import { useRegisteredFindSurface } from "../lib/findSources.ts";
 import { firstVisibleCellKey, useSurfaceFindReveal } from "../lib/findGeometry.ts";
 import { RestoreSelection } from "../lib/selectionOccurrences.ts";
+import { withShortcut } from "../lib/shortcuts.ts";
+import { blameAgeBucket, relativeTime } from "../lib/time.ts";
 import { lineHtml, useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import {
   fetchLineBefore,
@@ -24,6 +29,7 @@ import {
   useCachedLineBefore,
   useCommitDiff,
   useRepoFileBlame,
+  useRepoHistory,
   useSession,
 } from "../queries.ts";
 import { isSnapshotChangedError } from "../api.ts";
@@ -31,32 +37,39 @@ import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChange
 import {
   closePanelById,
   prTabKey,
+  pushBlobVisit,
+  registerBlobBlame,
   setActivePanel,
   setCommitActiveSurface,
+  setHoveredBlameOid,
+  stepBlobVisit,
   useUi,
 } from "../store.ts";
 import { registerPane } from "../navRegistry.ts";
-import { openCommitSession } from "../actions.ts";
-import { css, cva, sva } from "styled-system/css";
-import { Badge, Button, EmptyState, HStack, IconButton, Text, Toggle } from "@/ui";
+import { activateBlamedCommit, openOrFocusCommit } from "../actions.ts";
+import { blamePopoverClass, HistoryPopoverContent } from "./BlamePanel.tsx";
 import { useDefinitionPeek } from "./DefinitionPeek.tsx";
+import { HistoryIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
-import { Tooltip } from "./Tooltip.tsx";
-import { Notice } from "@/ui";
 
 const blobPaneRecipe = sva({
   slots: [
     "container",
     "header",
     "pinIcon",
+    "visitStepper",
+    "stepBtn",
+    "stepCount",
     "scrollArea",
     "table",
     "lineno",
     "code",
-    "blameCell",
     "blameBlock",
-    "blameSha",
     "blameAuthor",
+    "blameDate",
+    "blameShaBtn",
+    "blameActions",
+    "blameActionBtn",
   ],
   base: {
     container: {
@@ -68,26 +81,69 @@ const blobPaneRecipe = sva({
       background: "bg",
       boxSizing: "border-box",
     },
+    /* Matches `.jumpbar` (28px height, hairline seam) so side-by-side splits form one continuous horizon. */
     header: {
       display: "flex",
       alignItems: "center",
       justifyContent: "space-between",
-      paddingBlock: "3",
-      paddingInline: "5",
-      background: "bg.sunken",
+      gap: "3",
+      paddingBlock: "0",
+      paddingInline: "4.5",
+      height: "controlMd",
+      minHeight: "controlMd",
+      background: "chrome",
       borderBottomWidth: "1px",
       borderBottomStyle: "solid",
-      borderBottomColor: "border.muted",
-      fontSize: "small",
-      minHeight: "renderedRawToolbarH",
+      borderBottomColor: "hairline",
+      fontSize: "caption",
       boxSizing: "border-box",
       flexShrink: "0",
     },
     pinIcon: {
       color: "accent",
-      display: "flex",
+      display: "inline-flex",
       alignItems: "center",
       flexShrink: "0",
+    },
+    visitStepper: {
+      display: "inline-flex",
+      alignItems: "center",
+      height: "[20px]",
+      paddingBlock: "0",
+      paddingInline: "1",
+      borderRadius: "sm",
+      background: "control.bg",
+      gap: "1",
+    },
+    stepBtn: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "[18px]",
+      height: "[18px]",
+      paddingBlock: "0",
+      paddingInline: "0",
+      border: "none",
+      borderRadius: "sm",
+      background: "transparent",
+      color: "text.muted",
+      cursor: "pointer",
+      "&:hover:not(:disabled)": {
+        background: "control.hover",
+        color: "text",
+      },
+      "&:disabled": {
+        opacity: "[0.38]",
+        cursor: "default",
+      },
+    },
+    stepCount: {
+      fontSize: "small",
+      fontVariantNumeric: "tabular-nums",
+      color: "text.muted",
+      paddingBlock: "0",
+      paddingInline: "1",
+      userSelect: "none",
     },
     scrollArea: {
       flex: "[1]",
@@ -109,19 +165,21 @@ const blobPaneRecipe = sva({
       fontFamily: "mono",
       fontSize: "code",
       lineHeight: "[20px]",
+      tabSize: "[4]",
     },
     lineno: {
-      width: "[50px]",
-      minWidth: "[50px]",
-      maxWidth: "[50px]",
+      width: "[48px]",
+      minWidth: "[48px]",
+      maxWidth: "[48px]",
       textAlign: "right",
       paddingBlock: "0",
       paddingInline: "4",
       userSelect: "none",
-      color: "[color-mix(in srgb, {colors.text.muted} 75%, transparent)]",
+      fontVariantNumeric: "tabular-nums",
+      color: "[color-mix(in srgb, {colors.text.muted} 78%, transparent)]",
       borderRightWidth: "1px",
       borderRightStyle: "solid",
-      borderRightColor: "border.muted",
+      borderRightColor: "hairline.soft",
       verticalAlign: "top",
       fontSize: "small",
     },
@@ -133,45 +191,127 @@ const blobPaneRecipe = sva({
       verticalAlign: "top",
       color: "text",
     },
-    blameCell: {
-      width: "[1%]",
-      whiteSpace: "nowrap",
-      paddingBlock: "0",
-      paddingInline: "4",
-      fontSize: "small",
-      color: "text.muted",
-      borderRightWidth: "1px",
-      borderRightStyle: "solid",
-      borderRightColor: "border.muted",
-      verticalAlign: "top",
-    },
     blameBlock: {
-      display: "inline-flex",
+      display: "flex",
       alignItems: "center",
-      gap: "3",
-    },
-    blameSha: {
-      fontFamily: "mono",
+      gap: "2",
+      height: "[20px]",
+      lineHeight: "[20px]",
+      minWidth: "[0]",
     },
     blameAuthor: {
-      maxWidth: "[10em]",
+      flex: "[1 1 0]",
+      minWidth: "[0]",
       overflow: "hidden",
       textOverflow: "ellipsis",
+      color: "text",
+      fontWeight: "medium",
+    },
+    blameDate: {
+      fontSize: "small",
+      fontVariantNumeric: "tabular-nums",
+      color: "text.muted",
+      flexShrink: "0",
+    },
+    blameShaBtn: {
+      fontFamily: "mono",
+      fontSize: "small",
+      fontVariantNumeric: "tabular-nums",
+      color: "accent",
+      fontWeight: "medium",
+      background: "transparent",
+      border: "none",
+      paddingBlock: "0",
+      paddingInline: "0",
+      lineHeight: "[20px]",
+      cursor: "pointer",
+      flexShrink: "0",
+      "&:hover": {
+        textDecoration: "underline",
+      },
+    },
+    blameActions: {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "1",
+      flexShrink: "0",
+    },
+    blameActionBtn: {
+      display: "inline-flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "[16px]",
+      height: "[16px]",
+      paddingBlock: "0",
+      paddingInline: "0",
+      border: "none",
+      borderRadius: "sm",
+      background: "transparent",
+      color: "text.muted",
+      cursor: "pointer",
+      "&:hover:not(:disabled)": {
+        background: "control.hover",
+        color: "text",
+      },
+      "&:disabled": {
+        opacity: "[0.35]",
+        cursor: "not-allowed",
+      },
     },
   },
 });
 
 const blobClasses = blobPaneRecipe();
 
+const blameCellRecipe = cva({
+  base: {
+    width: "[210px]",
+    minWidth: "[210px]",
+    maxWidth: "[210px]",
+    whiteSpace: "nowrap",
+    paddingBlock: "0",
+    paddingStart: "4",
+    paddingEnd: "3",
+    fontFamily: "sans",
+    fontSize: "small",
+    lineHeight: "[20px]",
+    color: "text.muted",
+    borderRightWidth: "1px",
+    borderRightStyle: "solid",
+    borderRightColor: "hairline",
+    verticalAlign: "top",
+    position: "relative",
+    overflow: "hidden",
+    userSelect: "none",
+    "&:hover [data-blame-date], &:focus-within [data-blame-date]": {
+      display: "none",
+    },
+  },
+  variants: {
+    hovered: {
+      true: {
+        background: "[color-mix(in srgb, {colors.accent} 12%, {colors.bg})]",
+      },
+      false: {
+        background: "bg",
+      },
+    },
+  },
+  defaultVariants: {
+    hovered: false,
+  },
+});
+
 const blobRowRecipe = cva({
   base: {},
   variants: {
     target: {
       true: {
-        background: "[color-mix(in srgb, {colors.accent} 18%, transparent)]",
+        background: "[color-mix(in srgb, {colors.accent} 14%, {colors.bg})]",
         "& td[data-lineno]": {
           color: "accent",
           fontWeight: "semibold",
+          boxShadow: "[inset 2px 0 0 {colors.accent}]",
         },
       },
       false: {},
@@ -194,6 +334,56 @@ const blobRowRecipe = cva({
   },
 });
 
+const headerActionBtnRecipe = cva({
+  base: {
+    position: "relative",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2",
+    height: "[20px]",
+    font: "[inherit]",
+    fontSize: "small",
+    paddingBlock: "0",
+    paddingInline: "3.5",
+    borderRadius: "sm",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: "transparent",
+    background: "transparent",
+    color: "text.muted",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+    "&:hover:not(:disabled)": {
+      background: "control.bg",
+      color: "text",
+    },
+    "&[aria-pressed='true'], &[aria-pressed='true']:hover": {
+      background: "control.bg",
+      borderColor: "hairline",
+      color: "text",
+      fontWeight: "medium",
+    },
+    "&:disabled": {
+      opacity: "[0.55]",
+      cursor: "default",
+    },
+  },
+  variants: {
+    icon: {
+      true: {
+        flex: "none",
+        minWidth: "[20px]",
+        paddingInline: "2",
+      },
+      false: {},
+    },
+  },
+  defaultVariants: {
+    icon: false,
+  },
+});
+
 const emptyWrapperClass = css({
   height: "full",
 });
@@ -207,25 +397,13 @@ const headerActionsClass = css({
   flexShrink: "0",
 });
 
+const popoverLayerClass = css({
+  zIndex: "popoverLayer",
+});
+
 export interface BlobPaneProps {
   panelId: string;
 }
-
-/** A file at a revision, and the line in it the pane shows. */
-interface Place {
-  path: string;
-  rev: string;
-  line: number | null;
-  /** How the place was reached, when it isn't certain. */
-  notice?: string;
-}
-
-const NONE: Record<Extract<LineBeforePayload, { kind: "none" }>["reason"], string> = {
-  created: "The file was created in this commit",
-  root: "This is the repository's first commit",
-  shallow: "Older history isn't downloaded",
-  binary: "This is a binary change: there are no lines to follow",
-};
 
 const continues = (previous: BlameLine | undefined, line: BlameLine): boolean =>
   previous !== undefined &&
@@ -237,6 +415,7 @@ interface BlobRowProps {
   panelId: string;
   path: string;
   rev: string;
+  resolvedOid: string;
   lineText: string;
   lineHtml: string;
   lineNum: number;
@@ -247,6 +426,8 @@ interface BlobRowProps {
   blamed?: BlameLine;
   blockStart: boolean;
   askFor: (line: BlameLine) => LineBeforeAsk;
+  openBlamedCommit: (line: BlameLine, event: ReactMouseEvent<HTMLButtonElement>) => void;
+  blameAtCommit: (line: BlameLine) => void;
   blameBefore: (line: BlameLine) => Promise<void>;
 }
 
@@ -254,6 +435,7 @@ const BlobRow = memo(function BlobRow({
   panelId,
   path,
   rev,
+  resolvedOid,
   lineText,
   lineHtml: rowHtml,
   lineNum,
@@ -264,6 +446,8 @@ const BlobRow = memo(function BlobRow({
   blamed,
   blockStart,
   askFor,
+  openBlamedCommit,
+  blameAtCommit,
   blameBefore,
 }: BlobRowProps) {
   const marksKey = useUi((s) => {
@@ -278,36 +462,109 @@ const BlobRow = memo(function BlobRow({
       lineText,
     );
   });
+  const hoveredBlameOid = useUi((s) => (blameOn ? s.hoveredBlameOid : null));
+  const isHovered = Boolean(blamed && hoveredBlameOid && blamed.oid === hoveredBlameOid);
+  const bucket = blamed ? blameAgeBucket(blamed.authorTime) : 4;
+  const relDate = blamed ? relativeTime(blamed.authorTime) : "";
   const html = renderMarkedCellHtml(rowHtml, lineText, marksKey);
   const innerHtml = useMemo(() => ({ __html: html }), [html]);
   const ask = blamed && blockStart ? askFor(blamed) : null;
   const kept = useCachedLineBefore(ask);
   const why =
-    kept?.kind === "none" ? NONE[kept.reason] : blamed?.noEarlier ? NONE[blamed.noEarlier] : null;
+    kept?.kind === "none"
+      ? LINE_BEFORE_NONE_TEXT[kept.reason]
+      : blamed?.noEarlier
+        ? LINE_BEFORE_NONE_TEXT[blamed.noEarlier]
+        : null;
+  const canViewAtCommit = Boolean(blamed && blamed.oid !== resolvedOid);
   const rowClass = isTarget || isAdded ? blobRowRecipe({ target: isTarget, added: isAdded }) : "";
 
   return (
     <tr key={lineNum} ref={isTarget ? targetLineRef : undefined} className={rowClass || undefined}>
       {blameOn && (
-        <td className={blobClasses.blameCell}>
+        <td
+          data-blame-cell=""
+          data-blame-hovered={isHovered ? "true" : undefined}
+          data-blame-oid={blamed?.oid}
+          className={blameCellRecipe({ hovered: isHovered })}
+          onMouseEnter={
+            blamed
+              ? () => {
+                  if (useUi.getState().hoveredBlameOid !== blamed.oid) {
+                    setHoveredBlameOid(blamed.oid);
+                  }
+                }
+              : () => {
+                  if (useUi.getState().hoveredBlameOid !== null) {
+                    setHoveredBlameOid(null);
+                  }
+                }
+          }
+          onMouseLeave={
+            blamed
+              ? (event) => {
+                  const related =
+                    event.relatedTarget instanceof HTMLElement
+                      ? event.relatedTarget.closest<HTMLElement>("[data-blame-oid]")
+                      : null;
+                  if (related?.dataset.blameOid !== blamed.oid) {
+                    setHoveredBlameOid(null);
+                  }
+                }
+              : undefined
+          }
+        >
+          {blamed && (
+            <span
+              className={`blame-gutter-stripe blame-age-${bucket}${isHovered ? " blame-highlight" : ""}`}
+            />
+          )}
           {blockStart && blamed && (
             <span className={blobClasses.blameBlock}>
-              <Tooltip content={blamed.summary}>
-                <span className={blobClasses.blameSha}>
-                  {blamed.shallow ? `≤ ${blamed.short}` : blamed.short}
+              <span className={blobClasses.blameAuthor} title={blamed.author}>
+                {blamed.author}
+              </span>
+              {relDate && (
+                <span data-blame-date="" className={blobClasses.blameDate}>
+                  {relDate}
                 </span>
+              )}
+              <Tooltip content={`Open commit ${blamed.short}: ${blamed.summary}`}>
+                <button
+                  type="button"
+                  className={blobClasses.blameShaBtn}
+                  onClick={(event) => openBlamedCommit(blamed, event)}
+                >
+                  {blamed.shallow ? `≤ ${blamed.short}` : blamed.short}
+                </button>
               </Tooltip>
-              <span className={blobClasses.blameAuthor}>{blamed.author}</span>
-              <Tooltip content={why ?? "Blame before this change"}>
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  aria-label="Blame before this change"
-                  disabled={why !== null}
-                  onClick={() => void blameBefore(blamed)}
-                  icon={<Undo2 size={12} />}
-                />
-              </Tooltip>
+              <span className={blobClasses.blameActions}>
+                {canViewAtCommit && (
+                  <Tooltip
+                    content={`View file at ${blamed.short} (version that introduced this line)`}
+                  >
+                    <button
+                      type="button"
+                      className={blobClasses.blameActionBtn}
+                      aria-label="View file at this commit"
+                      onClick={() => blameAtCommit(blamed)}
+                    >
+                      <FileCode size={11} />
+                    </button>
+                  </Tooltip>
+                )}
+                <Tooltip content={why ?? "Blame before this change"}>
+                  <button
+                    type="button"
+                    className={blobClasses.blameActionBtn}
+                    aria-label="Blame before this change"
+                    disabled={why !== null}
+                    onClick={() => void blameBefore(blamed)}
+                  >
+                    <Undo2 size={11} />
+                  </button>
+                </Tooltip>
+              </span>
             </span>
           )}
         </td>
@@ -330,42 +587,57 @@ const BlobRow = memo(function BlobRow({
 });
 
 export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
-  const panel = useUi((state) => state.panels.panels.find((p) => p.id === panelId));
+  const panel = useUi((state) =>
+    state.activeCommit !== null
+      ? state.activeCommit.blob?.id === panelId
+        ? state.activeCommit.blob
+        : state.panels.panels.find((p) => p.id === panelId)
+      : state.panels.panels.find((p) => p.id === panelId),
+  );
   const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
   const session = useSession().data;
   const targetLineRef = useRef<HTMLTableRowElement | null>(null);
-
-  const owner = pr?.owner ?? activeCommit?.owner ?? session?.repo.split("/")[0] ?? "";
-  const repo = pr?.repo ?? activeCommit?.repo ?? session?.repo.split("/")[1] ?? "";
-
-  // The revisions visited with "Blame before this change", for back and forward.
-  const origin: Place | null =
-    panel?.path && panel.rev
-      ? { path: panel.path, rev: panel.rev, line: panel.line ?? null }
-      : null;
-  const originKey = origin
-    ? `${origin.path}\u0000${origin.rev}\u0000${origin.line ?? ""}\u0000${panel?.jumpSeq ?? 0}`
-    : "";
-  // `asked` is the lookup the pane is waiting on: a click replaces it, and so
-  // does any move (Back, Forward, an answer landing, another origin). An
-  // answer lands only while its own lookup is still the one asked, so a later
-  // click wins and an answer after the pane moved on is dropped. Its note (why
-  // it couldn't go back) belongs to the visit it was asked from.
-  const [visits, setVisits] = useState<{
-    key: string;
-    stack: Place[];
-    at: number;
-    note: { at: number; text: string } | null;
-    asked: object | null;
-  }>({ key: originKey, stack: origin ? [origin] : [], at: 0, note: null, asked: null });
-  if (visits.key !== originKey) {
-    setVisits({ key: originKey, stack: origin ? [origin] : [], at: 0, note: null, asked: null });
-  }
-  const place = visits.key === originKey ? visits.stack[visits.at] : origin;
-  const note = visits.note?.at === visits.at ? visits.note.text : null;
+  const historyBtnRef = useRef<HTMLButtonElement | null>(null);
   const [blameOn, setBlameOn] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
+
+  useEffect(() => registerBlobBlame(panelId, () => setBlameOn((v) => !v)), [panelId]);
+
+  const owner = activeCommit
+    ? activeCommit.owner
+    : (pr?.owner ?? session?.repo.split("/")[0] ?? "");
+  const repo = activeCommit ? activeCommit.repo : (pr?.repo ?? session?.repo.split("/")[1] ?? "");
+
+  const blobHistory = useMemo(() => {
+    const activeVisit = panel?.blobHistory?.stack[panel.blobHistory.at];
+    if (panel?.blobHistory && activeVisit?.path === panel.path && activeVisit?.rev === panel.rev) {
+      return panel.blobHistory;
+    }
+    return panel?.path && panel.rev
+      ? { stack: [{ path: panel.path, rev: panel.rev, line: panel.line ?? null }], at: 0 }
+      : { stack: [], at: 0 };
+  }, [panel?.blobHistory, panel?.path, panel?.rev, panel?.line]);
+
+  const place =
+    blobHistory.stack[blobHistory.at] ??
+    (panel?.path && panel.rev
+      ? { path: panel.path, rev: panel.rev, line: panel.line ?? null }
+      : null);
+  const visitKey = place
+    ? `${place.path}\u0000${place.rev}\u0000${place.line ?? ""}\u0000${panel?.jumpSeq ?? 0}`
+    : "";
+
+  // Tracks the active async `line-before` lookup for this exact visit (`visitKey`):
+  // any navigation (Back, Forward, History popover jump, external jump) changes
+  // `visitKey`, automatically dropping stale in-flight lookups and clearing notes.
+  const askedRef = useRef<{ visitKey: string; token: object } | null>(null);
+  const [noteState, setNoteState] = useState<{ visitKey: string; text: string } | null>(null);
+  if (askedRef.current && askedRef.current.visitKey !== visitKey) {
+    askedRef.current = null;
+  }
+  const note = noteState?.visitKey === visitKey ? noteState.text : null;
 
   const path = place?.path ?? null;
   const rev = place?.rev ?? null;
@@ -376,7 +648,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     rev: string;
     line: number | null;
   } | null>(null);
-  liveBlobRef.current = path && rev ? { key: originKey, path, rev, line: targetLine } : null;
+  liveBlobRef.current = path && rev ? { key: visitKey, path, rev, line: targetLine } : null;
   const memoryKey = pr && activeCommit === null ? `${prTabKey(pr)}|${panelId}` : null;
   useEffect(() => {
     if (!memoryKey) return undefined;
@@ -411,6 +683,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
       },
     });
   }, [memoryKey, panelId]);
+
   const blame = useRepoFileBlame(owner, repo, path, rev, blameOn, !showIgnored);
   const blameByLine = useMemo(
     () => new Map((blame.data?.lines ?? []).map((line) => [line.line, line])),
@@ -418,14 +691,10 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
 
   const step = (by: -1 | 1): void => {
-    setVisits((v) => ({
-      ...v,
-      at: Math.min(v.stack.length - 1, Math.max(0, v.at + by)),
-      asked: null,
-    }));
+    askedRef.current = null;
+    stepBlobVisit(panelId, by);
   };
   const history = blame.data?.history ?? "full";
-  /** A block's lookup: its line at its commit, under the history its blame saw. */
   const askFor = useCallback(
     (line: BlameLine): LineBeforeAsk => ({
       owner,
@@ -437,24 +706,51 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
     }),
     [owner, repo, path, history],
   );
+  const openBlamedCommit = useCallback(
+    (line: BlameLine, event: ReactMouseEvent<HTMLButtonElement>): void => {
+      if (!owner || !repo) return;
+      const atPath = line.pathAtCommit ?? path ?? "";
+      const atLine = line.originalLine ?? line.line;
+      activateBlamedCommit(owner, repo, line.oid, atPath, {
+        ...(line.previous ? { parent: line.previous.oid } : {}),
+        focus: { path: atPath, line: atLine },
+        standalone: event.metaKey || event.ctrlKey || event.altKey,
+        fromBlob: true,
+      });
+    },
+    [owner, repo, path],
+  );
+  const blameAtCommit = useCallback(
+    (line: BlameLine): void => {
+      askedRef.current = null;
+      pushBlobVisit(panelId, {
+        path: line.pathAtCommit ?? path ?? "",
+        rev: line.oid,
+        line: line.originalLine ?? line.line,
+      });
+    },
+    [panelId, path],
+  );
   const blameBefore = useCallback(
     async (line: BlameLine): Promise<void> => {
-      const ask = {};
-      setVisits((current) => ({ ...current, asked: ask }));
-      /** Applies the answer while this lookup is still the one the pane waits on. */
-      const land = (apply: (current: typeof visits) => typeof visits): void =>
-        setVisits((current) =>
-          current.asked === ask ? { ...apply(current), asked: null } : current,
-        );
-      const noted = (text: string) => (current: typeof visits) => ({
-        ...current,
-        note: { at: current.at, text },
-      });
+      const token = {};
+      const startKey = visitKey;
+      askedRef.current = { visitKey: startKey, token };
+      const isCurrentAsk = (): boolean =>
+        askedRef.current?.token === token && askedRef.current.visitKey === startKey;
       try {
         const before = await fetchLineBefore(askFor(line));
-        if (before.kind === "none") return land(noted(NONE[before.reason]));
-        if (before.kind === "retry") return land(noted(`${retryText(before.reason)} — try again`));
-        const next: Place = {
+        if (!isCurrentAsk()) return;
+        askedRef.current = null;
+        if (before.kind === "none") {
+          setNoteState({ visitKey: startKey, text: LINE_BEFORE_NONE_TEXT[before.reason] });
+          return;
+        }
+        if (before.kind === "retry") {
+          setNoteState({ visitKey: startKey, text: `${retryText(before.reason)} — try again` });
+          return;
+        }
+        pushBlobVisit(panelId, {
           path: before.path,
           rev: before.parent,
           line: before.line,
@@ -462,18 +758,17 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           ...(before.kind === "nearest"
             ? { notice: "This line was rewritten here — showing the nearest line" }
             : {}),
-        };
-        land((current) => ({
-          ...current,
-          stack: [...current.stack.slice(0, current.at + 1), next],
-          at: current.at + 1,
-          note: null,
-        }));
+        });
       } catch (error) {
-        land(noted(error instanceof Error ? error.message : String(error)));
+        if (!isCurrentAsk()) return;
+        askedRef.current = null;
+        setNoteState({
+          visitKey: startKey,
+          text: error instanceof Error ? error.message : String(error),
+        });
       }
     },
-    [askFor],
+    [askFor, panelId, visitKey],
   );
 
   const query = useBlob(owner, repo, path, rev, Boolean(path && rev && owner && repo));
@@ -481,7 +776,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const scroller = useRef<HTMLDivElement | null>(null);
   const active = useUi((s) =>
     s.activeCommit !== null
-      ? s.commitActiveSurface === "blob" && s.commitBlobPanelId === panelId
+      ? s.commitActiveSurface === "blob" && s.activeCommit.blob?.id === panelId
       : s.panels.active === panelId || (panelId === "main" && s.panels.panels.length === 0),
   );
   const definitionPeek = useDefinitionPeek(paneRef, active);
@@ -521,15 +816,36 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   );
   const repoRef = useMemo(() => (owner && repo ? { owner, repo } : null), [owner, repo]);
   const highlightedLines = useBlobHighlight(highlightSide, repoRef);
+  const resolvedOid = query.data?.oid ?? rev ?? "";
+  const revMatchesActiveCommit = Boolean(
+    activeCommit &&
+    activeCommit.owner === owner &&
+    activeCommit.repo === repo &&
+    (activeCommit.oid === resolvedOid || activeCommit.oid === rev),
+  );
+  const diffParent = revMatchesActiveCommit ? activeCommit?.parent : undefined;
   const diffQuery = useCommitDiff(owner, repo, rev, {
     path: path ?? undefined,
+    parent: diffParent,
     enabled: Boolean(path && rev && owner && repo),
   });
+  const diffFiles = Array.isArray(diffQuery.data?.files) ? diffQuery.data.files : null;
+  const needHistory =
+    historyOpen || revMatchesActiveCommit || (diffFiles !== null && diffFiles.length === 0);
+  const historyQuery = useRepoHistory(
+    owner,
+    repo,
+    path,
+    rev,
+    Boolean(path && rev && owner && repo && needHistory),
+  );
 
   const commitAddedLines = useMemo(() => {
     const set = new Set<number>();
     const file = diffQuery.data?.files?.find((f) => f.path === path) ?? diffQuery.data?.files?.[0];
-    if (file) {
+    // For a newly added file, every line is "added" — tinting the entire snapshot
+    // green drowns syntax and blame colors without adding signal.
+    if (file && file.status !== "added") {
       for (const hunk of file.hunks) {
         for (const line of hunk.lines) {
           if (line.type === "add" && line.newNumber !== null) {
@@ -556,10 +872,57 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   }
 
   const shortRev = rev.slice(0, 7);
+  const historyCommits = Array.isArray(historyQuery.data?.commits)
+    ? historyQuery.data.commits
+    : null;
+  const revTouchedFile =
+    diffFiles !== null
+      ? diffFiles.length > 0
+      : historyCommits !== null
+        ? historyCommits[0] !== undefined &&
+          (historyCommits[0].oid === resolvedOid || historyCommits[0].oid === rev)
+        : !revMatchesActiveCommit;
+  const lastTouchingCommit =
+    !revTouchedFile || revMatchesActiveCommit
+      ? (historyCommits?.find(
+          (c) =>
+            !(
+              activeCommit &&
+              activeCommit.owner === owner &&
+              activeCommit.repo === repo &&
+              c.oid === activeCommit.oid
+            ),
+        ) ?? null)
+      : null;
+  const isPreviousChange = revTouchedFile && revMatchesActiveCommit;
+  const shallowWithoutCommit =
+    (!revTouchedFile || revMatchesActiveCommit) &&
+    lastTouchingCommit === null &&
+    historyCommits !== null &&
+    historyCommits.length === 0 &&
+    historyQuery.data?.history === "shallow";
 
   const handleOpenCommit = (): void => {
     if (owner && repo && rev) {
-      openCommitSession(owner, repo, rev, path);
+      openOrFocusCommit(
+        owner,
+        repo,
+        resolvedOid || rev,
+        path,
+        targetLine !== null ? { focus: { path, line: targetLine } } : {},
+      );
+    }
+  };
+
+  const handleOpenLastCommit = (): void => {
+    if (owner && repo && lastTouchingCommit) {
+      openOrFocusCommit(
+        owner,
+        repo,
+        lastTouchingCommit.oid,
+        lastTouchingCommit.path,
+        lastTouchingCommit.parent ? { parent: lastTouchingCommit.parent } : {},
+      );
     }
   };
 
@@ -571,22 +934,22 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
       role="region"
       aria-label={`${path} at ${shortRev}`}
       onPointerDownCapture={() => {
-        if (panelId && useUi.getState().panels.active !== panelId) {
-          setActivePanel(panelId);
-        }
-        if (useUi.getState().activeCommit !== null) {
+        const state = useUi.getState();
+        if (state.activeCommit !== null) {
           setCommitActiveSurface("blob");
+        } else if (panelId && state.panels.active !== panelId) {
+          setActivePanel(panelId);
         }
       }}
     >
       <header className={blobClasses.header}>
-        <HStack gap="4" className={headerLeftClass}>
+        <HStack gap="3" className={headerLeftClass}>
           <Tooltip content="Pinned snapshot (immune to PR scope changes)">
             <span className={blobClasses.pinIcon} aria-label="Pinned snapshot">
-              <Pin size={14} />
+              <Pin size={12} />
             </span>
           </Tooltip>
-          <Text size="small" weight="semibold" truncate title={path}>
+          <Text size="caption" weight="semibold" truncate title={path}>
             {path}
           </Text>
           <Badge tone="neutral" mono size="sm">
@@ -598,69 +961,167 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             </Badge>
           )}
         </HStack>
-        <HStack gap="3" className={headerActionsClass}>
-          {visits.stack.length > 1 && (
-            <>
+        <HStack gap="2" className={headerActionsClass}>
+          {blobHistory.stack.length > 1 && (
+            <span
+              className={blobClasses.visitStepper}
+              role="group"
+              aria-label="Snapshot navigation"
+            >
               <Tooltip content="Back to the previous place you opened">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
+                <button
+                  type="button"
+                  className={blobClasses.stepBtn}
                   aria-label="Back"
-                  disabled={visits.at === 0}
+                  disabled={blobHistory.at === 0}
                   onClick={() => step(-1)}
-                  icon={<ArrowLeft size={14} />}
-                />
+                >
+                  <ArrowLeft size={12} />
+                </button>
               </Tooltip>
+              <span className={blobClasses.stepCount} aria-hidden="true">
+                {blobHistory.at + 1}/{blobHistory.stack.length}
+              </span>
               <Tooltip content="Forward to the next place you opened">
-                <IconButton
-                  variant="ghost"
-                  size="sm"
+                <button
+                  type="button"
+                  className={blobClasses.stepBtn}
                   aria-label="Forward"
-                  disabled={visits.at >= visits.stack.length - 1}
+                  disabled={blobHistory.at >= blobHistory.stack.length - 1}
                   onClick={() => step(1)}
-                  icon={<ArrowRight size={14} />}
-                />
+                >
+                  <ArrowRight size={12} />
+                </button>
               </Tooltip>
-            </>
+            </span>
           )}
-          <Tooltip content={blameOn ? "Hide blame" : "Who last changed each line"}>
-            <Toggle variant="ghost" pressed={blameOn} onPressedChange={setBlameOn}>
-              <History size={14} />
+          <Tooltip content="Commits that touched this file up to this snapshot">
+            <button
+              ref={historyBtnRef}
+              type="button"
+              className={headerActionBtnRecipe({ icon: true })}
+              aria-pressed={historyOpen}
+              aria-label="History"
+              onClick={() => setHistoryOpen((open) => !open)}
+            >
+              <HistoryIcon />
+            </button>
+          </Tooltip>
+          {historyOpen && (
+            <Popover.Root
+              open={historyOpen}
+              onOpenChange={(next) => {
+                if (!next) setHistoryOpen(false);
+              }}
+            >
+              <Popover.Portal>
+                <Popover.Positioner
+                  anchor={historyBtnRef}
+                  side="bottom"
+                  align="end"
+                  sideOffset={6}
+                  className={popoverLayerClass}
+                >
+                  <Popover.Popup
+                    className={blamePopoverClass}
+                    data-blame-popover=""
+                    role="dialog"
+                    aria-label="History"
+                    initialFocus={false}
+                  >
+                    <HistoryPopoverContent
+                      path={path}
+                      rev={rev}
+                      repo={owner && repo ? `${owner}/${repo}` : undefined}
+                      onSelectSnapshot={(snapPath, snapRev) => {
+                        askedRef.current = null;
+                        pushBlobVisit(panelId, { path: snapPath, rev: snapRev, line: null });
+                      }}
+                      onClose={() => setHistoryOpen(false)}
+                    />
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+          )}
+          <Tooltip
+            content={withShortcut(
+              blameOn ? "Hide blame" : "Who last changed each line",
+              "pr.toggleBlameGutter",
+            )}
+          >
+            <button
+              type="button"
+              className={headerActionBtnRecipe()}
+              aria-pressed={blameOn}
+              onClick={() => setBlameOn(!blameOn)}
+            >
+              <History size={12} />
               <span>Blame</span>
-            </Toggle>
+            </button>
           </Tooltip>
-          <Tooltip content="This commit's changes, in a commit tab">
-            <Button variant="ghost" size="sm" onClick={handleOpenCommit}>
-              <GitCommit size={14} />
-              <span>Open commit</span>
-            </Button>
-          </Tooltip>
-          <IconButton
-            variant="ghost"
-            size="sm"
+          {revTouchedFile && !revMatchesActiveCommit ? (
+            <Tooltip content="This commit's changes, in a commit tab">
+              <button type="button" className={headerActionBtnRecipe()} onClick={handleOpenCommit}>
+                <GitCommit size={12} />
+                <span>Open commit</span>
+              </button>
+            </Tooltip>
+          ) : lastTouchingCommit ? (
+            <Tooltip
+              content={
+                isPreviousChange
+                  ? `Previous commit to touch ${path} (${lastTouchingCommit.short}): ${lastTouchingCommit.subject}`
+                  : `Last commit to touch ${path} (${lastTouchingCommit.short}): ${lastTouchingCommit.subject}`
+              }
+            >
+              <button
+                type="button"
+                className={headerActionBtnRecipe()}
+                onClick={handleOpenLastCommit}
+              >
+                <GitCommit size={12} />
+                <span>{isPreviousChange ? "Previous change" : "Last commit"}</span>
+              </button>
+            </Tooltip>
+          ) : shallowWithoutCommit ? (
+            <Tooltip content={LINE_BEFORE_NONE_TEXT.shallow}>
+              <button type="button" className={headerActionBtnRecipe()} disabled>
+                <GitCommit size={12} />
+                <span>{isPreviousChange ? "Previous change" : "Last commit"}</span>
+              </button>
+            </Tooltip>
+          ) : null}
+          <button
+            type="button"
+            className={headerActionBtnRecipe({ icon: true })}
             onClick={() => closePanelById(panelId)}
             aria-label="Close snapshot panel"
-            icon={<X size={14} />}
-          />
+          >
+            <X size={13} />
+          </button>
         </HStack>
       </header>
 
       {place.notice && <Notice>{place.notice}</Notice>}
       {note && <Notice>{note}</Notice>}
-      {blameOn && blame.isError && (!isSnapshotChangedError(blame.error) || !blame.data) && (
-        <Notice>
-          {isSnapshotChangedError(blame.error) ? (
-            <SnapshotNoticeContent action />
-          ) : (
-            <>
-              <span>Couldn't load blame: {blame.error.message}</span>{" "}
-              <Button variant="ghost" size="sm" onClick={() => void blame.refetch()}>
-                Retry
-              </Button>
-            </>
-          )}
-        </Notice>
-      )}
+      {blameOn &&
+        (!query.isError || Boolean(query.data)) &&
+        blame.isError &&
+        (!isSnapshotChangedError(blame.error) || !blame.data) && (
+          <Notice>
+            {isSnapshotChangedError(blame.error) ? (
+              <SnapshotNoticeContent action />
+            ) : (
+              <>
+                <span>Couldn't load blame: {blame.error.message}</span>{" "}
+                <Button variant="ghost" size="sm" onClick={() => void blame.refetch()}>
+                  Retry
+                </Button>
+              </>
+            )}
+          </Notice>
+        )}
       {blameOn &&
         blame.data &&
         (blame.data.ignoredRevs > 0 || blame.data.ignoredUnavailable > 0 || showIgnored) && (
@@ -730,6 +1191,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                         panelId={panelId}
                         path={path}
                         rev={rev}
+                        resolvedOid={resolvedOid}
                         lineText={lineText}
                         lineHtml={lineHtml(highlightedLines, lineNum, lineText, path)}
                         lineNum={lineNum}
@@ -740,6 +1202,8 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
                         blamed={blamed}
                         blockStart={blockStart}
                         askFor={askFor}
+                        openBlamedCommit={openBlamedCommit}
+                        blameAtCommit={blameAtCommit}
                         blameBefore={blameBefore}
                       />
                     );

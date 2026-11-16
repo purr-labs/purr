@@ -344,6 +344,44 @@ void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports 
   assert.equal(commits[0]!.subject, `commit${MAX_HISTORY_COMMITS + extra}`);
 });
 
+void test("fileHistory: populates status and parent, omitting parent on root and shallow roots", async (t) => {
+  const root = tmpDir(t, "purr-blame-status-");
+  shell(root, "git init -q -b main");
+  shell(root, "git config user.email t@t");
+  shell(root, "git config user.name t");
+  writeFileSync(join(root, "old.txt"), "v1\n");
+  shell(root, "git add old.txt && git commit -qm add-old");
+  const c0 = shell(root, "git rev-parse HEAD").trim();
+  writeFileSync(join(root, "old.txt"), "v2\n");
+  shell(root, "git commit -aqm mod-old");
+  const c1 = shell(root, "git rev-parse HEAD").trim();
+  shell(root, "git mv old.txt new.txt && git commit -qm rename-new");
+  const c2 = shell(root, "git rev-parse HEAD").trim();
+
+  const { commits } = await fileHistory(c2, "new.ts" in {} ? "new.ts" : "new.txt", root);
+  assert.equal(commits.length, 3);
+  assert.equal(commits[0]!.oid, c2);
+  assert.equal(commits[0]!.status, "renamed");
+  assert.equal(commits[0]!.previousPath, "old.txt");
+  assert.equal(commits[0]!.parent, c1);
+
+  assert.equal(commits[1]!.oid, c1);
+  assert.equal(commits[1]!.status, "modified");
+  assert.equal(commits[1]!.parent, c0);
+
+  assert.equal(commits[2]!.oid, c0);
+  assert.equal(commits[2]!.status, "added");
+  assert.equal(commits[2]!.parent, undefined);
+
+  // Shallow clone at depth 1: c2 is a shallow root whose parent c1 is not in the clone.
+  const shallowDir = tmpDir(t, "purr-blame-shallow-hist-");
+  shell(shallowDir, `git clone -q --depth=1 file://${root} .`);
+  const shallowRes = await fileHistory(c2, "new.txt", shallowDir);
+  assert.equal(shallowRes.history, "shallow");
+  assert.equal(shallowRes.commits.length, 1);
+  assert.equal(shallowRes.commits[0]!.parent, undefined);
+});
+
 /* --------------------------------------------------- review.ts session cache */
 
 const fakeSession = (

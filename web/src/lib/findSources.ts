@@ -90,6 +90,9 @@ export const panelPlace = (
   state: UiState,
   panelId: string,
 ): { path: string | null; dir: string | null } => {
+  if (state.activeCommit?.blob?.id === panelId) {
+    return { path: state.activeCommit.blob.path, dir: null };
+  }
   const panel = state.panels.panels.find((entry) => entry.id === panelId);
   if (panel) return { path: panel.path, dir: panel.dir };
   return panelId === "main" ? { path: state.path, dir: state.dir } : { path: null, dir: null };

@@ -92,6 +92,11 @@ import {
   copyPanelScrollMemory,
   initialLayout,
   openBlobSplit,
+  nextCommitBlobPanel,
+  pushPanelBlobVisit,
+  stepPanelBlobVisit,
+  type BlobVisit,
+  type PanelState,
   openSplit,
   panelAnchors,
   setActiveLocation,
@@ -496,7 +501,13 @@ export interface ToastState {
  * Later changes what a tab shows, so a tab is its id, never the commit it
  * happens to show. Client state only: no route ever sees it.
  */
-export type CommitTab = CommitRefPayload & { tab: string };
+export type CommitTab = CommitRefPayload & {
+  tab: string;
+  /** Pinned snapshot sidebar open inside this commit tab, isolated from PR panels. */
+  blob?: PanelState;
+  /** Which surface was active when leaving this commit tab. */
+  activeSurface?: "diff" | "blob";
+};
 
 export interface FindCurrent {
   section: string;
@@ -1153,6 +1164,9 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
   useUi.setState((state) => {
     if (state.pr && sameKey(state.pr, ref)) {
       return {
+        activeCommit: null,
+        commitBlobPanelId: null,
+        commitActiveSurface: "diff",
         activeModal: null,
         modalOpener: null,
         modalOpenerFallback: null,
@@ -1183,6 +1197,9 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
     }
     return {
       pr: ref,
+      activeCommit: null,
+      commitBlobPanelId: null,
+      commitActiveSurface: "diff",
       tabs,
       tabGroups,
       stash,
@@ -2092,6 +2109,28 @@ export const openSplitPanel = (path: string | null): string => {
 /** Opens a pinned historical blob panel for `path` at `rev`. */
 export const openBlobPanel = (path: string, rev: string, line?: number | null): string => {
   const state = useUi.getState();
+  if (state.activeCommit !== null) {
+    const blobPanel = nextCommitBlobPanel(state.activeCommit.blob, path, rev, line);
+    const updatedCommit: CommitTab = {
+      ...state.activeCommit,
+      blob: blobPanel,
+      activeSurface: "blob",
+    };
+    useUi.setState({
+      commitBlobPanelId: blobPanel.id,
+      commitActiveSurface: "blob",
+      activeCommit: updatedCommit,
+      commitTabs: state.commitTabs.map((t) => (t.tab === updatedCommit.tab ? updatedCommit : t)),
+      hoveredBlameOid: null,
+      focusLine: line != null ? `RIGHT:${line}` : null,
+      composer: null,
+      fileComposerPath: null,
+      lineSelection: null,
+      noteForm: null,
+    });
+    return blobPanel.id;
+  }
+
   const currentPanels = state.panels;
   const sourcePanelId = currentPanels.active;
   const pr = state.pr;
@@ -2104,9 +2143,7 @@ export const openBlobPanel = (path: string, rev: string, line?: number | null): 
 
   useUi.setState({
     panels,
-    ...(state.activeCommit !== null
-      ? { commitBlobPanelId: newPanelId, commitActiveSurface: "blob" as const }
-      : {}),
+    hoveredBlameOid: null,
     focusLine: line != null ? `RIGHT:${line}` : null,
     composer: null,
     fileComposerPath: null,
@@ -2116,10 +2153,80 @@ export const openBlobPanel = (path: string, rev: string, line?: number | null): 
   return panels.active;
 };
 
+/** Pushes a new snapshot visit inside `panelId` (updating `path`/`rev`/`line` in place). */
+export const pushBlobVisit = (panelId: string, visit: BlobVisit): void => {
+  useUi.setState((state) => {
+    if (state.activeCommit?.blob?.id === panelId) {
+      const nextBlob = pushPanelBlobVisit(state.activeCommit.blob, visit);
+      const updatedCommit: CommitTab = {
+        ...state.activeCommit,
+        blob: nextBlob,
+        activeSurface: "blob",
+      };
+      return {
+        activeCommit: updatedCommit,
+        commitActiveSurface: "blob",
+        commitTabs: state.commitTabs.map((t) => (t.tab === updatedCommit.tab ? updatedCommit : t)),
+        hoveredBlameOid: null,
+        focusLine: visit.line != null ? `RIGHT:${visit.line}` : null,
+      };
+    }
+    if (!state.panels.panels.some((p) => p.id === panelId)) return state;
+    return {
+      panels: {
+        ...state.panels,
+        panels: state.panels.panels.map((p) =>
+          p.id === panelId ? pushPanelBlobVisit(p, visit) : p,
+        ),
+      },
+      hoveredBlameOid: null,
+      focusLine: visit.line != null ? `RIGHT:${visit.line}` : null,
+    };
+  });
+};
+
+/** Steps `-1` (Back) or `+1` (Forward) through `panelId`'s snapshot visit stack. */
+export const stepBlobVisit = (panelId: string, by: -1 | 1): void => {
+  useUi.setState((state) => {
+    if (state.activeCommit?.blob?.id === panelId) {
+      const nextBlob = stepPanelBlobVisit(state.activeCommit.blob, by);
+      if (nextBlob === state.activeCommit.blob) return state;
+      const updatedCommit: CommitTab = { ...state.activeCommit, blob: nextBlob };
+      return {
+        activeCommit: updatedCommit,
+        commitTabs: state.commitTabs.map((t) => (t.tab === updatedCommit.tab ? updatedCommit : t)),
+        hoveredBlameOid: null,
+        focusLine: nextBlob.line != null ? `RIGHT:${nextBlob.line}` : null,
+      };
+    }
+    const existing = state.panels.panels.find((p) => p.id === panelId);
+    if (!existing) return state;
+    const updated = stepPanelBlobVisit(existing, by);
+    if (updated === existing) return state;
+    return {
+      panels: {
+        ...state.panels,
+        panels: state.panels.panels.map((p) => (p.id === panelId ? updated : p)),
+      },
+      hoveredBlameOid: null,
+      focusLine: updated.line != null ? `RIGHT:${updated.line}` : null,
+    };
+  });
+};
+
 /** Sets which surface ("diff" | "blob") is active inside CommitViewer. */
 export const setCommitActiveSurface = (surface: "diff" | "blob"): void => {
-  if (useUi.getState().commitActiveSurface === surface) return;
-  useUi.setState({ commitActiveSurface: surface });
+  useUi.setState((state) => {
+    if (state.commitActiveSurface === surface) return state;
+    const active = state.activeCommit;
+    if (!active?.blob) return { commitActiveSurface: surface };
+    const updated: CommitTab = { ...active, activeSurface: surface };
+    return {
+      commitActiveSurface: surface,
+      activeCommit: updated,
+      commitTabs: state.commitTabs.map((t) => (t.tab === updated.tab ? updated : t)),
+    };
+  });
 };
 
 /** Makes a panel active: `path` (and so the hash and keyboard nav) follow it. */
@@ -2142,6 +2249,31 @@ export const setActivePanel = (id: string): void => {
 
 export const closePanelById = (id: string): void => {
   useUi.setState((state) => {
+    if (
+      state.activeCommit?.blob?.id === id ||
+      (state.commitBlobPanelId === id && !state.panels.panels.some((p) => p.id === id))
+    ) {
+      let nextFind = state.find;
+      if (id in state.find) {
+        nextFind = { ...state.find };
+        delete nextFind[id];
+      }
+      let nextActiveCommit = state.activeCommit;
+      let nextCommitTabs = state.commitTabs;
+      if (nextActiveCommit?.blob?.id === id) {
+        const { blob: _b, activeSurface: _s, ...rest } = nextActiveCommit;
+        nextActiveCommit = rest;
+        nextCommitTabs = state.commitTabs.map((t) => (t.tab === rest.tab ? rest : t));
+      }
+      return {
+        find: nextFind,
+        commitBlobPanelId: null,
+        commitActiveSurface: "diff",
+        activeCommit: nextActiveCommit,
+        commitTabs: nextCommitTabs,
+      };
+    }
+
     const panels = closePanel(state.panels, id);
     if (panels === state.panels) return state;
 
@@ -2926,8 +3058,39 @@ export const toggleSidebar = (): void => {
   setSidebarOpen(!useUi.getState().sidebarOpen);
 };
 
-export const toggleBlameGutter = (): void => {
+const blobBlameToggles = new Map<string, () => void>();
+
+export const registerBlobBlame = (panelId: string, toggle: () => void): (() => void) => {
+  blobBlameToggles.set(panelId, toggle);
+  return () => {
+    if (blobBlameToggles.get(panelId) === toggle) {
+      blobBlameToggles.delete(panelId);
+    }
+  };
+};
+
+export const toggleDiffBlameGutter = (): void => {
   useUi.setState((state) => ({ blameGutterOpen: !state.blameGutterOpen }));
+};
+
+export const toggleBlameGutter = (): void => {
+  const state = useUi.getState();
+  if (
+    state.activeCommit !== null &&
+    state.commitActiveSurface === "blob" &&
+    state.activeCommit.blob
+  ) {
+    blobBlameToggles.get(state.activeCommit.blob.id)?.();
+    return;
+  }
+  if (state.activeCommit === null) {
+    const activePanel = state.panels.panels.find((p) => p.id === state.panels.active);
+    if (activePanel?.kind === "blob") {
+      blobBlameToggles.get(activePanel.id)?.();
+      return;
+    }
+  }
+  toggleDiffBlameGutter();
 };
 
 export const setHoveredBlameOid = (oid: string | null): void => {

@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
-import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { findController } from "../lib/findController.ts";
@@ -2007,4 +2007,456 @@ it("uses canonical .jumpbar/.jb-actions/.jb-context-seg classes, keeps tr.hunk-h
   } finally {
     globalThis.IntersectionObserver = OriginalIO;
   }
+});
+
+describe("CommitViewer historical exploration cohesiveness", () => {
+  it("offers 'File before' (including on removed files), switches merge parents, preserves desiredPath across untouched commits, and supports blame gutter quick actions", async () => {
+    const mergeOid = "m".repeat(40);
+    const p1 = "1".repeat(40);
+    const p2 = "2".repeat(40);
+    const tab = { owner: "octo", repo: "purr", oid: mergeOid, path: "src/gone.ts", tab: "tab-m" };
+    resetUi({ pr: fixtureRef, activeCommit: tab, commitTabs: [tab], view: "unified" });
+
+    const mergeDetail: CommitDetailPayload = {
+      ...commitDetail,
+      oid: mergeOid,
+      short: "mmmmmmm",
+      parents: [p1, p2],
+      parent: p1,
+      files: [
+        {
+          path: "src/gone.ts",
+          oldPath: "src/legacy-gone.ts",
+          status: "removed",
+          blob: "0".repeat(40),
+          additions: 0,
+          deletions: 2,
+          generated: false,
+          reviewed: false,
+        },
+        {
+          path: "src/kept.ts",
+          oldPath: "src/kept.ts",
+          status: "modified",
+          blob: "k".repeat(40),
+          additions: 1,
+          deletions: 0,
+          generated: false,
+          reviewed: false,
+        },
+      ],
+    };
+
+    const parent1Detail: CommitDetailPayload = {
+      ...commitDetail,
+      oid: p1,
+      short: "1111111",
+      parents: ["0".repeat(40)],
+      parent: "0".repeat(40),
+      files: [
+        {
+          path: "README.md",
+          oldPath: "README.md",
+          status: "modified",
+          blob: "r".repeat(40),
+          additions: 1,
+          deletions: 0,
+          generated: false,
+          reviewed: false,
+        },
+      ],
+    };
+
+    const rootDetail: CommitDetailPayload = {
+      ...commitDetail,
+      oid: "0".repeat(40),
+      short: "0000000",
+      parents: [],
+      parent: null,
+      files: [
+        {
+          path: "src/kept.ts",
+          oldPath: "src/kept.ts",
+          status: "added",
+          blob: "k".repeat(40),
+          additions: 1,
+          deletions: 0,
+          generated: false,
+          reviewed: false,
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/blame")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/kept.ts",
+              rev: mergeOid,
+              from: 1,
+              to: 2,
+              ignoredRevs: 0,
+              ignoredUnavailable: 0,
+              ignoredInvalid: 0,
+              ignoreList: null,
+              history: "full",
+              lines: [
+                {
+                  line: 1,
+                  originalLine: 7,
+                  oid: "9".repeat(40),
+                  short: "9999999",
+                  author: "Nina",
+                  authorTime: "2026-06-01T00:00:00Z",
+                  summary: "original kept line",
+                  pathAtCommit: "src/old-kept.ts",
+                  previous: { oid: "8".repeat(40), path: "src/old-kept.ts" },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/line-before")) {
+          return new Response(
+            JSON.stringify({
+              kind: "exact",
+              parent: "8".repeat(40),
+              path: "src/very-old-kept.ts",
+              line: 3,
+              confidence: "exact",
+              shape: "line",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/blob?")) {
+          const parsed = new URL(url, "http://localhost");
+          return new Response(
+            JSON.stringify({
+              owner: "octo",
+              repo: "purr",
+              rev: parsed.searchParams.get("rev") ?? p1,
+              oid: parsed.searchParams.get("rev") ?? p1,
+              path: parsed.searchParams.get("path") ?? "src/legacy-gone.ts",
+              content: "deleted content\n",
+              lines: ["deleted content"],
+              totalLines: 1,
+              binary: false,
+              size: 16,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diff")) {
+          return new Response(
+            JSON.stringify({
+              revs: { left: p1, right: mergeOid },
+              whitespaceOnly: false,
+              files: [
+                {
+                  oldPath: "src/kept.ts",
+                  path: "src/kept.ts",
+                  displayPath: "src/kept.ts",
+                  oldBlob: "a",
+                  newBlob: "b",
+                  status: "modified",
+                  binary: false,
+                  additions: 1,
+                  deletions: 0,
+                  hunks: [
+                    {
+                      header: "@@ -1,1 +1,1 @@",
+                      oldStart: 1,
+                      newStart: 1,
+                      lines: [
+                        { type: "add", oldNumber: null, newNumber: 1, text: "export const k = 1;" },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes(`oid=${p1}`) || url.includes(`/commits/${p1}`)) {
+          return new Response(JSON.stringify(parent1Detail), { status: 200 });
+        }
+        if (url.includes(`oid=${"0".repeat(40)}`) || url.includes(`/commits/${"0".repeat(40)}`)) {
+          return new Response(JSON.stringify(rootDetail), { status: 200 });
+        }
+        const parsed = new URL(url, "http://localhost");
+        const reqParent = parsed.searchParams.get("parent") ?? p1;
+        return new Response(JSON.stringify({ ...mergeDetail, parent: reqParent }), { status: 200 });
+      }),
+    );
+
+    const { rerender, container } = renderWithData(
+      <CommitViewer commit={useUi.getState().activeCommit!} />,
+      { session },
+    );
+    await screen.findByText("Compared with parent 1111111");
+
+    // 1. Removed file hides "File after" and offers "File before" (isolated from PR panels!)
+    expect(screen.queryByRole("button", { name: "File after" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "File before" }));
+    expect(useUi.getState().activeCommit?.blob).toMatchObject({
+      path: "src/legacy-gone.ts",
+      rev: p1,
+    });
+    expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
+
+    // 1b. In-pane Find (⌘F) inside CommitViewer's BlobPane stays open (not disposed by watchPanels)
+    const blobPanelId = useUi.getState().activeCommit!.blob!.id;
+    act(() => findController(blobPanelId).open("deleted"));
+    expect(useUi.getState().find[blobPanelId]?.open).toBe(true);
+    act(() => findController(blobPanelId).close());
+
+    // 2. Merge parent switcher switches activeCommit.parent
+    const parentGroup = screen.getByRole("group", { name: "Compare parent" });
+    fireEvent.click(within(parentGroup).getByRole("button", { name: "2222222" }));
+    expect(useUi.getState().activeCommit?.parent).toBe(p2);
+
+    // 3. Blame gutter hover quick actions ("View file at this commit" & "View file before this change") + SHA click
+    act(() =>
+      useUi.setState({ activeCommit: { ...tab, path: "src/kept.ts" }, blameGutterOpen: true }),
+    );
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(container.querySelector("td.blame-col button.blame-col-sha")?.textContent).toBe(
+        "9999999",
+      ),
+    );
+    const blameCell = container.querySelector<HTMLElement>("td.blame-col:not(.empty)")!;
+    fireEvent.mouseEnter(blameCell);
+    const fileBeforeBtn = await screen.findByRole("button", {
+      name: "View file before this change",
+    });
+    fireEvent.click(fileBeforeBtn);
+    await waitFor(() =>
+      expect(useUi.getState().activeCommit?.blob).toMatchObject({
+        path: "src/very-old-kept.ts",
+        rev: "8".repeat(40),
+        line: 3,
+      }),
+    );
+
+    // 4. Stepping Previous commit across an untouched commit keeps desiredPath and re-selects it
+    fireEvent.click(screen.getByRole("button", { name: /Previous commit/ }));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await screen.findByText(/was not modified in 1111111/);
+    expect(useUi.getState().activeCommit?.desiredPath).toBe("src/kept.ts");
+
+    fireEvent.click(screen.getByRole("button", { name: /Previous commit/ }));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/kept.ts").closest("li")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+  });
+
+  it("jumps in-place (fullContext) when opening a definition with prStatus 'none' inside a file modified by activeCommit", async () => {
+    const oid = "d".repeat(40);
+    const tab = { owner: "octo", repo: "purr", oid, path: "src/a.ts", tab: "tab-d" };
+    resetUi({ pr: null, activeCommit: tab, commitTabs: [tab] });
+    const { repoCommitDetailQuery } = await import("../queries/commits.ts");
+    queryClient.setQueryData(repoCommitDetailQuery("octo", "purr", oid).queryKey, {
+      ...commitDetail,
+      oid,
+      files: [
+        { ...commitDetail.files[0]!, path: "src/a.ts", oldPath: "src/a.ts" },
+        { ...commitDetail.files[0]!, path: "src/modified.ts", oldPath: "src/modified.ts" },
+      ],
+    });
+    const { jumpToDefinition } = await import("../actions.ts");
+    jumpToDefinition(
+      {
+        name: "existingHelper",
+        kind: "function",
+        path: "src/modified.ts",
+        line: 42,
+        prStatus: "none",
+      },
+      { rev: oid, surface: "commit" },
+    );
+    expect(useUi.getState().activeCommit?.blob).toBeUndefined();
+    expect(useUi.getState().activeCommit).toMatchObject({
+      oid,
+      path: "src/modified.ts",
+      focus: { path: "src/modified.ts", line: 42, side: "RIGHT", fullContext: true },
+    });
+  });
+
+  it("tracks desiredPath across chained renames in both directions and clears it before an 'added' commit", async () => {
+    const c1 = "1".repeat(40);
+    const c2 = "2".repeat(40);
+    const c3 = "3".repeat(40);
+    const c0 = "0".repeat(40);
+    const tab = { owner: "octo", repo: "purr", oid: c3, path: "src/c.ts", tab: "tab-r" };
+    resetUi({ pr: null, activeCommit: tab, commitTabs: [tab] });
+
+    const details: Record<string, CommitDetailPayload> = {
+      [c3]: {
+        ...commitDetail,
+        oid: c3,
+        short: "3333333",
+        parents: [c2],
+        parent: c2,
+        files: [
+          {
+            path: "src/c.ts",
+            oldPath: "src/b.ts",
+            status: "renamed",
+            blob: "b3",
+            additions: 1,
+            deletions: 0,
+            generated: false,
+            reviewed: false,
+          },
+        ],
+      },
+      [c2]: {
+        ...commitDetail,
+        oid: c2,
+        short: "2222222",
+        parents: [c1],
+        parent: c1,
+        files: [
+          {
+            path: "src/b.ts",
+            oldPath: "src/a.ts",
+            status: "renamed",
+            blob: "b2",
+            additions: 1,
+            deletions: 0,
+            generated: false,
+            reviewed: false,
+          },
+        ],
+      },
+      [c1]: {
+        ...commitDetail,
+        oid: c1,
+        short: "1111111",
+        parents: [c0],
+        parent: c0,
+        files: [
+          {
+            path: "src/a.ts",
+            oldPath: "src/a.ts",
+            status: "added",
+            blob: "b1",
+            additions: 5,
+            deletions: 0,
+            generated: false,
+            reviewed: false,
+          },
+        ],
+      },
+      [c0]: {
+        ...commitDetail,
+        oid: c0,
+        short: "0000000",
+        parents: [],
+        parent: null,
+        files: [
+          {
+            path: "README.md",
+            oldPath: "README.md",
+            status: "added",
+            blob: "b0",
+            additions: 1,
+            deletions: 0,
+            generated: false,
+            reviewed: false,
+          },
+        ],
+      },
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/next")) {
+          if (url.includes(c1)) return new Response(JSON.stringify({ next: c2 }), { status: 200 });
+          if (url.includes(c2)) return new Response(JSON.stringify({ next: c3 }), { status: 200 });
+          return new Response(JSON.stringify({ next: null }), { status: 200 });
+        }
+        if (url.includes("/diff")) {
+          return new Response(JSON.stringify(commitDiff), { status: 200 });
+        }
+        for (const [sha, d] of Object.entries(details)) {
+          if (url.includes(sha)) return new Response(JSON.stringify(d), { status: 200 });
+        }
+        return new Response(JSON.stringify(details[c3]), { status: 200 });
+      }),
+    );
+
+    const { rerender } = renderWithData(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/c.ts").closest("li")?.getAttribute("aria-pressed")).toBe("true"),
+    );
+
+    // c3 (c.ts <- b.ts) -> Previous -> c2 (b.ts <- a.ts)
+    fireEvent.click(screen.getByRole("button", { name: /Previous commit/ }));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/b.ts").closest("li")?.getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(useUi.getState().activeCommit?.desiredPath).toBe("src/b.ts");
+
+    // c2 -> Previous -> c1 (a.ts added)
+    fireEvent.click(screen.getByRole("button", { name: /Previous commit/ }));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/a.ts").closest("li")?.getAttribute("aria-pressed")).toBe("true"),
+    );
+    expect(useUi.getState().activeCommit?.desiredPath).toBe("src/a.ts");
+
+    // Forward: c1 (a.ts) -> Next -> c2 (resolves oldPath a.ts -> updates desiredPath to b.ts!) -> Next -> c3 (c.ts!)
+    fireEvent.click(screen.getByRole("button", { name: /Next commit/ }));
+    await waitFor(() => expect(useUi.getState().activeCommit?.oid).toBe(c2));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() => expect(useUi.getState().activeCommit?.desiredPath).toBe("src/b.ts"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Next commit/ }));
+    await waitFor(() => expect(useUi.getState().activeCommit?.oid).toBe(c3));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() => expect(useUi.getState().activeCommit?.desiredPath).toBe("src/c.ts"));
+
+    // Now step back to c1 (status: "added") and step Previous to c0: desiredPath clears (no false "was not modified" banner!)
+    act(() =>
+      useUi.setState({
+        activeCommit: {
+          owner: "octo",
+          repo: "purr",
+          oid: c1,
+          path: "src/a.ts",
+          desiredPath: "src/a.ts",
+          tab: "tab-r",
+        },
+      }),
+    );
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/a.ts").closest("li")?.getAttribute("aria-pressed")).toBe("true"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Previous commit/ }));
+    rerender(<CommitViewer commit={useUi.getState().activeCommit!} />);
+    await waitFor(() =>
+      expect(screen.getByText("README.md").closest("li")?.getAttribute("aria-pressed")).toBe(
+        "true",
+      ),
+    );
+    expect(useUi.getState().activeCommit?.desiredPath).toBeUndefined();
+    expect(screen.queryByText(/was not modified/)).toBeNull();
+  });
 });

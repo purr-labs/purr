@@ -544,7 +544,7 @@ export const SHORTCUTS = {
     },
   },
   "pr.toggleBlameGutter": {
-    scope: "diffOrCommit",
+    scope: "code",
     chords: [{ key: "b" }],
     help: {
       section: "Files & diff",

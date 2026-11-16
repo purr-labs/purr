@@ -46,11 +46,13 @@ import {
   ChevronRight,
   Copy,
   CornerUpRight,
+  FileCode,
   FileText,
   PenLine,
   SmilePlus,
   Trash2,
   TriangleAlert,
+  Undo2,
   X,
 } from "lucide-react";
 
@@ -743,6 +745,7 @@ import type {
   MovedSinceReviewPayload,
   MovesResponse,
   DependencyChangeItem,
+  CloneHistoryScope,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import {
@@ -766,7 +769,9 @@ import {
   jumpToOriginalCommit,
   jumpToAnnotation,
   jumpToDependencyItem,
+  activateBlamedCommit,
   openBlame,
+  openLineBeforeSnapshot,
   goToFileLine,
   openPr,
   openPrBackground,
@@ -782,6 +787,7 @@ import {
   toggleLineMark,
   switchScope,
   updateComment,
+  viewFileAtCommit,
 } from "../actions.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
@@ -992,7 +998,8 @@ import {
   scopeChipLabel,
   scopeRevs,
 } from "../lib/scope.ts";
-import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
+import { blameAgeBucket, exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
+import { LINE_BEFORE_NONE_TEXT } from "../lib/lineHistory.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import { recordRender } from "../perfInstrumentation.ts";
 import {
@@ -1010,6 +1017,7 @@ import {
   highlightSides,
   prefetchDiff,
   useBlobLines,
+  useCachedLineBefore,
   useCommitDiff,
   useCommentAnchor,
   useDiff,
@@ -4420,6 +4428,7 @@ const BlameButton = ({
               className={blamePopoverClass}
               role="dialog"
               aria-label="Blame"
+              initialFocus={false}
             >
               <BlamePanelContent path={targetPath} side={side} line={line} onClose={closeBlame} />
             </Popover.Popup>
@@ -4995,25 +5004,89 @@ const PaneLineActions = ({
   );
 };
 
-export const blameAgeBucket = (authorTime: string): 0 | 1 | 2 | 3 | 4 => {
-  const ageMs = Math.max(0, Date.now() - new Date(authorTime).getTime());
-  const ageDays = ageMs / (1000 * 60 * 60 * 24);
-  if (ageDays < 1) return 0;
-  if (ageDays < 7) return 1;
-  if (ageDays < 30) return 2;
-  if (ageDays < 180) return 3;
-  return 4;
-};
+export { blameAgeBucket };
+
+const BLAME_FILE_AT_ICON = <FileCode size={11} aria-hidden="true" />;
+const BLAME_FILE_BEFORE_ICON = <Undo2 size={11} aria-hidden="true" />;
 
 export interface BlameGutterState {
   blameMap: Map<number, BlameLine> | null;
   active: boolean;
+  owner?: string;
+  repo?: string;
+  history?: CloneHistoryScope;
 }
 
 export const BlameGutterContext = createContext<BlameGutterState>({
   blameMap: null,
   active: false,
 });
+
+/**
+ * Mounted ONLY while `isFirstInRun && isHovered` so unhovered diff rows pay zero
+ * hook subscriptions or button DOM nodes across large diffs.
+ */
+const BlameGutterHoverActions = ({
+  owner,
+  repo,
+  path,
+  blameLine,
+  line,
+  history,
+}: {
+  owner: string;
+  repo: string;
+  path: string;
+  blameLine: BlameLine;
+  line: number;
+  history: CloneHistoryScope;
+}): ReactNode => {
+  const atPath = blameLine.pathAtCommit ?? path;
+  const atLine = blameLine.originalLine ?? line;
+  const ask = useMemo(
+    () =>
+      owner && repo
+        ? { owner, repo, rev: blameLine.oid, path: atPath, line: atLine, history }
+        : null,
+    [owner, repo, blameLine.oid, atPath, atLine, history],
+  );
+  const kept = useCachedLineBefore(ask);
+  const why =
+    kept?.kind === "none"
+      ? LINE_BEFORE_NONE_TEXT[kept.reason]
+      : blameLine.noEarlier
+        ? LINE_BEFORE_NONE_TEXT[blameLine.noEarlier]
+        : null;
+  return (
+    <span className="blame-col-actions" onClick={(event) => event.stopPropagation()}>
+      <button
+        type="button"
+        className="blame-col-action-btn"
+        aria-label="View file at this commit"
+        title={`View file at ${blameLine.short} (version that introduced this line)`}
+        onClick={(event) => {
+          event.stopPropagation();
+          viewFileAtCommit(atPath, blameLine.oid, atLine);
+        }}
+      >
+        {BLAME_FILE_AT_ICON}
+      </button>
+      <button
+        type="button"
+        className="blame-col-action-btn"
+        aria-label="View file before this change"
+        title={why ?? `View file before ${blameLine.short}`}
+        disabled={why !== null || !ask}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (ask) openLineBeforeSnapshot(ask);
+        }}
+      >
+        {BLAME_FILE_BEFORE_ICON}
+      </button>
+    </span>
+  );
+};
 
 export const BlameGutterCell = ({
   path,
@@ -5026,8 +5099,15 @@ export const BlameGutterCell = ({
   line: number | null;
   prevLine?: number | null;
 }): ReactNode => {
-  const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
+  const {
+    blameMap,
+    active: blameGutterOpen,
+    owner = "",
+    repo = "",
+    history = "full",
+  } = useContext(BlameGutterContext);
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
+  const [hasFocus, setHasFocus] = useState(false);
   if (!blameGutterOpen) return null;
   // The map is the head's blame, by head line number: a LEFT (deleted) line
   // is not in the head, and its old number would find another line's blame.
@@ -5041,27 +5121,83 @@ export const BlameGutterCell = ({
   const prevBlame = prevLine ? blameMap?.get(prevLine) : undefined;
   const isFirstInRun = !prevBlame || prevBlame.oid !== blameLine.oid;
   const isHovered = Boolean(hoveredBlameOid && blameLine.oid === hoveredBlameOid);
+  const showActions = isHovered || hasFocus;
   const bucket = blameAgeBucket(blameLine.authorTime);
+  const atPath = blameLine.pathAtCommit ?? path;
+  const atLine = blameLine.originalLine ?? line;
+  const shaText = blameLine.shallow ? `≤ ${blameLine.short}` : blameLine.short;
 
   return (
     <td
       className={`blame-col${isHovered ? " blame-commit-match" : ""}`}
       data-side={side}
+      data-blame-oid={blameLine.oid}
       title={`${blameLine.short} · ${blameLine.author} · ${relativeTimeLong(blameLine.authorTime)}: ${blameLine.summary}`}
-      onMouseEnter={() => setHoveredBlameOid(blameLine.oid)}
-      onMouseLeave={() => setHoveredBlameOid(null)}
+      onMouseEnter={() => {
+        if (useUi.getState().hoveredBlameOid !== blameLine.oid) {
+          setHoveredBlameOid(blameLine.oid);
+        }
+      }}
+      onMouseLeave={(event) => {
+        const related =
+          event.relatedTarget instanceof HTMLElement
+            ? event.relatedTarget.closest<HTMLElement>("[data-blame-oid]")
+            : null;
+        if (related?.dataset.blameOid !== blameLine.oid) {
+          setHoveredBlameOid(null);
+        }
+      }}
+      onFocus={() => setHasFocus(true)}
+      onBlur={(event) => {
+        if (
+          !(event.relatedTarget instanceof Node) ||
+          !event.currentTarget.contains(event.relatedTarget)
+        ) {
+          setHasFocus(false);
+        }
+      }}
       onClick={() => openBlame(path, side, line)}
     >
       <span
-        className={`blame-gutter-stripe blame-age-${bucket}${isHovered ? " blame-highlight" : ""}`}
+        className={`blame-gutter-stripe blame-age-${bucket}${showActions ? " blame-highlight" : ""}`}
       />
       {isFirstInRun && (
         <div className="blame-col-content">
           <span className="blame-col-author" title={blameLine.author}>
             {blameLine.author}
           </span>
-          <span className="blame-col-date">{relativeTime(blameLine.authorTime)}</span>
-          <span className="blame-col-sha">{blameLine.short}</span>
+          {!showActions && (
+            <span className="blame-col-date">{relativeTime(blameLine.authorTime)}</span>
+          )}
+          {owner && repo ? (
+            <button
+              type="button"
+              className="blame-col-sha"
+              title={`Open commit ${blameLine.short}: ${blameLine.summary}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                activateBlamedCommit(owner, repo, blameLine.oid, atPath, {
+                  ...(blameLine.previous ? { parent: blameLine.previous.oid } : {}),
+                  focus: { path: atPath, line: atLine },
+                  standalone: event.metaKey || event.ctrlKey || event.altKey,
+                });
+              }}
+            >
+              {shaText}
+            </button>
+          ) : (
+            <span className="blame-col-sha">{shaText}</span>
+          )}
+          {showActions && (
+            <BlameGutterHoverActions
+              owner={owner}
+              repo={repo}
+              path={path}
+              blameLine={blameLine}
+              line={line}
+              history={history}
+            />
+          )}
         </div>
       )}
     </td>
@@ -8179,9 +8315,10 @@ export const CommitFileDiffBody = memo(function CommitFileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
+  const blameHistory = fileBlame.data?.history ?? "full";
   const blameGutter = useMemo(
-    () => ({ blameMap, active: blameGutterOpen }),
-    [blameMap, blameGutterOpen],
+    () => ({ blameMap, active: blameGutterOpen, owner, repo, history: blameHistory }),
+    [blameMap, blameGutterOpen, owner, repo, blameHistory],
   );
   const tableDataAttrs = useMemo(
     (): DiffTableDataAttrs => ({
@@ -8310,12 +8447,22 @@ export const FileDiffBody = memo(function FileDiffBody({
     if (!fileBlame.data?.lines) return null;
     return new Map(fileBlame.data.lines.map((l) => [l.line, l]));
   }, [fileBlame.data]);
+  const [sessionOwner = "", sessionRepo = ""] = (session?.repo ?? "").split("/");
+  const blameOwner = pr?.owner ?? sessionOwner;
+  const blameRepo = pr?.repo ?? sessionRepo;
+  const blameHistory = fileBlame.data?.history ?? "full";
   // Every mounted row and cell reads this context: a fresh object per render
   // re-rendered all of them whenever this body rendered for any reason (a
   // focus click, a folder section's placeholder estimate changing).
   const blameGutter = useMemo(
-    () => ({ blameMap, active: blameGutterOpen }),
-    [blameMap, blameGutterOpen],
+    () => ({
+      blameMap,
+      active: blameGutterOpen,
+      owner: blameOwner,
+      repo: blameRepo,
+      history: blameHistory,
+    }),
+    [blameMap, blameGutterOpen, blameOwner, blameRepo, blameHistory],
   );
 
   const isHeadScope = !scope || scope === "head";
@@ -9844,10 +9991,15 @@ export const useCommitDiffSource = ({
 
   // Lift the large-diff gate automatically when opened with an explicit line focus on `path`.
   useEffect(() => {
-    if (commit.focus && path && commit.focus.path === path) {
+    const detailMatch = detailFiles?.find((f) => f.path === path);
+    if (
+      commit.focus &&
+      path &&
+      (commit.focus.path === path || commit.focus.path === detailMatch?.oldPath)
+    ) {
       loadLargeDiff(path);
     }
-  }, [commit.focus, path]);
+  }, [commit.focus, path, detailFiles]);
 
   const gate = useLargeDiffGate(path, undefined, detailFiles);
   const commitDiff = useCommitDiff(commit.owner, commit.repo, commit.oid, {

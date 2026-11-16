@@ -4,11 +4,22 @@
 // only merges and renders what it was sent.
 
 import type {
+  LineBeforePayload,
   LineHistoryEndReason,
   LineHistoryEntry,
   LineHistoryRecord,
   LineHistoryTop,
 } from "@purr/api-types";
+
+export const LINE_BEFORE_NONE_TEXT: Record<
+  Extract<LineBeforePayload, { kind: "none" }>["reason"],
+  string
+> = {
+  created: "The file was created in this commit",
+  root: "This is the repository's first commit",
+  shallow: "Older history isn't downloaded",
+  binary: "This is a binary change: there are no lines to follow",
+};
 
 export interface PageState {
   walk: { id: string; history: "full" | "shallow"; deep: boolean } | null;

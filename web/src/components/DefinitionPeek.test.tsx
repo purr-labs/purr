@@ -1988,11 +1988,12 @@ describe("DefinitionPeek on blob and commit surfaces", () => {
       );
 
       fireEvent.click(screen.getByRole("button", { name: "Open" }));
-      expect(useUi.getState().panels.panels.find((p) => p.kind === "blob")).toMatchObject({
+      expect(useUi.getState().activeCommit?.blob).toMatchObject({
         path: "src/legacy.ts",
         rev: "p2",
         line: 9,
       });
+      expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
       expect(useUi.getState().activeCommit?.focus).toBeUndefined();
     });
 

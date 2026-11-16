@@ -2573,11 +2573,12 @@ describe("SearchPanel", () => {
 
       act(() => useUi.setState({ searchPanelOpen: true }));
       fireEvent.click(screen.getByRole("button", { name: /use\(widget\);/ }));
-      expect(useUi.getState().panels.panels.find((p) => p.kind === "blob")).toMatchObject({
+      expect(useUi.getState().activeCommit?.blob).toMatchObject({
         path: "src/other.ts",
         rev: OID,
         line: 12,
       });
+      expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
     });
 
     it("with the PR open behind it: searches the commit, not the PR, and a PR's picks don't carry over", () => {

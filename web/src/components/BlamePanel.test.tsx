@@ -461,15 +461,24 @@ describe("BlamePanel", () => {
     });
   });
 
-  it("a commit outside the PR renders as a GitHub link, not a scope-selecting button", async () => {
+  it("a commit outside the PR opens a commit session in purr and offers an external GitHub link", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
 
     await waitFor(() => expect(screen.getByText("original scaffold")).toBeTruthy());
-    const link = screen.getByRole("link", { name: "before1" });
-    expect(link.getAttribute("href")).toBe("https://github.com/octo/purr/commit/before-pr-oid");
-    expect(link.getAttribute("target")).toBe("_blank");
+    const extLink = screen.getByRole("link", { name: "Open before1 on GitHub" });
+    expect(extLink.getAttribute("href")).toBe("https://github.com/octo/purr/commit/before-pr-oid");
+    expect(extLink.getAttribute("target")).toBe("_blank");
+
+    const shaBtn = screen.getByRole("button", { name: "before1" });
+    fireEvent.click(shaBtn);
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().activeCommit).toMatchObject({
+      owner: "octo",
+      repo: "purr",
+      oid: "before-pr-oid",
+    });
   });
 });
 
@@ -1246,4 +1255,93 @@ describe("how this line got here", () => {
       expect(requests).toHaveLength(2);
     },
   );
+
+  it("passes walk navigation on BlameTop's 'Open commit' when sameAsFirst is true so LineSteps survive", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    const first = step(0, {
+      commit: {
+        oid: "a1".padEnd(40, "0"),
+        short: "a100000",
+        author: "Ann",
+        authorTime: "2026-01-01T00:00:00Z",
+        summary: "change 0",
+        inPr: false,
+      },
+    });
+    if (first.kind !== "entry") throw new Error("expected entry");
+    vi.stubGlobal(
+      "fetch",
+      pages(requests, [
+        walk,
+        top("a1", { sameAsFirst: true, entry: first.entry }),
+        first,
+        step(1),
+        { kind: "end", reason: "first-seen", nextIndex: 2 },
+      ]),
+    );
+    renderWithData(<BlamePanel />, { session });
+    const openBtns = await waitFor(() => screen.getAllByRole("button", { name: "Open commit" }));
+    fireEvent.click(openBtns[0]!);
+    expect(useUi.getState().activeCommit).toMatchObject({
+      owner: "octo",
+      repo: "purr",
+      oid: "a1".padEnd(40, "0"),
+      nav: {
+        index: 0,
+        walk: expect.objectContaining({ id: walk.id }),
+      },
+    });
+  });
+
+  it("offers 'File before' on modified HistoryRow entries and omits it on added entries", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 7 }, activeCommit: null });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            path: "src/widget.ts",
+            truncated: false,
+            history: "full",
+            commits: [
+              {
+                oid: "c2oid0000000",
+                short: "c2oid00",
+                author: "Ann",
+                date: "2026-05-02T00:00:00Z",
+                subject: "rename and edit widget",
+                path: "src/widget.ts",
+                previousPath: "src/old-widget.ts",
+                parent: "c1oid0000000",
+                status: "renamed",
+              },
+              {
+                oid: "c1oid0000000",
+                short: "c1oid00",
+                author: "Ann",
+                date: "2026-05-01T00:00:00Z",
+                subject: "create widget",
+                path: "src/old-widget.ts",
+                status: "added",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    renderWithData(<HistoryPopoverContent path="src/widget.ts" />, { session });
+    await waitFor(() => expect(screen.getByText("rename and edit widget")).toBeTruthy());
+
+    const beforeBtns = screen.getAllByRole("button", { name: "File before" });
+    expect(beforeBtns).toHaveLength(1);
+    fireEvent.click(beforeBtns[0]!);
+
+    const blobPanel = useUi.getState().panels.panels.find((p) => p.kind === "blob");
+    expect(blobPanel).toMatchObject({
+      path: "src/old-widget.ts",
+      rev: "c1oid0000000",
+    });
+  });
 });

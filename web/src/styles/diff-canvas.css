@@ -565,7 +565,7 @@ td.blame-commit-match {
   width: 200px;
   min-width: 200px;
   max-width: 200px;
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-3) 0 var(--space-4);
   font-size: var(--fs-small);
   color: var(--text-muted);
   user-select: none;
@@ -575,7 +575,7 @@ td.blame-commit-match {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  border-right: 1px solid var(--border-muted);
+  border-right: 1px solid var(--hairline);
 }
 
 .diff-table td.blame-col:hover {
@@ -591,29 +591,80 @@ td.blame-commit-match {
   align-items: center;
   gap: var(--space-2);
   line-height: 20px;
+  min-width: 0;
   overflow: hidden;
 }
 
 .blame-col-author {
+  flex: 1 1 0;
+  min-width: 0;
   font-weight: var(--w-medium);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 85px;
 }
 
 .blame-col-date {
   font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .blame-col-sha {
   font-family: var(--mono);
   font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  margin-left: auto;
+  background: none;
+  border: none;
+  padding: 0;
+  line-height: 20px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+button.blame-col-sha {
+  color: var(--accent);
+}
+
+button.blame-col-sha:hover {
+  text-decoration: underline;
+}
+
+.blame-col-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.blame-col-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.blame-col-action-btn:hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.blame-col-action-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 /* ---------- Split selection isolation & range selection ---------- */

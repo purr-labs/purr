@@ -24,7 +24,7 @@ import {
   effectiveContext,
   openFileComposer,
   setActivePanelPath,
-  toggleBlameGutter,
+  toggleDiffBlameGutter,
   toggleCommentsCollapsed,
   useUi,
 } from "../store.ts";
@@ -657,6 +657,7 @@ export const JumpBar = (): ReactNode => {
                         data-blame-popover=""
                         role="dialog"
                         aria-label="History"
+                        initialFocus={false}
                       >
                         <HistoryPopoverContent path={path} onClose={closeBlame} />
                       </Popover.Popup>
@@ -696,7 +697,7 @@ export const JumpBar = (): ReactNode => {
             aria-pressed={blameGutterOpen}
             aria-label="Blame gutter"
             disabled={!path}
-            onClick={toggleBlameGutter}
+            onClick={toggleDiffBlameGutter}
           >
             <CommitIcon />
           </button>

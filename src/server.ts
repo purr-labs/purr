@@ -8468,14 +8468,23 @@ export const startServer = async ({
         const repo = repoRaw.toLowerCase();
         const ref = { owner, repo, number: 0 };
         let dir: string | null = null;
-        const openRef = sessions.openRefs().find((r) => r.owner === owner && r.repo === repo);
-        if (openRef) {
-          const entry = await sessions.open(openRef);
-          dir = entry.session.dir;
-        } else {
+        const matchingRefs = sessions
+          .openRefs()
+          .filter((r) => r.owner === owner && r.repo === repo);
+        for (const candidate of matchingRefs) {
+          const ready = sessions.peek(candidate);
+          if (ready) {
+            dir = ready.dir;
+            break;
+          }
+        }
+        if (!dir) {
           const cacheDir = cloneCachePath(ref, account.host().host);
           if (existsSync(cacheDir)) {
             dir = cacheDir;
+          } else if (matchingRefs[0]) {
+            const entry = await sessions.open(matchingRefs[0]);
+            dir = entry.session.dir;
           } else {
             const cwd = process.cwd();
             if (
@@ -8499,6 +8508,22 @@ export const startServer = async ({
         }
         if (!dir) {
           return sendJson(res, 404, { error: `no clone found for ${owner}/${repo}` });
+        }
+        if (
+          deepen &&
+          effectiveHistoryPolicy() === "on-demand" &&
+          isManagedCloneDir(dir) &&
+          (tail === "blame" ||
+            tail === "history" ||
+            tail === "line-history" ||
+            tail === "line-before") &&
+          (await git.cloneHistoryOf(dir)) === "shallow"
+        ) {
+          deepen.ensure(dir, `${owner}/${repo}`).catch((error: unknown) => {
+            console.error(
+              `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          });
         }
 
         if (req.method === "POST") {

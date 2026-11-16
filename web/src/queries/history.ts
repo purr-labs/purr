@@ -118,3 +118,33 @@ export const useHistory = (
   useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
   return query;
 };
+
+/**
+ * Repository-scoped file history (`git log --follow` up to `rev`), usable for
+ * unchanged files and arbitrary historical revisions (e.g. `BlobPane`).
+ */
+export const useRepoHistory = (
+  owner: string,
+  repo: string,
+  path: string | null,
+  rev: string | null,
+  enabled: boolean = true,
+): UseQueryResult<HistoryPayload> => {
+  const pr = useUi((state) => state.pr);
+  const activeCommit = useUi((state) => state.activeCommit);
+  const hasInputs = Boolean(owner && repo && path && rev);
+  const options = useMemo(() => {
+    if (hasInputs && path !== null && rev !== null) {
+      return {
+        ...repoHistoryQuery(owner, repo, path, rev),
+        enabled: enabled && hasInputs,
+      };
+    }
+    return historyDisabledQueryOptions;
+  }, [hasInputs, owner, repo, path, rev, enabled]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const query = useQuery(options as UseQueryOptions<HistoryPayload>);
+  const samePrRepo = activeCommit === null && pr !== null && pr.owner === owner && pr.repo === repo;
+  useArmClonePoll(samePrRepo && query.data?.history === "shallow", query.dataUpdatedAt);
+  return query;
+};

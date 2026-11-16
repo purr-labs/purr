@@ -1013,6 +1013,12 @@ export interface CommitRefPayload {
   oid: string;
   /** Optional file path being inspected in this commit. */
   path?: string;
+  /**
+   * File path the reader was tracking before stepping across a commit that did
+   * not touch it — re-selected automatically when stepping onto a commit that
+   * does, and cleared when the reader explicitly selects another file.
+   */
+  desiredPath?: string;
   /** The parent to compare against; the first parent when absent. */
   parent?: string;
   /**
@@ -1226,6 +1232,13 @@ export interface HistoryEntry {
   subject: string;
   path: string;
   previousPath?: string;
+  /**
+   * First parent commit oid when downloaded in the clone; omitted on root
+   * commits and shallow-root boundaries where the parent object is absent.
+   */
+  parent?: string;
+  /** How this commit touched `path` (`git log --name-status`). */
+  status?: FileStatus;
 }
 
 /** The GET .../history response: `path`'s commit history up to the session's

@@ -92,7 +92,7 @@ import {
   useMovedSinceReviewComparison,
 } from "./queries/moves.ts";
 
-import { historyQuery, useHistory } from "./queries/history.ts";
+import { historyQuery, repoHistoryQuery, useHistory, useRepoHistory } from "./queries/history.ts";
 import {
   fileBlameQuery,
   repoFileBlameQuery,
@@ -214,7 +214,9 @@ export {
   SNIPPET_CONTEXT,
   DIFF_PREFETCH_STALE_MS,
   historyQuery,
+  repoHistoryQuery,
   useHistory,
+  useRepoHistory,
   fileBlameQuery,
   repoFileBlameQuery,
   useFileBlame,

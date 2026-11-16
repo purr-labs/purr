@@ -8,6 +8,7 @@ import type {
   AttachmentPayload,
   CheckAnnotationPayload,
   CommentMode,
+  CommitDetailPayload,
   CommitRefPayload,
   DiffFile,
   FileView,
@@ -182,6 +183,8 @@ import {
   invalidateMarks,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
+import { fetchLineBefore, type LineBeforeAsk } from "./queries/lineBefore.ts";
+import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
@@ -285,6 +288,7 @@ import {
   saveDraftFor,
   setActivePanelLocation,
   setActivePanelPath,
+  setCommitActiveSurface,
   setPanelLocation,
   setInboxCursor,
   setInboxFilter,
@@ -736,9 +740,41 @@ export const viewFileAtCommit = (path: string, rev: string, line?: number | null
   });
 };
 
+const cachedCommitDetail = (
+  owner: string,
+  repo: string,
+  oid: string,
+  parent: string = "first",
+): CommitDetailPayload | undefined => {
+  const pr = useUi.getState().pr;
+  if (pr && pr.owner === owner && pr.repo === repo) {
+    const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+    if (session?.snapshotId) {
+      const prData = queryClient.getQueryData(
+        commitDetailQuery(pr, session.snapshotId, oid, parent).queryKey,
+      );
+      if (prData) return prData;
+    }
+  }
+  return queryClient.getQueryData(repoCommitDetailQuery(owner, repo, oid, parent).queryKey);
+};
+
+/** Canonicalizes explicit first-parent OIDs to `undefined` so omitted `"first"` and `parents[0]` match. */
+const normalizedCommitParent = (c: CommitRefPayload): string | undefined => {
+  if (!c.parent) return undefined;
+  const detail =
+    cachedCommitDetail(c.owner, c.repo, c.oid, c.parent) ??
+    cachedCommitDetail(c.owner, c.repo, c.oid, "first");
+  if (detail && detail.parents[0] && c.parent === detail.parents[0]) return undefined;
+  return c.parent;
+};
+
 /** The same view: one commit compared with one parent. */
 const sameCommitView = (a: CommitRefPayload, b: CommitRefPayload): boolean =>
-  a.owner === b.owner && a.repo === b.repo && a.oid === b.oid && a.parent === b.parent;
+  a.owner === b.owner &&
+  a.repo === b.repo &&
+  a.oid === b.oid &&
+  normalizedCommitParent(a) === normalizedCommitParent(b);
 
 let tabsMade = 0;
 const newTabId = (): string => `commit-tab-${Date.now().toString(36)}-${++tabsMade}`;
@@ -778,7 +814,151 @@ export const openCommitSession = (
     commitActiveSurface: "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,
     blamePanelOpen: false,
+    hoveredBlameOid: null,
   }));
+};
+
+/**
+ * Unified commit-SHA click handler across `BlamePanel`, `DiffPane` blame gutter,
+ * and `BlobPane` blame gutter:
+ * - In PR review (`activeCommit === null`), when `oid` belongs to the open PR and
+ *   no standalone walk (`nav`) or modifier was requested, selects `oid` in the
+ *   PR commit rail (and jumps to `focus` when inside a diff).
+ * - Otherwise opens or focuses `oid` in `CommitViewer`.
+ */
+export const activateBlamedCommit = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path?: string,
+  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> & {
+    standalone?: boolean;
+    fromBlob?: boolean;
+  } = {},
+): void => {
+  const { pr, activeCommit } = useUi.getState();
+  if (
+    !extra.standalone &&
+    !extra.nav &&
+    activeCommit === null &&
+    pr !== null &&
+    pr.owner === owner &&
+    pr.repo === repo
+  ) {
+    const session = getSession();
+    if (session?.commits.some((commit) => commit.oid === oid)) {
+      useUi.setState({ blamePanelOpen: false, hoveredBlameOid: null });
+      if (!extra.fromBlob && extra.focus) {
+        const inScope = filesInScope(session, oid).find(
+          (f) => f.path === extra.focus!.path || f.oldPath === extra.focus!.path,
+        );
+        if (inScope) {
+          void jump(() => ({
+            kind: "diff",
+            scope: oid,
+            path: inScope.path,
+            target: {
+              kind: "line",
+              side: extra.focus!.side ?? "RIGHT",
+              line: extra.focus!.line,
+            },
+            widenContext: true,
+          }));
+          return;
+        }
+      }
+      switchScope(oid);
+      return;
+    }
+  }
+  const { standalone: _s, fromBlob: _b, ...commitExtra } = extra;
+  openOrFocusCommit(owner, repo, oid, path, commitExtra);
+};
+
+/**
+ * Opens `oid` in a commit tab, or when `activeCommit` already shows the same
+ * `(owner, repo, oid, parent)` view, focuses `(path, line)` in place without
+ * discarding an open snapshot sidebar.
+ */
+export const openOrFocusCommit = (
+  owner: string,
+  repo: string,
+  oid: string,
+  path?: string,
+  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
+): void => {
+  const current = useUi.getState().activeCommit;
+  if (
+    current &&
+    sameCommitView(current, {
+      owner,
+      repo,
+      oid,
+      ...(extra.parent ? { parent: extra.parent } : {}),
+    })
+  ) {
+    const targetPath = extra.focus?.path ?? path;
+    const detail = cachedCommitDetail(owner, repo, current.oid, current.parent ?? "first");
+    if (extra.focus) {
+      const inCommit = detail
+        ? detail.files.find((f) => f.path === extra.focus!.path || f.oldPath === extra.focus!.path)
+        : { path: extra.focus.path };
+      if (inCommit) {
+        focusCommitFileLine(inCommit.path, extra.focus.line, {
+          side: extra.focus.side,
+          fullContext: extra.focus.fullContext ?? true,
+          nav: extra.nav,
+        });
+      } else {
+        setCommitActiveSurface("diff");
+      }
+    } else if (targetPath) {
+      const inCommit = detail
+        ? detail.files.find((f) => f.path === targetPath || f.oldPath === targetPath)
+        : { path: targetPath };
+      if (inCommit) selectCommitFile(inCommit.path);
+      else setCommitActiveSurface("diff");
+    } else {
+      setCommitActiveSurface("diff");
+    }
+    useUi.setState({ blamePanelOpen: false, hoveredBlameOid: null });
+    return;
+  }
+  openCommitSession(owner, repo, oid, path, extra);
+};
+
+/**
+ * Resolves `ask` via `GET line-before` inside `jump()` (so departure is captured
+ * synchronously and concurrent navigations cancel stale answers) and opens the
+ * file as it existed in the blamed commit's parent.
+ */
+export const openLineBeforeSnapshot = (ask: LineBeforeAsk): void => {
+  const { pr, activeCommit } = useUi.getState();
+  void jump(
+    async () => {
+      try {
+        const before = await fetchLineBefore(ask);
+        if (before.kind === "none") {
+          toast(LINE_BEFORE_NONE_TEXT[before.reason]);
+          return null;
+        }
+        if (before.kind === "retry") {
+          toast(`${retryText(before.reason)} — try again`);
+          return null;
+        }
+        if (before.kind === "likely") {
+          toast("Likely previous version");
+        } else if (before.kind === "nearest") {
+          toast("This line was rewritten here — showing the nearest line");
+        }
+        return { kind: "blob", path: before.path, rev: before.parent, line: before.line };
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error));
+        return null;
+      }
+    },
+    { record: pr !== null && activeCommit === null },
+  );
 };
 
 /**
@@ -793,7 +973,9 @@ const replaceActiveCommit = (next: CommitRefPayload): void => {
     const shown: CommitTab = { ...next, tab };
     return {
       activeCommit: shown,
+      commitBlobPanelId: null,
       commitActiveSurface: "diff",
+      hoveredBlameOid: null,
       commitTabs: current
         ? tabs.map((other) => (other.tab === tab ? shown : other))
         : [...tabs, shown],
@@ -809,14 +991,17 @@ const replaceActiveCommit = (next: CommitRefPayload): void => {
 export const focusCommitFileLine = (
   path: string,
   line: number,
-  options: { side?: Side; fullContext?: boolean } = {},
+  options: { side?: Side; fullContext?: boolean; nav?: CommitRefPayload["nav"] } = {},
 ): void => {
   useUi.setState((state) => {
     const current = state.activeCommit;
     if (!current) return state;
+    const { desiredPath: _desired, ...rest } = current;
     const shown: CommitTab = {
-      ...current,
+      ...rest,
       path,
+      ...(options.nav ? { nav: options.nav } : {}),
+      ...(rest.blob ? { activeSurface: "diff" as const } : {}),
       focus: {
         path,
         line,
@@ -838,8 +1023,12 @@ export const selectCommitFile = (path: string): void => {
   useUi.setState((state) => {
     const current = state.activeCommit;
     if (!current) return state;
-    const { focus: _focus, ...rest } = current;
-    const shown: CommitTab = { ...rest, path };
+    const { focus: _focus, desiredPath: _desired, ...rest } = current;
+    const shown: CommitTab = {
+      ...rest,
+      path,
+      ...(rest.blob ? { activeSurface: "diff" as const } : {}),
+    };
     return {
       activeCommit: shown,
       commitActiveSurface: "diff",
@@ -851,15 +1040,43 @@ export const selectCommitFile = (path: string): void => {
   });
 };
 
-/** Returns to a commit tab exactly as it was left: its parent, line and history. */
+/** Switches which parent a merge commit is compared against in the active commit tab. */
+export const selectCommitParent = (parent: string): void => {
+  const current = useUi.getState().activeCommit;
+  if (!current) return;
+  const detail = cachedCommitDetail(
+    current.owner,
+    current.repo,
+    current.oid,
+    current.parent ?? "first",
+  );
+  const canonicalParent = detail?.parents[0] && parent === detail.parents[0] ? undefined : parent;
+  if (normalizedCommitParent(current) === canonicalParent) return;
+  const {
+    tab: _tab,
+    blob: _blob,
+    activeSurface: _surface,
+    focus: _focus,
+    parent: _oldParent,
+    ...rest
+  } = current;
+  replaceActiveCommit({
+    ...rest,
+    ...(canonicalParent ? { parent: canonicalParent } : {}),
+  });
+};
+
+/** Returns to a commit tab exactly as it was left: its parent, line, snapshot and history. */
 export const activateCommitTab = (tab: CommitTab): void => {
   const currentPr = useUi.getState().pr;
+  const blob = tab.blob ?? null;
   useUi.setState((state) => ({
     activeCommit: tab,
-    commitBlobPanelId: null,
-    commitActiveSurface: "diff",
+    commitBlobPanelId: blob?.id ?? null,
+    commitActiveSurface: blob ? (tab.activeSurface ?? "diff") : "diff",
     lastReviewRef: currentPr ?? state.lastReviewRef,
     blamePanelOpen: false,
+    hoveredBlameOid: null,
   }));
 };
 
@@ -867,23 +1084,43 @@ export const activateCommitTab = (tab: CommitTab): void => {
 export const stepToEarlierCommit = (earlier: Omit<CommitRefPayload, "later">): void => {
   const current = useUi.getState().activeCommit;
   if (!current) return;
-  const { later = [], tab: _tab, ...here } = current;
+  const { later = [], tab: _tab, blob: _blob, activeSurface: _surface, ...here } = current;
   replaceActiveCommit({ ...earlier, later: [here, ...later] });
 };
 
 /**
  * `Previous commit` / `Next commit`: shows a neighbouring commit in the
- * active tab, on the same file. A plain commit view: the line history the
- * tab was following stays behind.
+ * active tab, remembering the tracked file across commits that didn't touch it.
+ * A plain commit view: the line history the tab was following stays behind.
  */
-export const stepToCommit = (oid: string, path: string | undefined): void => {
+export const stepToCommit = (
+  oid: string,
+  path: string | undefined,
+  options: { mode?: "preserve" | "replace" | "clear" } = {},
+): void => {
   const current = useUi.getState().activeCommit;
   if (!current) return;
+  const mode = options.mode ?? "preserve";
+  const trackedPath =
+    mode === "clear" ? undefined : mode === "replace" ? path : (current.desiredPath ?? path);
   replaceActiveCommit({
     owner: current.owner,
     repo: current.repo,
     oid,
-    ...(path === undefined ? {} : { path }),
+    ...(trackedPath === undefined ? {} : { path: trackedPath, desiredPath: trackedPath }),
+  });
+};
+
+/** Synchronizes `activeCommit.desiredPath` when a stepped-to commit resolved a rename. */
+export const syncCommitDesiredPath = (resolvedPath: string): void => {
+  useUi.setState((state) => {
+    const current = state.activeCommit;
+    if (!current?.desiredPath || current.desiredPath === resolvedPath) return state;
+    const shown: CommitTab = { ...current, path: resolvedPath, desiredPath: resolvedPath };
+    return {
+      activeCommit: shown,
+      commitTabs: (state.commitTabs ?? []).map((t) => (t.tab === current.tab ? shown : t)),
+    };
   });
 };
 
@@ -900,10 +1137,19 @@ export const closeCommitSession = (tab: CommitTab): void => {
   useUi.setState((state) => {
     const nextCommits = (state.commitTabs ?? []).filter((c) => c.tab !== tab.tab);
     const wasActive = state.activeCommit?.tab === tab.tab;
+    const nextActive = wasActive ? (nextCommits[0] ?? null) : state.activeCommit;
+    const nextBlob = nextActive?.blob ?? null;
     return {
       commitTabs: nextCommits,
-      activeCommit: wasActive ? (nextCommits[0] ?? null) : state.activeCommit,
-      ...(wasActive ? { commitBlobPanelId: null, commitActiveSurface: "diff" as const } : {}),
+      activeCommit: nextActive,
+      ...(wasActive
+        ? {
+            commitBlobPanelId: nextBlob?.id ?? null,
+            commitActiveSurface: nextBlob
+              ? (nextActive?.activeSurface ?? "diff")
+              : ("diff" as const),
+          }
+        : {}),
     };
   });
 };
@@ -920,6 +1166,8 @@ export const returnToPrReview = (): void => {
     activeCommit: null,
     commitBlobPanelId: null,
     commitActiveSurface: "diff",
+    blamePanelOpen: false,
+    hoveredBlameOid: null,
     ...(target ? {} : { pr: null }),
   });
   if (target) {
@@ -4547,11 +4795,12 @@ export const closeBlame = (): void => {
  * (matching Notes/Search's own toggle buttons — a plain "always open" click
  * handler made a second click on an already-open panel look like a no-op). */
 export const toggleFileHistory = (path: string): void => {
-  if (useUi.getState().blamePanelOpen) {
+  const { blamePanelOpen, blameTarget } = useUi.getState();
+  if (blamePanelOpen && blameTarget?.line === null && blameTarget?.path === path) {
     closeBlame();
     return;
   }
-  if (Date.now() - blameClosedAt < 100) {
+  if (Date.now() - blameClosedAt < 100 && blameTarget?.line === null) {
     return;
   }
   openFileHistory(path);
@@ -5153,12 +5402,29 @@ export const jumpToDefinition = (
     const activeCommit = useUi.getState().activeCommit;
     if (activeCommit !== null) {
       const at = rev ?? activeCommit.oid;
-      if (candidate.prStatus === "none" || split) {
+      const detail = cachedCommitDetail(
+        activeCommit.owner,
+        activeCommit.repo,
+        activeCommit.oid,
+        activeCommit.parent ?? "first",
+      );
+      const inCommitFile =
+        surface !== "blob" || at === activeCommit.oid
+          ? detail?.files.find((f) =>
+              side === "LEFT"
+                ? f.oldPath === candidate.path || f.path === candidate.path
+                : f.path === candidate.path,
+            )
+          : undefined;
+      const inCommitDiff =
+        (surface !== "blob" || at === activeCommit.oid) &&
+        (candidate.prStatus !== "none" || inCommitFile !== undefined);
+      if (!inCommitDiff || split) {
         return { kind: "blob", path: candidate.path, rev: at, line: candidate.line };
       }
       return {
         kind: "diff",
-        path: candidate.path,
+        path: inCommitFile?.path ?? candidate.path,
         target: { kind: "line", side, line: candidate.line },
         widenContext: true,
       };

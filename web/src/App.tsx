@@ -105,6 +105,7 @@ import {
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import { patHintMessage } from "./lib/patHints.ts";
 import {
+  closePanelById,
   closeTab,
   isSide,
   onTabClose,
@@ -631,10 +632,13 @@ const PR_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Prom
   ["pr.toggleCommentsCollapsed", toggleCommentsCollapsed],
 ];
 
+const CODE_SHORTCUT_ACTIONS: ReadonlyArray<readonly [ShortcutId, () => void | Promise<void>]> = [
+  ["pr.toggleBlameGutter", toggleBlameGutter],
+];
+
 const DIFF_OR_COMMIT_SHORTCUT_ACTIONS: ReadonlyArray<
   readonly [ShortcutId, () => void | Promise<void>]
 > = [
-  ["pr.toggleBlameGutter", toggleBlameGutter],
   ["pr.cycleContext", cycleContext],
   ["pr.toggleHunkSymbol", toggleFocusedHunkSymbol],
 ];
@@ -754,7 +758,19 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         findController(activePid).close();
         return;
       }
-      // 5. Inspector sub-tabs (Inbox / Notes -> Conversation) and remaining panel flags.
+      // 5. CommitViewer Escape peel: SearchPanel first, then pinned snapshot sidebar
+      //    (never mutating hidden PR inspector/drawer flags behind CommitViewer).
+      if (ui.activeCommit !== null) {
+        if (ui.searchPanelOpen) {
+          useUi.setState({ searchPanelOpen: false });
+          return;
+        }
+        if (!hasBlockingOverlay(gate) && ui.activeCommit.blob) {
+          closePanelById(ui.activeCommit.blob.id);
+        }
+        return;
+      }
+      // 6. PR Inspector sub-tabs (Inbox / Notes -> Conversation) and remaining panel flags.
       if (ui.inspector.open && ui.inspector.tab !== "convo") {
         setInspectorTab("convo");
       }
@@ -823,6 +839,16 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
       else if (navCommand === "back") void goBack();
       else void goForward();
       return;
+    }
+
+    if (canRunShortcutScope("code", event, gate)) {
+      for (const [id, action] of CODE_SHORTCUT_ACTIONS) {
+        if (matchesShortcut(event, id)) {
+          event.preventDefault();
+          void action();
+          return;
+        }
+      }
     }
 
     if (canRunShortcutScope("diffOrCommit", event, gate)) {

@@ -3422,6 +3422,13 @@ export interface HistoryEntry {
   path: string;
   /** Set on the exact commit that performed the rename: the path it renamed FROM. */
   previousPath?: string;
+  /**
+   * First parent commit oid when downloaded in the clone; omitted on root
+   * commits and shallow-root boundaries where the parent object is absent.
+   */
+  parent?: string;
+  /** How this commit touched `path` (`git log --name-status`). */
+  status?: FileStatus;
 }
 
 /** Thrown when `git log --follow` itself fails (bad rev), or its output
@@ -3468,18 +3475,20 @@ export interface HistoryResult {
 // it, git still appends a bare `\n` after each entry regardless of the
 // format string, which would reintroduce exactly the kind of stray
 // separator this format is designed to avoid (verified live).
-const HISTORY_META_FORMAT = "%H%x00%h%x00%an%x00%aI%x00%s%x00";
+const HISTORY_META_FORMAT = "%H%x00%h%x00%P%x00%an%x00%aI%x00%s%x00";
 
 /** One metadata record, parsed off `HISTORY_META_FORMAT`'s output. */
-type HistoryMeta = Pick<HistoryEntry, "oid" | "short" | "author" | "date" | "subject">;
+type HistoryMeta = Pick<HistoryEntry, "oid" | "short" | "author" | "date" | "subject"> & {
+  firstParent?: string;
+};
 
 /**
  * Parses `git log --follow -z --format=HISTORY_META_FORMAT`'s output: with
  * `-z` and no `--name-status`, git terminates each entry with its OWN extra
  * NUL on top of the format string's trailing `%x00` (verified live) — so
- * every record is exactly 6 NUL-terminated tokens (5 real fields + that
- * spacer), not 5, and splitting the whole stream on NUL then walking it in
- * fixed strides of 6 needs no record-boundary marker at all: NUL can never
+ * every record is exactly 7 NUL-terminated tokens (6 real fields + that
+ * spacer), not 6, and splitting the whole stream on NUL then walking it in
+ * fixed strides of 7 needs no record-boundary marker at all: NUL can never
  * appear inside a field (see `HISTORY_META_FORMAT`'s doc), so this can't be
  * broken by content, only by a `git log` version whose entry-terminator
  * behavior differs from what was verified.
@@ -3487,16 +3496,31 @@ type HistoryMeta = Pick<HistoryEntry, "oid" | "short" | "author" | "date" | "sub
 const parseHistoryMeta = (raw: string): HistoryMeta[] => {
   const tokens = raw.split("\x00");
   const metas: HistoryMeta[] = [];
-  for (let index = 0; index + 5 <= tokens.length; index += 6) {
+  for (let index = 0; index + 6 <= tokens.length; index += 7) {
     const oid = tokens[index];
     const short = tokens[index + 1];
-    const author = tokens[index + 2];
-    const date = tokens[index + 3];
-    const subject = tokens[index + 4];
-    if (oid === undefined || short === undefined || author === undefined || date === undefined) {
+    const parentsRaw = tokens[index + 2];
+    const author = tokens[index + 3];
+    const date = tokens[index + 4];
+    const subject = tokens[index + 5];
+    if (
+      oid === undefined ||
+      short === undefined ||
+      parentsRaw === undefined ||
+      author === undefined ||
+      date === undefined
+    ) {
       throw new HistoryError("malformed git log --follow metadata output");
     }
-    metas.push({ oid, short, author, date, subject: subject ?? "" });
+    const firstParent = parentsRaw.trim().split(/\s+/)[0] || undefined;
+    metas.push({
+      oid,
+      short,
+      author,
+      date,
+      subject: subject ?? "",
+      ...(firstParent ? { firstParent } : {}),
+    });
   }
   return metas;
 };
@@ -3520,9 +3544,9 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const parseHistoryPaths = (
   raw: string,
   requestedPath: string,
-): Map<string, { path: string; previousPath?: string }> => {
+): Map<string, { path: string; previousPath?: string; status?: FileStatus }> => {
   const tokens = raw.split("\x00").filter((token) => token !== "");
-  const byOid = new Map<string, { path: string; previousPath?: string }>();
+  const byOid = new Map<string, { path: string; previousPath?: string; status?: FileStatus }>();
   let index = 0;
   while (index < tokens.length) {
     const oid = tokens[index];
@@ -3544,7 +3568,10 @@ const parseHistoryPaths = (
       index++;
     }
     const [file] = parseNameStatus(nameStatusTokens.join("\0"));
-    const info: { path: string; previousPath?: string } = { path: file?.path ?? requestedPath };
+    const info: { path: string; previousPath?: string; status?: FileStatus } = {
+      path: file?.path ?? requestedPath,
+      ...(file ? { status: file.status } : {}),
+    };
     if (file && file.status === "renamed" && file.oldPath !== file.path) {
       info.previousPath = file.oldPath;
     }
@@ -3613,14 +3640,28 @@ export const fileHistory = async (
   }
   const metas = parseHistoryMeta(metaResult.stdout);
   const paths = parseHistoryPaths(pathResult.stdout, path);
-  const commits = metas.map((meta) => ({ ...meta, ...(paths.get(meta.oid) ?? { path }) }));
+  const roots = await shallowRoots(dir);
+  const commits: HistoryEntry[] = metas.map(({ firstParent, ...meta }) => {
+    const isShallowRoot = roots.has(meta.oid);
+    const pathInfo = paths.get(meta.oid) ?? { path };
+    // Git's grafted diff at a shallow boundary sees an empty parent tree and
+    // reports `A` even when the file already existed before the shallow cut.
+    const status = isShallowRoot && pathInfo.status === "added" ? undefined : pathInfo.status;
+    return {
+      ...meta,
+      path: pathInfo.path,
+      ...(pathInfo.previousPath ? { previousPath: pathInfo.previousPath } : {}),
+      ...(status ? { status } : {}),
+      ...(firstParent && !isShallowRoot ? { parent: firstParent } : {}),
+    };
+  });
   const truncated = commits.length > MAX_HISTORY_COMMITS;
   const returned = truncated ? commits.slice(0, MAX_HISTORY_COMMITS) : commits;
   const oldest = returned[returned.length - 1];
   return {
     commits: returned,
     truncated,
-    history: oldest && (await shallowRoots(dir)).has(oldest.oid) ? "shallow" : "full",
+    history: oldest && roots.has(oldest.oid) ? "shallow" : "full",
   };
 };
 

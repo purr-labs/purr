@@ -889,3 +889,431 @@ it("reports 0 unloaded files on binary blobs and supports selection actions + F1
   expect(opened?.rev).toBe(blobData.rev);
   expect(opened?.line).toBe(12);
 });
+
+describe("BlobPane provenance, last-touching commit, history popover, and blame gutter actions", () => {
+  it("replaces pointless self 'Open commit' in CommitViewer with 'Last commit' touching the unchanged file", async () => {
+    const viewingOid = "c".repeat(40);
+    const lastTouchOid = "e".repeat(40);
+    resetUi({
+      pr: null,
+      activeCommit: { owner: "octo", repo: "purr", oid: viewingOid, tab: "tab-1" },
+      commitTabs: [{ owner: "octo", repo: "purr", oid: viewingOid, tab: "tab-1" }],
+    });
+    const panelId = openBlobPanel("src/untouched.ts", viewingOid, 4);
+    expect(useUi.getState().panels.panels.some((p) => p.kind === "blob")).toBe(false);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/history?")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/untouched.ts",
+              truncated: false,
+              history: "full",
+              commits: [
+                {
+                  oid: lastTouchOid,
+                  short: "eeeeeee",
+                  author: "Ada",
+                  date: "2026-05-01T00:00:00Z",
+                  subject: "introduce helper in untouched.ts",
+                  path: "src/old-untouched.ts",
+                  status: "modified",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diff")) {
+          return new Response(
+            JSON.stringify({
+              files: [],
+              revs: { left: "p", right: viewingOid },
+              whitespaceOnly: false,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...blobData,
+            path: "src/untouched.ts",
+            rev: viewingOid,
+            oid: viewingOid,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    renderWithData(<BlobPane panelId={panelId} />);
+    await screen.findByRole("table");
+
+    // Never offers a redundant "Open commit" pointing at the commit already on screen
+    expect(screen.queryByRole("button", { name: "Open commit" })).toBeNull();
+
+    const lastBtn = await screen.findByRole("button", { name: "Last commit" });
+    fireEvent.click(lastBtn);
+    expect(useUi.getState().activeCommit).toMatchObject({
+      owner: "octo",
+      repo: "purr",
+      oid: lastTouchOid,
+      path: "src/old-untouched.ts",
+    });
+  });
+
+  it("uses activeCommit's repo over a background PR's repo, labels 'File after' on activeCommit as 'Previous change', and skips /history when diff proves rev touched the file", async () => {
+    const c2 = "2".repeat(40);
+    const c1 = "1".repeat(40);
+    // Background PR is octo/purr#1, while CommitViewer is inspecting acme/lib@c2
+    resetUi({
+      pr: { owner: "octo", repo: "purr", number: 1 },
+      activeCommit: { owner: "acme", repo: "lib", oid: c2, tab: "tab-acme" },
+      commitTabs: [{ owner: "acme", repo: "lib", oid: c2, tab: "tab-acme" }],
+    });
+    const panelId = openBlobPanel("src/mod.ts", c2, 1);
+    const urls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        urls.push(url);
+        if (url.includes("/history?")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/mod.ts",
+              truncated: false,
+              history: "full",
+              commits: [
+                {
+                  oid: c2,
+                  short: "2222222",
+                  author: "Ada",
+                  date: "2026-06-02T00:00:00Z",
+                  subject: "second edit",
+                  path: "src/mod.ts",
+                },
+                {
+                  oid: c1,
+                  short: "1111111",
+                  author: "Bob",
+                  date: "2026-06-01T00:00:00Z",
+                  subject: "first edit",
+                  path: "src/mod.ts",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/diff")) {
+          return new Response(
+            JSON.stringify({
+              files: [
+                {
+                  oldPath: "src/mod.ts",
+                  path: "src/mod.ts",
+                  displayPath: "src/mod.ts",
+                  oldBlob: "a",
+                  newBlob: "b",
+                  status: "modified",
+                  binary: false,
+                  additions: 1,
+                  deletions: 0,
+                  hunks: [],
+                },
+              ],
+              revs: { left: c1, right: c2 },
+              whitespaceOnly: false,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...blobData,
+            owner: "acme",
+            repo: "lib",
+            path: "src/mod.ts",
+            rev: c2,
+            oid: c2,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const { unmount } = renderWithData(<BlobPane panelId={panelId} />);
+    await screen.findByRole("table");
+    // Every repo request targeted acme/lib, never octo/purr
+    expect(urls.some((u) => u.includes("/octo/purr/"))).toBe(false);
+    expect(urls.some((u) => u.includes("/api/repos/acme/lib/blob"))).toBe(true);
+
+    // Since c2 itself modified src/mod.ts and c2 is already open on the left, label is "Previous change" (not "Last commit")
+    const prevChangeBtn = await screen.findByRole("button", { name: "Previous change" });
+    expect(screen.queryByRole("button", { name: "Last commit" })).toBeNull();
+    fireEvent.click(prevChangeBtn);
+    expect(useUi.getState().activeCommit).toMatchObject({
+      owner: "acme",
+      repo: "lib",
+      oid: c1,
+      path: "src/mod.ts",
+    });
+    unmount();
+
+    // Outside CommitViewer, when diff proves rev modified path, /history is NOT eagerly fetched
+    urls.length = 0;
+    resetUi({ pr: { owner: "acme", repo: "lib", number: 2 }, activeCommit: null });
+    const prPanelId = openBlobPanel("src/mod.ts", c2, 1);
+    renderWithData(<BlobPane panelId={prPanelId} />);
+    await screen.findByRole("button", { name: "Open commit" });
+    expect(urls.some((u) => u.includes("/history?"))).toBe(false);
+  });
+
+  it("pushes History popover 'File before' / 'File after' onto the same panel blobHistory stack without spawning duplicate splits", async () => {
+    const r0 = "9".repeat(40);
+    const r1 = "8".repeat(40);
+    const r2 = "7".repeat(40);
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, activeCommit: null });
+    const panelId = openBlobPanel("src/widget.ts", r0, 1);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/blame")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/widget.ts",
+              rev: r0,
+              from: 1,
+              to: 1,
+              ignoredRevs: 0,
+              ignoredUnavailable: 0,
+              ignoredInvalid: 0,
+              ignoreList: null,
+              history: "full",
+              lines: [
+                {
+                  line: 1,
+                  originalLine: 1,
+                  oid: r1,
+                  short: "8888888",
+                  author: "Ann",
+                  authorTime: "2026-06-01T00:00:00Z",
+                  summary: "r1 change",
+                  pathAtCommit: "src/widget.ts",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/history?")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/widget.ts",
+              truncated: false,
+              history: "full",
+              commits: [
+                {
+                  oid: r1,
+                  short: "8888888",
+                  author: "Ann",
+                  date: "2026-06-01T00:00:00Z",
+                  subject: "r1 change",
+                  path: "src/widget.ts",
+                  parent: r2,
+                  status: "modified",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/blob?")) {
+          const reqRev = new URL(url, "http://localhost").searchParams.get("rev") ?? r0;
+          return new Response(
+            JSON.stringify({
+              ...blobData,
+              rev: reqRev,
+              oid: reqRev,
+              lines: [`// rev ${reqRev.slice(0, 7)}`],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ files: [], revs: { left: "x", right: r0 }, whitespaceOnly: false }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+    await screen.findByText((_c, n) => n?.textContent === "// rev 9999999");
+
+    // Step 1: Blame gutter "View file at this commit" -> stack [r0, r1]
+    fireEvent.click(screen.getByRole("button", { name: "Blame" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View file at this commit" }));
+    await screen.findByText((_c, n) => n?.textContent === "// rev 8888888");
+
+    // Re-selecting 'File after' on r1 (already active) deduplicates instead of pushing [r0, r1, r1]
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "File after" }));
+    expect(
+      useUi
+        .getState()
+        .panels.panels.find((p) => p.id === panelId)
+        ?.blobHistory?.stack.map((v) => v.rev),
+    ).toEqual([r0, r1]);
+
+    // Step 2: Open History popover inside BlobPane and click "File before" -> stack [r0, r1, r2], still 1 blob panel!
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    fireEvent.click(await screen.findByRole("button", { name: "File before" }));
+    await screen.findByText((_c, n) => n?.textContent === "// rev 7777777");
+
+    const blobPanels = useUi.getState().panels.panels.filter((p) => p.kind === "blob");
+    expect(blobPanels).toHaveLength(1);
+    expect(blobPanels[0]!.blobHistory?.stack.map((v) => v.rev)).toEqual([r0, r1, r2]);
+    expect(blobPanels[0]!.blobHistory?.at).toBe(2);
+
+    // Back twice returns cleanly to r1 then r0
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText((_c, n) => n?.textContent === "// rev 8888888");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByText((_c, n) => n?.textContent === "// rev 9999999");
+  });
+
+  it("opens the blamed commit or steps to the version that introduced a line from BlobPane's blame gutter, and toggles via toggleBlameGutter", async () => {
+    const snapOid = "f".repeat(40);
+    const introOid = "b".repeat(40);
+    const parentOid = "a".repeat(40);
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const panelId = openBlobPanel("src/widget.ts", snapOid, 2);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/blame")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/widget.ts",
+              rev: snapOid,
+              from: 1,
+              to: 3,
+              ignoredRevs: 0,
+              ignoredUnavailable: 0,
+              ignoredInvalid: 0,
+              ignoreList: null,
+              history: "full",
+              lines: [
+                {
+                  line: 1,
+                  originalLine: 10,
+                  oid: introOid,
+                  short: "bbbbbbb",
+                  author: "Bob",
+                  authorTime: "2026-06-01T00:00:00Z",
+                  summary: "introduce widget line",
+                  pathAtCommit: "src/legacy-widget.ts",
+                  previous: { oid: parentOid, path: "src/legacy-widget.ts" },
+                },
+                {
+                  line: 2,
+                  originalLine: 2,
+                  oid: snapOid,
+                  short: "fffffff",
+                  author: "Fran",
+                  authorTime: "2026-06-02T00:00:00Z",
+                  summary: "touch line 2 at snap",
+                  pathAtCommit: "src/widget.ts",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/history?")) {
+          return new Response(
+            JSON.stringify({
+              path: "src/widget.ts",
+              truncated: false,
+              history: "full",
+              commits: [
+                {
+                  oid: snapOid,
+                  short: "fffffff",
+                  author: "Fran",
+                  date: "2026-06-02T00:00:00Z",
+                  subject: "touch line 2 at snap",
+                  path: "src/widget.ts",
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/blob?")) {
+          const parsed = new URL(url, "http://localhost");
+          const reqRev = parsed.searchParams.get("rev") ?? snapOid;
+          const reqPath = parsed.searchParams.get("path") ?? "src/widget.ts";
+          return new Response(
+            JSON.stringify({
+              ...blobData,
+              path: reqPath,
+              rev: reqRev,
+              oid: reqRev,
+              lines:
+                reqRev === introOid ? ["// at intro commit", "const intro = 1;"] : blobData.lines,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ files: [], revs: { left: "x", right: snapOid }, whitespaceOnly: false }),
+          { status: 200 },
+        );
+      }),
+    );
+
+    const { toggleBlameGutter } = await import("../store.ts");
+    renderWithData(<BlobPane panelId={panelId} />, { session });
+    await screen.findByRole("table");
+
+    // `b` (toggleBlameGutter) toggles the active BlobPane's blame gutter
+    act(() => toggleBlameGutter());
+    const shaBtn = await screen.findByRole("button", { name: "bbbbbbb" });
+    expect(shaBtn).toBeTruthy();
+
+    // Only the block from an older commit (introOid !== snapOid) offers "View file at this commit"
+    const viewAtBtns = screen.getAllByRole("button", { name: "View file at this commit" });
+    expect(viewAtBtns).toHaveLength(1);
+
+    // Clicking "View file at this commit" steps BlobPane's own visit stack to introOid
+    fireEvent.click(viewAtBtns[0]!);
+    await screen.findByText((_c, n) => n?.textContent === "// at intro commit");
+    expect(screen.getByText("@bbbbbbb")).toBeTruthy();
+
+    // Back returns to @fffffff, and clicking the SHA opens introOid in CommitViewer focused on line 10
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await waitFor(() => expect(screen.getByText("@fffffff")).toBeTruthy());
+    fireEvent.click(await screen.findByRole("button", { name: "bbbbbbb" }));
+    expect(useUi.getState().activeCommit).toMatchObject({
+      owner: "octo",
+      repo: "purr",
+      oid: introOid,
+      path: "src/legacy-widget.ts",
+      focus: { path: "src/legacy-widget.ts", line: 10 },
+    });
+  });
+});
