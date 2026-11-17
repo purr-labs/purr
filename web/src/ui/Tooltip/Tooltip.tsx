@@ -158,6 +158,19 @@ const isNestedTriggerEvent = (event: SyntheticEvent): boolean => {
   return nearestTrigger !== null && nearestTrigger !== event.currentTarget;
 };
 
+/**
+ * True for focus the browser would not draw a ring for: a mouse click on
+ * the trigger, or a popover handing focus back to the trigger that opened
+ * it after a pointer pick. Only keyboard focus (`:focus-visible`) opens a
+ * description; otherwise a toolbar button's tip, opened by the focus its
+ * own popover returned, stays up while the pointer works elsewhere, sitting
+ * over (and swallowing clicks on) whatever lies beneath it. Only an element
+ * that really holds focus is asked: a synthetic `focus` event dispatched on
+ * an unfocused node (as tests do) carries no modality to read.
+ */
+const isFocusWithoutRing = (target: EventTarget): boolean =>
+  target instanceof Element && target.matches(":focus") && !target.matches(":focus-visible");
+
 /** Composes an arbitrary number of refs into one callback ref. */
 const composeRefs =
   <T,>(...refs: ReadonlyArray<Ref<T> | undefined>): RefCallback<T> =>
@@ -243,6 +256,7 @@ export const Tooltip = ({
 
   const onFocus = (event: ReactFocusEvent<HTMLElement>): void => {
     if (isNestedTriggerEvent(event)) return;
+    if (isFocusWithoutRing(event.target)) return;
     triggerProps.onFocus();
   };
 

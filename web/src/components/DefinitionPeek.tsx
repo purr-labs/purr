@@ -1749,8 +1749,16 @@ export const useDefinitionPeek = (
       if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
+      // A ⌘-click lands on the underline ⌘-hover drew. A synthetic underline
+      // is our own span, and clearing it detaches it, so the token is
+      // resolved from the element it sat in.
+      const underline = hoverRef.current?.synthetic ? hoverRef.current.element : null;
+      const target =
+        underline && event.target instanceof Node && underline.contains(event.target)
+          ? underline.parentNode
+          : event.target;
       callbacksRef.current.clearHover();
-      const token = resolveTokenFromEventTarget(event.target, event.clientX, event.clientY);
+      const token = resolveTokenFromEventTarget(target, event.clientX, event.clientY);
       if (!token || !callbacksRef.current.verifyTokenAtPoint(token, event.clientX, event.clientY)) {
         return;
       }

@@ -554,6 +554,62 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     }
   });
 
+  // ⌘-hover wraps a plain-text identifier in its own underline span, and a
+  // real click lands on that span. The click cleared the underline (detaching
+  // the span) before resolving the token from the click's target, so ⌘-click
+  // did nothing until a click happened to land without an underline drawn.
+  it("⌘-click on the underline ⌘-hover drew opens the peek", () => {
+    renderDiffPane((c) => {
+      c.setQueryData(
+        definitionKey(fixtureRef, "unbound", {
+          commit: "head-sha-222",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/review/scheduler.ts",
+          line: 10,
+          column: 21,
+        }),
+        { name: "attempt", complete: true, candidates: [] } satisfies DefinitionPayload,
+      );
+    });
+    const addCell = document.querySelectorAll<HTMLElement>("td[data-code-cell]")[1]!;
+    Object.defineProperty(document, "caretPositionFromPoint", {
+      configurable: true,
+      value: () => {
+        const w = document.createTreeWalker(addCell, NodeFilter.SHOW_TEXT);
+        let n: Node | null = w.nextNode();
+        while (n && !n.textContent?.includes("attempt")) n = w.nextNode();
+        const text = n?.textContent ?? "";
+        return { offsetNode: n, offset: text.indexOf("attempt") + 2, getClientRect: () => null };
+      },
+    });
+    Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({
+        left: 140,
+        right: 190,
+        top: 10,
+        bottom: 28,
+        width: 50,
+        height: 18,
+        x: 140,
+        y: 10,
+        toJSON: () => ({}),
+      }),
+    });
+    try {
+      fireEvent.mouseMove(addCell, { metaKey: true, clientX: 160, clientY: 18 });
+      const underline = addCell.querySelector<HTMLElement>("[data-def-hover]")!;
+      expect(underline.textContent).toBe("attempt");
+      // A real click lands on the innermost node under the pointer: the underline.
+      fireEvent.click(underline, { metaKey: true, clientX: 160, clientY: 18 });
+      expect(screen.queryByRole("dialog", { name: "Definition of attempt" })).toBeTruthy();
+    } finally {
+      Reflect.deleteProperty(Range.prototype, "getBoundingClientRect");
+      Reflect.deleteProperty(document, "caretPositionFromPoint");
+    }
+  });
+
   it("uses snapshotApi in definitionQuery with rev, side, and snapshot pin query param (F1)", async () => {
     const fetchMock = vi.fn(() =>
       Promise.resolve(

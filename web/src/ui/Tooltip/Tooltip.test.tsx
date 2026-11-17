@@ -34,6 +34,22 @@ const setViewport = (width: number, height: number): void => {
   Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
 };
 
+/**
+ * Pins whether a focused element shows a focus ring. jsdom guesses
+ * `:focus-visible` from the events earlier tests happened to dispatch, so a
+ * test about focus modality says which one it means.
+ */
+const stubFocusRing = (visible: boolean): void => {
+  vi.spyOn(HTMLElement.prototype, "matches").mockImplementation(function (
+    this: HTMLElement,
+    selector: string,
+  ) {
+    // The spy sits on HTMLElement; Element still holds the real `matches`.
+    if (selector !== ":focus-visible") return Element.prototype.matches.call(this, selector);
+    return visible && Element.prototype.matches.call(this, ":focus");
+  });
+};
+
 // Mirrors FilePane.tsx's file row: an outer Tooltip on the row's own <li>
 // (hover-only — an <li> isn't natively focusable) wrapping a second, inner
 // Tooltip on a nested <span> (the comment-count badge).
@@ -85,6 +101,8 @@ const SuppressedHarness = ({ suppressed }: { suppressed: boolean }): ReactNode =
 );
 
 describe("Tooltip", () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it("does not render until hovered or focused", () => {
     render(
       <Tooltip content="Hint">
@@ -212,6 +230,33 @@ describe("Tooltip", () => {
       </Tooltip>,
     );
     fireEvent.focus(screen.getByRole("button"));
+    expect(screen.getByRole("tooltip").textContent).toBe("Hint");
+  });
+
+  // A popover picked with the mouse hands focus back to its trigger, with no
+  // focus ring. Opening the trigger's tip on that focus left it up (focus
+  // exempts it from pointer-away dismissal) over the blob pane's header,
+  // swallowing clicks on its Blame button. jsdom matches `:focus-visible`
+  // for any focus, so the pointer modality is stubbed.
+  it("focus without a focus ring (a click, a popover's returned focus) does not open it", () => {
+    stubFocusRing(false);
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    act(() => screen.getByRole("button").focus());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("keyboard focus (with a focus ring) opens it", () => {
+    stubFocusRing(true);
+    render(
+      <Tooltip content="Hint">
+        <button>Trigger</button>
+      </Tooltip>,
+    );
+    act(() => screen.getByRole("button").focus());
     expect(screen.getByRole("tooltip").textContent).toBe("Hint");
   });
 
@@ -696,6 +741,7 @@ describe("Tooltip", () => {
           <button>Trigger</button>
         </Tooltip>,
       );
+      stubFocusRing(true);
       const button = screen.getByRole("button");
       act(() => button.focus());
       expect(screen.getByRole("tooltip")).toBeTruthy();
