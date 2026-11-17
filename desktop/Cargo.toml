@@ -1,6 +1,6 @@
 [package]
 name = "purr-desktop"
-version = "0.2.0"
+version = "0.2.1"
 description = "purr's desktop shell: a native window over the server"
 edition = "2021"
 publish = false
