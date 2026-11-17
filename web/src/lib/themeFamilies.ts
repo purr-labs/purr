@@ -23,6 +23,7 @@ export interface ThemeFamily {
 // Order matters: it is the render order of the picker's swatch grid (§3.8).
 export const LIGHT_FAMILIES = [
   { id: "purr-light", name: "Purr Light", mode: "light" },
+  { id: "purrcelain", name: "Purrcelain", mode: "light" },
   { id: "github-light", name: "GitHub Light", mode: "light" },
   { id: "paper", name: "Paper", mode: "light" },
   { id: "frost", name: "Frost", mode: "light" },
@@ -32,6 +33,7 @@ export const LIGHT_FAMILIES = [
 
 export const DARK_FAMILIES = [
   { id: "purr-dark", name: "Purr Dark", mode: "dark" },
+  { id: "purrgatory", name: "Purrgatory", mode: "dark" },
   { id: "github-dark", name: "GitHub Dark", mode: "dark" },
   { id: "ink", name: "Ink", mode: "dark" },
   { id: "nord", name: "Nord", mode: "dark" },

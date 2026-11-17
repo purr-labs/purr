@@ -44,6 +44,52 @@
   --hl-tag: #0d6658;
 }
 
+/* Purrcelain (kiln-fired kaolin & celadon glaze): crisp glazed bone-china
+   canvas (`#fbfdfc`) with misty celadon stoneware rails (`#ebf2ef`) and
+   vitrified white raised sheets (`#ffffff`), Qinghua cobalt primary CTAs
+   (`#134ec2`) and vivid cobalt accents (`#1554cf`), pinned celadon/blush
+   diff washes, and high-chroma ceramic overglaze syntax hues (`--hl-fn` Qinghua
+   cobalt `#0e50c4`, `--hl-type` kintsugi ochre `#725200`, `--hl-attr` imperial
+   orchid `#7d22c2`, rouge-de-fer `--hl-keyword` `#c41e2e`, celadon-jade
+   `--hl-string` `#0b6c42`, kiln-terracotta `--hl-builtin` `#a62f00`, and
+   peacock-turquoise `--hl-tag` `#076678`). */
+[data-theme="light"][data-theme-family="purrcelain"] {
+  --bg: #fbfdfc;
+  --bg-sunken: #ebf2ef;
+  --bg-raised: #ffffff;
+  --border: #bfd0ca;
+  --border-muted: #d7e3df;
+  --text: #121b1e;
+  --text-muted: #4a5d63;
+  --accent: #1554cf;
+  --accent-fg: #ffffff;
+  --primary: #134ec2;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
+  --green: #0e7750;
+  --red: #c82028;
+  --yellow: #855600;
+  --purple: #7c34b5;
+  --green-fg: #ffffff;
+  --red-fg: #ffffff;
+  --add-bg: #e7f9f0;
+  --add-gutter: #c8f0dc;
+  --add-emph: #b4e9cf;
+  --del-bg: #fdeced;
+  --del-gutter: #fad6d8;
+  --del-emph: #f8c6c9;
+  --hl-keyword: #c41e2e;
+  --hl-fn: #0e50c4;
+  --hl-type: #725200;
+  --hl-attr: #7d22c2;
+  --hl-string: #0b6c42;
+  --hl-builtin: #a62f00;
+  --hl-comment: #506268;
+  --hl-tag: #076678;
+}
+
 /* Tint-only: every other token in this family already resolves correctly
    from the :root mode default above (both target <html>); this block just
    re-pins GitHub's own fixed hex over the shared derivation so the GitHub Light
@@ -226,6 +272,54 @@
   --hl-builtin: #ff9757;
   --hl-comment: #969fb2;
   --hl-tag: #70e6cc;
+}
+
+/* Purrgatory (volcanic basalt, ash & smoldering ember): scorched basalt-soot
+   canvas (`#191316`) over abyssal obsidian rails (`#110c0e`) and warm cinder
+   stone (`#241b20`), burnished forge-copper primary CTAs (`#c4511d`) and
+   molten hearth-ember accents (`#f69653`), pinned spectral-jade and hellfire
+   diff washes, and liminal flame/incense syntax hues (`--hl-fn` molten ember
+   `#ffa86e`, `--hl-type` ghostfire cyan `#6ee0d6`, `--hl-attr` incense
+   amethyst `#dfa8ff`, hellfire rose `--hl-keyword` `#ff7885`, brimstone gold
+   `--hl-string` `#f2cf68`, cinder-magenta `--hl-builtin` `#ff91c5`, and
+   phosphor soul-mint `--hl-tag` `#82e5a5`). */
+[data-theme="dark"][data-theme-family="purrgatory"] {
+  --bg: #191316;
+  --bg-sunken: #110c0e;
+  --bg-raised: #241b20;
+  --border: #46343d;
+  --border-muted: #31242b;
+  --text: #f3eae6;
+  --text-muted: #b49fa7;
+  --accent: #f69653;
+  --accent-fg: #191316;
+  --accent-hover-mix: #ffffff;
+  --primary: #c4511d;
+  --primary-fg: #ffffff;
+  --primary-hover-mix: #000000;
+  --comment-pin-bg: var(--primary);
+  --comment-pin-fg: var(--primary-fg);
+  --green: #5dc982;
+  --red: #ff6e7a;
+  --yellow: #ebd059;
+  --purple: #cf9eff;
+  --green-fg: #110c0e;
+  --red-fg: #191316;
+  --green-hover-mix: #ffffff;
+  --add-bg: #11261b;
+  --add-gutter: #183d29;
+  --add-emph: #1e4b32;
+  --del-bg: #2e141a;
+  --del-gutter: #52202a;
+  --del-emph: #5e2430;
+  --hl-keyword: #ff7885;
+  --hl-fn: #ffa86e;
+  --hl-type: #6ee0d6;
+  --hl-attr: #dfa8ff;
+  --hl-string: #f2cf68;
+  --hl-builtin: #ff91c5;
+  --hl-comment: #b49fa7;
+  --hl-tag: #82e5a5;
 }
 
 /* Line and gutter tints only — re-pinning GitHub Dark's fixed hex over the

@@ -393,9 +393,9 @@ const palettes: Palette[] = allFamilies.flatMap((family) =>
 );
 
 describe("theme families: registry shape", () => {
-  it("declares all 15 known family ids, unique", () => {
-    expect(allFamilies).toHaveLength(15);
-    expect(new Set(allFamilies.map((f) => f.id)).size).toBe(15);
+  it("declares all 17 known family ids, unique", () => {
+    expect(allFamilies).toHaveLength(17);
+    expect(new Set(allFamilies.map((f) => f.id)).size).toBe(17);
   });
 
   it("every family — defaults included — has exactly one CSS block, mode-consistent", () => {
@@ -686,8 +686,8 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     );
   });
 
-  it("purr-light and purr-dark pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
-    for (const id of ["purr-light", "purr-dark"]) {
+  it("purr house families pin explicit diff washes and >= 55deg hue separation between --hl-fn, --hl-type, and --hl-attr", () => {
+    for (const id of ["purr-light", "purrcelain", "purr-dark", "purrgatory"]) {
       const block = familyBlocks.find((b) => b.id === id);
       expect(block).toBeTruthy();
       for (const tint of [
