@@ -15,10 +15,17 @@ import type {
 
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
-import { diffKey, movedSinceReviewKey, sessionKey, SNIPPET_CONTEXT } from "../queries.ts";
+import {
+  diffKey,
+  highlightKey,
+  movedSinceReviewKey,
+  sessionKey,
+  SNIPPET_CONTEXT,
+} from "../queries.ts";
 import { openSinceNotice, prTabKey, useUi } from "../store.ts";
 import {
   fixtureRef,
+  makeFile,
   makeLastReview,
   makeSession,
   renderWithData,
@@ -131,6 +138,7 @@ const renderNotice = (
       {
         files: [file],
         whitespaceOnly: false,
+        revs: { left: "aaaa11", right: "head-sha" },
         base: "aaaa11",
         head: "head-sha",
       },
@@ -143,6 +151,23 @@ const widgetDiff = (): [string, DiffFile] => [
   "src/widget.ts",
   diffFile("src/widget.ts", "src/widget.ts", [listedHunk, otherHunk]),
 ];
+
+const seedWidgetHighlights = (client: QueryClient): void => {
+  const lines = Array.from(
+    { length: 15 },
+    (_, idx) => `<span class="hl-fn">line${idx + 1}</span>();`,
+  );
+  client.setQueryData(highlightKey(fixtureRef, "old-blob", "aaaa11", "src/widget.ts"), {
+    blob: "old-blob",
+    language: "typescript",
+    lines,
+  });
+  client.setQueryData(highlightKey(fixtureRef, "new-blob", "head-sha", "src/widget.ts"), {
+    blob: "new-blob",
+    language: "typescript",
+    lines,
+  });
+};
 
 const openPanel = async (chipName: string): Promise<HTMLElement> => {
   fireEvent.click(screen.getByRole("button", { name: chipName }));
@@ -751,6 +776,29 @@ describe("ChangedSinceNotice", () => {
           element.textContent === "Moved to lines 35–40",
       ),
     ).toBeTruthy();
+  });
+
+  it("syntax-highlights changed-since snippets from server blobs and skips generated headFiles", async () => {
+    const client = testClient();
+    seedWidgetHighlights(client);
+    const session = withSignal([entryFor("src/widget.ts")]);
+    session.headFiles = [makeFile("src/widget.ts", { generated: false })];
+    const { unmount } = renderNotice(session, [widgetDiff()], client);
+    const dialog = await openPanel("1 changed since review");
+    await waitFor(() => {
+      expect(dialog.querySelector("[data-excerpt-table] .hl-fn")?.textContent).toBe("line10");
+    });
+    unmount();
+
+    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
+    const genClient = testClient();
+    seedWidgetHighlights(genClient);
+    const genSession = withSignal([entryFor("src/widget.ts")]);
+    genSession.headFiles = [makeFile("src/widget.ts", { generated: true })];
+    renderNotice(genSession, [widgetDiff()], genClient);
+    const genDialog = await openPanel("1 changed since review");
+    expect(await within(genDialog).findByText("reviewedOne();")).toBeTruthy();
+    expect(genDialog.querySelector("[data-excerpt-table] .hl-fn")).toBeNull();
   });
 });
 

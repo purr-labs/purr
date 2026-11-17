@@ -18,7 +18,7 @@ import { flushSync } from "react-dom";
 import { Check, Copy, CornerUpRight, PenLine, Trash2, X } from "lucide-react";
 import { cva, cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
-import type { DiffFile, ReviewThreadPayload } from "@purr/api-types";
+import type { DiffFile, DiffResponse, ReviewThreadPayload } from "@purr/api-types";
 
 import { Badge, Button, EmptyState, HStack, IconButton, Pill, Toggle, Tooltip, Wrap } from "@/ui";
 import {
@@ -36,6 +36,7 @@ import {
   type LineDraftEntry,
   type ResolvedDraft,
 } from "../lib/drafts.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import {
   excerptAround,
   inboxItems,
@@ -426,6 +427,8 @@ const locationLabel = (thread: ReviewThreadPayload): string => {
 const ExcerptView = ({
   thread,
   file,
+  revs,
+  session,
   placement,
   loading,
   error,
@@ -433,6 +436,8 @@ const ExcerptView = ({
   thread: ReviewThreadPayload;
   /** The file's head diff at full context, once loaded. */
   file: DiffFile | null;
+  revs: DiffResponse["revs"] | null;
+  session: SessionWithRanges | undefined;
   /** The thread's position in `file` — null when it has none, undefined while resolving. */
   placement: Placement | null | undefined;
   loading: boolean;
@@ -460,7 +465,7 @@ const ExcerptView = ({
     placement && file
       ? excerptAround(file, placement.side, placement.line, placement.startLine)
       : null;
-  if (live) return <ExcerptTable excerpt={live} />;
+  if (live) return <ExcerptTable excerpt={live} file={file} revs={revs} session={session} />;
   const original = originalExcerpt(thread);
   if (!original) {
     return (
@@ -664,6 +669,8 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
         <ExcerptView
           thread={thread}
           file={file}
+          revs={revs}
+          session={session}
           placement={placement}
           loading={thread.subjectType !== "FILE" && !excerpt.data}
           error={excerpt.isError}
@@ -843,7 +850,11 @@ const LineDraftDetail = ({
       }
       const slice =
         placed && file ? excerptAround(file, placed.side, placed.line, placed.startLine) : null;
-      if (slice) excerptNode = <ExcerptTable excerpt={slice} />;
+      if (slice) {
+        excerptNode = (
+          <ExcerptTable excerpt={slice} file={file} revs={excerpt.data.revs} session={session} />
+        );
+      }
     }
   }
   const canProvideHeadFile = !entry.meta?.scope || entry.meta.scope === "head";

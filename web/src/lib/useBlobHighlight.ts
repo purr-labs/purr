@@ -6,7 +6,7 @@
 // Context, whitespace and view changes never refetch it.
 // Rows render escaped text until it arrives; the swap changes colour only,
 // never height.
-import type { DiffFile, DiffResponse, HighlightPayload, SessionPayload } from "@purr/api-types";
+import type { DiffFile, DiffResponse, HighlightPayload } from "@purr/api-types";
 import { escapeHtml, escapeHtmlWithSwatches, languageFor } from "@purr/highlight";
 import { useQuery, type NotifyOnChangeProps, type UseQueryOptions } from "@tanstack/react-query";
 import { useContext, useDeferredValue, useMemo } from "react";
@@ -26,6 +26,7 @@ import {
 } from "../queries/highlight.ts";
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
+import type { SessionWithRanges } from "./scope.ts";
 
 const NONE: readonly string[] | null = null;
 const HIGHLIGHT_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
@@ -135,6 +136,15 @@ export const useBlobHighlight = (
   return deferred.targetKey === targetKey ? deferred.lines : lines;
 };
 
+export interface UseFileHighlightOptions {
+  /** Scope whose file list carries `generated` metadata (defaults to active UI scope). */
+  scope?: string;
+  /** Whether the caller renders any `del` rows from `left` (defaults to `true`). */
+  needLeft?: boolean;
+  /** Whether the caller renders any `add`/`context` rows from `right` (defaults to `true`). */
+  needRight?: boolean;
+}
+
 /**
  * Both sides' highlighting for a rendered file, at the `revs` of the diff
  * response it came from (none outside any rows). Nothing while
@@ -145,8 +155,9 @@ export const useFileHighlight = (
   file: DiffFile | null | undefined,
   revs: DiffResponse["revs"] | null,
   placeholder: boolean,
-  sessionProp?: SessionPayload,
+  sessionProp?: SessionWithRanges,
   repo?: HighlightRepoRef | null,
+  options?: UseFileHighlightOptions,
 ): { left: readonly string[] | null; right: readonly string[] | null } => {
   const pr = useUi((state) => state.pr);
   const contextValue = useContext(SessionContext);
@@ -154,11 +165,20 @@ export const useFileHighlight = (
   const targetPrKey = pr ? prKey(pr) : null;
   const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
   const session = sessionProp ?? (isMatch ? ctxSession : undefined);
-  const scope = useUi((state) => state.scope);
+  const uiScope = useUi((state) => state.scope);
+  const effectiveScope = options?.scope ?? uiScope;
+  const needLeft = options?.needLeft ?? true;
+  const needRight = options?.needRight ?? true;
+  const displayPath = file?.displayPath ?? "";
   const generated = repo
     ? Boolean(repo.generated)
     : session && file
-      ? fileInScope(session, scope, file.displayPath ?? "")?.generated
+      ? Boolean(
+          (
+            fileInScope(session, effectiveScope, displayPath) ??
+            fileInScope(session, "head", file.path ?? displayPath)
+          )?.generated,
+        )
       : false;
   const canHighlight = repo ? repo.owner !== "" && repo.repo !== "" : Boolean(session);
   const sides = useMemo(
@@ -168,7 +188,7 @@ export const useFileHighlight = (
         : null,
     [canHighlight, file, revs, generated, placeholder],
   );
-  const left = useBlobHighlight(sides?.left ?? null, repo);
-  const right = useBlobHighlight(sides?.right ?? null, repo);
+  const left = useBlobHighlight(needLeft ? (sides?.left ?? null) : null, repo);
+  const right = useBlobHighlight(needRight ? (sides?.right ?? null) : null, repo);
   return useMemo(() => ({ left, right }), [left, right]);
 };

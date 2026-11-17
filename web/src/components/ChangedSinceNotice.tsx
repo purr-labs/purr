@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ChangedSinceReviewEntry,
+  DiffFile,
   DiffHunk,
   DiffLine,
+  DiffResponse,
   MovedSinceReview,
   SessionPayload,
 } from "@purr/api-types";
@@ -17,7 +19,7 @@ import {
 import { css, sva } from "styled-system/css";
 import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
-import { parseScope, sinceScopeOf } from "../lib/scope.ts";
+import { parseScope, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
 import {
   closeSinceNotice,
@@ -499,6 +501,7 @@ const SinceGroup = ({
   onCompareWitness: (witness: MovedSinceReview) => void;
 }): ReactNode => {
   const classes = sinceRecipe();
+  const session = useSession().data;
   const viewPath = group.viewPath;
   const diff = useScopeDiff(group.since, viewPath ?? group.path);
   const parsed = parseScope(group.since);
@@ -564,6 +567,9 @@ const SinceGroup = ({
         key={`${hunk.oldStart}:${hunk.newStart}`}
         since={group.since}
         path={fileKey}
+        file={file ?? null}
+        revs={diff.data?.revs ?? null}
+        session={session}
         hunk={hunk}
         rows={group.viewRows}
       />
@@ -589,11 +595,17 @@ const SinceGroup = ({
 const SinceSnippet = ({
   since,
   path,
+  file,
+  revs,
+  session,
   hunk,
   rows,
 }: {
   since: string;
   path: string;
+  file: DiffFile | null;
+  revs: DiffResponse["revs"] | null;
+  session: SessionWithRanges | undefined;
   hunk: DiffHunk;
   rows: SinceRows;
 }): ReactNode => {
@@ -605,7 +617,13 @@ const SinceSnippet = ({
   return (
     <div className={classes.snippet}>
       <div className={classes.snippetCode}>
-        <ExcerptTable excerpt={{ lines, anchorStart: -1, anchorEnd: -1 }} />
+        <ExcerptTable
+          excerpt={{ lines, anchorStart: -1, anchorEnd: -1 }}
+          file={file}
+          revs={revs}
+          session={session}
+          scope={since}
+        />
       </div>
       <div className={classes.actions}>
         {hidden > 0 && (

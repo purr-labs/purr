@@ -18,7 +18,7 @@ import {
 import { renderWithData } from "../test/fixtures.tsx";
 import { reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { replyDraftKey, setInboxCursor, useUi } from "../store.ts";
+import { lineDraftKey, replyDraftKey, setInboxCursor, useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
 
 const threads = () => [
@@ -679,6 +679,194 @@ describe("InboxPanel excerpt", () => {
       }),
     ]);
     await screen.findByText(/no longer part of the current diff/i);
+  });
+
+  it("syntax-highlights live thread and draft excerpts from server blobs and sanitizes HTML", async () => {
+    const file: DiffFile = {
+      oldPath: "a.ts",
+      oldBlob: "base-blob-a",
+      newBlob: "head-blob-a",
+      path: "a.ts",
+      status: "modified",
+      binary: false,
+      displayPath: "a.ts",
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -1,2 +1,2 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "del", oldNumber: 1, newNumber: null, text: "const oldVal = 1 < 2;" },
+            { type: "add", oldNumber: null, newNumber: 1, text: "const newVal = 2;" },
+            contextRow(2, 2, "return newVal;"),
+          ],
+        },
+      ],
+    };
+    const response: DiffResponse = {
+      files: [file],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/highlight?")) {
+          const isLeft = url.includes("rev=base-sha");
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve(
+                isLeft
+                  ? {
+                      blob: "base-blob-a",
+                      language: "typescript",
+                      lines: [
+                        '<img src=x onerror="alert(1)"><script>alert(1)</script><span class="hl-keyword evil" onclick="alert(1)">const</span> oldVal = <span class="hl-attr">1</span> &lt; <span class="hl-attr">2</span>;',
+                        '<span class="hl-keyword">return</span> newVal;',
+                      ],
+                    }
+                  : {
+                      blob: "head-blob-a",
+                      language: "typescript",
+                      lines: [
+                        '<span class="hl-keyword">const</span> newVal = <span class="hl-attr">2</span>;',
+                        '<span class="hl-keyword">return</span> newVal;',
+                      ],
+                    },
+              ),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                    makeReview({ threads: threads() }))
+                : response,
+            ),
+        });
+      }),
+    );
+
+    const draftKey = lineDraftKey("a.ts", "RIGHT", 1);
+    const result = openInbox({
+      inboxCursor: "T_a",
+      drafts: { [draftKey]: "unsent line note" },
+    });
+
+    await waitFor(() => {
+      const cells = [
+        ...result.container.querySelectorAll("[data-excerpt-table] [data-excerpt-code]"),
+      ];
+      expect(cells).toHaveLength(3);
+      expect(cells[0]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(cells[0]?.querySelector("script")).toBeNull();
+      expect(cells[0]?.querySelector("[onerror]")).toBeNull();
+      expect(cells[0]?.querySelector(".evil")).toBeNull();
+      expect(cells[0]?.querySelector("[onclick]")).toBeNull();
+      expect(cells[1]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(cells[1]?.querySelector(".hl-attr")?.textContent).toBe("2");
+      expect(cells[2]?.querySelector(".hl-keyword")?.textContent).toBe("return");
+    });
+
+    act(() => setInboxCursor(`draft:${draftKey}`));
+    await waitFor(() => {
+      const draftCells = [
+        ...result.container.querySelectorAll("[data-excerpt-table] [data-excerpt-code]"),
+      ];
+      expect(draftCells).toHaveLength(3);
+      expect(draftCells[1]?.querySelector(".hl-keyword")?.textContent).toBe("const");
+      expect(draftCells[2]?.querySelector(".hl-keyword")?.textContent).toBe("return");
+    });
+  });
+
+  it("skips blob highlighting for generated files and for unused diff sides", async () => {
+    const file: DiffFile = {
+      oldPath: "a.ts",
+      oldBlob: "base-blob-a",
+      newBlob: "head-blob-a",
+      path: "a.ts",
+      status: "modified",
+      binary: false,
+      displayPath: "a.ts",
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -1,1 +1,2 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "add", oldNumber: null, newNumber: 1, text: "const addedOnly = 1;" },
+            contextRow(1, 2, "return addedOnly;"),
+          ],
+        },
+      ],
+    };
+    const response: DiffResponse = {
+      files: [file],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    };
+    const highlightUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/highlight?")) {
+          highlightUrls.push(url);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                blob: "head-blob-a",
+                language: "typescript",
+                lines: [
+                  '<span class="hl-keyword">const</span> addedOnly = 1;',
+                  '<span class="hl-keyword">return</span> addedOnly;',
+                ],
+              }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                    makeReview({ threads: threads() }))
+                : response,
+            ),
+        });
+      }),
+    );
+
+    // 1. Generated file in session.headFiles: zero /highlight requests, plain escaped text
+    const generatedSession = makeSession({
+      headFiles: [makeFile("a.ts", { generated: true })],
+    });
+    const genResult = openInbox({ inboxCursor: "T_a" }, threads(), generatedSession);
+    await screen.findByText("const addedOnly = 1;");
+    expect(highlightUrls).toEqual([]);
+    expect(genResult.container.querySelector("[data-excerpt-table] .hl-keyword")).toBeNull();
+    genResult.unmount();
+
+    // 2. Non-generated file with no del rows: fetches only head-sha, never base-sha
+    queryClient.clear();
+    const normalSession = makeSession({
+      headFiles: [makeFile("a.ts", { generated: false })],
+    });
+    const normalResult = openInbox({ inboxCursor: "T_a" }, threads(), normalSession);
+    await waitFor(() => {
+      expect(
+        normalResult.container.querySelector("[data-excerpt-table] .hl-keyword")?.textContent,
+      ).toBe("const");
+    });
+    expect(highlightUrls).toHaveLength(1);
+    expect(highlightUrls[0]).toContain("rev=head-sha");
   });
 });
 
