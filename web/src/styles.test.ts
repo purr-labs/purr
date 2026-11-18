@@ -1189,10 +1189,10 @@ describe("Phase 7 — shell scoping and overlay scrollbars (spec §3.3, §3.5)",
     expect(css).not.toContain("backdrop-filter");
   });
 
-  it("gives macOS desktop a 52px unified toolbar with concentric corner padding, restores 16px in fullscreen, and dims when inactive", () => {
+  it("gives macOS desktop a 40px toolbar matching the compact title-bar band, clears the traffic lights, restores 16px in fullscreen, and dims when inactive", () => {
     const macRule = ruleBody('html[data-shell="desktop"][data-platform="macos"]', tokensCss);
-    expect(macRule).toMatch(/--toolbar-h:\s*52px/);
-    expect(macRule).toMatch(/--toolbar-pad-start:\s*88px/);
+    expect(macRule).toMatch(/--toolbar-h:\s*40px/);
+    expect(macRule).toMatch(/--toolbar-pad-start:\s*84px/);
     expect(macRule).toMatch(/--toolbar-pad-end:\s*var\(--space-6\)/);
     expect(
       ruleBody('html[data-shell="desktop"][data-platform="macos"][data-fullscreen]', tokensCss),

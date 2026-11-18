@@ -43,21 +43,21 @@ libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "NSAlert",
   "NSAppearance",
   "NSApplication",
   "NSButton",
   "NSControl",
+  "NSImage",
   "NSResponder",
-  "NSView",
+  "NSToolbar",
   "NSWindow",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSArray",
-  "NSGeometry",
-  "NSNotification",
+  "NSData",
   "NSOperation",
   "NSString",
-  "NSThread",
   "block2",
 ] }
 

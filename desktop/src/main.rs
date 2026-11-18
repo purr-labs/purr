@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alert;
 mod menu;
 mod redact;
 mod sidecar;
@@ -430,214 +431,46 @@ pub(crate) fn apply_window_theme(window: &WebviewWindow, theme: Option<Theme>) {
     });
 }
 
-/// Centers the macOS traffic-light buttons synchronously inside Purr's 52px
-/// (`NSWindowToolbarStyleUnified`) toolbar (`x = 20pt`, `y_center = 26pt`).
+/// Gives the macOS window an empty, transparent `NSToolbar` in the compact
+/// unified style, so AppKit itself lays out a 40pt title-bar band and places
+/// the traffic lights in it: about 12pt from the left edge, centred in the
+/// band, on every resize, focus change and fullscreen transition. Placing the
+/// buttons by hand needs observers for each of those and drifts between macOS
+/// releases, which move AppKit's own offsets; this is the toolbar Electron's
+/// `hiddenInset` uses too.
 ///
-/// Called directly from synchronous `NSNotificationCenter` observers during
-/// AppKit's layout pass (`NSViewFrameDidChangeNotification` on `NSTitlebarContainerView`
-/// and `NSWindowDidResizeNotification`) with a re-entrancy guard, so AppKit
-/// never composites an intermediate frame with default `(7, 7)` traffic-light positions.
+/// Purr's `Toolbar` stays inline with the buttons: the page runs under the
+/// transparent title bar (`titleBarStyle: "Overlay"` gives a full-size content
+/// view), and on macOS `--toolbar-h` matches the 40pt band
+/// (web/src/styles/tokens.css). Runs on the main thread, from `setup`.
 #[cfg(target_os = "macos")]
-unsafe fn layout_macos_traffic_lights_now(ns_window: &objc2_app_kit::NSWindow) {
-    use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
-    use objc2_foundation::NSPoint;
-    use std::cell::Cell;
+fn install_macos_toolbar(window: &WebviewWindow) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSTitlebarSeparatorStyle, NSToolbar, NSWindow, NSWindowToolbarStyle};
 
-    const TOOLBAR_HEIGHT: f64 = 52.0;
-    // 14pt `NSWindowButton` carries a 1pt inset around the 12pt traffic-light circle,
-    // so `origin.x = 19` places the red light's visual edge at `x = 20pt` (`y = 20pt`
-    // from top and bottom inside `52pt` — exact 3-edge concentricity).
-    const MARGIN_X: f64 = 19.0;
-
-    thread_local! {
-        static IN_LAYOUT: Cell<bool> = const { Cell::new(false) };
-    }
-    if IN_LAYOUT.with(|flag| flag.replace(true)) {
-        return;
-    }
-    struct ResetGuard;
-    impl Drop for ResetGuard {
-        fn drop(&mut self) {
-            IN_LAYOUT.with(|flag| flag.set(false));
-        }
-    }
-    let _guard = ResetGuard;
-
-    if ns_window
-        .styleMask()
-        .contains(NSWindowStyleMask::FullScreen)
-    {
-        return;
-    }
-
-    let Some(close) = ns_window.standardWindowButton(NSWindowButton::CloseButton) else {
+    let Some(mtm) = MainThreadMarker::new() else {
+        log::warn!("the window toolbar is set up on the main thread only");
         return;
     };
-    let Some(miniaturize) = ns_window.standardWindowButton(NSWindowButton::MiniaturizeButton)
-    else {
-        return;
-    };
-    let zoom = ns_window.standardWindowButton(NSWindowButton::ZoomButton);
-
-    let Some(titlebar_view) = close.superview() else {
-        return;
-    };
-    let Some(container) = titlebar_view.superview() else {
-        return;
-    };
-
-    let close_rect = close.frame();
-    let mini_rect = miniaturize.frame();
-    let space_between = if (mini_rect.origin.x - close_rect.origin.x) > 0.0 {
-        mini_rect.origin.x - close_rect.origin.x
-    } else {
-        20.0
-    };
-
-    let target_container_y = ns_window.frame().size.height - TOOLBAR_HEIGHT;
-    let mut container_rect = container.frame();
-    if (container_rect.size.height - TOOLBAR_HEIGHT).abs() > 0.01
-        || (container_rect.origin.y - target_container_y).abs() > 0.01
-    {
-        container_rect.size.height = TOOLBAR_HEIGHT;
-        container_rect.origin.y = target_container_y;
-        container.setFrame(container_rect);
-    }
-
-    let btn_y = (TOOLBAR_HEIGHT - close_rect.size.height) / 2.0;
-    let set_origin_if_needed = |btn: &objc2_app_kit::NSButton, target_x: f64| {
-        let origin = btn.frame().origin;
-        if (origin.x - target_x).abs() > 0.01 || (origin.y - btn_y).abs() > 0.01 {
-            btn.setFrameOrigin(NSPoint::new(target_x, btn_y));
-        }
-    };
-    set_origin_if_needed(&close, MARGIN_X);
-    set_origin_if_needed(&miniaturize, MARGIN_X + space_between);
-    if let Some(zoom) = zoom {
-        set_origin_if_needed(&zoom, MARGIN_X + 2.0 * space_between);
-    }
-}
-
-/// Installs synchronous AppKit observers on `NSWindow` and `NSTitlebarContainerView`
-/// so traffic-light positions hold rock-steady on every live-resize frame and
-/// fullscreen exit without any asynchronous GCD / event-loop frame lag.
-#[cfg(target_os = "macos")]
-fn install_macos_traffic_light_observers(window: &WebviewWindow) {
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-    use objc2_app_kit::{
-        NSViewFrameDidChangeNotification, NSWindow, NSWindowButton,
-        NSWindowDidBecomeKeyNotification, NSWindowDidExitFullScreenNotification,
-        NSWindowDidResignKeyNotification, NSWindowDidResizeNotification,
-        NSWindowWillExitFullScreenNotification,
-    };
-    use objc2_foundation::{NSNotification, NSNotificationCenter};
-    use std::ptr::NonNull;
-
     let Ok(ptr) = window.ns_window() else {
         return;
     };
     if ptr.is_null() {
         return;
     }
-    unsafe {
-        let ns_window: &NSWindow = &*ptr.cast::<NSWindow>();
-        layout_macos_traffic_lights_now(ns_window);
-
-        let center = NSNotificationCenter::defaultCenter();
-        let win_addr = ptr as usize;
-
-        if let Some(close) = ns_window.standardWindowButton(NSWindowButton::CloseButton) {
-            if let Some(titlebar_view) = close.superview() {
-                if let Some(container) = titlebar_view.superview() {
-                    container.setPostsFrameChangedNotifications(true);
-                    let container_obj: &AnyObject = container.as_ref();
-                    let block = RcBlock::new(move |_note: NonNull<NSNotification>| {
-                        let w: &NSWindow = &*(win_addr as *const NSWindow);
-                        layout_macos_traffic_lights_now(w);
-                    });
-                    std::mem::forget(center.addObserverForName_object_queue_usingBlock(
-                        Some(NSViewFrameDidChangeNotification),
-                        Some(container_obj),
-                        None,
-                        &block,
-                    ));
-
-                    // Hide the titlebar container right as fullscreen exits (matching
-                    // Electron's `NotifyWindowWillLeaveFullScreen`) so buttons don't
-                    // jump during the Space transition animation, then restore on exit.
-                    let win_obj: &AnyObject = ns_window.as_ref();
-                    let will_exit_block = RcBlock::new(move |_note: NonNull<NSNotification>| {
-                        let w: &NSWindow = &*(win_addr as *const NSWindow);
-                        if let Some(c) = w.standardWindowButton(NSWindowButton::CloseButton) {
-                            if let Some(tb) = c.superview() {
-                                if let Some(cont) = tb.superview() {
-                                    cont.setHidden(true);
-                                }
-                            }
-                        }
-                    });
-                    std::mem::forget(center.addObserverForName_object_queue_usingBlock(
-                        Some(NSWindowWillExitFullScreenNotification),
-                        Some(win_obj),
-                        None,
-                        &will_exit_block,
-                    ));
-
-                    let did_exit_block = RcBlock::new(move |_note: NonNull<NSNotification>| {
-                        let w: &NSWindow = &*(win_addr as *const NSWindow);
-                        if let Some(c) = w.standardWindowButton(NSWindowButton::CloseButton) {
-                            if let Some(tb) = c.superview() {
-                                if let Some(cont) = tb.superview() {
-                                    cont.setHidden(false);
-                                }
-                            }
-                        }
-                        layout_macos_traffic_lights_now(w);
-                    });
-                    std::mem::forget(center.addObserverForName_object_queue_usingBlock(
-                        Some(NSWindowDidExitFullScreenNotification),
-                        Some(win_obj),
-                        None,
-                        &did_exit_block,
-                    ));
-                }
-            }
-        }
-
-        let win_obj: &AnyObject = ns_window.as_ref();
-        for name in [
-            NSWindowDidResizeNotification,
-            NSWindowDidBecomeKeyNotification,
-            NSWindowDidResignKeyNotification,
-        ] {
-            let block = RcBlock::new(move |_note: NonNull<NSNotification>| {
-                let w: &NSWindow = &*(win_addr as *const NSWindow);
-                layout_macos_traffic_lights_now(w);
-            });
-            std::mem::forget(center.addObserverForName_object_queue_usingBlock(
-                Some(name),
-                Some(win_obj),
-                None,
-                &block,
-            ));
-        }
-    }
+    // SAFETY: `ns_window` is the live NSWindow behind `window`, used on the main thread.
+    let ns_window: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+    let toolbar = NSToolbar::new(mtm);
+    ns_window.setToolbar(Some(&toolbar));
+    ns_window.setToolbarStyle(NSWindowToolbarStyle::UnifiedCompact);
+    ns_window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::None);
 }
 
 /// Syncs `NSWindow`'s native fullscreen and focus state onto `<html>` attributes
-/// on macOS, and ensures traffic-light centering is up to date.
+/// on macOS.
 fn sync_macos_window_chrome(window: &WebviewWindow) {
     #[cfg(target_os = "macos")]
     {
-        let win = window.clone();
-        let _ = window.run_on_main_thread(move || unsafe {
-            if let Ok(ptr) = win.ns_window() {
-                if !ptr.is_null() {
-                    layout_macos_traffic_lights_now(&*ptr.cast::<objc2_app_kit::NSWindow>());
-                }
-            }
-        });
         let fullscreen = window.is_fullscreen().unwrap_or(false);
         let focused = window.is_focused().unwrap_or(true);
         let script = format!(
@@ -764,7 +597,7 @@ fn main() {
 
             #[cfg(target_os = "macos")]
             {
-                install_macos_traffic_light_observers(&window);
+                install_macos_toolbar(&window);
                 let win_for_events = window.clone();
                 window.on_window_event(move |event| {
                     if matches!(

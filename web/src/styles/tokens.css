@@ -327,16 +327,18 @@
   --chip-cluster-offset: 8px;
 }
 
-/* On macOS the native title bar is overlaid (`TitleBarStyle::Overlay`) onto a
-   52px (`NSWindowToolbarStyleUnified`) toolbar with traffic lights centered at
-   `x = 20pt`, `y_center = 26pt`. Reserve 88px leading space when windowed (72px
-   traffic lights + 16px gap) and 16px trailing space so controls and focus
-   rings clear Sonoma/Sequoia and Tahoe continuous-squircle window corners. In
-   native fullscreen (`data-fullscreen`), traffic lights move to the menu bar so
-   both ends match at 16px. */
+/* On macOS the page runs under the transparent title bar (`TitleBarStyle::Overlay`),
+   whose empty compact toolbar (`NSWindowToolbarStyleUnifiedCompact`,
+   desktop/src/main.rs) is a 40pt band where AppKit places the traffic lights,
+   about 12pt from the left and centred. The toolbar is that band's height, so its
+   controls sit inline with the lights. Reserve 84px leading space when windowed
+   (the lights end near 72px on Tahoe, then a 12px gap) and 16px trailing space so
+   controls and focus rings clear the rounded window corners. In native fullscreen
+   (`data-fullscreen`), traffic lights move to the menu bar so both ends match at
+   16px. */
 html[data-shell="desktop"][data-platform="macos"] {
-  --toolbar-h: 52px;
-  --toolbar-pad-start: 88px;
+  --toolbar-h: 40px;
+  --toolbar-pad-start: 84px;
   --toolbar-pad-end: var(--space-6);
 }
 

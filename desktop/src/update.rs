@@ -32,10 +32,9 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use tauri::{AppHandle, Manager, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use crate::redact;
+use crate::alert::{self, Alert, Icon, Kind};
 use crate::sidecar::{self, Server};
 
 /// Public Cloudflare R2 custom domain hosting Purr releases.
@@ -255,9 +254,11 @@ fn manifest_endpoint(base: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn available_message(version: &str) -> String {
-    format!("purr {} is available.", version.trim_start_matches('v'))
+fn available_heading(version: &str) -> String {
+    format!("purr {} is available", version.trim_start_matches('v'))
 }
+
+const AVAILABLE_DETAIL: &str = "purr restarts to install it.";
 
 const UP_TO_DATE_MESSAGE: &str = "You're up to date.";
 
@@ -373,12 +374,18 @@ fn download_and_install(app: &AppHandle, update: &Update) -> Result<(), String> 
     app.restart();
 }
 
-fn show_message(app: &AppHandle, message: &str, kind: MessageDialogKind) {
-    app.dialog()
-        .message(redact::redact(message))
-        .title("purr")
-        .kind(kind)
-        .blocking_show();
+/// A one-button alert with the app icon.
+fn show_message(app: &AppHandle, heading: &str, detail: &str, kind: Kind) {
+    alert::show(
+        app,
+        &Alert {
+            heading,
+            detail,
+            kind,
+            icon: Icon::App,
+            buttons: &[],
+        },
+    );
 }
 
 /// Linux updates replace the AppImage; a .deb or .rpm install has none.
@@ -401,11 +408,7 @@ fn run_check(app: &AppHandle, manual: bool) {
     let Some(_busy) = updates.begin() else {
         log::info!("update check skipped: one is already running");
         if manual {
-            show_message(
-                app,
-                "purr is already checking for updates.",
-                MessageDialogKind::Info,
-            );
+            show_message(app, "purr is already checking for updates.", "", Kind::Info);
         }
         return;
     };
@@ -415,7 +418,8 @@ fn run_check(app: &AppHandle, manual: bool) {
             show_message(
                 app,
                 "Updates are only available for the AppImage install of purr.",
-                MessageDialogKind::Info,
+                "",
+                Kind::Info,
             );
         }
         return;
@@ -426,16 +430,16 @@ fn run_check(app: &AppHandle, manual: bool) {
         Ok(Some(update)) => {
             log::info!("update {} is available", update.version);
             let accepted = overrides.auto_accept
-                || app
-                    .dialog()
-                    .message(available_message(&update.version))
-                    .title("purr")
-                    .kind(MessageDialogKind::Info)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Restart to Update".into(),
-                        "Later".into(),
-                    ))
-                    .blocking_show();
+                || alert::show(
+                    app,
+                    &Alert {
+                        heading: &available_heading(&update.version),
+                        detail: AVAILABLE_DETAIL,
+                        kind: Kind::Info,
+                        icon: Icon::Update,
+                        buttons: &["Restart to Update", "Later"],
+                    },
+                ) == 0;
             if !accepted {
                 log::info!("update {} postponed", update.version);
                 return;
@@ -444,18 +448,16 @@ fn run_check(app: &AppHandle, manual: bool) {
                 log::error!("update {} failed: {err}", update.version);
                 show_message(
                     app,
-                    &format!(
-                        "purr could not install the update:\n\n{}",
-                        short_error(&err)
-                    ),
-                    MessageDialogKind::Error,
+                    "purr could not install the update",
+                    &short_error(&err),
+                    Kind::Error,
                 );
             }
         }
         Ok(None) => {
             log::info!("purr is up to date");
             if manual {
-                show_message(app, UP_TO_DATE_MESSAGE, MessageDialogKind::Info);
+                show_message(app, UP_TO_DATE_MESSAGE, "", Kind::Info);
             }
         }
         Err(err) => {
@@ -463,8 +465,9 @@ fn run_check(app: &AppHandle, manual: bool) {
             if manual {
                 show_message(
                     app,
-                    &format!("purr could not check for updates:\n\n{}", short_error(&err)),
-                    MessageDialogKind::Error,
+                    "purr could not check for updates",
+                    &short_error(&err),
+                    Kind::Error,
                 );
             }
         }
@@ -719,8 +722,8 @@ mod tests {
 
     #[test]
     fn the_dialog_texts() {
-        assert_eq!(available_message("1.2.3"), "purr 1.2.3 is available.");
-        assert_eq!(available_message("v1.2.3"), "purr 1.2.3 is available.");
+        assert_eq!(available_heading("1.2.3"), "purr 1.2.3 is available");
+        assert_eq!(available_heading("v1.2.3"), "purr 1.2.3 is available");
         assert_eq!(UP_TO_DATE_MESSAGE, "You're up to date.");
     }
 

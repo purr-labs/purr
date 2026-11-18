@@ -33,7 +33,8 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Theme, Url};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use crate::alert::{self, Alert, Icon, Kind};
 
 /// The prefix of a message line; matches `DESKTOP_MESSAGE_PREFIX` in `src/desktopEnv.ts`.
 const MESSAGE_PREFIX: &str = "purr-desktop ";
@@ -241,9 +242,9 @@ pub fn start(app: &AppHandle) {
         }
         Err(err) => {
             log::error!("server could not start: {err}");
-            let message = format!("purr could not start its server:\n\n{err}");
+            let detail = err.to_string();
             let handle = app.clone();
-            thread::spawn(move || fail(&handle, &message));
+            thread::spawn(move || fail(&handle, "purr could not start its server", &detail));
         }
     }
 }
@@ -301,13 +302,18 @@ fn server_command(runtime: &Path, server_dir: &Path) -> Command {
     command
 }
 
-/// Shows `message` in a native dialog, then quits. Blocks: never call it on the main thread.
-fn fail(app: &AppHandle, message: &str) {
-    app.dialog()
-        .message(message)
-        .title("purr")
-        .kind(MessageDialogKind::Error)
-        .blocking_show();
+/// Shows an error alert, then quits. Blocks: never call it on the main thread.
+fn fail(app: &AppHandle, heading: &str, detail: &str) {
+    alert::show(
+        app,
+        &Alert {
+            heading,
+            detail,
+            kind: Kind::Error,
+            icon: Icon::App,
+            buttons: &[],
+        },
+    );
     app.exit(1);
 }
 
@@ -380,8 +386,10 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
                         // On its own thread: `fail` blocks on a dialog, and the
                         // server's stdout must keep draining meanwhile.
                         let handle = app.clone();
-                        let message = format!("purr could not open its window:\n\n{err}");
-                        thread::spawn(move || fail(&handle, &message));
+                        let detail = err.to_string();
+                        thread::spawn(move || {
+                            fail(&handle, "purr could not open its window", &detail)
+                        });
                     }
                 }
             }
@@ -393,7 +401,7 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
             StdoutLine::Message(ServerMessage::Fatal { message }) => {
                 app.state::<Server>().stopping.store(true, Ordering::SeqCst);
                 log::error!("server reported a fatal error: {message}");
-                return fail(app, &message);
+                return fail(app, "purr could not start", &message);
             }
             StdoutLine::Unreadable { error, json } => {
                 log::warn!("unreadable server message ({error}): {json}");
@@ -414,20 +422,21 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
     let ready = server.port() != 0;
     // Its stderr lines are in the log already, just above this one.
     log::error!("server stopped unexpectedly ({status})");
-    let message = crash_message(ready, &status, &tail);
+    let heading = crash_heading(ready);
+    let detail = crash_detail(&status, &tail);
     if !ready {
-        return fail(app, &message);
+        return fail(app, heading, &detail);
     }
-    let restart = app
-        .dialog()
-        .message(&message)
-        .title("purr")
-        .kind(MessageDialogKind::Error)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Restart".into(),
-            "Quit".into(),
-        ))
-        .blocking_show();
+    let restart = alert::show(
+        app,
+        &Alert {
+            heading,
+            detail: &detail,
+            kind: Kind::Error,
+            icon: Icon::App,
+            buttons: &["Restart", "Quit"],
+        },
+    ) == 0;
     // A quit during the dialog has already stopped everything: nothing to restart.
     if server.stopping.load(Ordering::SeqCst) {
         return;
@@ -493,16 +502,23 @@ fn reap(server: &Server) -> String {
     }
 }
 
-/// The dialog text for a server that stopped by itself. `status` is how it ended.
-fn crash_message(ready: bool, status: &str, tail: &[String]) -> String {
-    let when = if ready { "" } else { " while starting" };
-    let mut message =
-        format!("purr's server stopped unexpectedly{when}.\n\nIt ended with {status}.");
-    if !tail.is_empty() {
-        message.push_str("\n\nIts last output:\n");
-        message.push_str(&tail.join("\n"));
+/// The alert heading for a server that stopped by itself.
+fn crash_heading(ready: bool) -> &'static str {
+    if ready {
+        "purr's server stopped unexpectedly"
+    } else {
+        "purr's server stopped unexpectedly while starting"
     }
-    message
+}
+
+/// The alert detail for a server that stopped by itself. `status` is how it ended.
+fn crash_detail(status: &str, tail: &[String]) -> String {
+    let mut detail = format!("It ended with {status}.");
+    if !tail.is_empty() {
+        detail.push_str("\n\nIts last output:\n");
+        detail.push_str(&tail.join("\n"));
+    }
+    detail
 }
 
 /// EOF on stdin plus SIGTERM, then the grace period, then SIGKILL. The EOF is
@@ -625,19 +641,24 @@ mod tests {
     }
 
     #[test]
-    fn crash_message_names_the_status_and_the_last_output() {
+    fn crash_alert_names_the_status_and_the_last_output() {
         let tail = ["boom".to_string(), "at x".to_string()];
+        assert_eq!(crash_heading(true), "purr's server stopped unexpectedly");
         assert_eq!(
-            crash_message(true, "exit status: 1", &tail),
-            "purr's server stopped unexpectedly.\n\nIt ended with exit status: 1.\n\nIts last output:\nboom\nat x"
+            crash_detail("exit status: 1", &tail),
+            "It ended with exit status: 1.\n\nIts last output:\nboom\nat x"
         );
     }
 
     #[test]
-    fn crash_message_without_output_has_no_output_section() {
+    fn crash_alert_without_output_has_no_output_section() {
         assert_eq!(
-            crash_message(false, "signal: 9 (SIGKILL)", &[]),
-            "purr's server stopped unexpectedly while starting.\n\nIt ended with signal: 9 (SIGKILL)."
+            crash_heading(false),
+            "purr's server stopped unexpectedly while starting"
+        );
+        assert_eq!(
+            crash_detail("signal: 9 (SIGKILL)", &[]),
+            "It ended with signal: 9 (SIGKILL)."
         );
     }
 
