@@ -323,10 +323,13 @@ export const fetchBulkDiff = async (
 export const useDiff = (
   path: string | null,
   snapshotIdProp?: string,
+  overrides?: { scope?: string; context?: number },
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
-  const scope = useUi((state) => state.scope);
-  const context = useUi(effectiveContext);
+  const uiScope = useUi((state) => state.scope);
+  const uiContext = useUi(effectiveContext);
+  const scope = overrides?.scope ?? uiScope;
+  const context = overrides?.context ?? uiContext;
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const snapshotIdFromHook = useSnapshotId(snapshotIdProp !== undefined ? null : pr);

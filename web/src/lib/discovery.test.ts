@@ -370,7 +370,10 @@ describe("discovery hints, guide cards, and release highlights", () => {
 
   it("baseline-seeds brand-new users calmly while alerting existing users and new releases", () => {
     expect(visibleReleases().length).toBeLessThanOrEqual(MAX_VISIBLE_RELEASES);
-    expect(RELEASES.length).toBeGreaterThanOrEqual(3);
+    expect(RELEASES.length).toBeGreaterThanOrEqual(4);
+    expect(RELEASES[0]?.id).toBe("release-rabbit-hole");
+    expect(RELEASES[0]?.version).toBe("0.2.1");
+    expect(GUIDE_CARDS.some((c) => c.id === "rabbit-hole")).toBe(true);
 
     // Brand-new user (`seenReleaseIds === null`, `!hasPriorGlobalState`):
     // no unseen badge, Guide pill is shown, and baseline seed captures current releases.

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -66,6 +68,13 @@ import { UsageNoticeDialog } from "./components/UsageNoticeDialog.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
+
+const LazyRabbitHoleDock = lazy(() =>
+  import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleDock })),
+);
+const LazyRabbitHolePeek = lazy(() =>
+  import("./components/RabbitHole.tsx").then((m) => ({ default: m.RabbitHolePeek })),
+);
 import { Toast } from "./components/Toast.tsx";
 import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
@@ -108,7 +117,9 @@ import {
   buildShortcutGateSnapshot,
   closeActiveModal,
   closePanelById,
+  closeRabbitHole,
   closeTab,
+  effectiveRabbitHolePlacement,
   onTabClose,
   openCommandPalette,
   openExclusiveModal,
@@ -728,11 +739,15 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         findController(activePid).close();
         return;
       }
-      // 5. CommitViewer Escape peel: SearchPanel first, then pinned snapshot sidebar
-      //    (never mutating hidden PR inspector/drawer flags behind CommitViewer).
+      // 5. CommitViewer Escape peel: SearchPanel first, then Rabbit Hole dock/peek,
+      //    then pinned snapshot sidebar (never mutating hidden PR inspector/drawer flags).
       if (ui.activeCommit !== null) {
         if (ui.searchPanelOpen) {
           useUi.setState({ searchPanelOpen: false });
+          return;
+        }
+        if (ui.rabbitHole !== null) {
+          closeRabbitHole();
           return;
         }
         if (!hasBlockingOverlay(gate) && ui.activeCommit.blob) {
@@ -740,7 +755,15 @@ const useKeyboard = (ready: boolean, signedOut: boolean): void => {
         }
         return;
       }
-      // 6. PR Inspector sub-tabs (Inbox / Notes -> Conversation) and remaining panel flags.
+      // 6. Rabbit Hole dock/peek peels before Inspector tab reset.
+      if (
+        ui.rabbitHole !== null &&
+        effectiveRabbitHolePlacement(ui.rabbitHolePlacement, ui.pr !== null, false) !== "inspector"
+      ) {
+        closeRabbitHole();
+        return;
+      }
+      // 7. PR Inspector sub-tabs (Inbox / Notes / Rabbit Hole -> Conversation) and remaining panel flags.
       if (ui.inspector.open && ui.inspector.tab !== "convo") {
         setInspectorTab("convo");
       }
@@ -871,7 +894,7 @@ const SIDEBAR_SPLIT_STEP = 4;
 
 const INSPECTOR_WIDTH_DEFAULT = 320;
 const INSPECTOR_WIDTH_MIN = 280;
-const INSPECTOR_WIDTH_MAX = 720;
+const INSPECTOR_WIDTH_MAX = 1400;
 
 /**
  * The width the dock (`.content`) always keeps, however wide the side columns
@@ -1277,6 +1300,7 @@ export const App = (): ReactNode => {
   const activeCommit = useUi((state) => state.activeCommit);
   const selectorOpen = useUi((state) => state.activeModal === "selector");
   const inspectorOpen = useUi((state) => state.inspector.open);
+  const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
   const settled = usePrRoute();
   const session = useSession();
@@ -1492,6 +1516,11 @@ export const App = (): ReactNode => {
         {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
         <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
+        {hasRabbitHole && (
+          <Suspense fallback={null}>
+            <LazyRabbitHoleDock />
+          </Suspense>
+        )}
       </section>
       {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the
             dock stays a diff-only surface, and toggling this column never
@@ -1519,6 +1548,11 @@ export const App = (): ReactNode => {
       <Keybar />
       {pr !== null && activeCommit === null && <ReviewBar />}
       {(pr !== null || activeCommit !== null) && <SearchPanel />}
+      {(pr !== null || activeCommit !== null) && hasRabbitHole && (
+        <Suspense fallback={null}>
+          <LazyRabbitHolePeek />
+        </Suspense>
+      )}
       <Toast />
       <BusyAnnouncer />
       <Help />

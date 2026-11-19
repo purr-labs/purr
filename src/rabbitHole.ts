@@ -1,0 +1,2232 @@
+import type {
+  DefinitionCandidate,
+  DefinitionCandidateKind,
+  DiffFile,
+  RabbitHoleAppearance,
+  RabbitHoleConfidence,
+  RabbitHoleDiffState,
+  RabbitHoleDirection,
+  RabbitHoleEdge,
+  RabbitHoleEdgeBelowSummary,
+  RabbitHoleEnclosingSymbol,
+  RabbitHoleLineSpan,
+  RabbitHolePayload,
+  RabbitHoleReturnContext,
+  RabbitHoleTarget,
+  RabbitHoleTruncationCap,
+} from "@purr/api-types";
+import { languageFor } from "@purr/highlight";
+import { isOid } from "@purr/scope";
+import { identifierAt } from "@purr/symbols";
+
+import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
+import {
+  findDefinitions,
+  rankCandidateFiles,
+  symbolPrStatus,
+  type DefinitionLookupDeps,
+} from "./definition.ts";
+import { OutlineUnavailableError } from "./highlightService.ts";
+import type { ServerBlobOutline, ServerOutlineSymbol } from "./symbols/extract.ts";
+import {
+  CONSTRUCTOR_METHOD_NAMES,
+  type FlowAppearance,
+  type FlowRawEdge,
+  type FlowSliceResult,
+  type FunctionReturnEntry,
+  type HighlightFlowEngineQuery,
+  type HighlightFlowEngineResult,
+  type VerifiedCallSite,
+} from "./symbols/flow.ts";
+import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
+
+const DEFAULT_MAX_CALL_CANDIDATES = 4;
+const HARD_MAX_CALL_CANDIDATES = 48;
+const DEFAULT_MAX_CALLSITE_FILES = 16;
+const HARD_MAX_CALLSITE_FILES = 256;
+const DEFAULT_BELOW_DEPTH = 4;
+const DEFAULT_BELOW_SCOPES = 20;
+const DEEP_BELOW_DEPTH = 8;
+const DEEP_BELOW_SCOPES = 60;
+const MAX_RETURN_STACK = 16;
+const FLOW_CACHE_MAX_ENTRIES = 1000;
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: callable definition candidate kinds
+const CALLABLE_KINDS: ReadonlySet<DefinitionCandidateKind> = new Set([
+  "function",
+  "method",
+  "class",
+  "interface",
+  "variable",
+  "constant",
+  "property",
+  "field",
+]);
+
+type FindDefinitionsResult = Awaited<ReturnType<typeof findDefinitions>>;
+
+interface RabbitHoleCompanionCaches {
+  readonly callsites: Cache<string, VerifiedCallSite[]>;
+  readonly returns: Cache<string, FunctionReturnEntry[]>;
+  readonly defs: Cache<string, FindDefinitionsResult>;
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: maps each flowCache instance to its scope-bound companion createCache instances
+const companionCachesByFlowCache = new WeakMap<
+  Cache<string, FlowSliceResult | null>,
+  RabbitHoleCompanionCaches
+>();
+
+const computeScopeDiffKey = (diffFiles: readonly DiffFile[], isLeft: boolean): string => {
+  if (diffFiles.length === 0) return "noprdiff";
+  const parts: string[] = [];
+  for (const f of diffFiles) {
+    const p = isLeft ? (f.oldPath ?? f.path ?? "") : (f.path ?? f.oldPath ?? "");
+    const b = isLeft ? (f.oldBlob ?? "") : (f.newBlob ?? "");
+    parts.push(`${p}\0${b}\0${f.status}`);
+  }
+  parts.sort();
+  let hash = 0x811c9dc5;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++) {
+      hash ^= part.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0xff;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `prdiff:${diffFiles.length}:${hash >>> 0}`;
+};
+
+export const createRabbitHoleFlowCache = (
+  scope: DisposerScope,
+): Cache<string, FlowSliceResult | null> => {
+  const sliceCache = createCache<string, FlowSliceResult | null>(
+    {
+      name: "rabbit-hole-flow-slice",
+      invalidation: {
+        on: "never",
+        why: "AST flow slices are pure functions of immutable git blob oid, language, and cursor",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
+  const callsites = createCache<string, VerifiedCallSite[]>(
+    {
+      name: "rabbit-hole-callsites",
+      invalidation: {
+        on: "never",
+        why: "AST call sites are pure functions of immutable git blob oid, language, and target name",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
+  const returns = createCache<string, FunctionReturnEntry[]>(
+    {
+      name: "rabbit-hole-returns",
+      invalidation: {
+        on: "never",
+        why: "AST function returns are pure functions of immutable git blob oid, language, and line",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
+  const defs = createCache<string, FindDefinitionsResult>(
+    {
+      name: "rabbit-hole-defs",
+      invalidation: {
+        on: "never",
+        why: "Definition lookups for an immutable commit, blob oid, and PR diff fingerprint are pure",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: FLOW_CACHE_MAX_ENTRIES,
+    },
+    { scope },
+    (k) => k,
+  );
+  companionCachesByFlowCache.set(sliceCache, { callsites, returns, defs });
+  return sliceCache;
+};
+
+const defaultFlowSliceCacheScope = createDisposerScope();
+const defaultFlowSliceCache = createRabbitHoleFlowCache(defaultFlowSliceCacheScope);
+
+export interface RabbitHoleRequest {
+  readonly commit: string;
+  readonly path: string;
+  readonly line: number;
+  readonly column: number;
+  readonly direction: RabbitHoleDirection;
+  readonly onlyDirection?: boolean;
+  readonly paramIndex?: number;
+  readonly memberName?: string;
+  readonly keywordName?: string;
+  readonly elementCarrier?: boolean;
+  readonly transferLabel?: string;
+  readonly returnTo?: RabbitHoleReturnContext;
+  readonly returnStack?: readonly RabbitHoleReturnContext[];
+  readonly isLeft?: boolean;
+  readonly includeBelow?: boolean;
+  readonly maxCallsiteFiles?: number;
+  readonly maxCandidates?: number;
+  readonly deepBelow?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export interface RabbitHoleDeps {
+  readonly fileText: (commit: string, path: string) => Promise<string | null>;
+  readonly fileBlobOid?: (commit: string, path: string) => Promise<string | null>;
+  readonly outlineFor: (
+    commit: string,
+    path: string,
+    priority?: "foreground" | "background",
+  ) => Promise<ServerBlobOutline | null>;
+  readonly resolveFor: (
+    commit: string,
+    path: string,
+    line: number,
+    column: number,
+    query?: ScopeResolveQuery,
+  ) => Promise<ScopeResolveResult | null>;
+  readonly flowFor: (
+    commit: string,
+    path: string,
+    query: HighlightFlowEngineQuery,
+  ) => Promise<HighlightFlowEngineResult | null>;
+  readonly grepFiles: (commit: string, word: string, signal?: AbortSignal) => Promise<string[]>;
+  readonly scopeDiffFiles?: () => Promise<readonly DiffFile[]>;
+  readonly flowCache?: Cache<string, FlowSliceResult | null>;
+}
+
+interface CrossFileCallSitesResult {
+  readonly files: { path: string; sites: VerifiedCallSite[] }[];
+  readonly totalCandidateFiles: number;
+  readonly scannedFiles: number;
+  readonly capped: boolean;
+  readonly grepFailed: boolean;
+}
+
+interface InternalTraceContext {
+  readonly diffFiles: readonly DiffFile[];
+  readonly scopePaths: ReadonlySet<string>;
+  readonly blobMemo: Map<string, Promise<string | null>>;
+  readonly outlineMemo: Map<string, Promise<ServerBlobOutline | null>>;
+  readonly sliceMemo: Map<string, Promise<FlowSliceResult | null>>;
+  readonly callsitesMemo: Map<string, Promise<CrossFileCallSitesResult>>;
+  readonly skipEdgesForBelow?: boolean;
+  readonly belowDirectionFilter?: RabbitHoleDirection;
+  readonly belowHasRawEdgesPayloads?: WeakSet<RabbitHolePayload>;
+}
+
+const mergeTruncationCap = (
+  map: Map<string, RabbitHoleTruncationCap>,
+  cap: RabbitHoleTruncationCap,
+): void => {
+  const key = `${cap.kind}:${cap.direction}`;
+  const prev = map.get(key);
+  if (!prev) {
+    map.set(key, cap);
+    return;
+  }
+  const scanned = Math.max(prev.scanned, cap.scanned);
+  const total =
+    prev.total !== undefined && cap.total !== undefined
+      ? Math.max(prev.total, cap.total)
+      : (prev.total ?? cap.total);
+  const nextLimit =
+    prev.nextLimit !== undefined && cap.nextLimit !== undefined
+      ? Math.max(prev.nextLimit, cap.nextLimit)
+      : (prev.nextLimit ?? cap.nextLimit);
+  map.set(key, {
+    kind: cap.kind,
+    direction: cap.direction,
+    scanned,
+    ...(total !== undefined ? { total } : {}),
+    ...(nextLimit !== undefined ? { nextLimit } : {}),
+  });
+};
+
+const nextCallsiteLimit = (scanned: number, total: number): number | undefined => {
+  const step =
+    scanned < 64 ? 64 : scanned < HARD_MAX_CALLSITE_FILES ? HARD_MAX_CALLSITE_FILES : undefined;
+  if (step === undefined) return undefined;
+  const next = Math.min(step, total);
+  return next > scanned ? next : undefined;
+};
+
+const nextCandidateLimit = (scanned: number, total: number): number | undefined => {
+  if (total <= scanned) return undefined;
+  const step =
+    scanned < 16 ? 16 : scanned < HARD_MAX_CALL_CANDIDATES ? HARD_MAX_CALL_CANDIDATES : undefined;
+  if (step === undefined) return undefined;
+  const next = Math.min(step, total);
+  return next > scanned ? next : undefined;
+};
+
+const makeScopeKey = (
+  blobOrCommit: string,
+  path: string,
+  bindingName: string,
+  member: string | undefined,
+  enclosingStartLine: number | undefined,
+  elementCarrier?: boolean,
+): string =>
+  `${blobOrCommit}:${path}:${bindingName}:${member ?? ""}:${enclosingStartLine ?? 0}:${elementCarrier ? "[]" : ""}`;
+
+const shortFileName = (filePath: string): string => {
+  const idx = filePath.lastIndexOf("/");
+  return idx === -1 ? filePath : filePath.slice(idx + 1);
+};
+
+const findDiffFile = (
+  diffFiles: readonly DiffFile[],
+  path: string,
+  isLeft: boolean,
+): DiffFile | undefined => {
+  if (isLeft) {
+    return (
+      diffFiles.find((f) => f.oldPath === path) ??
+      diffFiles.find((f) => f.path === path || f.displayPath === path)
+    );
+  }
+  return (
+    diffFiles.find((f) => f.path === path || f.displayPath === path) ??
+    diffFiles.find((f) => f.oldPath === path)
+  );
+};
+
+const findOutlineSymbolForEnclosing = (
+  outline: ServerBlobOutline | null,
+  enclosing: RabbitHoleEnclosingSymbol | undefined,
+): ServerOutlineSymbol | null => {
+  if (!outline || !enclosing) return null;
+  let best: ServerOutlineSymbol | null = null;
+  const walk = (syms: readonly ServerOutlineSymbol[]): void => {
+    for (const sym of syms) {
+      const bare = sym.bareName ?? sym.name;
+      if (
+        (sym.name === enclosing.name || bare === enclosing.name) &&
+        sym.startLine <= enclosing.startLine &&
+        sym.endLine >= enclosing.endLine
+      ) {
+        if (!best || sym.startLine >= best.startLine) {
+          best = sym;
+        }
+      }
+      if (sym.children.length > 0) walk(sym.children);
+    }
+  };
+  walk(outline.symbols);
+  return best;
+};
+
+interface DiffChangeRun {
+  readonly delLines: readonly number[];
+  readonly addLines: readonly number[];
+  readonly delAnchorNewLine: number;
+  readonly addAnchorOldLine: number;
+}
+
+interface ParsedDiffFileRuns {
+  readonly runs: readonly DiffChangeRun[];
+  readonly addLineToRun: ReadonlyMap<number, DiffChangeRun>;
+  readonly delLineToRun: ReadonlyMap<number, DiffChangeRun>;
+}
+
+const parseDiffFileRuns = (diffFile: DiffFile): ParsedDiffFileRuns => {
+  const runs: DiffChangeRun[] = [];
+  const addLineToRun = new Map<number, DiffChangeRun>();
+  const delLineToRun = new Map<number, DiffChangeRun>();
+
+  for (const hunk of diffFile.hunks) {
+    let oldCursor = hunk.oldStart;
+    let newCursor = hunk.newStart;
+    let curDel: number[] = [];
+    let curAdd: number[] = [];
+    let delAnchorNew = newCursor;
+    let addAnchorOld = oldCursor;
+
+    const flush = (): void => {
+      if (curDel.length === 0 && curAdd.length === 0) return;
+      const run: DiffChangeRun = {
+        delLines: curDel,
+        addLines: curAdd,
+        delAnchorNewLine: curAdd.length > 0 ? curAdd[0]! : delAnchorNew,
+        addAnchorOldLine: curDel.length > 0 ? curDel[0]! : addAnchorOld,
+      };
+      runs.push(run);
+      for (const ln of curAdd) addLineToRun.set(ln, run);
+      for (const ln of curDel) delLineToRun.set(ln, run);
+      curDel = [];
+      curAdd = [];
+    };
+
+    for (const hl of hunk.lines) {
+      if (hl.type === "del") {
+        if (curDel.length === 0 && curAdd.length === 0) {
+          delAnchorNew = newCursor;
+          addAnchorOld = oldCursor;
+        } else if (curAdd.length > 0) {
+          flush();
+          delAnchorNew = newCursor;
+          addAnchorOld = oldCursor;
+        }
+        const ln = hl.oldNumber ?? oldCursor;
+        curDel.push(ln);
+        oldCursor = ln + 1;
+      } else if (hl.type === "add") {
+        if (curDel.length === 0 && curAdd.length === 0) {
+          delAnchorNew = newCursor;
+          addAnchorOld = oldCursor;
+        }
+        const ln = hl.newNumber ?? newCursor;
+        curAdd.push(ln);
+        newCursor = ln + 1;
+      } else if (hl.type === "context") {
+        flush();
+        oldCursor = (hl.oldNumber ?? oldCursor) + 1;
+        newCursor = (hl.newNumber ?? newCursor) + 1;
+      }
+    }
+    flush();
+  }
+
+  return { runs, addLineToRun, delLineToRun };
+};
+
+const toContiguousSpans = (side: "LEFT" | "RIGHT", lines: number[]): RabbitHoleLineSpan[] => {
+  if (lines.length === 0) return [];
+  const sorted = [...new Set(lines)].toSorted((a, b) => a - b);
+  const spans: RabbitHoleLineSpan[] = [];
+  let start = sorted[0]!;
+  let end = sorted[0]!;
+  for (let i = 1; i < sorted.length; i++) {
+    const ln = sorted[i]!;
+    if (ln <= end + 1) {
+      end = ln;
+    } else {
+      spans.push({ side, start, end });
+      start = ln;
+      end = ln;
+    }
+  }
+  spans.push({ side, start, end });
+  return spans;
+};
+
+const computeAppearanceDiff = (
+  diffFile: DiffFile | undefined,
+  parsedRuns: ParsedDiffFileRuns | null,
+  line: number,
+  statementRange: { readonly startLine: number; readonly endLine: number },
+  isLeft: boolean,
+): { readonly state: RabbitHoleDiffState; readonly footprint: RabbitHoleLineSpan[] } => {
+  if (!diffFile) {
+    return { state: "untouched", footprint: [] };
+  }
+
+  const startLine = Math.min(statementRange.startLine, statementRange.endLine);
+  const endLine = Math.max(statementRange.startLine, statementRange.endLine);
+
+  if (!isLeft && diffFile.status === "added") {
+    return {
+      state: "added",
+      footprint: [{ side: "RIGHT", start: startLine, end: endLine }],
+    };
+  }
+  if (isLeft && diffFile.status === "removed") {
+    return {
+      state: "deleted",
+      footprint: [{ side: "LEFT", start: startLine, end: endLine }],
+    };
+  }
+  if ((isLeft && diffFile.status === "added") || (!isLeft && diffFile.status === "removed")) {
+    return { state: "untouched", footprint: [] };
+  }
+
+  if (!parsedRuns) {
+    return { state: "context", footprint: [] };
+  }
+
+  let state: RabbitHoleDiffState = "context";
+  if (!isLeft) {
+    const hitRun = parsedRuns.addLineToRun.get(line);
+    if (hitRun) {
+      state = hitRun.delLines.length > 0 ? "modified" : "added";
+    }
+  } else {
+    const hitRun = parsedRuns.delLineToRun.get(line);
+    if (hitRun) {
+      state = hitRun.addLines.length > 0 ? "modified" : "deleted";
+    }
+  }
+
+  const leftFootprintLines: number[] = [];
+  const rightFootprintLines: number[] = [];
+
+  for (const run of parsedRuns.runs) {
+    if (!isLeft) {
+      const matchingAdds = run.addLines.filter((ln) => ln >= startLine && ln <= endLine);
+      if (matchingAdds.length > 0) {
+        rightFootprintLines.push(...matchingAdds);
+        if (run.delLines.length > 0) {
+          leftFootprintLines.push(...run.delLines);
+        }
+      } else if (
+        run.addLines.length === 0 &&
+        run.delLines.length > 0 &&
+        startLine < endLine &&
+        run.delAnchorNewLine > startLine &&
+        run.delAnchorNewLine <= endLine
+      ) {
+        leftFootprintLines.push(...run.delLines);
+      }
+    } else {
+      const matchingDels = run.delLines.filter((ln) => ln >= startLine && ln <= endLine);
+      if (matchingDels.length > 0) {
+        leftFootprintLines.push(...matchingDels);
+        if (run.addLines.length > 0) {
+          rightFootprintLines.push(...run.addLines);
+        }
+      } else if (
+        run.delLines.length === 0 &&
+        run.addLines.length > 0 &&
+        startLine < endLine &&
+        run.addAnchorOldLine > startLine &&
+        run.addAnchorOldLine <= endLine
+      ) {
+        rightFootprintLines.push(...run.addLines);
+      }
+    }
+  }
+
+  const footprint: RabbitHoleLineSpan[] = [
+    ...toContiguousSpans("LEFT", leftFootprintLines),
+    ...toContiguousSpans("RIGHT", rightFootprintLines),
+  ];
+
+  return { state, footprint };
+};
+
+const computeEnclosingChanged = (
+  diffFile: DiffFile | undefined,
+  outline: ServerBlobOutline | null,
+  enclosing: RabbitHoleEnclosingSymbol | undefined,
+  appearances: readonly RabbitHoleAppearance[],
+  isLeft: boolean,
+): boolean => {
+  if (!diffFile) return false;
+  if (enclosing) {
+    const outlineSym = findOutlineSymbolForEnclosing(outline, enclosing);
+    const sym: ServerOutlineSymbol = outlineSym ?? {
+      id: `${enclosing.kind}:${enclosing.name}:${enclosing.startLine}`,
+      name: enclosing.name,
+      kind:
+        enclosing.kind === "variable" || enclosing.kind === "parameter"
+          ? "constant"
+          : enclosing.kind,
+      startLine: enclosing.startLine,
+      headerEndLine: enclosing.startLine,
+      endLine: enclosing.endLine,
+      children: [],
+    };
+    return symbolPrStatus(diffFile, sym, isLeft) !== "none";
+  }
+  return appearances.some((a) => a.diff.state !== "context" && a.diff.state !== "untouched");
+};
+
+const findConstructorLineInOutline = (
+  outline: ServerBlobOutline | null,
+  className: string,
+  classLine: number,
+): number | null => {
+  if (!outline) return null;
+  const walk = (syms: readonly ServerOutlineSymbol[]): number | null => {
+    for (const sym of syms) {
+      if (
+        sym.kind === "class" &&
+        (sym.name === className || sym.bareName === className) &&
+        Math.abs(sym.startLine - classLine) <= 2
+      ) {
+        for (const child of sym.children) {
+          const childName = child.bareName ?? child.name;
+          if (
+            childName === "constructor" ||
+            childName === "__init__" ||
+            childName === "new" ||
+            childName === className
+          ) {
+            return child.startLine;
+          }
+        }
+      }
+      if (sym.children.length > 0) {
+        const nested = walk(sym.children);
+        if (nested !== null) return nested;
+      }
+    }
+    return null;
+  };
+  return walk(outline.symbols);
+};
+
+const fileImportsFromPath = (
+  outline: ServerBlobOutline | null,
+  fromPath: string,
+  targetPath: string,
+  symbolName: string,
+): boolean => {
+  if (!outline?.imports) return false;
+  const targetStem = targetPath.replace(/\.[^.]+$/, "");
+  const fromDir = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
+  for (const imp of outline.imports) {
+    if (imp.imported !== symbolName && imp.local !== symbolName && imp.imported !== "*") continue;
+    const src = imp.source;
+    if (src.startsWith(".")) {
+      const parts = fromDir ? fromDir.split("/") : [];
+      for (const seg of src.split("/")) {
+        if (seg === "." || seg === "") continue;
+        if (seg === "..") parts.pop();
+        else parts.push(seg);
+      }
+      const resolvedStem = parts.join("/").replace(/\.[^.]+$/, "");
+      if (resolvedStem === targetStem || targetPath.startsWith(`${resolvedStem}/`)) {
+        return true;
+      }
+    } else if (targetStem.endsWith(`/${src}`) || targetStem === src) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const findMethodInOutline = (
+  outline: ServerBlobOutline | null,
+  filePath: string,
+  className: string,
+  methodName: string,
+  diffFile: DiffFile | undefined,
+  isLeft: boolean,
+): DefinitionCandidate[] => {
+  if (!outline || !className || !methodName) return [];
+  const results: DefinitionCandidate[] = [];
+  const walk = (syms: readonly ServerOutlineSymbol[]): void => {
+    for (const sym of syms) {
+      const symBare = sym.bareName ?? sym.name;
+      if (
+        (sym.kind === "class" || sym.kind === "interface" || sym.kind === "type") &&
+        (sym.name === className || symBare === className)
+      ) {
+        for (const child of sym.children) {
+          const childBare = child.bareName ?? child.name;
+          if (childBare === methodName) {
+            results.push({
+              path: filePath,
+              line: child.startLine,
+              kind: child.kind,
+              name: childBare,
+              prStatus: symbolPrStatus(diffFile, child, isLeft),
+              match: "member",
+            });
+          }
+        }
+      } else if (
+        (sym.kind === "method" || sym.kind === "function") &&
+        symBare === methodName &&
+        (sym.name.includes(`(${className})`) ||
+          sym.name.includes(`(*${className})`) ||
+          sym.name.startsWith(`${className}.`) ||
+          sym.name.startsWith(`${className}::`))
+      ) {
+        results.push({
+          path: filePath,
+          line: sym.startLine,
+          kind: sym.kind,
+          name: symBare,
+          prStatus: symbolPrStatus(diffFile, sym, isLeft),
+          match: "member",
+        });
+      }
+      if (sym.children.length > 0) walk(sym.children);
+    }
+  };
+  walk(outline.symbols);
+  return results;
+};
+
+const isConstructorOrigin = (fnName: string, className?: string): className is string =>
+  Boolean(className && (CONSTRUCTOR_METHOD_NAMES.has(fnName) || fnName === className));
+
+const traceRabbitHoleInternal = async (
+  req: RabbitHoleRequest,
+  deps: RabbitHoleDeps,
+  sharedCtx?: InternalTraceContext,
+): Promise<RabbitHolePayload> => {
+  const isLeft = Boolean(req.isLeft);
+  const side = isLeft ? "LEFT" : "RIGHT";
+  const language = languageFor(req.path) ?? null;
+  const flowCache = deps.flowCache ?? defaultFlowSliceCache;
+  const effectiveMaxCallsiteFiles = Math.max(
+    1,
+    Math.min(
+      HARD_MAX_CALLSITE_FILES,
+      req.maxCallsiteFiles !== undefined && Number.isFinite(req.maxCallsiteFiles)
+        ? Math.floor(req.maxCallsiteFiles)
+        : DEFAULT_MAX_CALLSITE_FILES,
+    ),
+  );
+  const effectiveMaxCandidates = Math.max(
+    1,
+    Math.min(
+      HARD_MAX_CALL_CANDIDATES,
+      req.maxCandidates !== undefined && Number.isFinite(req.maxCandidates)
+        ? Math.floor(req.maxCandidates)
+        : DEFAULT_MAX_CALL_CANDIDATES,
+    ),
+  );
+  const maxBelowDepth = req.deepBelow ? DEEP_BELOW_DEPTH : DEFAULT_BELOW_DEPTH;
+  const maxBelowScopes = req.deepBelow ? DEEP_BELOW_SCOPES : DEFAULT_BELOW_SCOPES;
+  const activeStack: RabbitHoleReturnContext[] =
+    req.returnStack && req.returnStack.length > 0
+      ? req.returnStack.slice(0, MAX_RETURN_STACK)
+      : req.returnTo
+        ? [req.returnTo]
+        : [];
+
+  const diffFiles =
+    sharedCtx?.diffFiles ??
+    (deps.scopeDiffFiles
+      ? await deps.scopeDiffFiles().catch((): readonly DiffFile[] => [])
+      : ([] as readonly DiffFile[]));
+
+  const scopePaths =
+    sharedCtx?.scopePaths ??
+    (() => {
+      const s = new Set<string>();
+      for (const f of diffFiles) {
+        const p = isLeft ? (f.oldPath ?? f.path) : (f.path ?? f.oldPath);
+        if (p) s.add(p);
+      }
+      return s;
+    })();
+
+  const blobMemo = sharedCtx?.blobMemo ?? new Map<string, Promise<string | null>>();
+  const getBlobOid = (filePath: string): Promise<string | null> => {
+    const existing = blobMemo.get(filePath);
+    if (existing) return existing;
+    const diffFile = findDiffFile(diffFiles, filePath, isLeft);
+    const diffBlob = isLeft ? diffFile?.oldBlob : diffFile?.newBlob;
+    if (diffBlob) {
+      const p = Promise.resolve(diffBlob);
+      blobMemo.set(filePath, p);
+      return p;
+    }
+    const p = deps.fileBlobOid
+      ? deps.fileBlobOid(req.commit, filePath).catch(() => null)
+      : Promise.resolve(null);
+    blobMemo.set(filePath, p);
+    return p;
+  };
+
+  let crossTransient = false;
+  const outlineMemo =
+    sharedCtx?.outlineMemo ?? new Map<string, Promise<ServerBlobOutline | null>>();
+  const getOutline = (
+    filePath: string,
+    priority: "foreground" | "background" = "foreground",
+  ): Promise<ServerBlobOutline | null> => {
+    const existing = outlineMemo.get(filePath);
+    if (existing) return existing;
+    const p = deps.outlineFor(req.commit, filePath, priority).catch((err: unknown) => {
+      if (err instanceof OutlineUnavailableError) {
+        crossTransient = true;
+        return null;
+      }
+      throw err;
+    });
+    outlineMemo.set(filePath, p);
+    return p;
+  };
+
+  const sliceMemo = sharedCtx?.sliceMemo ?? new Map<string, Promise<FlowSliceResult | null>>();
+  const getFlowSlice = async (
+    filePath: string,
+    query: {
+      line: number;
+      column: number;
+      paramIndex?: number;
+      memberName?: string;
+      keywordName?: string;
+      elementCarrier?: boolean;
+    },
+    propagateErrors: boolean,
+  ): Promise<FlowSliceResult | null> => {
+    const memoKey = `${filePath}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
+    const existingMemo = sliceMemo.get(memoKey);
+    if (existingMemo) {
+      try {
+        return await existingMemo;
+      } catch (err) {
+        if (propagateErrors) throw err;
+        if (err instanceof OutlineUnavailableError) {
+          crossTransient = true;
+          return null;
+        }
+        throw err;
+      }
+    }
+
+    const runLoad = async (): Promise<FlowSliceResult | null> => {
+      const fileBlob = await getBlobOid(filePath);
+      const fileLang = languageFor(filePath);
+      const engineQuery: HighlightFlowEngineQuery = {
+        mode: "slice",
+        line: query.line,
+        column: query.column,
+        ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
+        ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
+        ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
+        ...(query.elementCarrier ? { elementCarrier: true } : {}),
+      };
+
+      if (fileBlob && isOid(fileBlob) && fileLang) {
+        const cacheKey = `${fileBlob}\0${fileLang}\0${query.line}\0${query.column}\0${query.paramIndex ?? ""}\0${query.memberName ?? ""}\0${query.keywordName ?? ""}\0${query.elementCarrier ? "1" : ""}`;
+        const answer = await flowCache.get(cacheKey, async () => {
+          const res = await deps.flowFor(req.commit, filePath, engineQuery);
+          return {
+            kind: "ok",
+            value: res?.mode === "slice" ? res.slice : null,
+          };
+        });
+        return answer.value;
+      }
+
+      const res = await deps.flowFor(req.commit, filePath, engineQuery);
+      return res?.mode === "slice" ? res.slice : null;
+    };
+
+    const promise = runLoad();
+    sliceMemo.set(memoKey, promise);
+    try {
+      return await promise;
+    } catch (err) {
+      sliceMemo.delete(memoKey);
+      if (propagateErrors) throw err;
+      if (err instanceof OutlineUnavailableError) {
+        crossTransient = true;
+        return null;
+      }
+      throw err;
+    }
+  };
+
+  const callsitesMemo =
+    sharedCtx?.callsitesMemo ?? new Map<string, Promise<CrossFileCallSitesResult>>();
+
+  const ctxForChildren: InternalTraceContext = {
+    diffFiles,
+    scopePaths,
+    blobMemo,
+    outlineMemo,
+    sliceMemo,
+    callsitesMemo,
+  };
+
+  const rootDiffFile = findDiffFile(diffFiles, req.path, isLeft);
+  const rootBlob = await getBlobOid(req.path);
+
+  const buildEmptyPayload = (symbolName = ""): RabbitHolePayload => {
+    const bindingName = symbolName;
+    const baseDisplay =
+      req.memberName && bindingName ? `${bindingName}.${req.memberName}` : bindingName;
+    const displayName = req.elementCarrier && baseDisplay ? `${baseDisplay}[]` : baseDisplay;
+    return {
+      scopeKey: makeScopeKey(
+        rootBlob ?? req.commit,
+        req.path,
+        bindingName,
+        req.memberName,
+        0,
+        req.elementCarrier,
+      ),
+      path: req.path,
+      side,
+      blob: rootBlob,
+      language,
+      binding: {
+        name: bindingName,
+        ...(req.memberName ? { member: req.memberName } : {}),
+        ...(req.elementCarrier ? { elementCarrier: true } : {}),
+        displayName,
+        kind: "variable",
+      },
+      ...(req.transferLabel ? { transferLabel: req.transferLabel } : {}),
+      enclosingChanged: false,
+      fileInDiff: Boolean(rootDiffFile),
+      appearances: [],
+      initialAppearanceIndex: 0,
+      complete: true,
+    };
+  };
+
+  if (
+    !Number.isInteger(req.line) ||
+    req.line < 1 ||
+    !Number.isInteger(req.column) ||
+    !Number.isFinite(req.column) ||
+    req.column < 0
+  ) {
+    return buildEmptyPayload();
+  }
+
+  const defDeps: DefinitionLookupDeps = {
+    fileText: deps.fileText,
+    outlineFor: (_commit, filePath) => getOutline(filePath, "foreground"),
+    resolveFor: deps.resolveFor,
+    grepFiles: deps.grepFiles,
+    scopeDiffFiles: async () => diffFiles,
+  };
+
+  const [rootSlice, rootOutline] = await Promise.all([
+    getFlowSlice(
+      req.path,
+      {
+        line: req.line,
+        column: req.column,
+        ...(req.paramIndex !== undefined ? { paramIndex: req.paramIndex } : {}),
+        ...(req.memberName !== undefined ? { memberName: req.memberName } : {}),
+        ...(req.keywordName !== undefined ? { keywordName: req.keywordName } : {}),
+        ...(req.elementCarrier ? { elementCarrier: true } : {}),
+      },
+      true,
+    ),
+    getOutline(req.path, "foreground"),
+  ]);
+
+  if (!rootSlice) {
+    const text = await deps.fileText(req.commit, req.path).catch(() => null);
+    let fallbackSymbol = "";
+    if (text !== null) {
+      const rawLine = text.split(/\r?\n/)[req.line - 1] ?? "";
+      fallbackSymbol = identifierAt(rawLine, req.column)?.name ?? "";
+    }
+    return buildEmptyPayload(fallbackSymbol);
+  }
+
+  const scopeKey = makeScopeKey(
+    rootBlob ?? req.commit,
+    req.path,
+    rootSlice.focus.bindingName,
+    rootSlice.focus.memberName,
+    rootSlice.focus.scopeStartLine,
+    rootSlice.focus.elementCarrier,
+  );
+
+  const companionCaches = companionCachesByFlowCache.get(flowCache);
+  const scopeDiffKey = computeScopeDiffKey(diffFiles, isLeft);
+
+  let complete = !rootSlice.hasBlankedLines;
+  const defMemo = new Map<string, Promise<FindDefinitionsResult>>();
+  const findDefsMemo = (targetPath: string, line: number, column: number) => {
+    const key = `${targetPath}:${line}:${column}`;
+    const existing = defMemo.get(key);
+    if (existing) return existing;
+    const loadUncached = () =>
+      findDefinitions(
+        {
+          commit: req.commit,
+          path: targetPath,
+          line,
+          column,
+          isLeft,
+          ...(req.signal ? { signal: req.signal } : {}),
+        },
+        defDeps,
+      );
+    const p =
+      companionCaches && rootBlob && isOid(rootBlob)
+        ? companionCaches.defs
+            .get(
+              `${req.commit}\0${rootBlob}\0${isLeft ? "L" : "R"}\0${scopeDiffKey}\0${targetPath}\0${line}\0${column}`,
+              async () => {
+                const res = await loadUncached();
+                return res.transient || req.signal?.aborted
+                  ? { kind: "failure", value: res }
+                  : { kind: "ok", value: res };
+              },
+            )
+            .then((answer) => answer.value)
+        : loadUncached();
+    defMemo.set(key, p);
+    return p;
+  };
+
+  const getCallSitesInFile = async (
+    filePath: string,
+    fnName: string,
+    className?: string,
+  ): Promise<VerifiedCallSite[]> => {
+    const fileBlob = await getBlobOid(filePath);
+    const fileLang = languageFor(filePath);
+    const isCtor = isConstructorOrigin(fnName, className);
+    const queryTargetName = isCtor ? className : fnName;
+    const loadUncached = async (): Promise<VerifiedCallSite[]> => {
+      const res = await deps
+        .flowFor(req.commit, filePath, {
+          mode: "callsites",
+          targetName: queryTargetName,
+          ...(isCtor ? { targetClassName: className } : {}),
+        })
+        .catch((err: unknown) => {
+          if (err instanceof OutlineUnavailableError) {
+            crossTransient = true;
+            return null;
+          }
+          throw err;
+        });
+      return res?.mode === "callsites" ? res.callsites : ([] as VerifiedCallSite[]);
+    };
+    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
+      const cacheKey = `${fileBlob}\0${fileLang}\0${fnName}\0${isCtor ? className : ""}`;
+      const answer = await companionCaches.callsites.get(cacheKey, async () => ({
+        kind: "ok",
+        value: await loadUncached(),
+      }));
+      return answer.value;
+    }
+    return loadUncached();
+  };
+
+  const getReturnsInFile = async (
+    filePath: string,
+    fnLine: number,
+  ): Promise<FunctionReturnEntry[]> => {
+    const fileBlob = await getBlobOid(filePath);
+    const fileLang = languageFor(filePath);
+    const loadUncached = async (): Promise<FunctionReturnEntry[]> => {
+      const res = await deps
+        .flowFor(req.commit, filePath, { mode: "returns", line: fnLine })
+        .catch((err: unknown) => {
+          if (err instanceof OutlineUnavailableError) {
+            crossTransient = true;
+            return null;
+          }
+          throw err;
+        });
+      return res?.mode === "returns" ? res.returns : ([] as FunctionReturnEntry[]);
+    };
+    if (companionCaches && fileBlob && isOid(fileBlob) && fileLang) {
+      const cacheKey = `${fileBlob}\0${fileLang}\0${fnLine}`;
+      const answer = await companionCaches.returns.get(cacheKey, async () => ({
+        kind: "ok",
+        value: await loadUncached(),
+      }));
+      return answer.value;
+    }
+    return loadUncached();
+  };
+
+  const runCrossFileCallSites = async (
+    fnName: string,
+    className?: string,
+  ): Promise<CrossFileCallSitesResult> => {
+    const isCtor = isConstructorOrigin(fnName, className);
+    const grepWord = isCtor ? className : fnName;
+    const memoKey = `${req.path}\0${fnName}\0${isCtor ? className : ""}\0${effectiveMaxCallsiteFiles}`;
+    const existing = callsitesMemo.get(memoKey);
+    if (existing) return existing;
+
+    const load = async (): Promise<CrossFileCallSitesResult> => {
+      const results: { path: string; sites: VerifiedCallSite[] }[] = [];
+
+      const sameFileSites = await getCallSitesInFile(req.path, fnName, className);
+      if (sameFileSites.length > 0) {
+        results.push({ path: req.path, sites: sameFileSites });
+      }
+
+      let grepFailed = false;
+      let grepped: string[] = [];
+      try {
+        grepped = await deps.grepFiles(req.commit, grepWord, req.signal);
+      } catch (err: unknown) {
+        callsitesMemo.delete(memoKey);
+        if (req.signal?.aborted) {
+          throw err;
+        }
+        grepFailed = true;
+      }
+      const ranked = rankCandidateFiles({
+        currentPath: req.path,
+        greppedFiles: grepped,
+        directImportPaths: [],
+        starExportPaths: [],
+        scopePaths,
+      });
+      const capped = ranked.slice(0, effectiveMaxCallsiteFiles);
+      const crossResults = await Promise.all(
+        capped.map(async (filePath) => ({
+          path: filePath,
+          sites: await getCallSitesInFile(filePath, fnName, className),
+        })),
+      );
+      for (const entry of crossResults) {
+        if (entry.sites.length > 0) results.push(entry);
+      }
+      if (grepFailed) {
+        callsitesMemo.delete(memoKey);
+      }
+      return {
+        files: results,
+        totalCandidateFiles: ranked.length,
+        scannedFiles: capped.length,
+        capped: ranked.length > effectiveMaxCallsiteFiles,
+        grepFailed,
+      };
+    };
+
+    const p = load().catch((err: unknown) => {
+      callsitesMemo.delete(memoKey);
+      throw err;
+    });
+    callsitesMemo.set(memoKey, p);
+    return p;
+  };
+
+  const resolveRawEdge = async (
+    rawEdge: FlowRawEdge,
+  ): Promise<{ edges: Omit<RabbitHoleEdge, "id">[]; truncations: RabbitHoleTruncationCap[] }> => {
+    const out: Omit<RabbitHoleEdge, "id">[] = [];
+    const truncations: RabbitHoleTruncationCap[] = [];
+
+    const pushEdge = (edge: Omit<RabbitHoleEdge, "id">): void => {
+      out.push(edge);
+    };
+
+    const recordCandidateTruncation = (totalMatching: number, defComplete: boolean): void => {
+      const nextLimit = nextCandidateLimit(effectiveMaxCandidates, totalMatching);
+      truncations.push({
+        kind: "definition_candidates",
+        direction: rawEdge.direction,
+        scanned: Math.min(totalMatching, effectiveMaxCandidates),
+        ...(defComplete ? { total: totalMatching } : {}),
+        ...(nextLimit !== undefined ? { nextLimit } : {}),
+      });
+    };
+
+    const recordCallsiteTruncation = (res: CrossFileCallSitesResult): void => {
+      const nextLimit = nextCallsiteLimit(effectiveMaxCallsiteFiles, res.totalCandidateFiles);
+      truncations.push({
+        kind: "callsite_files",
+        direction: rawEdge.direction,
+        scanned: res.scannedFiles,
+        total: res.totalCandidateFiles,
+        ...(nextLimit !== undefined ? { nextLimit } : {}),
+      });
+    };
+
+    // 1. Outgoing or incoming call (`down` call arg / `up` RHS call return)
+    if (
+      rawEdge.targetKind === "call" &&
+      rawEdge.calleeLine !== undefined &&
+      rawEdge.calleeColumn !== undefined
+    ) {
+      let callableCandidates: DefinitionCandidate[] = [];
+
+      if (rawEdge.receiverTypeName && rawEdge.calleeName) {
+        const sameFileMatches = findMethodInOutline(
+          rootOutline,
+          req.path,
+          rawEdge.receiverTypeName,
+          rawEdge.calleeName,
+          rootDiffFile,
+          isLeft,
+        );
+        if (sameFileMatches.length > 0) {
+          if (sameFileMatches.length > effectiveMaxCandidates) {
+            complete = false;
+            recordCandidateTruncation(sameFileMatches.length, true);
+          }
+          callableCandidates = sameFileMatches.slice(0, effectiveMaxCandidates);
+        } else if (
+          rawEdge.receiverTypeDeclLine !== undefined &&
+          rawEdge.receiverTypeDeclCol !== undefined
+        ) {
+          const typeDef = await findDefsMemo(
+            req.path,
+            rawEdge.receiverTypeDeclLine,
+            rawEdge.receiverTypeDeclCol,
+          );
+          if (typeDef.transient) crossTransient = true;
+          if (!typeDef.complete) complete = false;
+
+          const receiverTypeName = rawEdge.receiverTypeName;
+          const calleeName = rawEdge.calleeName;
+          const typeHitsPerCand = await Promise.all(
+            typeDef.candidates.slice(0, effectiveMaxCandidates).map(async (typeCand) => {
+              const typeOutline = await getOutline(typeCand.path, "foreground");
+              const typeDiff = findDiffFile(diffFiles, typeCand.path, isLeft);
+              return findMethodInOutline(
+                typeOutline,
+                typeCand.path,
+                receiverTypeName,
+                calleeName,
+                typeDiff,
+                isLeft,
+              );
+            }),
+          );
+          const matchedFromType = typeHitsPerCand.flat();
+          if (matchedFromType.length > 0) {
+            const typeTruncated =
+              typeDef.candidates.length > effectiveMaxCandidates || !typeDef.complete;
+            if (matchedFromType.length > effectiveMaxCandidates || typeTruncated) {
+              complete = false;
+              recordCandidateTruncation(matchedFromType.length, !typeTruncated);
+            }
+            callableCandidates = matchedFromType.slice(0, effectiveMaxCandidates);
+          }
+        }
+      }
+
+      if (callableCandidates.length === 0) {
+        const defPayload = await findDefsMemo(req.path, rawEdge.calleeLine, rawEdge.calleeColumn);
+        if (defPayload.transient) crossTransient = true;
+        if (!defPayload.complete) complete = false;
+
+        const allCallable = defPayload.candidates.filter((c: DefinitionCandidate) =>
+          CALLABLE_KINDS.has(c.kind),
+        );
+        if (allCallable.length > effectiveMaxCandidates || !defPayload.complete) {
+          complete = false;
+          recordCandidateTruncation(allCallable.length, defPayload.complete);
+        }
+        callableCandidates = allCallable.slice(0, effectiveMaxCandidates);
+      }
+
+      if (callableCandidates.length === 0) {
+        return { edges: out, truncations };
+      }
+
+      if (rawEdge.direction === "down") {
+        const downEdges = await Promise.all(
+          callableCandidates.map(async (cand): Promise<Omit<RabbitHoleEdge, "id">> => {
+            const [targetOutline, targetBlob] = await Promise.all([
+              getOutline(cand.path, "foreground"),
+              getBlobOid(cand.path),
+            ]);
+            let targetLine = cand.line;
+            if (cand.kind === "class") {
+              const ctorLine = findConstructorLineInOutline(targetOutline, cand.name, cand.line);
+              if (ctorLine !== null) targetLine = ctorLine;
+            }
+
+            const calleeSlice = await getFlowSlice(
+              cand.path,
+              {
+                line: targetLine,
+                column: 0,
+                paramIndex: rawEdge.argIndex ?? 0,
+                ...(rawEdge.memberName ? { memberName: rawEdge.memberName } : {}),
+                ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
+                ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
+              },
+              false,
+            );
+
+            const targetParamLine = calleeSlice?.focus.line ?? targetLine;
+            const targetParamCol = calleeSlice?.focus.column ?? 0;
+            const targetSymbol = calleeSlice?.focus.symbolName ?? cand.name;
+            const targetBindingName = calleeSlice?.focus.bindingName ?? cand.name;
+            const resolvedParamIndex = calleeSlice?.focus.paramIndex ?? rawEdge.argIndex ?? 0;
+            const resolvedMemberName = calleeSlice?.focus.memberName;
+            const resolvedElementCarrier =
+              calleeSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
+            const targetEnclosingStartLine =
+              calleeSlice?.focus.scopeStartLine ??
+              calleeSlice?.focus.enclosingSymbol?.startLine ??
+              cand.line;
+            const confidence: RabbitHoleConfidence = cand.match === "name" ? "heuristic" : "exact";
+            const destinationKey = makeScopeKey(
+              targetBlob ?? req.commit,
+              cand.path,
+              targetBindingName,
+              resolvedMemberName,
+              targetEnclosingStartLine,
+              resolvedElementCarrier,
+            );
+
+            const argNum = (rawEdge.argIndex ?? 0) + 1;
+            const transferLabel =
+              rawEdge.kind === "controls"
+                ? `controls → ${targetSymbol} · from ${rootSlice.focus.symbolName}`
+                : rawEdge.qualifier === "in template" || rawEdge.qualifier === "in expression"
+                  ? `arg ${argNum} → ${targetSymbol} · contains ${rootSlice.focus.symbolName}`
+                  : rawEdge.keywordName
+                    ? `${rawEdge.keywordName}= → ${targetSymbol}`
+                    : `arg ${argNum} → ${targetSymbol}`;
+
+            const callFrame: RabbitHoleReturnContext | undefined = rawEdge.callReturnTo
+              ? {
+                  path: req.path,
+                  line: rawEdge.callReturnTo.line,
+                  column: rawEdge.callReturnTo.column,
+                  calleeName: rawEdge.callReturnTo.calleeName,
+                  ...(rawEdge.callReturnTo.outerSymbol
+                    ? { outerSymbol: rawEdge.callReturnTo.outerSymbol }
+                    : {}),
+                }
+              : undefined;
+            const nextStack: RabbitHoleReturnContext[] | undefined = callFrame
+              ? (activeStack[0] &&
+                activeStack[0].path === callFrame.path &&
+                activeStack[0].line === callFrame.line &&
+                activeStack[0].column === callFrame.column &&
+                activeStack[0].calleeName === callFrame.calleeName &&
+                activeStack[0].outerSymbol === callFrame.outerSymbol
+                  ? activeStack
+                  : [callFrame, ...activeStack]
+                ).slice(0, MAX_RETURN_STACK)
+              : undefined;
+
+            const cursor: RabbitHoleTarget = {
+              path: cand.path,
+              line: targetParamLine,
+              column: targetParamCol,
+              paramIndex: resolvedParamIndex,
+              ...(resolvedMemberName ? { memberName: resolvedMemberName } : {}),
+              ...(rawEdge.keywordName ? { keywordName: rawEdge.keywordName } : {}),
+              ...(resolvedElementCarrier ? { elementCarrier: true } : {}),
+              transferLabel,
+              ...(callFrame ? { returnTo: callFrame } : {}),
+              ...(nextStack && nextStack.length > 0 ? { returnStack: nextStack } : {}),
+            };
+
+            const calleeDisp = rawEdge.calleeName ?? cand.name;
+            const label =
+              rawEdge.kind === "controls"
+                ? `controls → ${calleeDisp} · ${targetSymbol}`
+                : `→ ${calleeDisp} · ${targetSymbol}`;
+
+            return {
+              kind: rawEdge.kind,
+              direction: "down",
+              label,
+              destinationKey,
+              targetPath: cand.path,
+              targetLine: targetParamLine,
+              targetSymbol,
+              ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+              confidence,
+              cursor,
+            };
+          }),
+        );
+        for (const edge of downEdges) {
+          pushEdge(edge);
+        }
+        return { edges: out, truncations };
+      }
+
+      // `rawEdge.direction === "up"` (RHS call return into def/write)
+      const upEdgesPerCand = await Promise.all(
+        callableCandidates.map(async (cand): Promise<Omit<RabbitHoleEdge, "id">[]> => {
+          const [targetBlob, returns] = await Promise.all([
+            getBlobOid(cand.path),
+            getReturnsInFile(cand.path, cand.line),
+          ]);
+          const confidence: RabbitHoleConfidence = cand.match === "name" ? "heuristic" : "exact";
+
+          if (returns.length === 0) {
+            const fnSlice = await getFlowSlice(cand.path, { line: cand.line, column: 0 }, false);
+            const resolvedCol =
+              fnSlice?.appearances[fnSlice.initialAppearanceIndex]?.col ??
+              fnSlice?.focus.column ??
+              0;
+            const destinationKey = makeScopeKey(
+              targetBlob ?? req.commit,
+              cand.path,
+              fnSlice?.focus.bindingName ?? cand.name,
+              fnSlice?.focus.memberName,
+              fnSlice?.focus.scopeStartLine ??
+                fnSlice?.focus.enclosingSymbol?.startLine ??
+                cand.line,
+            );
+            return [
+              {
+                kind: "return",
+                direction: "up",
+                label: `← ${cand.name}()`,
+                destinationKey,
+                targetPath: cand.path,
+                targetLine: cand.line,
+                targetSymbol: cand.name,
+                confidence,
+                cursor: {
+                  path: cand.path,
+                  line: cand.line,
+                  column: resolvedCol,
+                  ...(rawEdge.transferLabel ? { transferLabel: rawEdge.transferLabel } : {}),
+                },
+              },
+            ];
+          }
+
+          return Promise.all(
+            returns.map(async (ret): Promise<Omit<RabbitHoleEdge, "id">> => {
+              const retLine = ret.identLine ?? ret.line;
+              const retCol = ret.identColumn ?? ret.column;
+              const retSym = ret.identName ?? cand.name;
+              const retSlice = ret.identName
+                ? await getFlowSlice(cand.path, { line: retLine, column: retCol }, false)
+                : null;
+              const destinationKey = makeScopeKey(
+                targetBlob ?? req.commit,
+                cand.path,
+                retSlice?.focus.bindingName ?? retSym,
+                retSlice?.focus.memberName,
+                retSlice?.focus.scopeStartLine ??
+                  retSlice?.focus.enclosingSymbol?.startLine ??
+                  cand.line,
+              );
+              return {
+                kind: "return",
+                direction: "up",
+                label: `← ${retSym} from ${cand.name}()`,
+                destinationKey,
+                targetPath: cand.path,
+                targetLine: retLine,
+                targetSymbol: retSym,
+                confidence,
+                cursor: {
+                  path: cand.path,
+                  line: retLine,
+                  column: retCol,
+                  ...(rawEdge.transferLabel ? { transferLabel: rawEdge.transferLabel } : {}),
+                },
+              };
+            }),
+          );
+        }),
+      );
+      for (const edge of upEdgesPerCand.flat()) {
+        pushEdge(edge);
+      }
+      return { edges: out, truncations };
+    }
+
+    const isCallsiteExact = (
+      callerPath: string,
+      callerOutline: ServerBlobOutline | null,
+      site: VerifiedCallSite,
+      originInfo: {
+        readonly fnName: string;
+        readonly isMethod: boolean;
+        readonly className?: string;
+      },
+    ): boolean => {
+      const isCtor = isConstructorOrigin(originInfo.fnName, originInfo.className);
+      if (callerPath === req.path) {
+        if (!originInfo.isMethod || isCtor) return true;
+        return (
+          !site.receiverName ||
+          site.receiverName === "this" ||
+          site.receiverName === "self" ||
+          site.receiverName === "$this" ||
+          (Boolean(originInfo.className) && site.receiverName === originInfo.className)
+        );
+      }
+      const importSym = isConstructorOrigin(originInfo.fnName, originInfo.className)
+        ? originInfo.className
+        : originInfo.fnName;
+      return fileImportsFromPath(callerOutline, callerPath, req.path, importSym);
+    };
+
+    // 2. Return out (`return x`, `controls return`)
+    if (rawEdge.targetKind === "return_out") {
+      if (activeStack.length > 0) {
+        const top = activeStack[0]!;
+        const rest = activeStack.slice(1);
+        const [targetBlob, targetSlice] = await Promise.all([
+          getBlobOid(top.path),
+          getFlowSlice(
+            top.path,
+            {
+              line: top.line,
+              column: top.column,
+              ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
+            },
+            false,
+          ),
+        ]);
+        const resolvedCarrier = targetSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
+        const destinationKey = makeScopeKey(
+          targetBlob ?? req.commit,
+          top.path,
+          targetSlice?.focus.bindingName ?? top.outerSymbol ?? top.calleeName,
+          targetSlice?.focus.memberName,
+          targetSlice?.focus.scopeStartLine ?? targetSlice?.focus.enclosingSymbol?.startLine ?? 0,
+          resolvedCarrier,
+        );
+        const shortName = shortFileName(top.path);
+        const targetSymbol = targetSlice?.focus.symbolName ?? top.outerSymbol ?? top.calleeName;
+        pushEdge({
+          kind: rawEdge.kind,
+          direction: "down",
+          label: `↩ back to ${shortName}:${top.line}`,
+          destinationKey,
+          targetPath: top.path,
+          targetLine: top.line,
+          targetSymbol,
+          ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+          confidence: "exact",
+          cursor: {
+            path: top.path,
+            line: top.line,
+            column: top.column,
+            ...(resolvedCarrier ? { elementCarrier: true } : {}),
+            transferLabel: `↩ returned from ${top.calleeName}()`,
+            ...(rest[0] ? { returnTo: rest[0] } : {}),
+            ...(rest.length > 0 ? { returnStack: rest } : {}),
+          },
+        });
+        return { edges: out, truncations };
+      }
+
+      if (rawEdge.returnOrigin) {
+        const retOrigin = rawEdge.returnOrigin;
+        const callSitesResult = await runCrossFileCallSites(retOrigin.fnName, retOrigin.className);
+        if (callSitesResult.grepFailed) {
+          complete = false;
+        }
+        if (callSitesResult.capped) {
+          complete = false;
+          recordCallsiteTruncation(callSitesResult);
+        }
+        const edgesPerFile = await Promise.all(
+          callSitesResult.files.map(async ({ path: callerPath, sites }) => {
+            const [callerOutline, callerBlob] = await Promise.all([
+              getOutline(callerPath, "foreground"),
+              getBlobOid(callerPath),
+            ]);
+
+            const edgesPerSite = await Promise.all(
+              sites.map(async (site): Promise<Omit<RabbitHoleEdge, "id">[]> => {
+                const confidence: RabbitHoleConfidence = isCallsiteExact(
+                  callerPath,
+                  callerOutline,
+                  site,
+                  retOrigin,
+                )
+                  ? "exact"
+                  : "heuristic";
+                if (site.captures.length > 0) {
+                  return Promise.all(
+                    site.captures.map(async (cap): Promise<Omit<RabbitHoleEdge, "id">> => {
+                      const capSlice = await getFlowSlice(
+                        callerPath,
+                        {
+                          line: cap.line,
+                          column: cap.column,
+                          ...(cap.memberName ? { memberName: cap.memberName } : {}),
+                          ...(rawEdge.targetElementCarrier ? { elementCarrier: true } : {}),
+                        },
+                        false,
+                      );
+                      const capCarrier =
+                        capSlice?.focus.elementCarrier ?? rawEdge.targetElementCarrier;
+                      const destinationKey = makeScopeKey(
+                        callerBlob ?? req.commit,
+                        callerPath,
+                        capSlice?.focus.bindingName ?? cap.name,
+                        capSlice?.focus.memberName ?? cap.memberName,
+                        capSlice?.focus.scopeStartLine ??
+                          capSlice?.focus.enclosingSymbol?.startLine ??
+                          site.enclosingSymbol?.startLine,
+                        capCarrier,
+                      );
+                      return {
+                        kind: rawEdge.kind,
+                        direction: "down",
+                        label: `↩ ${cap.name} (${shortFileName(callerPath)}:${cap.line})`,
+                        destinationKey,
+                        targetPath: callerPath,
+                        targetLine: cap.line,
+                        targetSymbol: capCarrier ? `${cap.name}[]` : cap.name,
+                        ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+                        confidence,
+                        cursor: {
+                          path: callerPath,
+                          line: cap.line,
+                          column: cap.column,
+                          ...(cap.memberName ? { memberName: cap.memberName } : {}),
+                          ...(capCarrier ? { elementCarrier: true } : {}),
+                          transferLabel: `↩ returned from ${retOrigin.fnName}()`,
+                        },
+                      };
+                    }),
+                  );
+                }
+                if (site.directReturn) {
+                  const dr = site.directReturn;
+                  const destinationKey = makeScopeKey(
+                    callerBlob ?? req.commit,
+                    callerPath,
+                    retOrigin.fnName,
+                    undefined,
+                    site.enclosingSymbol?.startLine,
+                  );
+                  return [
+                    {
+                      kind: rawEdge.kind,
+                      direction: "down",
+                      label: `↩ ${shortFileName(callerPath)}:${dr.line}`,
+                      destinationKey,
+                      targetPath: callerPath,
+                      targetLine: dr.line,
+                      targetSymbol: retOrigin.fnName,
+                      ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+                      confidence,
+                      cursor: {
+                        path: callerPath,
+                        line: dr.line,
+                        column: dr.column,
+                      },
+                    },
+                  ];
+                }
+                if (site.directOuterCall) {
+                  const outer = site.directOuterCall;
+                  const destinationKey = makeScopeKey(
+                    callerBlob ?? req.commit,
+                    callerPath,
+                    outer.calleeName,
+                    undefined,
+                    site.enclosingSymbol?.startLine,
+                  );
+                  return [
+                    {
+                      kind: rawEdge.kind,
+                      direction: "down",
+                      label: `↩ into ${outer.calleeName}() (${shortFileName(callerPath)}:${site.callLine})`,
+                      destinationKey,
+                      targetPath: callerPath,
+                      targetLine: site.callLine,
+                      targetSymbol: `${outer.calleeName}()`,
+                      ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+                      confidence,
+                      cursor: {
+                        path: callerPath,
+                        line: outer.calleeLine,
+                        column: outer.calleeColumn,
+                        transferLabel: `↩ returned from ${retOrigin.fnName}()`,
+                      },
+                    },
+                  ];
+                }
+                return [];
+              }),
+            );
+            return edgesPerSite.flat();
+          }),
+        );
+        for (const edge of edgesPerFile.flat()) {
+          pushEdge(edge);
+        }
+      }
+      return { edges: out, truncations };
+    }
+
+    // 3. Intra-file local / field target
+    if (
+      (rawEdge.targetKind === "local" || rawEdge.targetKind === "field") &&
+      rawEdge.targetLine !== undefined &&
+      rawEdge.targetColumn !== undefined
+    ) {
+      const targetBindingName = rawEdge.targetBindingName ?? rawEdge.targetSymbol ?? "";
+      const targetSymbol = rawEdge.targetSymbol ?? targetBindingName;
+      const targetCarrier = rawEdge.targetElementCarrier === true ? true : undefined;
+      const destinationKey = makeScopeKey(
+        rootBlob ?? req.commit,
+        req.path,
+        targetBindingName,
+        rawEdge.targetMemberName,
+        rawEdge.targetEnclosingStartLine,
+        targetCarrier,
+      );
+      pushEdge({
+        kind: rawEdge.kind,
+        direction: rawEdge.direction,
+        label: rawEdge.label,
+        destinationKey,
+        targetPath: req.path,
+        targetLine: rawEdge.targetLine,
+        targetSymbol,
+        ...(rawEdge.qualifier ? { qualifier: rawEdge.qualifier } : {}),
+        confidence: rawEdge.confidence,
+        cursor: {
+          path: req.path,
+          line: rawEdge.targetLine,
+          column: rawEdge.targetColumn,
+          ...(rawEdge.targetMemberName ? { memberName: rawEdge.targetMemberName } : {}),
+          ...(targetCarrier ? { elementCarrier: true } : {}),
+          ...(rawEdge.transferLabel ? { transferLabel: rawEdge.transferLabel } : {}),
+          ...(activeStack[0] ? { returnTo: activeStack[0] } : {}),
+          ...(activeStack.length > 0 ? { returnStack: activeStack } : {}),
+        },
+      });
+      return { edges: out, truncations };
+    }
+
+    // 4. Parameter callers (`up` from a function parameter `def`)
+    if (rawEdge.targetKind === "param_callers" && rawEdge.paramOrigin) {
+      const origin = rawEdge.paramOrigin;
+      const isCtor = isConstructorOrigin(origin.fnName, origin.className);
+      const callSitesResult = await runCrossFileCallSites(origin.fnName, origin.className);
+      if (callSitesResult.grepFailed) {
+        complete = false;
+      }
+      if (callSitesResult.capped) {
+        complete = false;
+        recordCallsiteTruncation(callSitesResult);
+      }
+      const edgesPerFile = await Promise.all(
+        callSitesResult.files.map(async ({ path: callerPath, sites }) => {
+          const [callerOutline, callerBlob] = await Promise.all([
+            getOutline(callerPath, "foreground"),
+            getBlobOid(callerPath),
+          ]);
+
+          const matchedSites = sites.flatMap((site) => {
+            const matchedArg =
+              (origin.memberName
+                ? site.args.find((a) => a.keywordName === origin.memberName)
+                : undefined) ??
+              site.args.find((a) => a.keywordName === origin.paramName) ??
+              site.args.find((a) => a.index === origin.paramIndex);
+            if (!matchedArg) return [];
+
+            const propHit = origin.memberName
+              ? (matchedArg.objectProps?.find((p) => p.key === origin.memberName) ??
+                matchedArg.objectProps?.find((p) => p.key === "*"))
+              : undefined;
+            if (origin.memberName && matchedArg.objectProps && !propHit) {
+              return [];
+            }
+            return [{ site, matchedArg, propHit }];
+          });
+
+          return Promise.all(
+            matchedSites.map(
+              async ({ site, matchedArg, propHit }): Promise<Omit<RabbitHoleEdge, "id">> => {
+                const confidence: RabbitHoleConfidence = isCallsiteExact(
+                  callerPath,
+                  callerOutline,
+                  site,
+                  origin,
+                )
+                  ? "exact"
+                  : "heuristic";
+                const isSpreadPropHit = propHit?.key === "*";
+                const argLine = propHit
+                  ? (propHit.identLine ?? propHit.line)
+                  : (matchedArg.identLine ?? matchedArg.line);
+                const argCol = propHit
+                  ? (propHit.identColumn ?? propHit.column)
+                  : (matchedArg.identColumn ?? matchedArg.column);
+                const argName = propHit
+                  ? isSpreadPropHit && propHit.identName && origin.memberName
+                    ? `${propHit.identName}.${origin.memberName}`
+                    : (propHit.identName ?? propHit.expression)
+                  : origin.memberName && matchedArg.identName && !matchedArg.keywordName
+                    ? `${matchedArg.identName}.${origin.memberName}`
+                    : (matchedArg.identName ?? matchedArg.expression);
+                const nextArgMember =
+                  isSpreadPropHit && propHit?.identName && origin.memberName
+                    ? origin.memberName
+                    : !propHit &&
+                        origin.memberName &&
+                        matchedArg.identName &&
+                        !matchedArg.keywordName
+                      ? origin.memberName
+                      : undefined;
+
+                const rawBindingName = propHit
+                  ? (propHit.identName ?? propHit.key)
+                  : (matchedArg.identName ?? argName);
+
+                const callerSlice = await getFlowSlice(
+                  callerPath,
+                  {
+                    line: argLine,
+                    column: argCol,
+                    ...(nextArgMember ? { memberName: nextArgMember } : {}),
+                    ...(req.elementCarrier ? { elementCarrier: true } : {}),
+                  },
+                  false,
+                );
+                const callerCarrier = callerSlice?.focus.elementCarrier ?? req.elementCarrier;
+                const destinationKey = makeScopeKey(
+                  callerBlob ?? req.commit,
+                  callerPath,
+                  callerSlice?.focus.bindingName ?? rawBindingName,
+                  callerSlice?.focus.memberName ?? nextArgMember,
+                  callerSlice?.focus.scopeStartLine ??
+                    callerSlice?.focus.enclosingSymbol?.startLine ??
+                    site.enclosingSymbol?.startLine,
+                  callerCarrier,
+                );
+
+                const callerCtx = site.enclosingSymbol?.name
+                  ? `${site.enclosingSymbol.name}()`
+                  : shortFileName(callerPath);
+
+                return {
+                  kind: "caller",
+                  direction: "up",
+                  label: `← ${callerCtx}:${argLine}`,
+                  destinationKey,
+                  targetPath: callerPath,
+                  targetLine: argLine,
+                  targetSymbol: callerCarrier ? `${argName}[]` : argName,
+                  ...(isSpreadPropHit && origin.memberName
+                    ? { qualifier: `carries .${origin.memberName}` }
+                    : {}),
+                  confidence,
+                  cursor: {
+                    path: callerPath,
+                    line: argLine,
+                    column: argCol,
+                    ...(nextArgMember ? { memberName: nextArgMember } : {}),
+                    ...(callerCarrier ? { elementCarrier: true } : {}),
+                    transferLabel: `passed to ${isCtor ? origin.className : origin.fnName}()`,
+                  },
+                };
+              },
+            ),
+          );
+        }),
+      );
+      for (const edge of edgesPerFile.flat()) {
+        pushEdge(edge);
+      }
+      return { edges: out, truncations };
+    }
+
+    // 5. Import origin (`up` from an imported binding `def`)
+    if (rawEdge.targetKind === "import_def" && rawEdge.importOrigin) {
+      const importOrigin = rawEdge.importOrigin;
+      const defPayload = await findDefsMemo(req.path, importOrigin.line, importOrigin.column);
+      if (defPayload.transient) crossTransient = true;
+      if (!defPayload.complete) complete = false;
+
+      if (defPayload.candidates.length > effectiveMaxCandidates || !defPayload.complete) {
+        complete = false;
+        recordCandidateTruncation(defPayload.candidates.length, defPayload.complete);
+      }
+
+      const importEdges = await Promise.all(
+        defPayload.candidates
+          .slice(0, effectiveMaxCandidates)
+          .map(async (cand): Promise<Omit<RabbitHoleEdge, "id">> => {
+            const [targetBlob, importedSlice] = await Promise.all([
+              getBlobOid(cand.path),
+              getFlowSlice(cand.path, { line: cand.line, column: 0 }, false),
+            ]);
+            const resolvedCol =
+              importedSlice?.appearances[importedSlice.initialAppearanceIndex]?.col ??
+              importedSlice?.focus.column ??
+              0;
+            const destinationKey = makeScopeKey(
+              targetBlob ?? req.commit,
+              cand.path,
+              importedSlice?.focus.bindingName ?? cand.name,
+              importedSlice?.focus.memberName,
+              importedSlice?.focus.scopeStartLine ??
+                importedSlice?.focus.enclosingSymbol?.startLine ??
+                cand.line,
+            );
+            return {
+              kind: "alias",
+              direction: "up",
+              label: `← ${cand.name} (${shortFileName(cand.path)}:${cand.line})`,
+              destinationKey,
+              targetPath: cand.path,
+              targetLine: cand.line,
+              targetSymbol: cand.name,
+              confidence: cand.match === "name" ? "heuristic" : "exact",
+              cursor: {
+                path: cand.path,
+                line: cand.line,
+                column: resolvedCol,
+                transferLabel: `imported as ${importOrigin.localName}`,
+              },
+            };
+          }),
+      );
+      for (const edge of importEdges) {
+        pushEdge(edge);
+      }
+      return { edges: out, truncations };
+    }
+
+    return { edges: out, truncations };
+  };
+
+  const parsedRuns = rootDiffFile ? parseDiffFileRuns(rootDiffFile) : null;
+
+  const skipEdgeResolution = Boolean(sharedCtx?.skipEdgesForBelow);
+  const effectiveDirFilter =
+    sharedCtx?.belowDirectionFilter ?? (req.onlyDirection ? req.direction : undefined);
+  let hasRawEdgesForBelow = false;
+  const checkRawDir = effectiveDirFilter ?? req.direction;
+  const appearances: RabbitHoleAppearance[] = await Promise.all(
+    rootSlice.appearances.map(async (app: FlowAppearance): Promise<RabbitHoleAppearance> => {
+      const appKey = `${scopeKey}#${app.line}:${app.col}`;
+      const diff = computeAppearanceDiff(
+        rootDiffFile,
+        parsedRuns,
+        app.line,
+        app.statementRange,
+        isLeft,
+      );
+
+      const resolvedEdges: RabbitHoleEdge[] = [];
+      const appTruncationMap = new Map<string, RabbitHoleTruncationCap>();
+      if (!skipEdgeResolution) {
+        const seenAppearanceEdges = new Set<string>();
+        const edgeCounter = { value: 0 };
+        const filteredRawEdges = app.edges.filter(
+          (rawEdge) =>
+            !effectiveDirFilter ||
+            rawEdge.targetKind === "local" ||
+            rawEdge.targetKind === "field" ||
+            rawEdge.direction === effectiveDirFilter,
+        );
+        const expandedList = await Promise.all(
+          filteredRawEdges.map((rawEdge) => resolveRawEdge(rawEdge)),
+        );
+        for (const expanded of expandedList) {
+          for (const edge of expanded.edges) {
+            const dedupeKey = `${edge.direction}:${edge.kind}:${edge.destinationKey}:${edge.targetPath}:${edge.targetLine}:${edge.cursor.line}:${edge.cursor.column}`;
+            if (seenAppearanceEdges.has(dedupeKey)) continue;
+            seenAppearanceEdges.add(dedupeKey);
+            const id = `${appKey}::${edge.direction}:${edge.kind}:${edgeCounter.value++}`;
+            resolvedEdges.push({ id, ...edge });
+          }
+          for (const cap of expanded.truncations) {
+            mergeTruncationCap(appTruncationMap, cap);
+          }
+        }
+      } else if (sharedCtx?.belowHasRawEdgesPayloads && !hasRawEdgesForBelow) {
+        for (const rawEdge of app.edges) {
+          if (rawEdge.direction !== checkRawDir) continue;
+          if (
+            (rawEdge.targetKind === "local" || rawEdge.targetKind === "field") &&
+            rawEdge.targetLine !== undefined &&
+            rawEdge.targetColumn !== undefined
+          ) {
+            const targetBindingName = rawEdge.targetBindingName ?? rawEdge.targetSymbol ?? "";
+            const targetCarrier = rawEdge.targetElementCarrier === true ? true : undefined;
+            const destKey = makeScopeKey(
+              rootBlob ?? req.commit,
+              req.path,
+              targetBindingName,
+              rawEdge.targetMemberName,
+              rawEdge.targetEnclosingStartLine,
+              targetCarrier,
+            );
+            if (destKey === scopeKey) continue;
+          }
+          hasRawEdgesForBelow = true;
+          break;
+        }
+      }
+      const appTruncations = [...appTruncationMap.values()];
+
+      return {
+        key: appKey,
+        line: app.line,
+        col: app.col,
+        endCol: app.endCol,
+        ...(app.ordinalOnLine !== undefined ? { ordinalOnLine: app.ordinalOnLine } : {}),
+        role: app.role,
+        excerpt: app.excerpt,
+        ...(app.excerptSpan ? { excerptSpan: app.excerptSpan } : {}),
+        statementRange: app.statementRange,
+        ...(app.inlineOrigin ? { inlineOrigin: app.inlineOrigin } : {}),
+        ...(app.inMethod ? { inMethod: app.inMethod } : {}),
+        diff,
+        edges: resolvedEdges,
+        ...(appTruncations.length > 0 ? { truncations: appTruncations } : {}),
+      };
+    }),
+  );
+
+  // Server-computed bounded multi-hop PR change lookahead (`edge.below`)
+  const includeBelow = req.includeBelow ?? true;
+  if (includeBelow) {
+    const orderedRootEdges: RabbitHoleEdge[] = [];
+    const seenRootEdgeKeys = new Set<string>();
+    const dirsToScan: readonly RabbitHoleDirection[] = req.onlyDirection
+      ? [req.direction]
+      : (["down", "up"] as const);
+    for (const dir of dirsToScan) {
+      for (const app of appearances) {
+        for (const edge of app.edges) {
+          if (edge.direction !== dir) continue;
+          if (edge.destinationKey === scopeKey) continue;
+          const key = `${edge.direction}\0${edge.destinationKey}`;
+          if (seenRootEdgeKeys.has(key)) continue;
+          seenRootEdgeKeys.add(key);
+          orderedRootEdges.push(edge);
+        }
+      }
+    }
+
+    if (orderedRootEdges.length > 0) {
+      const belowMap = new Map<string, RabbitHoleEdgeBelowSummary>();
+      const nodeMemo = new Map<string, Promise<RabbitHolePayload | null>>();
+      const evaluatedDestKeys = new Set<string>();
+      const belowHasRawEdgesPayloads = new WeakSet<RabbitHolePayload>();
+
+      const fetchBelowNode = (
+        cursor: RabbitHoleTarget,
+        destKey: string,
+        dir: RabbitHoleDirection,
+        needEdges: boolean,
+      ): { budgeted: boolean; promise: Promise<RabbitHolePayload | null> } => {
+        const memoKey = `${dir}\0${destKey}\0${needEdges ? "E" : "L"}`;
+        const cached =
+          nodeMemo.get(memoKey) ?? (needEdges ? undefined : nodeMemo.get(`${dir}\0${destKey}\0E`));
+        if (cached) {
+          return { budgeted: true, promise: cached };
+        }
+        if (!evaluatedDestKeys.has(destKey)) {
+          if (evaluatedDestKeys.size >= maxBelowScopes) {
+            return { budgeted: false, promise: Promise.resolve(null) };
+          }
+          evaluatedDestKeys.add(destKey);
+        }
+        const p = traceRabbitHoleInternal(
+          {
+            commit: req.commit,
+            path: cursor.path,
+            line: cursor.line,
+            column: cursor.column,
+            direction: dir,
+            ...(cursor.paramIndex !== undefined ? { paramIndex: cursor.paramIndex } : {}),
+            ...(cursor.memberName !== undefined ? { memberName: cursor.memberName } : {}),
+            ...(cursor.keywordName !== undefined ? { keywordName: cursor.keywordName } : {}),
+            ...(cursor.elementCarrier ? { elementCarrier: true } : {}),
+            ...(cursor.returnTo ? { returnTo: cursor.returnTo } : {}),
+            ...(cursor.returnStack ? { returnStack: cursor.returnStack } : {}),
+            isLeft,
+            includeBelow: false,
+            ...(req.signal ? { signal: req.signal } : {}),
+          },
+          deps,
+          {
+            ...ctxForChildren,
+            skipEdgesForBelow: !needEdges,
+            ...(needEdges ? { belowDirectionFilter: dir } : { belowHasRawEdgesPayloads }),
+          },
+        ).catch((err: unknown) => {
+          if (err instanceof OutlineUnavailableError) {
+            crossTransient = true;
+          }
+          return null;
+        });
+        nodeMemo.set(memoKey, p);
+        return { budgeted: true, promise: p };
+      };
+
+      interface BelowEdgeState {
+        readonly rootEdge: RabbitHoleEdge;
+        readonly dir: RabbitHoleDirection;
+        readonly visitedInSubgraph: Set<string>;
+        readonly changedAppearanceKeys: Set<string>;
+        nearestChangedDepth: number | undefined;
+        hitBudgetCap: boolean;
+        hitDepthHorizon: boolean;
+        allVisitedComplete: boolean;
+        frontier: { cursor: RabbitHoleTarget; destKey: string }[];
+      }
+
+      const edgeStates: BelowEdgeState[] = orderedRootEdges.map((rootEdge) => ({
+        rootEdge,
+        dir: rootEdge.direction,
+        visitedInSubgraph: new Set<string>([scopeKey, rootEdge.destinationKey]),
+        changedAppearanceKeys: new Set<string>(),
+        nearestChangedDepth: undefined,
+        hitBudgetCap: false,
+        hitDepthHorizon: false,
+        allVisitedComplete: true,
+        frontier: [{ cursor: rootEdge.cursor, destKey: rootEdge.destinationKey }],
+      }));
+
+      for (let depth = 1; depth <= maxBelowDepth; depth++) {
+        const needEdges = depth < maxBelowDepth;
+        const batchTasks: { state: BelowEdgeState; promise: Promise<RabbitHolePayload | null> }[] =
+          [];
+        for (const state of edgeStates) {
+          if (state.frontier.length === 0) continue;
+          for (const item of state.frontier) {
+            const fetched = fetchBelowNode(item.cursor, item.destKey, state.dir, needEdges);
+            if (!fetched.budgeted) {
+              state.hitBudgetCap = true;
+              continue;
+            }
+            batchTasks.push({ state, promise: fetched.promise });
+          }
+          state.frontier = [];
+        }
+        if (batchTasks.length === 0) break;
+
+        const payloads = await Promise.all(batchTasks.map((t) => t.promise));
+        for (let i = 0; i < batchTasks.length; i++) {
+          const { state } = batchTasks[i]!;
+          const payload = payloads[i] ?? null;
+          if (!payload) {
+            state.allVisitedComplete = false;
+            continue;
+          }
+          if (!payload.complete) {
+            state.allVisitedComplete = false;
+          }
+          let sawChangedHere = false;
+          for (const a of payload.appearances) {
+            if (
+              a.diff.state === "added" ||
+              a.diff.state === "modified" ||
+              a.diff.state === "deleted"
+            ) {
+              state.changedAppearanceKeys.add(a.key);
+              sawChangedHere = true;
+            }
+          }
+          if (sawChangedHere && state.nearestChangedDepth === undefined) {
+            state.nearestChangedDepth = depth;
+          }
+          if (needEdges) {
+            for (const a of payload.appearances) {
+              for (const nextEdge of a.edges) {
+                if (nextEdge.direction !== state.dir) continue;
+                if (state.visitedInSubgraph.has(nextEdge.destinationKey)) continue;
+                state.visitedInSubgraph.add(nextEdge.destinationKey);
+                state.frontier.push({
+                  cursor: nextEdge.cursor,
+                  destKey: nextEdge.destinationKey,
+                });
+              }
+            }
+          } else if (
+            belowHasRawEdgesPayloads.has(payload) ||
+            payload.appearances.some((a) =>
+              a.edges.some(
+                (e) => e.direction === state.dir && !state.visitedInSubgraph.has(e.destinationKey),
+              ),
+            )
+          ) {
+            state.hitDepthHorizon = true;
+          }
+        }
+      }
+
+      for (const state of edgeStates) {
+        const changedCount = state.changedAppearanceKeys.size;
+        const completeBelow =
+          !state.hitBudgetCap && !state.hitDepthHorizon && state.allVisitedComplete;
+        const truncatedReason = completeBelow
+          ? undefined
+          : state.hitBudgetCap
+            ? "budget"
+            : state.hitDepthHorizon
+              ? "depth"
+              : "incomplete_scope";
+        belowMap.set(`${state.dir}\0${state.rootEdge.destinationKey}`, {
+          changedCount,
+          ...(changedCount > 0 && state.nearestChangedDepth !== undefined
+            ? { nearestChangedDepth: state.nearestChangedDepth }
+            : {}),
+          scannedDepth: maxBelowDepth,
+          ...(truncatedReason ? { truncatedReason } : {}),
+          complete: completeBelow,
+        });
+      }
+
+      for (const app of appearances) {
+        for (const edge of app.edges) {
+          const summary = belowMap.get(`${edge.direction}\0${edge.destinationKey}`);
+          if (summary) {
+            edge.below = summary;
+          }
+        }
+      }
+    }
+  }
+
+  const scopeTruncationMap = new Map<string, RabbitHoleTruncationCap>();
+  for (const app of appearances) {
+    if (!app.truncations) continue;
+    for (const cap of app.truncations) {
+      mergeTruncationCap(scopeTruncationMap, cap);
+    }
+  }
+  const scopeTruncations = [...scopeTruncationMap.values()];
+
+  const enclosingChanged = computeEnclosingChanged(
+    rootDiffFile,
+    rootOutline,
+    rootSlice.focus.enclosingSymbol,
+    appearances,
+    isLeft,
+  );
+
+  const result: RabbitHolePayload = {
+    scopeKey,
+    path: req.path,
+    side,
+    blob: rootBlob,
+    language,
+    binding: {
+      name: rootSlice.focus.bindingName,
+      ...(rootSlice.focus.memberName ? { member: rootSlice.focus.memberName } : {}),
+      ...(rootSlice.focus.elementCarrier ? { elementCarrier: true } : {}),
+      displayName: rootSlice.focus.symbolName,
+      kind: rootSlice.focus.kind,
+    },
+    ...(req.transferLabel ? { transferLabel: req.transferLabel } : {}),
+    ...(rootSlice.focus.enclosingSymbol
+      ? { enclosingSymbol: rootSlice.focus.enclosingSymbol }
+      : {}),
+    enclosingChanged,
+    fileInDiff: Boolean(rootDiffFile),
+    appearances,
+    initialAppearanceIndex: rootSlice.initialAppearanceIndex,
+    ...(scopeTruncations.length > 0 ? { truncations: scopeTruncations } : {}),
+    complete: complete && !crossTransient,
+    ...(crossTransient ? { transient: true } : {}),
+  };
+  if (skipEdgeResolution && hasRawEdgesForBelow && sharedCtx?.belowHasRawEdgesPayloads) {
+    sharedCtx.belowHasRawEdgesPayloads.add(result);
+  }
+  return result;
+};
+
+export const traceRabbitHole = (
+  req: RabbitHoleRequest,
+  deps: RabbitHoleDeps,
+): Promise<RabbitHolePayload> => traceRabbitHoleInternal(req, deps);

@@ -192,6 +192,12 @@ import {
   type DefinitionLookupDeps,
   type DefinitionRequest,
 } from "./definition.ts";
+import {
+  createRabbitHoleFlowCache,
+  traceRabbitHole,
+  type RabbitHoleDeps,
+  type RabbitHoleRequest,
+} from "./rabbitHole.ts";
 import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
 import type { ObservationHandle } from "./poller/types.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
@@ -332,6 +338,9 @@ import type {
   DescriptionPatchBody,
   DescriptionPatchResult,
   DescriptionPayload,
+  RabbitHoleDirection,
+  RabbitHolePayload,
+  RabbitHoleReturnContext,
 } from "@purr/api-types";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -2893,6 +2902,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
   "GET definition": ["query.scope"],
+  "GET rabbit-hole": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],
   "POST reviewed": ["body.commit"],
@@ -3989,6 +3999,302 @@ export const startServer = async ({
     }
     return { path, line, column };
   };
+  const rabbitHoleFlowCache = createRabbitHoleFlowCache(serverDisposerScope);
+  const parseReturnContextObject = (parsed: unknown, label: string): RabbitHoleReturnContext => {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new BadRequest(`${label} must be an object`);
+    }
+    const rawPath = "path" in parsed ? parsed.path : undefined;
+    const rawLine = "line" in parsed ? parsed.line : undefined;
+    const rawCol = "column" in parsed ? parsed.column : undefined;
+    const rawCallee = "calleeName" in parsed ? parsed.calleeName : undefined;
+    const rawOuter = "outerSymbol" in parsed ? parsed.outerSymbol : undefined;
+    if (rawOuter !== undefined && typeof rawOuter !== "string") {
+      throw new BadRequest(`${label}.outerSymbol must be a string`);
+    }
+    const retPath = requireRepoPath(typeof rawPath === "string" ? rawPath : null);
+    const retLine = typeof rawLine === "number" ? rawLine : Number.NaN;
+    const retCol = typeof rawCol === "number" ? rawCol : Number.NaN;
+    const retCallee = typeof rawCallee === "string" ? rawCallee.trim() : "";
+    const retOuter = typeof rawOuter === "string" ? rawOuter.trim() : undefined;
+    if (
+      !Number.isInteger(retLine) ||
+      retLine < 1 ||
+      retLine > MAX_LINE_NUMBER ||
+      !Number.isInteger(retCol) ||
+      retCol < 0 ||
+      !retCallee
+    ) {
+      throw new BadRequest(`${label} has invalid line, column, or calleeName`);
+    }
+    return {
+      path: retPath,
+      line: retLine,
+      column: retCol,
+      calleeName: retCallee,
+      ...(retOuter && retOuter.length > 0 ? { outerSymbol: retOuter } : {}),
+    };
+  };
+  const rabbitHoleParamsOf = (
+    url: URL,
+  ): {
+    path: string;
+    line: number;
+    column: number;
+    direction: RabbitHoleDirection;
+    onlyDirection?: boolean;
+    paramIndex?: number;
+    memberName?: string;
+    keywordName?: string;
+    elementCarrier?: boolean;
+    transferLabel?: string;
+    returnTo?: RabbitHoleReturnContext;
+    returnStack?: RabbitHoleReturnContext[];
+    includeBelow?: boolean;
+    maxCallsiteFiles?: number;
+    maxCandidates?: number;
+    deepBelow?: boolean;
+  } => {
+    const position = definitionPositionOf(url);
+    const rawDir = url.searchParams.get("direction");
+    let direction: RabbitHoleDirection = "down";
+    if (rawDir !== null && rawDir.trim() !== "") {
+      if (rawDir !== "down" && rawDir !== "up") {
+        throw new BadRequest("direction must be down or up");
+      }
+      direction = rawDir;
+    }
+    const rawParamIndex = url.searchParams.get("paramIndex");
+    let paramIndex: number | undefined;
+    if (rawParamIndex !== null && rawParamIndex.trim() !== "") {
+      const parsed = Number(rawParamIndex);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > MAX_LINE_NUMBER) {
+        throw new BadRequest("paramIndex must be a non-negative integer");
+      }
+      paramIndex = parsed;
+    }
+    const rawMemberName = url.searchParams.get("memberName")?.trim();
+    const memberName = rawMemberName && rawMemberName.length > 0 ? rawMemberName : undefined;
+    const rawKeywordName = url.searchParams.get("keywordName")?.trim();
+    const keywordName = rawKeywordName && rawKeywordName.length > 0 ? rawKeywordName : undefined;
+    const rawElementCarrier = url.searchParams.get("elementCarrier");
+    const elementCarrier =
+      rawElementCarrier === "1" || rawElementCarrier === "true" ? true : undefined;
+    const rawTransferLabel = url.searchParams.get("transferLabel")?.trim();
+    const transferLabel =
+      rawTransferLabel && rawTransferLabel.length > 0 ? rawTransferLabel : undefined;
+
+    let returnTo: RabbitHoleReturnContext | undefined;
+    const rawReturnToJson = url.searchParams.get("returnTo");
+    const rawReturnToPath = url.searchParams.get("returnToPath");
+    if (rawReturnToJson !== null && rawReturnToJson.trim() !== "") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawReturnToJson);
+      } catch {
+        throw new BadRequest("returnTo must be valid JSON");
+      }
+      returnTo = parseReturnContextObject(parsed, "returnTo");
+    } else if (rawReturnToPath !== null && rawReturnToPath.trim() !== "") {
+      const retPath = requireRepoPath(rawReturnToPath);
+      const rawLine = url.searchParams.get("returnToLine");
+      const rawCol = url.searchParams.get("returnToCol") ?? url.searchParams.get("returnToColumn");
+      const rawCallee =
+        url.searchParams.get("returnToCallee") ?? url.searchParams.get("returnToCalleeName");
+      const rawOuter = (
+        url.searchParams.get("returnToOuter") ?? url.searchParams.get("returnToOuterSymbol")
+      )?.trim();
+      const retLine = rawLine !== null && rawLine.trim() !== "" ? Number(rawLine) : Number.NaN;
+      const retCol = rawCol !== null && rawCol.trim() !== "" ? Number(rawCol) : Number.NaN;
+      const retCallee = rawCallee?.trim() ?? "";
+      if (
+        !Number.isInteger(retLine) ||
+        retLine < 1 ||
+        retLine > MAX_LINE_NUMBER ||
+        !Number.isInteger(retCol) ||
+        retCol < 0 ||
+        !retCallee
+      ) {
+        throw new BadRequest("returnTo query params have invalid line, column, or calleeName");
+      }
+      returnTo = {
+        path: retPath,
+        line: retLine,
+        column: retCol,
+        calleeName: retCallee,
+        ...(rawOuter && rawOuter.length > 0 ? { outerSymbol: rawOuter } : {}),
+      };
+    }
+
+    let returnStack: RabbitHoleReturnContext[] | undefined;
+    const rawReturnStackJson = url.searchParams.get("returnStack");
+    if (rawReturnStackJson !== null && rawReturnStackJson.trim() !== "") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawReturnStackJson);
+      } catch {
+        throw new BadRequest("returnStack must be valid JSON");
+      }
+      if (!Array.isArray(parsed)) {
+        throw new BadRequest("returnStack must be an array");
+      }
+      if (parsed.length > 16) {
+        throw new BadRequest("returnStack must have at most 16 items");
+      }
+      if (parsed.length > 0) {
+        returnStack = parsed.map((item, idx) =>
+          parseReturnContextObject(item, `returnStack[${idx}]`),
+        );
+      }
+    }
+
+    const rawMaxCallsiteFiles = url.searchParams.get("maxCallsiteFiles");
+    let maxCallsiteFiles: number | undefined;
+    if (rawMaxCallsiteFiles !== null && rawMaxCallsiteFiles.trim() !== "") {
+      const parsed = Number(rawMaxCallsiteFiles);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 256) {
+        throw new BadRequest("maxCallsiteFiles must be an integer between 1 and 256");
+      }
+      maxCallsiteFiles = parsed;
+    }
+
+    const rawMaxCandidates = url.searchParams.get("maxCandidates");
+    let maxCandidates: number | undefined;
+    if (rawMaxCandidates !== null && rawMaxCandidates.trim() !== "") {
+      const parsed = Number(rawMaxCandidates);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 48) {
+        throw new BadRequest("maxCandidates must be an integer between 1 and 48");
+      }
+      maxCandidates = parsed;
+    }
+
+    const rawIncludeBelow = url.searchParams.get("includeBelow");
+    const includeBelow = rawIncludeBelow === "0" || rawIncludeBelow === "false" ? false : undefined;
+
+    const rawDeepBelow = url.searchParams.get("deepBelow");
+    const deepBelow = rawDeepBelow === "1" || rawDeepBelow === "true" ? true : undefined;
+
+    return {
+      ...position,
+      direction,
+      onlyDirection: url.searchParams.has("direction"),
+      ...(paramIndex !== undefined ? { paramIndex } : {}),
+      ...(memberName !== undefined ? { memberName } : {}),
+      ...(keywordName !== undefined ? { keywordName } : {}),
+      ...(elementCarrier ? { elementCarrier: true } : {}),
+      ...(transferLabel !== undefined ? { transferLabel } : {}),
+      ...(returnTo !== undefined ? { returnTo } : {}),
+      ...(returnStack !== undefined ? { returnStack } : {}),
+      ...(includeBelow !== undefined ? { includeBelow } : {}),
+      ...(maxCallsiteFiles !== undefined ? { maxCallsiteFiles } : {}),
+      ...(maxCandidates !== undefined ? { maxCandidates } : {}),
+      ...(deepBelow ? { deepBelow: true } : {}),
+    };
+  };
+  const runRabbitHoleLookup = (
+    dir: string,
+    session: Session | undefined,
+    request: RabbitHoleRequest,
+    scopeDiffFiles?: RabbitHoleDeps["scopeDiffFiles"],
+  ): Promise<RabbitHolePayload> =>
+    traceRabbitHole(request, {
+      fileText: async (commit, filePath) => {
+        const blob = await git.fileBlobAt(commit, filePath, dir);
+        if (!blob || blob.binary) return null;
+        return blob.content;
+      },
+      fileBlobOid: async (commit, filePath) => {
+        const oid = await git.blobAt(commit, filePath, dir);
+        return oid === store.ABSENT_BLOB ? null : oid;
+      },
+      outlineFor: explicitOutlineFor ?? outlineForIn(dir, session),
+      resolveFor: (commit, filePath, l, c, query) =>
+        highlightSides.resolve(
+          dir,
+          { rev: commit, path: filePath },
+          l,
+          c,
+          knownHighlightRevs(session),
+          query,
+        ),
+      flowFor: (commit, filePath, query) =>
+        highlightSides.flow(
+          dir,
+          { rev: commit, path: filePath },
+          query,
+          knownHighlightRevs(session),
+        ),
+      grepFiles: (commit, name, sig) =>
+        diffSearch.grepFilesWithWord(name, {
+          rev: commit,
+          dir,
+          ...(sig ? { signal: sig } : {}),
+        }),
+      flowCache: rabbitHoleFlowCache,
+      ...(scopeDiffFiles ? { scopeDiffFiles } : {}),
+    });
+  const rabbitHoleRoute = async (
+    session: Session,
+    url: URL,
+    scopes: RequestScopes,
+    signal?: AbortSignal,
+  ): Promise<RabbitHolePayload> => {
+    const params = rabbitHoleParamsOf(url);
+    const rawRev = url.searchParams.get("rev");
+    const rawSide = optionalSide(url.searchParams.get("side") ?? undefined, "side");
+    const resolvedScopeValue = scopeFor(session, scopes, "query.scope");
+
+    let resolvedRev: string;
+    let isLeft = rawSide === "LEFT";
+    let isHistoricOutsidePr = false;
+    if (!rawRev || rawRev === "head") {
+      const targetRev = isLeft ? resolvedScopeValue.left : resolvedScopeValue.right;
+      resolvedRev = (await git.resolveRev(targetRev, session.dir)) ?? targetRev;
+    } else if (rawRev === "base") {
+      isLeft = true;
+      resolvedRev =
+        (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
+    } else {
+      await ensureScopeRevs(session, [rawRev], scopeDeps);
+      const prCommits = await prCommitRefsOf(session);
+      if (
+        isPrRev(
+          { base: session.base, head: session.head, commits: prCommits },
+          rawRev,
+          knownScopeRevs(session),
+        )
+      ) {
+        resolvedRev = (await git.resolveRev(rawRev, session.dir)) ?? rawRev;
+      } else {
+        const historicCommit = await resolveCommit(session.dir, rawRev);
+        if (!historicCommit) throw new BadRequest("rev must be a commit of this pull request");
+        resolvedRev = historicCommit;
+        isHistoricOutsidePr = true;
+      }
+      if (
+        rawSide === undefined &&
+        (rawRev === session.base || rawRev === resolvedScopeValue.left || rawRev.endsWith("^"))
+      ) {
+        isLeft = true;
+      }
+    }
+
+    return runRabbitHoleLookup(
+      session.dir,
+      isHistoricOutsidePr ? undefined : session,
+      { commit: resolvedRev, ...params, isLeft, ...(signal ? { signal } : {}) },
+      isHistoricOutsidePr
+        ? undefined
+        : async () => {
+            const load = await marks.scopeDiffLoad(
+              session,
+              { base: resolvedScopeValue.left, head: resolvedScopeValue.right },
+              "shown",
+            );
+            return load.files;
+          },
+    );
+  };
   /**
    * One definition lookup in `dir`, shared by the PR and repo routes: they
    * differ only in which revs `session` knows and which diff `scopeDiffFiles`
@@ -4276,6 +4582,41 @@ export const startServer = async ({
       {
         commit,
         ...position,
+        isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
+        signal,
+      },
+      scopeDiffFiles,
+    );
+  };
+  const repoRabbitHoleRoute = async (
+    dir: string,
+    url: URL,
+    signal: AbortSignal,
+  ): Promise<RabbitHolePayload> => {
+    const params = rabbitHoleParamsOf(url);
+    const rev = requireString(url.searchParams.get("rev"), "rev");
+    const side = optionalSide(url.searchParams.get("side") ?? undefined, "side");
+    const commit = await resolveCommit(dir, rev);
+    if (!commit) throw new BadRequest(`unknown revision: ${rev}`);
+    const diffOid = url.searchParams.get("diffOid");
+    let scopeDiffFiles: RabbitHoleDeps["scopeDiffFiles"];
+    if (diffOid) {
+      const diffCommit = await resolveCommit(dir, diffOid);
+      if (!diffCommit) throw new BadRequest(`unknown commit: ${diffOid}`);
+      const { parent } = await review.commitParentFor(
+        dir,
+        diffCommit,
+        url.searchParams.get("parent"),
+      );
+      scopeDiffFiles = async () =>
+        (await review.commitDiffFor(dir, diffCommit, { ignoreWhitespace: false, parent })).files;
+    }
+    return runRabbitHoleLookup(
+      dir,
+      undefined,
+      {
+        commit,
+        ...params,
         isLeft: side === "LEFT" || (side === undefined && rev.endsWith("^")),
         signal,
       },
@@ -6281,6 +6622,20 @@ export const startServer = async ({
       _lease,
       opts,
     ): Promise<DefinitionPayload> => definitionRoute(entry.session, url, scopes, opts?.signal),
+
+    // Down the Rabbit Hole value-flow trace at (commit, path, line, column).
+    "GET rabbit-hole": (
+      entry,
+      _ref,
+      url,
+      _body,
+      scopes,
+      _op,
+      _req,
+      _gh,
+      _lease,
+      opts,
+    ): Promise<RabbitHolePayload> => rabbitHoleRoute(entry.session, url, scopes, opts?.signal),
 
     "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
       const path = await requireKnownPath(entry, url.searchParams.get("path"));
@@ -8539,6 +8894,12 @@ export const startServer = async ({
 
         if (tail === "definition") {
           const payload = await repoDefinitionRoute(dir, url, requestSignal(res));
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, payload);
+        }
+
+        if (tail === "rabbit-hole") {
+          const payload = await repoRabbitHoleRoute(dir, url, requestSignal(res));
           if (res.headersSent || res.writableEnded) return;
           return sendJson(res, 200, payload);
         }

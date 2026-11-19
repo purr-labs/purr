@@ -41,8 +41,10 @@ import {
 } from "./symbols/extract.ts";
 import { hasOutlineForLanguage } from "./symbols/queries.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
+import type { HighlightFlowEngineQuery, HighlightFlowEngineResult } from "./symbols/flow.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type {
+  HighlightFlowJob,
   HighlightFormattingJob,
   HighlightJob,
   HighlightLinesJob,
@@ -149,6 +151,11 @@ interface WorkerResolveOutcome {
   failed: boolean;
 }
 
+interface WorkerFlowOutcome {
+  flowResult: HighlightFlowEngineResult | null;
+  failed: boolean;
+}
+
 interface WorkerFormattingOutcome {
   formattingOnlyRuns: LineRun[] | null;
   failed: boolean;
@@ -161,6 +168,7 @@ interface QueuedBlobJob {
   resolve?: (outcome: WorkerJobOutcome) => void;
   resolveOutline?: (outcome: WorkerOutlineOutcome) => void;
   resolveResolve?: (outcome: WorkerResolveOutcome) => void;
+  resolveFlow?: (outcome: WorkerFlowOutcome) => void;
   resolveFormatting?: (outcome: WorkerFormattingOutcome) => void;
 }
 
@@ -363,6 +371,8 @@ export class HighlightService {
   private readonly waiting = new Map<number, (outcome: WorkerJobOutcome) => void>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting scope resolve requests
   private readonly resolveWaiting = new Map<number, (outcome: WorkerResolveOutcome) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting flow analysis requests
+  private readonly flowWaiting = new Map<number, (outcome: WorkerFlowOutcome) => void>();
   private nextId = 1;
   private stopping = false;
   private readonly poolSize: number;
@@ -529,6 +539,11 @@ export class HighlightService {
           this.resolveWaiting.delete(slot.jobId);
           resolveWaiter({ resolved: null, failed: true });
         }
+        const flowWaiter = this.flowWaiting.get(slot.jobId);
+        if (flowWaiter) {
+          this.flowWaiting.delete(slot.jobId);
+          flowWaiter({ flowResult: null, failed: true });
+        }
         const resolveFormatting = this.formattingState.waiting.get(slot.jobId);
         if (resolveFormatting) {
           this.formattingState.waiting.delete(slot.jobId);
@@ -674,6 +689,36 @@ export class HighlightService {
         return;
       }
 
+      if ("flowResult" in result) {
+        slot.jobId = undefined;
+        slot.pendingRetire = false;
+        const flowOutcome: WorkerFlowOutcome = {
+          flowResult: failed ? null : (result.flowResult ?? null),
+          failed,
+        };
+        const flowWaiter = this.flowWaiting.get(result.id);
+        if (result.retire && slot.retireDue) {
+          this.retireSlot(slot, worker);
+          if (flowWaiter) {
+            this.flowWaiting.delete(result.id);
+            flowWaiter(flowOutcome);
+          }
+          return;
+        }
+        if (result.retire) slot.retireDue = true;
+        slot.busy = false;
+        slot.foreground = false;
+        slot.background = false;
+        worker.unref();
+        if (flowWaiter) {
+          this.flowWaiting.delete(result.id);
+          flowWaiter(flowOutcome);
+        }
+        this.pump();
+        this.scheduleRecycle();
+        return;
+      }
+
       slot.jobId = undefined;
       slot.pendingRetire = false;
       const outcome: WorkerJobOutcome = {
@@ -689,6 +734,11 @@ export class HighlightService {
       if (staleResolveWaiter) {
         this.resolveWaiting.delete(result.id);
         staleResolveWaiter({ resolved: null, failed: true });
+      }
+      const staleFlowWaiter = this.flowWaiting.get(result.id);
+      if (staleFlowWaiter) {
+        this.flowWaiting.delete(result.id);
+        staleFlowWaiter({ flowResult: null, failed: true });
       }
       const staleFormattingResolve = this.formattingState.waiting.get(result.id);
       if (staleFormattingResolve) {
@@ -1163,6 +1213,62 @@ export class HighlightService {
   }
 
   /**
+   * Runs intra-file value-flow slicing or verified AST call-site extraction on
+   * `blob` as `language`. Runs at foreground priority and throws
+   * `OutlineUnavailableError` when the worker crashes or rejects the job.
+   */
+  async flow(
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    query: HighlightFlowEngineQuery,
+  ): Promise<HighlightFlowEngineResult | null> {
+    if (this.stopping) throw new OutlineUnavailableError();
+    const grammarId = grammarForLanguage(language);
+    if (!grammarId || grammarId === "markdown_inline") return null;
+
+    const hlKey = `${blob}-${language}-${HIGHLIGHTER_VERSION}`;
+    const outKey = hasOutlineForLanguage(language) ? outlineCacheKey(blob, language) : null;
+    const reusedText =
+      this.inFlight.get(hlKey)?.loadedText ??
+      (outKey ? this.outlineState.inFlight.get(outKey)?.loadedText : undefined);
+
+    const text = reusedText !== undefined ? reusedText : await load().catch(() => null);
+    if (text === null || text.length > MAX_HIGHLIGHT_CHARS || this.stopping) {
+      if (this.stopping) throw new OutlineUnavailableError();
+      return null;
+    }
+
+    const outcome = await new Promise<WorkerFlowOutcome>((resolveWaiter) => {
+      if (this.stopping) {
+        resolveWaiter({ flowResult: null, failed: true });
+        return;
+      }
+      const job: HighlightFlowJob = {
+        id: this.nextId++,
+        kind: "flow",
+        text,
+        language,
+        query,
+      };
+      const queued: QueuedBlobJob = {
+        job,
+        skipCount: 0,
+        resolveFlow: (res) => {
+          resolveWaiter(res);
+        },
+      };
+      this.backgroundReady = false;
+      this.cancelBackgroundTimer();
+      this.queue.push(queued);
+      this.pump();
+    });
+
+    if (outcome.failed) throw new OutlineUnavailableError("Flow worker job failed");
+    return outcome.flowResult;
+  }
+
+  /**
    * Classifies which change blocks in `runs` between `oldBlob` and `newBlob`
    * are formatting-only (`§6`). Cached in memory and on disk under
    * `cacheDir()/formatting/` keyed by
@@ -1391,6 +1497,7 @@ export class HighlightService {
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
+      item?.resolveFlow?.({ flowResult: null, failed: true });
       item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
     }
     while (this.backgroundQueue.length > 0) {
@@ -1398,6 +1505,7 @@ export class HighlightService {
       item?.resolve?.({ lines: null, failed: true });
       item?.resolveOutline?.({ outline: null, failed: true });
       item?.resolveResolve?.({ resolved: null, failed: true });
+      item?.resolveFlow?.({ flowResult: null, failed: true });
       item?.resolveFormatting?.({ formattingOnlyRuns: null, failed: true });
     }
     while (this.snippetQueue.length > 0) {
@@ -1422,6 +1530,10 @@ export class HighlightService {
     for (const [id, resolveWaiter] of this.resolveWaiting) {
       this.resolveWaiting.delete(id);
       resolveWaiter({ resolved: null, failed: true });
+    }
+    for (const [id, flowWaiter] of this.flowWaiting) {
+      this.flowWaiting.delete(id);
+      flowWaiter({ flowResult: null, failed: true });
     }
     for (const [id, resolveFormatting] of this.formattingState.waiting) {
       this.formattingState.waiting.delete(id);
@@ -1956,6 +2068,11 @@ export class HighlightService {
         if (dispatchedBlob.resolveResolve) {
           this.resolveWaiting.set(dispatchedBlob.job.id, (outcome) =>
             dispatchedBlob.resolveResolve?.(outcome),
+          );
+        }
+        if (dispatchedBlob.resolveFlow) {
+          this.flowWaiting.set(dispatchedBlob.job.id, (outcome) =>
+            dispatchedBlob.resolveFlow?.(outcome),
           );
         }
         if (dispatchedBlob.resolveFormatting) {

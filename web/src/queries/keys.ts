@@ -9,6 +9,8 @@ import type {
   LineHistoryStart,
   PrInvolvement,
   PrRefPayload,
+  RabbitHoleDirection,
+  RabbitHoleReturnContext,
   SearchMode,
   Side,
   WhitespaceMode,
@@ -49,6 +51,32 @@ export interface DefinitionParams {
   diffOid?: string;
   /** That diff's parent when it is not the first parent. */
   parent?: string;
+}
+
+export interface RabbitHoleQueryParams {
+  commit: string;
+  scope: string;
+  path: string;
+  line: number;
+  column: number;
+  side?: Side;
+  diffOid?: string;
+  parent?: string;
+  paramIndex?: number;
+  memberName?: string;
+  keywordName?: string;
+  elementCarrier?: boolean;
+  transferLabel?: string;
+  returnTo?: RabbitHoleReturnContext;
+  returnStack?: RabbitHoleReturnContext[];
+  owner?: string;
+  repo?: string;
+  surface?: "diff" | "blob" | "commit";
+  maxCallsiteFiles?: number;
+  maxCandidates?: number;
+  deepBelow?: boolean;
+  direction?: RabbitHoleDirection;
+  includeBelow?: boolean;
 }
 
 export interface BrowseParams {
@@ -105,6 +133,7 @@ export type KeyArea =
   | "history"
   | "search"
   | "definition"
+  | "rabbit-hole"
   | "mentionable"
   | "user-profile"
   | "boot"
@@ -169,6 +198,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   history: "history",
   search: "search",
   definition: "definition",
+  "rabbit-hole": "rabbit-hole",
   mentionable: "mentionable",
   "user-profile": "user-profile",
   boot: "boot",
@@ -306,6 +336,7 @@ export const keyScope = (queryKey: readonly unknown[]): string | null => {
     case "comment-anchor":
     case "symbols":
     case "definition":
+    case "rabbit-hole":
       candidate = queryKey[4];
       break;
     case "move-compare":
@@ -370,6 +401,7 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
     case "search":
     case "symbols":
     case "definition":
+    case "rabbit-hole":
       candidate = queryKey[3];
       break;
     default:
@@ -1365,6 +1397,81 @@ export const definitionPrefix = (ref: PrRefPayload | string, snapshotId?: string
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "definition", snapshotId] as const)
     : (["pr", typeof ref === "string" ? ref : prKey(ref), "definition"] as const);
 
+const serializeReturnStack = (
+  stack: readonly RabbitHoleReturnContext[] | undefined,
+): string | null =>
+  stack && stack.length > 0
+    ? stack
+        .map((r) => `${r.path}:${r.line}:${r.column}:${r.calleeName}:${r.outerSymbol ?? ""}`)
+        .join("|")
+    : null;
+
+export const rabbitHoleKey = (
+  ref: PrRefPayload | string,
+  snapshotId: string,
+  p: RabbitHoleQueryParams,
+) =>
+  [
+    "pr",
+    typeof ref === "string" ? ref : prKey(ref),
+    "rabbit-hole",
+    snapshotId,
+    canonicalScope(p.scope),
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.line,
+    p.column,
+    p.paramIndex ?? null,
+    p.memberName ?? null,
+    p.keywordName ?? null,
+    p.elementCarrier ?? false,
+    p.transferLabel ?? null,
+    p.returnTo
+      ? `${p.returnTo.path}:${p.returnTo.line}:${p.returnTo.column}:${p.returnTo.calleeName}:${p.returnTo.outerSymbol ?? ""}`
+      : null,
+    serializeReturnStack(p.returnStack),
+    p.maxCallsiteFiles ?? null,
+    p.maxCandidates ?? null,
+    p.deepBelow ?? false,
+    p.direction ?? "down",
+    p.includeBelow ?? true,
+  ] as const;
+
+export const repoRabbitHoleKey = (owner: string, repo: string, p: RabbitHoleQueryParams) =>
+  [
+    "repo",
+    owner,
+    repo,
+    "rabbit-hole",
+    p.commit,
+    p.side ?? "RIGHT",
+    p.path,
+    p.line,
+    p.column,
+    p.paramIndex ?? null,
+    p.memberName ?? null,
+    p.keywordName ?? null,
+    p.elementCarrier ?? false,
+    p.transferLabel ?? null,
+    p.returnTo
+      ? `${p.returnTo.path}:${p.returnTo.line}:${p.returnTo.column}:${p.returnTo.calleeName}:${p.returnTo.outerSymbol ?? ""}`
+      : null,
+    serializeReturnStack(p.returnStack),
+    p.diffOid ?? "",
+    repoParentParam(p.parent),
+    p.maxCallsiteFiles ?? null,
+    p.maxCandidates ?? null,
+    p.deepBelow ?? false,
+    p.direction ?? "down",
+    p.includeBelow ?? true,
+  ] as const;
+
+export const rabbitHolePrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
+  snapshotId !== undefined
+    ? (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole", snapshotId] as const)
+    : (["pr", typeof ref === "string" ? ref : prKey(ref), "rabbit-hole"] as const);
+
 export const mentionableKey = (ref: PrRefPayload | string, query: string) =>
   accountKey(["pr", typeof ref === "string" ? ref : prKey(ref), "mentionable", query] as const);
 export const mentionablePrefix = (ref: PrRefPayload | string) =>
@@ -1544,6 +1651,7 @@ export const commitDiffDisabledKey = () => ["pr", "none", "commitDiff"] as const
 export const historyDisabledKey = () => ["pr", "none", "history"] as const;
 export const searchDisabledKey = () => ["pr", "none", "search"] as const;
 export const definitionDisabledKey = () => ["pr", "none", "definition"] as const;
+export const rabbitHoleDisabledKey = () => ["pr", "none", "rabbit-hole"] as const;
 export const mentionableDisabledKey = (query?: string) =>
   query !== undefined
     ? (["pr", "none", "mentionable", query] as const)

@@ -789,7 +789,7 @@ import {
   updateComment,
   viewFileAtCommit,
 } from "../actions.ts";
-import { DiffSurfaceContext } from "../lib/diffSurface.ts";
+import { DEFAULT_DIFF_SURFACE, DiffSurfaceContext } from "../lib/diffSurface.ts";
 import { FULL_CONTEXT } from "../lib/diff.ts";
 import { COMMIT_MAIN_PANEL_ID, useRegisteredFindSurface } from "../lib/findSources.ts";
 import { useRepoFileBlame } from "../queries/blame.ts";
@@ -907,6 +907,7 @@ import {
   type WrapChars,
 } from "../lib/wrapEstimate.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
+import { markRanges } from "../lib/markRanges.ts";
 import type { Segment } from "../lib/intraline.ts";
 import {
   cellMarksKey,
@@ -1535,6 +1536,12 @@ export const PanelIdContext = createContext<string | undefined>(undefined);
  * comments have no file section to pin, nor do the inbox's excerpt rows).
  */
 const FilePathContext = createContext<string | null>(null);
+
+/**
+ * Optional scope override when a diff table renders outside the main DiffPane
+ * (e.g. `<DiffRowsSlice />` in Rabbit Hole).
+ */
+const SliceScopeContext = createContext<string | undefined>(undefined);
 
 /**
  * The PARSED diff of that same file — how anything inside a diff body reads the
@@ -2717,7 +2724,8 @@ export const Composer = ({
   // its reason instead of letting it fail on click.
   const diffFile = useContext(DiffFileContext);
   const activeScope = useUi((state) => state.scope);
-  const scope = scopeOverride ?? activeScope;
+  const sliceScope = useContext(SliceScopeContext);
+  const scope = scopeOverride ?? sliceScope ?? activeScope;
   // The rows' revs, recorded on the target when it first renders here: the
   // draft's line stays numbered in these rows' blobs even if a push refetches
   // them while it is open (see `ComposerTarget.revs`).
@@ -3632,12 +3640,16 @@ const UnplacedDraftsBlock = ({
   const openComposerTarget = useUi((state) => {
     const c = state.composer;
     if (!c) return null;
-    if (panelId && state.panels.active !== panelId) return null;
-    if (
-      state.dir !== null &&
-      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path
-    ) {
-      return null;
+    if (c.panelId) {
+      if (c.panelId !== pane) return null;
+    } else {
+      if (panelId && state.panels.active !== panelId) return null;
+      if (
+        state.dir !== null &&
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path
+      ) {
+        return null;
+      }
     }
     if (c.path !== null && c.path !== undefined && c.path !== path) return null;
     return c;
@@ -3720,18 +3732,26 @@ const PlacementsProvider = <F extends PlacementFile>({
   file,
   revs,
   noteGroups,
+  scopeOverride,
+  showUnplaced = true,
+  expandThreads = true,
   children,
 }: {
   file: F;
   revs: DiffResponse["revs"] | null;
   noteGroups?: ReadonlyMap<string, NotePayload[]>;
+  scopeOverride?: string;
+  showUnplaced?: boolean;
+  expandThreads?: boolean;
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
   const surface = useContext(DiffSurfaceContext);
   const isCommit = surface.kind === "commit";
   const filePath = file.displayPath ?? file.path ?? file.oldPath ?? "";
   const session = useConsumerSession();
-  const activeScope = useUi((state) => (isCommit ? `commit:${surface.oid}` : state.scope));
+  const activeScope = useUi(
+    (state) => scopeOverride ?? (isCommit ? `commit:${surface.oid}` : state.scope),
+  );
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
   const lineDraftEntries = useMemo(
@@ -3756,6 +3776,8 @@ const PlacementsProvider = <F extends PlacementFile>({
     noteGroups,
     typeof children === "function",
     lineDraftEntries,
+    scopeOverride,
+    expandThreads,
   );
   const matching = useDependencyItemsFor(isCommit ? "" : (file.displayPath ?? ""));
   const dependencyItemsMap = useMemo(() => {
@@ -3777,7 +3799,7 @@ const PlacementsProvider = <F extends PlacementFile>({
           <DependencyItemsContext.Provider value={dependencyItemsMap}>
             <SymbolMetaContext.Provider value={symbolMeta}>
               {expansionMount}
-              {!isCommit && (
+              {!isCommit && showUnplaced && (
                 <>
                   <PlaceBlock>
                     <UnplacedDraftsBlock
@@ -4173,6 +4195,33 @@ export const openComposer = (
   panelId?: string,
 ): void => {
   useUi.setState((state) => {
+    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+
+    if (!isDockPanel) {
+      const composerPath = targetPath ?? state.path;
+      const lineSelection = state.lineSelection;
+      const hasMatchingSelection = Boolean(
+        lineSelection &&
+        composerPath !== null &&
+        inSelection(lineSelection, composerPath, side, line),
+      );
+      const target: ComposerTarget = {
+        ...buildComposerTarget(
+          composerPath,
+          side,
+          line,
+          hasMatchingSelection ? lineSelection : null,
+          panelId,
+        ),
+        panelId,
+      };
+      return {
+        composer: target,
+        lineSelection: hasMatchingSelection ? lineSelection : null,
+        noteForm: null,
+      };
+    }
+
     let panels = state.panels;
     let path = targetPath ?? state.path;
     let dir = state.dir;
@@ -4452,20 +4501,34 @@ const BlameButton = ({
  */
 const EMPTY_NOTE_GROUPS = new Map<string, NotePayload[]>();
 
-const useNoteGroups = (path: string, session?: SessionWithRanges): Map<string, NotePayload[]> => {
+const useNoteGroups = (
+  path: string,
+  session?: SessionWithRanges,
+  scopeOverride?: string,
+  fallbackBlob?: string | null,
+  oldBlob?: string | null,
+): Map<string, NotePayload[]> => {
   const notesOptions = useMemo(
     () => (session?.snapshotId ? { snapshotId: session.snapshotId } : undefined),
     [session?.snapshotId],
   );
   const notes = useNotes(notesOptions).data?.notes;
-  const scope = useUi((state) => state.scope);
+  const activeScope = useUi((state) => state.scope);
+  const scope = scopeOverride ?? activeScope;
   const blob = useMemo(() => {
-    if (!session) return null;
-    return fileInScope(session, scope, path)?.blob ?? null;
-  }, [session, scope, path]);
+    if (session) {
+      const entry = fileInScope(session, scope, path);
+      if (entry?.blob) return entry.blob;
+    }
+    return fallbackBlob ?? null;
+  }, [session, scope, path, fallbackBlob]);
   return useMemo(() => {
-    if (!blob) return EMPTY_NOTE_GROUPS;
-    const matching = (notes ?? []).filter((note) => note.blobSha === blob);
+    if (!blob && !oldBlob) return EMPTY_NOTE_GROUPS;
+    const matching = (notes ?? []).filter(
+      (note) =>
+        (Boolean(blob) && note.blobSha === blob) ||
+        (note.side === "LEFT" && Boolean(oldBlob) && note.blobSha === oldBlob),
+    );
     if (matching.length === 0) return EMPTY_NOTE_GROUPS;
     const groups = new Map<string, NotePayload[]>();
     for (const note of matching) {
@@ -4475,7 +4538,7 @@ const useNoteGroups = (path: string, session?: SessionWithRanges): Map<string, N
       groups.set(key, group);
     }
     return groups;
-  }, [notes, blob]);
+  }, [notes, blob, oldBlob]);
 };
 
 const notesAt = (groups: Map<string, NotePayload[]>, side: Side, line: number): NotePayload[] =>
@@ -4627,18 +4690,39 @@ const NoteFormRow = ({
 const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
   const name = useRef<HTMLInputElement>(null);
   const note = useRef<HTMLInputElement>(null);
+  const contextPath = useContext(FilePathContext);
+  const sliceScope = useContext(SliceScopeContext);
+  const diffFile = useContext(DiffFileContext);
+  const uiPath = useUi((state) => state.path);
+  const targetPath = target.path ?? contextPath ?? uiPath;
+  const targetBlob =
+    target.side === "LEFT" ? (diffFile?.oldBlob ?? undefined) : (diffFile?.newBlob ?? undefined);
   // The form stays open until the note is created (`createNote` closes it on
   // success), so the Add button is the pending surface — and Enter in either
   // input rides the same key, no keyboard-specific guard needed.
   const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? createNoteKey(pr, target.side, target.line) : null);
+  const busy = useInflight(
+    pr ? createNoteKey(pr, target.side, target.line) + (targetPath ? `:${targetPath}` : "") : null,
+  );
   const save = (): void => {
     const text = name.current?.value.trim() ?? "";
     if (!text) {
       closeNoteForm();
       return;
     }
-    void createNote(target.side, target.line, text, note.current?.value.trim() || undefined);
+    void createNote(
+      target.side,
+      target.line,
+      text,
+      note.current?.value.trim() || undefined,
+      targetPath !== null || sliceScope !== undefined || targetBlob !== undefined
+        ? {
+            path: targetPath,
+            ...(targetBlob !== undefined ? { blobSha: targetBlob } : {}),
+            ...(sliceScope !== undefined ? { scope: sliceScope } : {}),
+          }
+        : undefined,
+    );
   };
   return (
     <div
@@ -5017,10 +5101,12 @@ export interface BlameGutterState {
   history?: CloneHistoryScope;
 }
 
-export const BlameGutterContext = createContext<BlameGutterState>({
+const DEFAULT_BLAME_GUTTER: BlameGutterState = {
   blameMap: null,
   active: false,
-});
+};
+
+export const BlameGutterContext = createContext<BlameGutterState>(DEFAULT_BLAME_GUTTER);
 
 /**
  * Mounted ONLY while `isFirstInRun && isHovered` so unhovered diff rows pay zero
@@ -5421,6 +5507,50 @@ const BlobHighlightContext = createContext<{
   right: readonly string[] | null;
 }>({ left: null, right: null });
 
+export interface SliceTokenSpan {
+  side: Side;
+  line: number;
+  startCol: number;
+  endCol: number;
+}
+
+interface SliceFocusValue {
+  focusKey: string;
+  activeSpan: SliceTokenSpan | null;
+  peerSpansByKey: ReadonlyMap<string, readonly Segment[]> | null;
+}
+
+const SliceFocusContext = createContext<SliceFocusValue | null>(null);
+
+const applySliceTokenMarks = (
+  html: string,
+  sliceFocus: SliceFocusValue | null,
+  cellSide: Side,
+  cellLine: number | null,
+  altLine?: number | null,
+): string => {
+  if (!sliceFocus || cellLine === null) return html;
+  const primaryKey = `${cellSide}:${cellLine}`;
+  const altKey =
+    altLine !== null && altLine !== undefined
+      ? `${cellSide === "RIGHT" ? "LEFT" : "RIGHT"}:${altLine}`
+      : null;
+  const peers =
+    sliceFocus.peerSpansByKey?.get(primaryKey) ??
+    (altKey ? sliceFocus.peerSpansByKey?.get(altKey) : undefined);
+  let out = peers && peers.length > 0 ? markRanges(html, peers, "occurrence") : html;
+  const active = sliceFocus.activeSpan;
+  if (
+    active &&
+    active.endCol > active.startCol &&
+    ((active.side === cellSide && active.line === cellLine) ||
+      (altKey !== null && `${active.side}:${active.line}` === altKey))
+  ) {
+    out = markRanges(out, [{ start: active.startCol, end: active.endCol }], "find-current");
+  }
+  return out;
+};
+
 /**
  * A code cell's line markup. Memoized on the string, which is the point:
  * React compares `dangerouslySetInnerHTML` by object identity and re-sets
@@ -5556,13 +5686,18 @@ const UnifiedRow = memo(function UnifiedRow({
   const rightKey = rightAnchor === null ? null : `RIGHT:${rightAnchor}`;
   // Line focus and the composer belong to the ACTIVE panel; an inactive
   // panel showing the same file must not mirror them.
-  const focused = useUi(
+  const sliceFocus = useContext(SliceFocusContext);
+  const storeFocused = useUi(
     (state) =>
+      sliceFocus === null &&
       isDiffPaneActive(state, panelId, isCommit) &&
       isRowPathMatch(state, pane, path, isCommit) &&
       number !== null &&
       state.focusLine === `${side}:${number}`,
   );
+  const sliceFocused =
+    sliceFocus !== null && (sliceFocus.focusKey === leftKey || sliceFocus.focusKey === rightKey);
+  const focused = sliceFocus !== null ? sliceFocused : storeFocused;
   const flashed = useUi(
     (state) =>
       isDiffPaneActive(state, panelId, isCommit) &&
@@ -5573,32 +5708,35 @@ const UnifiedRow = memo(function UnifiedRow({
   // Returns the (reference-stable) target only to the row it anchors to, so
   // opening/closing the composer re-renders just that row.
   const composer = useUi((state) => {
-    if (
-      isCommit ||
-      (panelId ? state.panels.active !== panelId : false) ||
-      (state.dir !== null &&
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
-      state.composer === null
-    )
-      return null;
+    if (isCommit || state.composer === null) return null;
     const target = state.composer;
+    const panelMatches = target.panelId
+      ? target.panelId === pane
+      : (panelId ? state.panels.active === panelId : true) &&
+        (state.dir === null ||
+          (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path);
+    if (!panelMatches) return null;
     const anchored =
       (target.path === null || target.path === undefined || target.path === path) &&
       ((rightAnchor !== null && target.side === "RIGHT" && target.line === rightAnchor) ||
         (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor));
     return anchored ? target : null;
   });
-  const noteFormOpen = useUi(
-    (state) =>
-      !isCommit &&
-      (panelId ? state.panels.active === panelId : true) &&
-      (state.dir === null ||
-        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
-      state.noteForm !== null &&
-      number !== null &&
-      state.noteForm.side === side &&
-      state.noteForm.line === number,
-  );
+  const noteFormTarget = useUi((state) => {
+    if (isCommit || state.noteForm === null) return null;
+    const nf = state.noteForm;
+    const panelMatches = nf.panelId
+      ? nf.panelId === pane
+      : (panelId ? state.panels.active === panelId : true) &&
+        (state.dir === null ||
+          (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path);
+    if (!panelMatches) return null;
+    const anchored =
+      (nf.path === null || nf.path === undefined || nf.path === path) &&
+      ((rightAnchor !== null && nf.side === "RIGHT" && nf.line === rightAnchor) ||
+        (leftAnchor !== null && nf.side === "LEFT" && nf.line === leftAnchor));
+    return anchored ? nf : null;
+  });
   const threads = [
     ...(leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor)),
     ...(rightAnchor === null ? [] : threadsAt(placements.groups, "RIGHT", rightAnchor)),
@@ -5638,7 +5776,16 @@ const UnifiedRow = memo(function UnifiedRow({
       : lineHtml(highlighted.right, line.newNumber, line.text, path),
     marks,
   );
-  const html = renderDiffCellHtml(baseHtml, line.text, marksKey);
+  const html =
+    sliceFocus !== null
+      ? applySliceTokenMarks(
+          baseHtml,
+          sliceFocus,
+          side,
+          number,
+          line.type === "context" ? line.oldNumber : null,
+        )
+      : renderDiffCellHtml(baseHtml, line.text, marksKey);
   const rowSelected = useUi((state) => {
     const sel = state.lineSelection;
     if (!sel || sel.path !== path) return false;
@@ -5749,6 +5896,7 @@ const UnifiedRow = memo(function UnifiedRow({
         className={`${line.type}${moveClass}${isFolded ? " symbol-fold-row" : ""} ${rowSelected ? "range-selected" : ""} ${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}${inDraftRange ? " draft-range" : ""}`}
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
+        data-slice-focus={sliceFocused ? "true" : undefined}
         data-fold-symbol-id={fold?.symbolId}
         tabIndex={fold ? -1 : undefined}
         data-reviewed={isCovered ? "true" : undefined}
@@ -5880,8 +6028,8 @@ const UnifiedRow = memo(function UnifiedRow({
           columns={totalCols}
         />
       )}
-      {noteFormOpen && number !== null && (
-        <NoteFormRow target={{ side, line: number }} columns={totalCols} />
+      {noteFormTarget && (
+        <NoteFormRow target={{ ...noteFormTarget, path, panelId }} columns={totalCols} />
       )}
       <ThreadsRow threads={threads} columns={totalCols} />
       <AnnotationRows annotations={rowAnnotations.items} columns={totalCols} />
@@ -6013,6 +6161,26 @@ export const RowChunk = ({
       keyInRanges(`${f.current.side}:${f.current.line}`, ranges)
     )
       return true;
+    if (!isCommit) {
+      if (
+        state.composer !== null &&
+        state.composer.panelId === chunkPanelId &&
+        (state.composer.path === null ||
+          state.composer.path === undefined ||
+          state.composer.path === path) &&
+        anchorInRanges(state.composer.side, state.composer.line, ranges)
+      )
+        return true;
+      if (
+        state.noteForm !== null &&
+        state.noteForm.panelId === chunkPanelId &&
+        (state.noteForm.path === null ||
+          state.noteForm.path === undefined ||
+          state.noteForm.path === path) &&
+        anchorInRanges(state.noteForm.side, state.noteForm.line, ranges)
+      )
+        return true;
+    }
     if (!panelActive) return false;
     if (!isCommit) {
       // A Back/Forward restore or navigation landing pins its target chunk in any
@@ -6485,13 +6653,20 @@ const SplitRow = memo(function SplitRow({
       anchor !== null ? `RIGHT:${anchor}` : leftAnchor !== null ? `LEFT:${leftAnchor}` : "none";
     recordRender(`row:${pane}:${path}:${rowKey}`);
   }
-  const focused = useUi(
+  const sliceFocus = useContext(SliceFocusContext);
+  const storeFocused = useUi(
     (state) =>
+      sliceFocus === null &&
       isDiffPaneActive(state, panelId, isCommit) &&
       isRowPathMatch(state, pane, path, isCommit) &&
       ((anchor !== null && state.focusLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.focusLine === `LEFT:${leftAnchor}`)),
   );
+  const sliceFocused =
+    sliceFocus !== null &&
+    ((anchor !== null && sliceFocus.focusKey === `RIGHT:${anchor}`) ||
+      (leftAnchor !== null && sliceFocus.focusKey === `LEFT:${leftAnchor}`));
+  const focused = sliceFocus !== null ? sliceFocused : storeFocused;
   const flashed = useUi(
     (state) =>
       isDiffPaneActive(state, panelId, isCommit) &&
@@ -6500,25 +6675,30 @@ const SplitRow = memo(function SplitRow({
       ((anchor !== null && state.flashLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.flashLine === `LEFT:${leftAnchor}`)),
   );
-  const open = useUi((state) =>
-    !isCommit &&
-    (panelId ? state.panels.active === panelId : true) &&
-    (state.dir === null ||
-      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
-    (state.composer?.path === null ||
-      state.composer?.path === undefined ||
-      state.composer.path === path)
-      ? composerInPair(state.composer, left, right)
-      : null,
-  );
-  const noteFormTarget = useUi((state) =>
-    !isCommit &&
-    (panelId ? state.panels.active === panelId : true) &&
-    (state.dir === null ||
-      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path)
-      ? noteFormInPair(state.noteForm, left, right)
-      : null,
-  );
+  const open = useUi((state) => {
+    if (isCommit || state.composer === null) return null;
+    const target = state.composer;
+    const panelMatches = target.panelId
+      ? target.panelId === pane
+      : (panelId ? state.panels.active === panelId : true) &&
+        (state.dir === null ||
+          (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path);
+    if (!panelMatches) return null;
+    if (target.path !== null && target.path !== undefined && target.path !== path) return null;
+    return composerInPair(target, left, right);
+  });
+  const noteFormTarget = useUi((state) => {
+    if (isCommit || state.noteForm === null) return null;
+    const nf = state.noteForm;
+    const panelMatches = nf.panelId
+      ? nf.panelId === pane
+      : (panelId ? state.panels.active === panelId : true) &&
+        (state.dir === null ||
+          (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path);
+    if (!panelMatches) return null;
+    if (nf.path !== null && nf.path !== undefined && nf.path !== path) return null;
+    return noteFormInPair(nf, left, right);
+  });
   const leftDrafts =
     leftAnchor === null
       ? EMPTY_PLACED_DRAFTS
@@ -6538,20 +6718,24 @@ const SplitRow = memo(function SplitRow({
     (leftAnchor !== null && placements.ranges.has(`LEFT:${leftAnchor}`)) ||
     (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
   const highlighted = useContext(BlobHighlightContext);
-  const leftHtml = left
-    ? renderDiffCellHtml(
-        markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text, path), leftMarks),
-        left.text,
-        leftMarksKey,
-      )
+  const leftBaseHtml = left
+    ? markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text, path), leftMarks)
     : null;
-  const rightHtml = right
-    ? renderDiffCellHtml(
-        markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text, path), rightMarks),
-        right.text,
-        rightMarksKey,
-      )
+  const leftHtml =
+    left && leftBaseHtml !== null
+      ? sliceFocus !== null
+        ? applySliceTokenMarks(leftBaseHtml, sliceFocus, "LEFT", left.oldNumber)
+        : renderDiffCellHtml(leftBaseHtml, left.text, leftMarksKey)
+      : null;
+  const rightBaseHtml = right
+    ? markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text, path), rightMarks)
     : null;
+  const rightHtml =
+    right && rightBaseHtml !== null
+      ? sliceFocus !== null
+        ? applySliceTokenMarks(rightBaseHtml, sliceFocus, "RIGHT", right.newNumber)
+        : renderDiffCellHtml(rightBaseHtml, right.text, rightMarksKey)
+      : null;
 
   const isRightFolded = Boolean(rightFold && rightFold.folded !== false);
 
@@ -6567,6 +6751,7 @@ const SplitRow = memo(function SplitRow({
         className={`${isRightFolded ? "symbol-fold-row " : ""}${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
+        data-slice-focus={sliceFocused ? "true" : undefined}
         data-fold-symbol-id={rightFold?.symbolId}
         tabIndex={rightFold ? -1 : undefined}
         data-pin={
@@ -8579,7 +8764,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     [gate.collapsed, session],
   );
   const { data: marksPayload } = useMarks(scope ?? "head", marksOptions);
-  const noteGroups = useNoteGroups(path, session ?? undefined);
+  const noteGroups = useNoteGroups(path, session ?? undefined, undefined, undefined, file?.oldBlob);
   const coverageCache = useMemo(
     () => new Map<string, MoveCoverageInfo>(),
     [session, marksPayload, scope],
@@ -9207,6 +9392,7 @@ export const DiffTableWithMarks = ({
     () =>
       publishReviewModel(panelId, {
         path: tablePath,
+        scope,
         revs: revs ?? undefined,
         hunks: shown.hunks,
         coverage: effective,
@@ -9223,6 +9409,7 @@ export const DiffTableWithMarks = ({
     [
       panelId,
       tablePath,
+      scope,
       revs,
       shown.hunks,
       effective,
@@ -10473,6 +10660,8 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   noteGroups: ReadonlyMap<string, NotePayload[]> | undefined,
   hasRenderPropChildren: boolean,
   lineDraftEntries: readonly LineDraftEntry[] = EMPTY_LINE_DRAFTS,
+  scopeOverride?: string,
+  expandThreads = true,
 ): {
   scope: string;
   placements: ThreadPlacements;
@@ -10488,6 +10677,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   const scopeKey = isCommit ? `commit:${surface.oid}` : "";
   const path = file.displayPath ?? file.path ?? file.oldPath ?? "";
   const canExpandSymbols = Boolean(
+    expandThreads &&
     hasRenderPropChildren &&
     file.hunks &&
     file.hunks.length > 0 &&
@@ -10498,7 +10688,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     !isSvgFilename(path),
   );
   const stateKey = useUi((state) => {
-    const baseScope = isCommit ? scopeKey : state.scope;
+    const baseScope = scopeOverride ?? (isCommit ? scopeKey : state.scope);
     if (!canExpandSymbols) return baseScope;
     const sv = state.symbolView[path];
     const expLen = sv?.expanded.length ?? 0;
@@ -10522,7 +10712,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     draftPlacements,
     shownPresent,
     file: threadShown,
-  } = useThreadPlacements(file, scope, revs, true, undefined, lineDraftEntries);
+  } = useThreadPlacements(file, scope, revs, expandThreads, undefined, lineDraftEntries);
   const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
 
   const unexpandedSymbolMeta = useMemo((): SymbolMetaContextValue => {
@@ -10872,6 +11062,360 @@ const buildComposerTarget = (
   return activeSelection
     ? { path: path ?? "", ...selectionAnchor(activeSelection) }
     : { path: path ?? "", side, line };
+};
+
+const hunkHeaderSuffix = (header: string): string => {
+  const match = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(.*)$/.exec(header);
+  return match?.[1] ?? "";
+};
+
+/**
+ * Clips `file.hunks` to rows where the `focusSide` line number falls within
+ * `[fromLine, toLine]` inclusive, preserving full paired `del`/`add`
+ * modification blocks whenever any row in that block overlaps the window.
+ */
+export const sliceDiffFileToWindow = (
+  file: DiffFile,
+  focusSide: Side,
+  fromLine: number,
+  toLine: number,
+): DiffFile => {
+  const slicedHunks: DiffHunk[] = [];
+  const lineMatches = (line: DiffLine): boolean => {
+    const n = focusSide === "LEFT" ? line.oldNumber : line.newNumber;
+    return n !== null && n >= fromLine && n <= toLine;
+  };
+
+  for (const hunk of file.hunks) {
+    type Block = {
+      lines: DiffLine[];
+      oldStart: number;
+      newStart: number;
+      matches: boolean;
+    };
+    const blocks: Block[] = [];
+    let runningOld = hunk.oldStart;
+    let runningNew = hunk.newStart;
+    let i = 0;
+
+    while (i < hunk.lines.length) {
+      const line = hunk.lines[i]!;
+      if (line.type === "context") {
+        const blockLines: DiffLine[] = [line];
+        const blockOld = line.oldNumber ?? runningOld;
+        const blockNew = line.newNumber ?? runningNew;
+        runningOld = blockOld + 1;
+        runningNew = blockNew + 1;
+        i += 1;
+        while (i < hunk.lines.length && hunk.lines[i]!.type === "meta") {
+          blockLines.push(hunk.lines[i]!);
+          i += 1;
+        }
+        blocks.push({
+          lines: blockLines,
+          oldStart: blockOld,
+          newStart: blockNew,
+          matches: lineMatches(line),
+        });
+        continue;
+      }
+      if (line.type === "meta") {
+        if (blocks.length > 0) {
+          blocks[blocks.length - 1]!.lines.push(line);
+        }
+        i += 1;
+        continue;
+      }
+      const blockLines: DiffLine[] = [];
+      const blockOld = runningOld;
+      const blockNew = runningNew;
+      let matches = false;
+      while (i < hunk.lines.length && hunk.lines[i]!.type === "del") {
+        const del = hunk.lines[i]!;
+        blockLines.push(del);
+        if (del.oldNumber !== null) runningOld = del.oldNumber + 1;
+        else runningOld += 1;
+        if (lineMatches(del)) matches = true;
+        i += 1;
+      }
+      while (i < hunk.lines.length && hunk.lines[i]!.type === "add") {
+        const add = hunk.lines[i]!;
+        blockLines.push(add);
+        if (add.newNumber !== null) runningNew = add.newNumber + 1;
+        else runningNew += 1;
+        if (lineMatches(add)) matches = true;
+        i += 1;
+      }
+      while (i < hunk.lines.length && hunk.lines[i]!.type === "meta") {
+        blockLines.push(hunk.lines[i]!);
+        i += 1;
+      }
+      if (blockLines.length > 0) {
+        blocks.push({
+          lines: blockLines,
+          oldStart: blockOld,
+          newStart: blockNew,
+          matches,
+        });
+      }
+    }
+
+    let firstMatch = -1;
+    let lastMatch = -1;
+    for (let b = 0; b < blocks.length; b++) {
+      if (blocks[b]!.matches) {
+        if (firstMatch === -1) firstMatch = b;
+        lastMatch = b;
+      }
+    }
+    if (firstMatch === -1) continue;
+
+    const keptLines: DiffLine[] = [];
+    for (let b = firstMatch; b <= lastMatch; b++) {
+      keptLines.push(...blocks[b]!.lines);
+    }
+    if (keptLines.length === 0) continue;
+
+    let firstOld: number | null = null;
+    let firstNew: number | null = null;
+    for (const l of keptLines) {
+      if ((l.type === "context" || l.type === "del") && firstOld === null && l.oldNumber !== null) {
+        firstOld = l.oldNumber;
+      }
+      if ((l.type === "context" || l.type === "add") && firstNew === null && l.newNumber !== null) {
+        firstNew = l.newNumber;
+      }
+    }
+    const oldStart = firstOld ?? (hunk.oldStart === 0 ? 0 : blocks[firstMatch]!.oldStart);
+    const newStart = firstNew ?? (hunk.newStart === 0 ? 0 : blocks[firstMatch]!.newStart);
+    const stripped = hunkHeaderSuffix(hunk.header).trim();
+    const header = hunk.header.startsWith("@@ ") ? stripped : hunk.header;
+    slicedHunks.push({
+      ...hunk,
+      header,
+      oldStart,
+      newStart,
+      lines: keptLines,
+    });
+  }
+
+  return {
+    ...file,
+    displayPath: file.displayPath ?? file.path ?? file.oldPath ?? "",
+    hunks: slicedHunks,
+  };
+};
+
+export interface DiffRowsSliceProps {
+  /** Full DiffFile from `useDiff` (DiffRowsSlice clips hunks to `[fromLine, toLine]` on `focusSide`). */
+  file: DiffFile;
+  /** Revisions `{ left, right }` from `DiffResponse.revs`. */
+  revs: { left: string; right: string };
+  /** Active scope string (`"head"`, commit oid, `"since:..."`). */
+  scope: string;
+  /** Side of the focused appearance (`"LEFT"` or `"RIGHT"`). */
+  focusSide: Side;
+  /** 1-based line of the focused appearance. */
+  focusLine: number;
+  /** Inclusive 1-based line window `[fromLine, toLine]` on `focusSide` to clip hunks to. */
+  fromLine: number;
+  toLine: number;
+  /** Optional AST-exact token span to highlight as `find-current` on the focused row. */
+  activeSpan?: SliceTokenSpan | null;
+  /** Optional peer AST token spans (`"LEFT:10"` / `"RIGHT:10"` -> segments) to highlight as `occurrence`. */
+  peerSpansByKey?: ReadonlyMap<string, readonly Segment[]> | null;
+  /** Optional view mode override (defaults to `useUi(s => s.view)`). */
+  view?: "unified" | "split";
+  /** Optional wrap override (defaults to `useUi(s => s.wrap)`). */
+  wrap?: boolean;
+  /** Dedicated panel ID (defaults to `"rabbit-hole"`) for isolated `ReviewModel` registration. */
+  panelId?: string;
+}
+
+const DiffRowsSliceTable = ({
+  shown,
+  fullHunks,
+  scope,
+  path,
+  revs,
+  view,
+  wrap,
+  focusKey,
+  noteGroups,
+}: {
+  shown: DiffFile;
+  fullHunks: DiffHunk[];
+  scope: string;
+  path: string;
+  revs: { left: string; right: string };
+  view: "unified" | "split";
+  wrap: boolean;
+  focusKey: string;
+  noteGroups: Map<string, NotePayload[]>;
+}): ReactNode => {
+  const fullFileContext = useMemo(
+    () => (shown.hunks === fullHunks ? shown : { ...shown, hunks: fullHunks }),
+    [shown, fullHunks],
+  );
+  const oneSided = isOneSided(shown);
+  const sliceViewMode = view === "split" && !oneSided ? "split" : "unified";
+  return (
+    <DiffFileContext.Provider value={fullFileContext}>
+      <DiffTableWithMarks shown={shown} scope={scope} tablePath={path} revs={revs} source={null}>
+        <table
+          className={`diff-table${wrap ? "" : " nowrap"}${sliceViewMode === "split" ? " split" : ""}`}
+          data-one-sided={view === "split" && oneSided ? oneSided : undefined}
+          data-path={path}
+          data-old-path={shown.oldPath ?? path}
+          data-rev-left={revs.left}
+          data-rev-right={revs.right}
+          data-left-commit={shown.leftCommit ?? undefined}
+        >
+          {sliceViewMode === "split" ? (
+            <SplitColgroup ratio={50} tableWidthPx={null} blameOpen={false} />
+          ) : (
+            <UnifiedColgroup blameOpen={false} oneSided={view === "split" ? oneSided : null} />
+          )}
+          <WrapCharsContext.Provider value={null}>
+            {sliceViewMode === "split" ? (
+              <SplitRows
+                file={shown}
+                targetAnchor={focusKey}
+                placeholder={false}
+                splitRatio={50}
+                noteGroups={noteGroups}
+                narrow={true}
+              />
+            ) : (
+              <UnifiedRows
+                file={shown}
+                targetAnchor={focusKey}
+                placeholder={false}
+                noteGroups={noteGroups}
+                oneSided={view === "split" ? oneSided : null}
+                narrow={true}
+              />
+            )}
+          </WrapCharsContext.Provider>
+        </table>
+      </DiffTableWithMarks>
+    </DiffFileContext.Provider>
+  );
+};
+
+export const DiffRowsSlice = ({
+  file,
+  revs,
+  scope,
+  focusSide,
+  focusLine,
+  fromLine,
+  toLine,
+  activeSpan = null,
+  peerSpansByKey = null,
+  view: viewProp,
+  wrap: wrapProp,
+  panelId = "rabbit-hole",
+}: DiffRowsSliceProps): ReactNode => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const pr = useUi((state) => state.pr);
+  const storeView = useUi((state) => state.view);
+  const storeWrap = useUi((state) => state.wrap);
+  const view = viewProp ?? storeView;
+  const wrap = wrapProp ?? storeWrap;
+  const slicedFile = useMemo(
+    () => sliceDiffFileToWindow(file, focusSide, fromLine, toLine),
+    [file, focusSide, fromLine, toLine],
+  );
+  const path = slicedFile.displayPath ?? slicedFile.path ?? slicedFile.oldPath ?? "";
+  const session = useSession().data;
+  const sessionContextValue = useMemo(
+    () => (pr && session ? { prKey: prKey(pr), session } : session),
+    [pr, session],
+  );
+  const noteGroups = useNoteGroups(
+    path,
+    session ?? undefined,
+    scope,
+    slicedFile.newBlob ?? slicedFile.oldBlob,
+    slicedFile.oldBlob,
+  );
+  const rowIdentity = useMemo(
+    () => ({
+      left: revs.left,
+      right: revs.right,
+      leftCommit: slicedFile.leftCommit ?? null,
+    }),
+    [revs.left, revs.right, slicedFile.leftCommit],
+  );
+  const focusKey = `${focusSide}:${focusLine}`;
+  const sliceFocusValue = useMemo<SliceFocusValue>(
+    () => ({
+      focusKey,
+      activeSpan,
+      peerSpansByKey,
+    }),
+    [focusKey, activeSpan, peerSpansByKey],
+  );
+
+  if (slicedFile.hunks.length === 0) return null;
+
+  return (
+    <SessionContext.Provider value={sessionContextValue}>
+      <SliceFocusContext.Provider value={sliceFocusValue}>
+        <PanelIdContext.Provider value={panelId}>
+          <FilePathContext.Provider value={path}>
+            <SliceScopeContext.Provider value={scope}>
+              <BlameGutterContext.Provider value={DEFAULT_BLAME_GUTTER}>
+                <DiffSurfaceContext.Provider value={DEFAULT_DIFF_SURFACE}>
+                  <MoveUI.MoveContext.Provider value={null}>
+                    <PlaceKeeperContext.Provider value={NO_PLACE_KEEPING}>
+                      <ReaderPlaceContext.Provider value={null}>
+                        <ChunkRecyclerContext.Provider value={NO_RECYCLING}>
+                          <div
+                            ref={containerRef}
+                            data-diff-slice=""
+                            data-panel-id={panelId}
+                            className="diff-table-wrap"
+                          >
+                            <PaneLineActions pane={containerRef} active={false} />
+                            <PlacementsProvider
+                              file={slicedFile}
+                              revs={revs}
+                              noteGroups={noteGroups}
+                              scopeOverride={scope}
+                              showUnplaced={false}
+                              expandThreads={false}
+                            >
+                              {(shown) => (
+                                <RowRevsContext.Provider value={rowIdentity}>
+                                  <DiffRowsSliceTable
+                                    shown={shown}
+                                    fullHunks={file.hunks}
+                                    scope={scope}
+                                    path={path}
+                                    revs={revs}
+                                    view={view}
+                                    wrap={wrap}
+                                    focusKey={focusKey}
+                                    noteGroups={noteGroups}
+                                  />
+                                </RowRevsContext.Provider>
+                              )}
+                            </PlacementsProvider>
+                          </div>
+                        </ChunkRecyclerContext.Provider>
+                      </ReaderPlaceContext.Provider>
+                    </PlaceKeeperContext.Provider>
+                  </MoveUI.MoveContext.Provider>
+                </DiffSurfaceContext.Provider>
+              </BlameGutterContext.Provider>
+            </SliceScopeContext.Provider>
+          </FilePathContext.Provider>
+        </PanelIdContext.Provider>
+      </SliceFocusContext.Provider>
+    </SessionContext.Provider>
+  );
 };
 
 export {

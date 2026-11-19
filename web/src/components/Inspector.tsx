@@ -1,5 +1,5 @@
-import { useEffect, useMemo, type ReactNode, type RefObject } from "react";
-import { X } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, type ReactNode, type RefObject } from "react";
+import { Route, X } from "lucide-react";
 import { css, cx, sva } from "styled-system/css";
 
 import { Button, IconButton, Kbd, Text, Tooltip } from "@/ui";
@@ -14,8 +14,12 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { NotesPanel } from "./NotesPanel.tsx";
 import { CommentDiscussionIcon, InboxIcon, NoteIcon } from "./icons.tsx";
 
+const LazyRabbitHoleInspectorPanel = lazy(() =>
+  import("./RabbitHole.tsx").then((m) => ({ default: m.RabbitHoleInspectorPanel })),
+);
+
 const inspectorRecipe = sva({
-  slots: ["insp", "icontabs", "tab", "badge", "badgeQuiet"],
+  slots: ["insp", "icontabs", "tab", "badge", "badgeQuiet", "rabbitDot"],
   base: {
     insp: {
       flex: "none",
@@ -90,6 +94,15 @@ const inspectorRecipe = sva({
     badgeQuiet: {
       background: "text.muted",
     },
+    rabbitDot: {
+      position: "absolute",
+      top: "1",
+      right: "1",
+      width: "[6px]",
+      height: "[6px]",
+      borderRadius: "full",
+      background: "accent",
+    },
   },
 });
 
@@ -146,6 +159,7 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
   const drafts = useUi((state) => state.drafts);
   const draftMeta = useUi((state) => state.draftMeta);
   const scope = useUi((state) => state.scope);
+  const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const review = useReview().data;
   const session = useSession().data;
   const notes = useNotes().data;
@@ -158,12 +172,14 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
 
   const conversationCount = review?.conversation?.length ?? 0;
   const unresolvedCount = inboxProgress(review?.threads ?? []).unresolved;
-  const showInboxHint = shouldShowInboxQueueHint({
-    inspectorTab: activeTab,
-    unresolvedCount,
-    dismissedHints,
-    showDiscoveryHints,
-  });
+  const showInboxHint =
+    activeTab === "convo" &&
+    shouldShowInboxQueueHint({
+      inspectorTab: "convo",
+      unresolvedCount,
+      dismissedHints,
+      showDiscoveryHints,
+    });
   const draftCount = useMemo(
     () => resolveDrafts(drafts, review ?? undefined, session ?? undefined, scope, draftMeta).length,
     [drafts, draftMeta, review, session, scope],
@@ -235,6 +251,25 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
             )}
           </button>
         </Tooltip>
+        <Tooltip content={withShortcut("Value flow — trace symbol flow", "pr.rabbitHole")}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "rabbit"}
+            aria-label="Value flow"
+            className={inspectorClasses.tab}
+            onClick={() => setInspectorTab("rabbit")}
+          >
+            <Route size={16} aria-hidden="true" />
+            {hasRabbitHole && (
+              <span
+                className={inspectorClasses.rabbitDot}
+                data-rabbit-active-dot=""
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        </Tooltip>
       </div>
 
       {showInboxHint && (
@@ -270,6 +305,11 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
       )}
       {activeTab === "notes" && (
         <NotesPanel open={true} inInspector onClose={() => setInspectorTab("convo")} />
+      )}
+      {activeTab === "rabbit" && (
+        <Suspense fallback={null}>
+          <LazyRabbitHoleInspectorPanel />
+        </Suspense>
       )}
     </aside>
   );

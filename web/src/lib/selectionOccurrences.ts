@@ -640,7 +640,8 @@ export interface SelectionOccurrencesOptions {
 }
 
 const isInsideSelectionActions = (target: EventTarget | null): boolean =>
-  target instanceof Element && target.closest("[data-selection-actions]") !== null;
+  target instanceof Element &&
+  target.closest("[data-selection-actions], [data-rabbit-hole]") !== null;
 
 /**
  * Wires selection-settle listeners for the document and returns a cleanup
@@ -727,7 +728,10 @@ export const setupSelectionOccurrences = (
       }
     }
     if (!sel || sel.isCollapsed) {
-      if (currentOcc !== null || debounceTimer !== null) {
+      if (
+        (currentOcc !== null && (currentOcc.at !== null || useUi.getState().rabbitHole === null)) ||
+        debounceTimer !== null
+      ) {
         clear();
       }
       return;

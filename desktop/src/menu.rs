@@ -97,7 +97,7 @@ const ALL: [&Item; 10] = [
 
 // The chords the page handles; see the header.
 #[cfg(test)]
-const RESERVED: [&str; 17] = [
+const RESERVED: [&str; 18] = [
     "CmdOrCtrl+K",
     "CmdOrCtrl+Shift+P",
     "CmdOrCtrl+,",
@@ -115,6 +115,7 @@ const RESERVED: [&str; 17] = [
     "F3",
     "Shift+F3",
     "F12",
+    "Shift+F12",
 ];
 
 const ZOOM_MIN: f64 = 0.5;

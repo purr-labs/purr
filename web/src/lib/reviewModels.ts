@@ -36,6 +36,8 @@ export interface RenderedNavModel {
 export interface ReviewModel {
   /** The table's path (its `data-path`): the file's current name. */
   path: string;
+  /** The scope this table's rows belong to (e.g. `"head"`, commit oid, `"since:..."`). */
+  scope?: string;
   /** The revisions the rows come from; writes pin them. */
   revs: { left: string; right: string } | undefined;
   /** The rows as displayed, spliced context included. */

@@ -26,6 +26,7 @@ export type ShortcutScope =
   | "diff"
   | "diffOrCommit"
   | "inbox"
+  | "rabbitHole"
   | "browse"
   | "editor"
   | "fileFilter"
@@ -641,6 +642,75 @@ export const SHORTCUTS = {
       order: 130,
     },
   },
+  "pr.rabbitHole": {
+    scope: "code",
+    chords: [{ shift: true, key: "F12" }],
+    help: {
+      section: "Files & diff",
+      description: "trace value flow across files (or ⌥⇧Click)",
+      order: 135,
+    },
+  },
+  "rabbit.next": {
+    scope: "rabbitHole",
+    chords: [{ key: "ArrowDown" }, { key: "j" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.prev": {
+    scope: "rabbitHole",
+    chords: [{ key: "ArrowUp" }, { key: "k" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.expand": {
+    scope: "rabbitHole",
+    chords: [{ key: "ArrowRight" }, { key: "l" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.collapse": {
+    scope: "rabbitHole",
+    chords: [{ key: "ArrowLeft" }, { key: "h" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.markReviewed": {
+    scope: "rabbitHole",
+    chords: [{ key: "r" }, { shift: true, key: "R", shiftGlyph: true }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.nextUnreviewed": {
+    scope: "rabbitHole",
+    chords: [{ key: "n" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.prevUnreviewed": {
+    scope: "rabbitHole",
+    chords: [{ key: "p" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.comment": {
+    scope: "rabbitHole",
+    chords: [{ key: "c" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.note": {
+    scope: "rabbitHole",
+    chords: [{ key: "m" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.reRoot": {
+    scope: "rabbitHole",
+    chords: [{ key: "t" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.open": {
+    scope: "rabbitHole",
+    chords: [{ key: "Enter" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
+  "rabbit.openSplit": {
+    scope: "rabbitHole",
+    chords: [{ mod: true, key: "Enter" }],
+    help: { aliasOf: "pr.rabbitHole" },
+  },
   "peek.findUses": {
     scope: "definitionPeek",
     chords: [{ key: "s" }],
@@ -655,6 +725,11 @@ export const SHORTCUTS = {
     scope: "definitionPeek",
     chords: [{ mod: true, key: "Enter" }],
     help: { aliasOf: "pr.definitionPeek" },
+  },
+  "peek.rabbitHole": {
+    scope: "definitionPeek",
+    chords: [{ key: "r" }],
+    help: { aliasOf: "pr.rabbitHole" },
   },
   "pr.findOpen": {
     scope: "code",
@@ -918,7 +993,8 @@ export const scopesOverlap = (a: ShortcutScope, b: ShortcutScope): boolean => {
       other !== "fileFilter" &&
       other !== "findBar" &&
       other !== "finderInput" &&
-      other !== "searchSheet"
+      other !== "searchSheet" &&
+      other !== "rabbitHole"
     );
   }
 
@@ -981,7 +1057,14 @@ export const shortcutText = (id: ShortcutId, platform?: string): string =>
 
 /* ----------------------------------------------------------- context keybar */
 
-export type KeybarContext = "browse" | "diff" | "diffSelection" | "commit" | "inbox" | "help";
+export type KeybarContext =
+  | "browse"
+  | "diff"
+  | "diffSelection"
+  | "commit"
+  | "inbox"
+  | "rabbitHole"
+  | "help";
 
 export interface KeybarItemSpec {
   readonly id: ShortcutId;
@@ -1052,6 +1135,14 @@ export const KEYBAR_ENTRIES: Readonly<Record<KeybarContext, readonly KeybarItemS
     { id: "inbox.open", label: "Show in diff", subId: "inbox.openSplit", subLabel: "split" },
     { id: "inbox.resolve", label: "Resolve" },
     { id: "inbox.copyLink", label: "Copy link" },
+  ],
+  rabbitHole: [
+    { id: "rabbit.next", pairId: "rabbit.prev", label: "Step" },
+    { id: "rabbit.expand", pairId: "rabbit.collapse", label: "Expand / fold" },
+    { id: "rabbit.markReviewed", label: "Mark reviewed" },
+    { id: "rabbit.nextUnreviewed", pairId: "rabbit.prevUnreviewed", label: "Unreviewed" },
+    { id: "rabbit.open", label: "Open in diff", subId: "rabbit.openSplit", subLabel: "split" },
+    { id: "rabbit.reRoot", label: "Trace from here" },
   ],
   help: [
     { id: "global.commands", label: "Run command" },
@@ -1389,6 +1480,11 @@ export const canRunShortcutScope = (
     case "inbox": {
       if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
       return Boolean(target?.closest("[data-inbox-panel]"));
+    }
+
+    case "rabbitHole": {
+      if (state.signedOut || typing || hasBlockingOverlay(state)) return false;
+      return Boolean(target?.closest("[data-rabbit-hole]"));
     }
 
     case "browse": {

@@ -819,6 +819,14 @@ const initialUi = (): Partial<UiState> => ({
   dismissedBranches: [],
   collapsedStackKeys: [],
   autoGroupByBranch: true,
+  rabbitHole: null,
+  rabbitHoleHistory: [],
+  rabbitHolePlacement: "dock",
+  rabbitHoleDockHeight: 280,
+  rabbitHolePeekWidth: 820,
+  rabbitHolePeekHeight: 440,
+  rabbitHoleDirection: "down",
+  rabbitHoleFilter: "all",
 });
 
 export const resetUi = (overrides: Partial<UiState> = {}): void => {

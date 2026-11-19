@@ -1330,12 +1330,19 @@ const findDiffFileForPath = (
   );
 };
 
+const isTestFilePath = (p: string): boolean =>
+  /(?:^|\/)(?:test|tests|__tests__|spec|specs)\/|\.(?:test|spec)\.[^./]+$/i.test(p);
+
 /**
  * Ranks grep-matched files (excluding `currentPath`):
  * 1. Relative-import-resolved files from `currentPath`
  * 2. Star-export files from `currentPath`
  * 3. Files in the current scope's diff
  * 4. Remaining grep-matched files
+ *
+ * Unless `currentPath` itself is a test file, non-test production files in
+ * tiers 2–4 are ranked ahead of test files (while direct imports in tier 1
+ * stay at the very top).
  */
 export const rankCandidateFiles = ({
   currentPath,
@@ -1358,10 +1365,14 @@ export const rankCandidateFiles = ({
     uniqueGrepped.push(file);
   }
 
+  const deprioritizeTests = !isTestFilePath(currentPath);
   const tier0: string[] = [];
   const tier1: string[] = [];
   const tier2: string[] = [];
   const tier3: string[] = [];
+  const testTier1: string[] = [];
+  const testTier2: string[] = [];
+  const testTier3: string[] = [];
   const placed = new Set<string>();
 
   for (const p of directImportPaths) {
@@ -1374,21 +1385,31 @@ export const rankCandidateFiles = ({
   for (const p of starExportPaths) {
     if (p !== currentPath && greppedSet.has(p) && !placed.has(p)) {
       placed.add(p);
-      tier1.push(p);
+      if (deprioritizeTests && isTestFilePath(p)) {
+        testTier1.push(p);
+      } else {
+        tier1.push(p);
+      }
     }
   }
 
   for (const p of uniqueGrepped) {
     if (placed.has(p)) continue;
     placed.add(p);
-    if (scopePaths.has(p)) {
+    if (deprioritizeTests && isTestFilePath(p)) {
+      if (scopePaths.has(p)) {
+        testTier2.push(p);
+      } else {
+        testTier3.push(p);
+      }
+    } else if (scopePaths.has(p)) {
       tier2.push(p);
     } else {
       tier3.push(p);
     }
   }
 
-  return [...tier0, ...tier1, ...tier2, ...tier3];
+  return [...tier0, ...tier1, ...tier2, ...tier3, ...testTier1, ...testTier2, ...testTier3];
 };
 
 const findOutlineSymbolAtLine = (

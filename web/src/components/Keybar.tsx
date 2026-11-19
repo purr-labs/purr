@@ -28,6 +28,7 @@ const CONTEXT_LABELS: Readonly<Record<KeybarContext, string>> = {
   diffSelection: "Selection",
   commit: "Commit",
   inbox: "Inbox",
+  rabbitHole: "Value Flow",
   help: "Help",
 };
 
@@ -197,10 +198,12 @@ export const Keybar = (): ReactNode => {
   const pr = useUi((state) => state.pr);
   const inspector = useUi((state) => state.inspector);
   const lineSelection = useUi((state) => state.lineSelection);
+  const hasRabbitHole = useUi((state) => state.rabbitHole !== null);
   const authQuery = useAuth();
   const signedOut = authQuery.data?.state === "signed-out";
 
   const [inboxFocused, setInboxFocused] = useState(false);
+  const [rabbitHoleFocused, setRabbitHoleFocused] = useState(false);
 
   useEffect(() => {
     if (!inspector.open) {
@@ -217,20 +220,39 @@ export const Keybar = (): ReactNode => {
     return () => document.removeEventListener("focusin", onFocusIn);
   }, [inspector.open]);
 
+  useEffect(() => {
+    if (!hasRabbitHole) {
+      setRabbitHoleFocused(false);
+      return undefined;
+    }
+    const sync = (target: EventTarget | null): void => {
+      const inside = target instanceof Element && Boolean(target.closest("[data-rabbit-hole]"));
+      setRabbitHoleFocused((prev) => (prev === inside ? prev : inside));
+    };
+    sync(document.activeElement);
+    const onFocusIn = (event: FocusEvent): void => sync(event.target);
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, [hasRabbitHole]);
+
   if (signedOut || !showKeybar) return null;
 
   const context: KeybarContext =
     activeModal === "help"
       ? "help"
-      : activeCommit !== null
-        ? "commit"
-        : pr === null
-          ? "browse"
-          : (inspector.open && inspector.tab === "inbox") || inboxFocused
-            ? "inbox"
-            : lineSelection !== null
-              ? "diffSelection"
-              : "diff";
+      : hasRabbitHole &&
+          (rabbitHoleFocused ||
+            (pr !== null && activeCommit === null && inspector.open && inspector.tab === "rabbit"))
+        ? "rabbitHole"
+        : activeCommit !== null
+          ? "commit"
+          : pr === null
+            ? "browse"
+            : (inspector.open && inspector.tab === "inbox") || inboxFocused
+              ? "inbox"
+              : lineSelection !== null
+                ? "diffSelection"
+                : "diff";
 
   const items = keybarItems(context);
   const helpChord = shortcutText("global.help");

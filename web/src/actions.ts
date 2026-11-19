@@ -91,6 +91,7 @@ import { nextContext } from "./lib/diff.ts";
 import {
   compilePathFilter,
   directoryOf,
+  fileInScope,
   filesInScope,
   flatFileOrder,
   visibleFiles,
@@ -653,8 +654,14 @@ export const expandAncestors = (path: string): void => {
   });
 };
 
-const fileEntry = (path: string | null): FileView | null =>
-  scopeFiles().find((file) => file.path === path) ?? null;
+const fileEntry = (path: string | null, scope?: string): FileView | null => {
+  if (!path) return null;
+  if (scope !== undefined) {
+    const session = getSession();
+    return (session ? fileInScope(session, scope, path) : null) ?? fileEntry(path);
+  }
+  return scopeFiles().find((file) => file.path === path) ?? null;
+};
 
 /**
  * The scope a reviewed-state write is made in: the active canonical scope
@@ -2732,10 +2739,11 @@ export const addComment = (args: {
   startLine?: number;
   body: string;
   mode?: CommentMode;
+  path?: string | null;
 }): Promise<CommentOutcome> => {
   const pr = activePr();
-  // The anchor's file is the ACTIVE panel's — the same value the request posts.
-  const path = useUi.getState().path;
+  // The anchor's file is the supplied target path or the ACTIVE panel's — the same value the request posts.
+  const path = args.path ?? useUi.getState().path;
   return runExclusive(commentKey(pr, path ?? "", args.side, args.line), () =>
     addCommentTo(pr, path, args),
   );
@@ -4091,30 +4099,42 @@ export const createNote = (
   line: number,
   name: string,
   note?: string,
+  target?: { path?: string | null; blobSha?: string | null; scope?: string },
 ): Promise<void> => {
   const pr = activePr();
-  return runExclusive(createNoteKey(pr, side, line), async () => {
-    const { path } = useUi.getState();
-    const file = fileEntry(path);
-    if (!file) {
-      toast("Select a file first");
-      return;
-    }
-    try {
-      await mutateNotes(pr, (suffix) =>
-        post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
-          blobSha: file.blob,
-          line,
-          side,
-          name,
-          ...(note ? { note } : {}),
-        }),
-      );
-      if (isActive(pr)) closeNoteForm();
-    } catch (error) {
-      toast(`Note failed: ${message(error)}`);
-    }
-  });
+  const targetPath = target?.path ?? useUi.getState().path;
+  return runExclusive(
+    createNoteKey(pr, side, line) + (targetPath ? `:${targetPath}` : ""),
+    async () => {
+      const blobSha =
+        target?.blobSha ||
+        (side === "LEFT" && targetPath
+          ? displayedModel(undefined, targetPath)?.source?.file.oldBlob ||
+            reviewModel("rabbit-hole", targetPath)?.source?.file.oldBlob ||
+            null
+          : null) ||
+        fileEntry(targetPath, target?.scope)?.blob ||
+        null;
+      if (!blobSha) {
+        toast("Select a file first");
+        return;
+      }
+      try {
+        await mutateNotes(pr, (suffix) =>
+          post<NotesPayload>(prUrl(pr, `/notes${suffix}`), {
+            blobSha,
+            line,
+            side,
+            name,
+            ...(note ? { note } : {}),
+          }),
+        );
+        if (isActive(pr)) closeNoteForm();
+      } catch (error) {
+        toast(`Note failed: ${message(error)}`);
+      }
+    },
+  );
 };
 
 /**
@@ -4340,12 +4360,17 @@ const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[]
     }),
   );
 
-/** Sends `changes`, pinned to `model`'s revisions. */
+/** Sends `changes`, pinned to `model`'s revisions and scope. */
 const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
   if (changes.length === 0) return;
   await batchSetMarks(
     changes,
-    model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : undefined,
+    model.revs || model.scope
+      ? {
+          ...(model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : {}),
+          ...(model.scope ? { scope: model.scope } : {}),
+        }
+      : undefined,
   );
 };
 

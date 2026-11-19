@@ -26,6 +26,10 @@ import type {
   CommitRefPayload,
   PrIdentity,
   PrRefPayload,
+  RabbitHoleDirection,
+  RabbitHoleFilterMode,
+  RabbitHolePlacement,
+  RabbitHoleReturnContext,
   SearchMode,
   Side,
 } from "@purr/api-types";
@@ -155,12 +159,18 @@ export interface ComposerTarget {
    * whose mapped coordinates differ from the original authoring anchor.
    */
   draftKey?: string;
+  /**
+   * Optional panel id when opened on a secondary surface (e.g. `"rabbit-hole"`).
+   */
+  panelId?: string;
 }
 
 /** The line an inline "new note" form is open on — single-line, unlike comments. */
 export interface NoteFormTarget {
   side: Side;
   line: number;
+  path?: string | null;
+  panelId?: string;
 }
 
 /**
@@ -788,6 +798,44 @@ export interface UiState extends PrSnapshot {
    * this file (not `persistPr`), pruned to `tabs` on every write.
    */
   identities: Readonly<Record<string, PrIdentity>>;
+  rabbitHole: RabbitHoleSeed | null;
+  rabbitHoleHistory: readonly RabbitHoleSeed[];
+  rabbitHolePlacement: RabbitHolePlacement;
+  rabbitHoleDockHeight: number;
+  rabbitHolePeekWidth: number;
+  rabbitHolePeekHeight: number;
+  rabbitHoleDirection: RabbitHoleDirection;
+  rabbitHoleFilter: RabbitHoleFilterMode;
+}
+
+export interface RabbitHoleAnchorRect {
+  top: number;
+  bottom: number;
+  left: number;
+  right?: number;
+}
+
+export interface RabbitHoleSeed {
+  commit: string;
+  scope: string;
+  path: string;
+  line: number;
+  column: number;
+  side?: Side;
+  surface: "diff" | "blob" | "commit";
+  owner?: string;
+  repo?: string;
+  diffOid?: string;
+  parent?: string;
+  symbolHint?: string;
+  paramIndex?: number;
+  memberName?: string;
+  keywordName?: string;
+  elementCarrier?: boolean;
+  transferLabel?: string;
+  returnTo?: RabbitHoleReturnContext;
+  returnStack?: RabbitHoleReturnContext[];
+  anchorRect?: RabbitHoleAnchorRect | null;
 }
 
 /* ------------------------------------------------------- persisted defaults
@@ -1074,6 +1122,14 @@ export const useUi = create<UiState>(() => ({
   collapsedStackKeys: readSession().collapsedStackKeys ?? [],
   autoGroupByBranch: readGlobal().autoGroupByBranch ?? true,
   autoGroupByTitle: readGlobal().autoGroupByTitle ?? true,
+  rabbitHole: null,
+  rabbitHoleHistory: [],
+  rabbitHolePlacement: saved.rabbitHolePlacement ?? "dock",
+  rabbitHoleDockHeight: saved.rabbitHoleDockHeight ?? 280,
+  rabbitHolePeekWidth: saved.rabbitHolePeekWidth ?? 820,
+  rabbitHolePeekHeight: saved.rabbitHolePeekHeight ?? 440,
+  rabbitHoleDirection: "down",
+  rabbitHoleFilter: "all",
 }));
 
 /* ------------------------------------------------------------ PR tabs */
@@ -2539,6 +2595,18 @@ export const beginLineSelection = (
       };
     }
 
+    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+    if (!isDockPanel) {
+      if (!extend) {
+        return { lineSelection: startSelection(path, side, line) };
+      }
+      const anchor =
+        state.lineSelection && state.lineSelection.path === path ? state.lineSelection : null;
+      return {
+        lineSelection: extendSelection(anchor, path, side, line),
+      };
+    }
+
     let panels = state.panels;
     let currentPath = path;
     let dir = state.dir;
@@ -2601,6 +2669,9 @@ export const focusOn = (side: Side, line: number, targetPath?: string, panelId?:
         focusLine: `${side}:${line}`,
       };
     }
+
+    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+    if (!isDockPanel) return state;
 
     let panels = state.panels;
     let path = targetPath ?? state.path;
@@ -2703,9 +2774,16 @@ export const toggleConversation = (): void => {
 export const setInspectorTab = (tab: InspectorTab): void => {
   useUi.setState((state) => {
     const nextInspector: InspectorState = { open: true, tab };
-    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: true });
+    const adoptActiveRabbitHole =
+      tab === "rabbit" && state.rabbitHole !== null && state.rabbitHolePlacement !== "inspector";
+    persistGlobal({
+      inspectorDefault: nextInspector,
+      conversationDefault: true,
+      ...(adoptActiveRabbitHole ? { rabbitHolePlacement: "inspector" } : {}),
+    });
     return {
       inspector: nextInspector,
+      ...(adoptActiveRabbitHole ? { rabbitHolePlacement: "inspector" as const } : {}),
       conversationOpen: tab === "convo",
       inboxOpen: tab === "inbox",
       notesPanelOpen: tab === "notes",
@@ -3030,6 +3108,25 @@ export const pruneThreadCollapse = (threadIds: Iterable<string>): void =>
     return collapsedThreads === state.collapsedThreads ? state : { collapsedThreads };
   });
 
+export const openLineComposer = (
+  side: Side,
+  line: number,
+  targetPath?: string,
+  panelId?: string,
+): void =>
+  useUi.setState((state) => {
+    const path = targetPath ?? state.path;
+    return {
+      composer: {
+        path,
+        side,
+        line,
+        ...(panelId ? { panelId } : {}),
+      },
+      noteForm: null,
+    };
+  });
+
 /** Opens the inline "new note" form on one line, closing any other open form. */
 export const openNoteForm = (
   side: Side,
@@ -3038,6 +3135,20 @@ export const openNoteForm = (
   panelId?: string,
 ): void =>
   useUi.setState((state) => {
+    const isDockPanel = !panelId || state.panels.panels.some((p) => p.id === panelId);
+    if (!isDockPanel) {
+      const notePath = targetPath ?? state.path;
+      return {
+        noteForm: {
+          side,
+          line,
+          ...(notePath !== null && notePath !== undefined ? { path: notePath } : {}),
+          panelId,
+        },
+        composer: null,
+      };
+    }
+
     let panels = state.panels;
     let path = targetPath ?? state.path;
     let dir = state.dir;
@@ -3495,6 +3606,149 @@ export const toggleSymbolFold = (
       },
     };
   });
+};
+
+export const openRabbitHole = (seed: RabbitHoleSeed): void => {
+  useUi.setState((state) => {
+    const openInInspector =
+      state.rabbitHolePlacement === "inspector" && state.pr !== null && state.activeCommit === null;
+    if (!openInInspector) {
+      return {
+        rabbitHole: seed,
+        rabbitHoleHistory: [],
+      };
+    }
+    return {
+      rabbitHole: seed,
+      rabbitHoleHistory: [],
+      inspector: { open: true, tab: "rabbit" },
+      conversationOpen: false,
+      inboxOpen: false,
+      notesPanelOpen: false,
+    };
+  });
+};
+
+export const closeRabbitHole = (): void => {
+  useUi.setState((state) => {
+    const clearSliceForms = {
+      ...(state.composer?.panelId === "rabbit-hole" ? { composer: null } : {}),
+      ...(state.noteForm?.panelId === "rabbit-hole" ? { noteForm: null } : {}),
+    };
+    if (state.inspector.open && state.inspector.tab === "rabbit") {
+      return {
+        rabbitHole: null,
+        rabbitHoleHistory: [],
+        inspector: { open: true, tab: "convo" },
+        conversationOpen: true,
+        inboxOpen: false,
+        notesPanelOpen: false,
+        ...clearSliceForms,
+      };
+    }
+    return {
+      rabbitHole: null,
+      rabbitHoleHistory: [],
+      ...clearSliceForms,
+    };
+  });
+};
+
+export const reRootRabbitHole = (seed: RabbitHoleSeed): void => {
+  useUi.setState((state) => ({
+    rabbitHoleHistory: state.rabbitHole
+      ? [...state.rabbitHoleHistory, state.rabbitHole]
+      : state.rabbitHoleHistory,
+    rabbitHole: seed,
+  }));
+};
+
+export const popRabbitHoleHistory = (): void => {
+  useUi.setState((state) => {
+    if (state.rabbitHoleHistory.length === 0) return state;
+    const nextHistory = state.rabbitHoleHistory.slice(0, -1);
+    const prev = state.rabbitHoleHistory[state.rabbitHoleHistory.length - 1]!;
+    return {
+      rabbitHole: prev,
+      rabbitHoleHistory: nextHistory,
+    };
+  });
+};
+
+export const effectiveRabbitHolePlacement = (
+  placement: RabbitHolePlacement,
+  hasPr: boolean,
+  inCommitTab: boolean,
+): RabbitHolePlacement => {
+  if (placement === "inspector" && (!hasPr || inCommitTab)) {
+    return "dock";
+  }
+  return placement;
+};
+
+export const setRabbitHolePlacement = (placement: RabbitHolePlacement): void => {
+  persistGlobal({ rabbitHolePlacement: placement });
+  useUi.setState((state) => {
+    if (
+      state.rabbitHole !== null &&
+      placement === "inspector" &&
+      state.pr !== null &&
+      state.activeCommit === null
+    ) {
+      return {
+        rabbitHolePlacement: placement,
+        inspector: { open: true, tab: "rabbit" },
+        conversationOpen: false,
+        inboxOpen: false,
+        notesPanelOpen: false,
+      };
+    }
+    if (placement !== "inspector" && state.inspector.open && state.inspector.tab === "rabbit") {
+      return {
+        rabbitHolePlacement: placement,
+        inspector: { open: false, tab: "convo" },
+        conversationOpen: false,
+        inboxOpen: false,
+        notesPanelOpen: false,
+      };
+    }
+    return { rabbitHolePlacement: placement };
+  });
+};
+
+export const setRabbitHoleDockHeight = (height: number): void => {
+  useUi.setState({ rabbitHoleDockHeight: height });
+  persistGlobal({ rabbitHoleDockHeight: height });
+};
+
+export const setRabbitHolePeekSize = (width: number, height: number): void => {
+  useUi.setState({ rabbitHolePeekWidth: width, rabbitHolePeekHeight: height });
+  persistGlobal({ rabbitHolePeekWidth: width, rabbitHolePeekHeight: height });
+};
+
+export const setRabbitHoleDirection = (rabbitHoleDirection: RabbitHoleDirection): void => {
+  useUi.setState({ rabbitHoleDirection });
+};
+
+export const setRabbitHoleFilter = (rabbitHoleFilter: RabbitHoleFilterMode): void => {
+  useUi.setState({ rabbitHoleFilter });
+};
+
+const rabbitHoleTriggers = new Set<() => boolean>();
+
+export const registerRabbitHoleTrigger = (fn: (() => boolean) | null): (() => void) => {
+  if (!fn) return () => {};
+  rabbitHoleTriggers.add(fn);
+  return () => {
+    rabbitHoleTriggers.delete(fn);
+  };
+};
+
+export const triggerRabbitHoleFromActiveCode = (): boolean => {
+  for (const fn of rabbitHoleTriggers) {
+    if (fn()) return true;
+  }
+  return false;
 };
 
 /* -------------------------------------------------------- persistence wiring

@@ -940,6 +940,32 @@ describe("Files & diff bindings", () => {
     expect(document.querySelector("[data-definition-peek]")).toBeTruthy();
   });
 
+  it("⇧F12 opens Down the Rabbit Hole on an identifier in the diff", async () => {
+    covers("⇧F12");
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      RANGE_DIFF,
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+    useUi.setState({ focusLine: "RIGHT:3" });
+    fireEvent.keyDown(document, { key: "F12", shiftKey: true });
+    expect(useUi.getState().rabbitHole).toMatchObject({
+      path: "src/widget.ts",
+      line: 3,
+    });
+  });
+
   it("⌘F opens the find bar", async () => {
     covers("⌘F");
     await bootApp();

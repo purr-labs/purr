@@ -399,6 +399,7 @@ describe("shortcut registry & collision infrastructure", () => {
       "diffSelection",
       "commit",
       "inbox",
+      "rabbitHole",
       "help",
     ];
     for (const ctx of contexts) {

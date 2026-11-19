@@ -174,6 +174,14 @@ export const GUIDE_CARDS: readonly GuideCardSpec[] = [
     shortcutIds: ["pr.toggleInbox", "inbox.resolve", "pr.noteLine"],
     tryAction: { id: "toggle-inbox", label: "Open Review Inbox" },
   },
+  {
+    id: "rabbit-hole",
+    title: "Value flow tracing",
+    summary: "Follow where a changed value goes or came from without losing diff context.",
+    body: "Trace any identifier Down into callees, fields, and collections or Up to callers (or ⌥⇧Click in code). Review changed statements in place, filter to Unreviewed hops, and auto-expand paths leading to PR changes.",
+    shortcutIds: ["pr.rabbitHole", "pr.definitionPeek"],
+    diagram: ["Origin (Up)", "Appearances in scope", "Callees & sinks (Down)"],
+  },
 ];
 
 /* ----------------------------------------------------------------- What's New */
@@ -194,6 +202,15 @@ export interface ReleaseHighlight {
 }
 
 export const RELEASES: readonly ReleaseHighlight[] = [
+  {
+    id: "release-rabbit-hole",
+    version: "0.2.1",
+    date: "Nov 2026",
+    title: "Value Flow — diff-native symbol tracing",
+    description:
+      "Trace values across functions, files, and collections (⇧F12 or ⌥⇧Click) in a bottom dock, floating pane, or Inspector tab while reviewing hunks and marking changes in place.",
+    shortcutIds: ["pr.rabbitHole", "pr.definitionPeek"],
+  },
   {
     id: "release-command-palette-keybar",
     version: "0.2.0",

@@ -53,6 +53,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     writes: 1,
     scrolls: "the PR finder / command palette listbox, to keep the arrow-key row visible",
   },
+  "components/RabbitHole.tsx": {
+    writes: 2,
+    scrolls: "the Rabbit Hole explorer's own tree list and code preview scrollers",
+  },
 };
 
 const writesIn = (source: string): number =>

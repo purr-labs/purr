@@ -3592,6 +3592,199 @@ export interface DefinitionPayload {
   transient?: true;
 }
 
+export type RabbitHoleDirection = "down" | "up";
+
+export type RabbitHolePlacement = "dock" | "peek" | "inspector";
+
+export type RabbitHoleFilterMode = "all" | "changed" | "unreviewed";
+
+export type RabbitHoleAppearanceRole =
+  | "def"
+  | "write"
+  | "read"
+  | "guard"
+  | "arg"
+  | "derived"
+  | "spread"
+  | "return";
+
+export type RabbitHoleEdgeKind =
+  | "call"
+  | "caller"
+  | "alias"
+  | "field"
+  | "return"
+  | "spread"
+  | "derived"
+  | "controls"
+  | "element";
+
+export type RabbitHoleConfidence = "exact" | "heuristic";
+
+export type RabbitHoleDiffState = "added" | "modified" | "deleted" | "context" | "untouched";
+
+export interface RabbitHoleLineSpan {
+  side: Side;
+  start: number;
+  end: number;
+}
+
+export interface RabbitHoleEnclosingSymbol {
+  name: string;
+  kind: DefinitionCandidateKind;
+  startLine: number;
+  endLine: number;
+}
+
+export interface RabbitHoleReturnContext {
+  path: string;
+  line: number;
+  column: number;
+  calleeName: string;
+  outerSymbol?: string;
+}
+
+/**
+ * Server-emitted cursor passed back verbatim when expanding an edge (§5.1).
+ */
+export interface RabbitHoleTarget {
+  path: string;
+  line: number;
+  column: number;
+  paramIndex?: number;
+  memberName?: string;
+  keywordName?: string;
+  /** True when the tracked binding is a collection/map/channel carrying the value as an element (`items[]`). */
+  elementCarrier?: boolean;
+  transferLabel?: string;
+  /** Immediate caller return context (top of `returnStack`, kept for convenience). */
+  returnTo?: RabbitHoleReturnContext;
+  /** Bounded call-site stack (top = index 0 = immediate caller, max 8 frames) for multi-hop return unwinding. */
+  returnStack?: RabbitHoleReturnContext[];
+}
+
+export interface RabbitHoleTruncationCap {
+  /** Which server fan-out cap truncated this appearance's or scope's edges. */
+  kind: "callsite_files" | "definition_candidates";
+  /** Direction affected by this cap (`"up"` callers, `"down"` return callers / targets). */
+  direction: RabbitHoleDirection;
+  /** Number of candidate files or definitions inspected in this response. */
+  scanned: number;
+  /** Total candidate files (`git grep`) or definitions known, when countable. */
+  total?: number;
+  /** Next limit to request (`maxCallsiteFiles` or `maxCandidates`) when clicking "Load more"; omitted when at hard ceiling. */
+  nextLimit?: number;
+}
+
+export interface RabbitHoleEdgeBelowSummary {
+  /** Number of changed appearances reachable within the bounded multi-hop lookahead. */
+  changedCount: number;
+  /** Hop distance (1..8) to the nearest changed appearance when `changedCount > 0`. */
+  nearestChangedDepth?: number;
+  /** Maximum depth scanned for this edge (`4` default, `8` when deep lookahead requested). */
+  scannedDepth?: number;
+  /** Why lookahead stopped early when `complete === false`. */
+  truncatedReason?: "depth" | "budget" | "incomplete_scope";
+  /** True when multi-hop inspection exhausted all reachable branches without hitting depth/scope caps or partial scopes. */
+  complete: boolean;
+}
+
+export interface RabbitHoleEdge {
+  /** Unique edge identifier within its appearance. */
+  id: string;
+  kind: RabbitHoleEdgeKind;
+  /** Direction in which this edge expands ("down" = outgoing, "up" = incoming). */
+  direction: RabbitHoleDirection;
+  /** Concise relationship badge shown on the row & destination header (`"→ toast · message"`, `"arg 1 → count"`). */
+  label: string;
+  /** Canonical destination scope collapse key (`blob + binding + memberProjection`, `===` compared on client). */
+  destinationKey: string;
+  /** Target file path of the destination scope. */
+  targetPath: string;
+  /** 1-based line of the destination scope header. */
+  targetLine: number;
+  /** Target binding/symbol display name (`message`, `params.b`, `this.token`). */
+  targetSymbol: string;
+  /** Optional qualifier (`"in template"`, `"carries .b"`, `"controls return"`, `"by name"`). */
+  qualifier?: string;
+  confidence: RabbitHoleConfidence;
+  /** Server-emitted cursor to expand this edge. */
+  cursor: RabbitHoleTarget;
+  /** Server-computed 1-hop PR change lookahead summary. */
+  below?: RabbitHoleEdgeBelowSummary;
+}
+
+export interface RabbitHoleAppearance {
+  /** Opaque appearance identity emitted by the server (`===` compared on client). */
+  key: string;
+  /** 1-based line number in `RabbitHolePayload.path`. */
+  line: number;
+  /** 0-based UTF-16 start column of this exact identifier occurrence. */
+  col: number;
+  /** 0-based UTF-16 exclusive end column of this exact identifier occurrence. */
+  endCol: number;
+  /** 1-based ordinal when multiple appearances of the binding sit on the same line (`159 · 1`, `159 · 2`). */
+  ordinalOnLine?: number;
+  role: RabbitHoleAppearanceRole;
+  /** Trimmed single-line code excerpt of this line. */
+  excerpt: string;
+  /** Exact UTF-16 `[start, end)` range of this occurrence inside `excerpt` (emitted by server AST). */
+  excerptSpan?: { start: number; end: number };
+  /** Statement start/end lines (1-based, inclusive) enclosing this appearance. */
+  statementRange?: { startLine: number; endLine: number };
+  /** Inline provenance note on `def`/`write` rows (e.g. `"← lastSync.synced"`, `"← param 0"`). */
+  inlineOrigin?: string;
+  /** Enclosing method sub-label when scope spans a class (`"in attachHeader()"`). */
+  inMethod?: string;
+  /** Diff classification and review footprint against the active PR or commit scope. */
+  diff: {
+    state: RabbitHoleDiffState;
+    /** Changed line spans of the containing statement on BOTH sides (`LEFT` deletions + `RIGHT` additions) for `⇧R` footprint marking and trail progress. */
+    footprint: RabbitHoleLineSpan[];
+  };
+  /** Outgoing (`direction: "down"`) and incoming (`direction: "up"`) edges from this appearance. */
+  edges: RabbitHoleEdge[];
+  /** Present when this appearance's edges were capped by `maxCallsiteFiles` or `maxCandidates`. */
+  truncations?: RabbitHoleTruncationCap[];
+}
+
+export interface RabbitHolePayload {
+  /** Canonical scope collapse identity (`blob + binding + memberProjection`, `===` compared on client). */
+  scopeKey: string;
+  /** File path in the target commit tree. */
+  path: string;
+  side: Side;
+  /** Resolved git blob oid of `path` at the inspected commit when known. */
+  blob: string | null;
+  /** Language identifier (`typescript`, `tsx`, `python`, `go`, `rust`, …) when recognized. */
+  language: string | null;
+  binding: {
+    name: string;
+    member?: string;
+    /** True when tracking elements inside a collection/container (`items[]`). */
+    elementCarrier?: boolean;
+    /** Display label (`synced`, `params.b`, `items[]`, `this.bearerToken`). */
+    displayName: string;
+    kind: DefinitionCandidateKind;
+  };
+  /** Relationship header label when opened via an edge (`"arg 1 → message · contains synced"`). */
+  transferLabel?: string;
+  /** Enclosing function/method/class when inside one. */
+  enclosingSymbol?: RabbitHoleEnclosingSymbol;
+  /** True when the enclosing function/class overlaps any diff hunk in the active scope. */
+  enclosingChanged: boolean;
+  /** True when `path` is part of the active PR/commit diff (`false` = untouched repo file). */
+  fileInDiff: boolean;
+  /** Every syntactic appearance of `binding` in this scope, in strict `(line, col)` source order! */
+  appearances: RabbitHoleAppearance[];
+  /** 0-based index in `appearances` matching or nearest to the clicked `(line, column)`. */
+  initialAppearanceIndex: number;
+  /** Rollup of fan-out caps hit while resolving edges in this scope (`complete === false`). */
+  truncations?: RabbitHoleTruncationCap[];
+  complete: boolean;
+  transient?: true;
+}
+
 /**
  * Server-sent event names on `GET /api/events`. The stream notifies; it never
  * carries state. A client receiving an event refetches through the ordinary
@@ -4328,6 +4521,7 @@ export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
   "GET commit/diff",
   "GET search",
   "GET definition",
+  "GET rabbit-hole",
   "GET notes",
   "GET annotations",
   "GET dependencies",

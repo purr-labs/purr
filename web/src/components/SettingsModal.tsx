@@ -1,8 +1,19 @@
 import { useId, type ReactNode } from "react";
+import type { RabbitHolePlacement } from "@purr/api-types";
 import { Check, X } from "lucide-react";
 import { css, sva } from "styled-system/css";
 
-import { Button, Flex, Sheet, SheetHead, Stack, Text, Tooltip } from "@/ui";
+import {
+  Button,
+  Flex,
+  Segmented,
+  Sheet,
+  SheetHead,
+  Stack,
+  Text,
+  Tooltip,
+  type SegmentedOption,
+} from "@/ui";
 import type { ColorVisionPref } from "../lib/colorVision.ts";
 import { setColorVisionPref, useColorVision } from "../colorVision.ts";
 import type { IntralineStylePref } from "../lib/intralineStyle.ts";
@@ -12,6 +23,7 @@ import {
   resetDiscoveryHints,
   setAutoGroupByBranch,
   setAutoGroupByTitle,
+  setRabbitHolePlacement,
   setShowCiAnnotations,
   setShowDependencyInsights,
   setShowDiscoveryHints,
@@ -187,6 +199,24 @@ const INTRALINE_STYLE_OPTIONS: Array<{
   },
 ];
 
+const RABBIT_HOLE_PLACEMENT_OPTIONS: ReadonlyArray<SegmentedOption<RabbitHolePlacement>> = [
+  {
+    value: "dock",
+    label: "Bottom dock",
+    tooltip: "Dock the value-flow explorer below the diff",
+  },
+  {
+    value: "peek",
+    label: "Floating peek",
+    tooltip: "Open as a floating loupe near the selected identifier",
+  },
+  {
+    value: "inspector",
+    label: "Inspector tab",
+    tooltip: "Open inside the right-hand Inspector column",
+  },
+];
+
 /**
  * The Settings sheet (⌘,): app-wide preferences for appearance (mode + family)
  * and color vision, plus local cache storage management.
@@ -200,6 +230,7 @@ export const SettingsModal = (): ReactNode => {
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const rabbitHolePlacement = useUi((state) => state.rabbitHolePlacement);
   const showKeybar = useUi((state) => state.showKeybar);
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
@@ -383,6 +414,22 @@ export const SettingsModal = (): ReactNode => {
           <Text as="div" size="caption" tone="muted">
             Show health, security and end-of-life facts for the dependencies a PR changes, directly
             in the diff.
+          </Text>
+        </Stack>
+        <Stack gap="4">
+          <div role="heading" aria-level={3} className={sectionTitleClass}>
+            Value flow placement
+          </div>
+          <Flex>
+            <Segmented
+              aria-label="Value flow placement"
+              value={rabbitHolePlacement}
+              onValueChange={setRabbitHolePlacement}
+              options={RABBIT_HOLE_PLACEMENT_OPTIONS}
+            />
+          </Flex>
+          <Text as="div" size="caption" tone="muted">
+            Where the Value Flow explorer opens when tracing an identifier.
           </Text>
         </Stack>
         <Stack gap="4">

@@ -78,6 +78,7 @@ import { recentPrsQuery } from "./recentPrs.ts";
 import { reviewQuery } from "./review.ts";
 import { repoSearchQuery, searchQuery } from "./search.ts";
 import { definitionDisabledQuery, definitionQuery, repoDefinitionQuery } from "./definition.ts";
+import { rabbitHoleDisabledQuery, rabbitHoleQuery, repoRabbitHoleQuery } from "./rabbitHole.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
 import { storageQuery } from "./storage.ts";
@@ -270,6 +271,32 @@ const rows: PolicyRow[] = [
   {
     name: "repoDefinitionQuery",
     def: repoDefinitionQuery("octo", "purr", {
+      commit: "oid",
+      scope: "head",
+      path: "src/file.ts",
+      line: 1,
+      column: 0,
+      diffOid: "oid",
+    }),
+  },
+  {
+    name: "rabbitHoleQuery",
+    route: "GET rabbit-hole",
+    def: rabbitHoleQuery(fixtureRef, "snap-1", {
+      commit: "head",
+      scope: "head",
+      path: "src/file.ts",
+      line: 1,
+      column: 0,
+    }),
+  },
+  {
+    name: "rabbitHoleDisabledQuery",
+    def: rabbitHoleDisabledQuery(),
+  },
+  {
+    name: "repoRabbitHoleQuery",
+    def: repoRabbitHoleQuery("octo", "purr", {
       commit: "oid",
       scope: "head",
       path: "src/file.ts",

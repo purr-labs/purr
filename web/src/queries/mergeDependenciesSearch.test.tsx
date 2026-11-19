@@ -93,6 +93,7 @@ import {
 } from "./keys.ts";
 import { sessionQuery } from "./session.ts";
 import { definitionQuery, useDefinition } from "./definition.ts";
+import { rabbitHoleQuery } from "./rabbitHole.ts";
 import {
   dequeueFromMergeQueue,
   disableAutoMerge,
@@ -303,6 +304,18 @@ describe("merge, dependencies, search, browse, and global queries", () => {
         name: "definitionQuery",
         route: "GET definition",
         def: definitionQuery(fixtureRef, "snap-1", {
+          commit: "head",
+          scope: "head",
+          side: "RIGHT",
+          path: "src/file.ts",
+          line: 1,
+          column: 0,
+        }),
+      },
+      {
+        name: "rabbitHoleQuery",
+        route: "GET rabbit-hole",
+        def: rabbitHoleQuery(fixtureRef, "snap-1", {
           commit: "head",
           scope: "head",
           side: "RIGHT",

@@ -1,0 +1,3364 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import type {
+  DiffFile,
+  RabbitHoleDirection,
+  RabbitHoleEdge,
+  RabbitHolePayload,
+} from "@purr/api-types";
+import { languageFor } from "@purr/highlight";
+
+import { createDisposerScope } from "../src/cache.ts";
+import { createEngine } from "../src/highlight/engine.ts";
+import { HighlightService, OutlineUnavailableError } from "../src/highlightService.ts";
+import {
+  createRabbitHoleFlowCache,
+  traceRabbitHole,
+  type RabbitHoleDeps,
+  type RabbitHoleRequest,
+} from "../src/rabbitHole.ts";
+import { routeScopeParams, startServer } from "../src/server.ts";
+import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { attachOutlineBindings, type ServerBlobOutline } from "../src/symbols/extract.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { testGrammarsDir } from "./helpers/grammarsDir.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const sharedEngine = createEngine({ grammarsDir: testGrammarsDir() });
+
+const git = (dir: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
+
+const makeMemoryDeps = (
+  files: Record<string, string>,
+  diffFiles: readonly DiffFile[] = [],
+  options?: {
+    readonly blobMap?: Record<string, string>;
+    readonly flowCache?: ReturnType<typeof createRabbitHoleFlowCache>;
+    readonly onFlowCall?: () => void;
+  },
+): RabbitHoleDeps => {
+  const outlines = new Map<string, ServerBlobOutline | null>();
+  return {
+    fileText: async (_commit, path) => files[path] ?? null,
+    fileBlobOid: async (_commit, path) =>
+      options?.blobMap?.[path] ?? (path in files ? `blob-${path}` : null),
+    outlineFor: async (_commit, path) => {
+      if (outlines.has(path)) return outlines.get(path) ?? null;
+      const text = files[path];
+      const lang = languageFor(path);
+      if (text === undefined || !lang) {
+        outlines.set(path, null);
+        return null;
+      }
+      const raw = await sharedEngine.extractOutline(text, lang);
+      const outline: ServerBlobOutline | null = raw
+        ? {
+            blob: options?.blobMap?.[path] ?? `blob-${path}`,
+            language: lang,
+            symbols: attachOutlineBindings(raw, raw.imports, raw.exports),
+            ...(raw.imports ? { imports: raw.imports } : {}),
+            ...(raw.exports ? { exports: raw.exports } : {}),
+          }
+        : null;
+      outlines.set(path, outline);
+      return outline;
+    },
+    resolveFor: async (_commit, path, line, column, query) => {
+      const text = files[path];
+      const lang = languageFor(path);
+      if (text === undefined || !lang) return null;
+      return sharedEngine.resolve(text, lang, line, column, query);
+    },
+    flowFor: async (_commit, path, query) => {
+      options?.onFlowCall?.();
+      const text = files[path];
+      const lang = languageFor(path);
+      if (text === undefined || !lang) return null;
+      return sharedEngine.flow(text, lang, query);
+    },
+    grepFiles: async (_commit, word) => {
+      const re = new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
+      return Object.entries(files)
+        .filter(([, content]) => re.test(content))
+        .map(([path]) => path);
+    },
+    scopeDiffFiles: async () => diffFiles,
+    ...(options?.flowCache ? { flowCache: options.flowCache } : {}),
+  };
+};
+
+const runStep = (
+  deps: RabbitHoleDeps,
+  req: Omit<RabbitHoleRequest, "commit"> & { commit?: string },
+): Promise<RabbitHolePayload> => traceRabbitHole({ commit: req.commit ?? "HEAD", ...req }, deps);
+
+const allEdges = (payload: RabbitHolePayload, direction?: RabbitHoleDirection): RabbitHoleEdge[] =>
+  payload.appearances.flatMap((a) =>
+    direction ? a.edges.filter((e) => e.direction === direction) : a.edges,
+  );
+
+void test("flow.ts contains zero language-specific equality branches", () => {
+  const flowSrc = readFileSync(join(process.cwd(), "src", "symbols", "flow.ts"), "utf8");
+  assert.equal(
+    /language\s*===|===\s*["'](python|typescript|javascript|go|rust|java|ruby|php|swift|kotlin|c|cpp|csharp)["']/.test(
+      flowSrc,
+    ),
+    false,
+    "src/symbols/flow.ts must be strictly language-agnostic without per-language branches",
+  );
+});
+
+void test("TypeScript: down trace across destructuring, options carrier { token }, cross-file class field, and external sink; up trace back to caller", async () => {
+  const files: Record<string, string> = {
+    "src/auth.ts": [
+      "export interface VerifyOpts {",
+      "  token: string;",
+      "}",
+      "",
+      "export class Session {",
+      "  private savedToken = '';",
+      "",
+      "  constructor(opts: VerifyOpts) {",
+      "    const { token } = opts;",
+      "    this.savedToken = token;",
+      "  }",
+      "",
+      "  persist() {",
+      "    console.log(this.savedToken);",
+      "  }",
+      "}",
+      "",
+      "export function verifyJwt(opts: VerifyOpts) {",
+      "  return new Session(opts);",
+      "}",
+      "",
+    ].join("\n"),
+    "src/handler.ts": [
+      'import { verifyJwt } from "./auth.ts";',
+      "",
+      "export function extractRaw(req: { header: string }): string {",
+      "  const val = req.header;",
+      "  return val;",
+      "}",
+      "",
+      "export function handleRequest(req: { header: string }) {",
+      "  const { header: raw } = req;",
+      "  const cleaned = raw.trim();",
+      "  return verifyJwt({ token: cleaned });",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. Start `down` from `req` parameter in `handleRequest` (line 8, col 30 = `req`)
+  const step1 = await runStep(deps, {
+    path: "src/handler.ts",
+    line: 8,
+    column: 30,
+    direction: "down",
+  });
+  assert.equal(step1.language, "typescript");
+  assert.equal(step1.binding.displayName, "req");
+  assert.ok(step1.appearances.length >= 2, "expected def + read appearances for req");
+  assert.equal(step1.appearances[0]?.role, "def");
+  assert.equal(step1.appearances[0]?.inlineOrigin, "← param 0");
+  const rawAlias = allEdges(step1, "down").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "raw",
+  );
+  assert.ok(rawAlias, "expected destructured alias `raw`");
+
+  // 2. Expand `raw` -> `cleaned`
+  const step2 = await runStep(deps, {
+    ...rawAlias.cursor,
+    direction: "down",
+  });
+  assert.equal(step2.binding.displayName, "raw");
+  assert.equal(step2.scopeKey, rawAlias.destinationKey);
+  const cleanedAlias = allEdges(step2, "down").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "cleaned",
+  );
+  assert.ok(cleanedAlias, "expected alias `cleaned`");
+
+  // 3. Expand `cleaned` -> `verifyJwt({ token: cleaned })` (options-object carrier `memberName: "token"`)
+  const step3 = await runStep(deps, {
+    ...cleanedAlias.cursor,
+    direction: "down",
+  });
+  const callEdge = allEdges(step3, "down").find(
+    (e) => e.kind === "call" && e.targetPath === "src/auth.ts",
+  );
+  assert.ok(callEdge, "expected cross-file call edge into src/auth.ts");
+  assert.equal(callEdge.targetSymbol, "opts.token");
+  assert.equal(callEdge.confidence, "exact");
+  assert.equal(callEdge.cursor.paramIndex, 0);
+  assert.equal(callEdge.cursor.memberName, "token");
+
+  // 4. Enter `verifyJwt(opts)` with `paramIndex: 0, memberName: "token"` -> `new Session(opts)`
+  const step4 = await runStep(deps, {
+    ...callEdge.cursor,
+    direction: "down",
+  });
+  assert.equal(step4.binding.displayName, "opts.token");
+  assert.equal(step4.scopeKey, callEdge.destinationKey);
+  const ctorCall = allEdges(step4, "down").find((e) => e.kind === "call");
+  assert.ok(ctorCall, "expected call edge into Session constructor");
+  assert.equal(ctorCall.cursor.paramIndex, 0);
+  assert.equal(ctorCall.cursor.memberName, "token");
+
+  // 5. Enter `Session` constructor -> `const { token } = opts;` destructures `memberName: "token"`
+  const step5 = await runStep(deps, {
+    ...ctorCall.cursor,
+    direction: "down",
+  });
+  const tokenDestructured = allEdges(step5, "down").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "token",
+  );
+  assert.ok(tokenDestructured, "expected destructured `token` from `opts` with memberName=token");
+  assert.equal(tokenDestructured.cursor.memberName, undefined);
+
+  // 6. Expand `token` -> `this.savedToken = token` -> `this.savedToken` scope
+  const step6 = await runStep(deps, {
+    ...tokenDestructured.cursor,
+    direction: "down",
+  });
+  const fieldEdge = allEdges(step6, "down").find((e) => e.kind === "field");
+  assert.ok(fieldEdge, "expected class field edge to `this.savedToken` in persist()");
+  assert.equal(fieldEdge.targetSymbol, "this.savedToken");
+  assert.equal(fieldEdge.targetLine, 14);
+
+  // 7. Expand `this.savedToken` -> shows `write` in `constructor()` and `arg` in `persist()` (`console.log`)
+  const step7 = await runStep(deps, {
+    ...fieldEdge.cursor,
+    direction: "down",
+  });
+  assert.equal(step7.binding.kind, "field");
+  assert.equal(step7.scopeKey, fieldEdge.destinationKey);
+  const writeApp = step7.appearances.find((a) => a.line === 10);
+  const readApp = step7.appearances.find((a) => a.line === 14);
+  assert.equal(writeApp?.role, "write");
+  assert.equal(writeApp?.inMethod, "constructor()");
+  assert.equal(writeApp?.inlineOrigin, "← token");
+  assert.equal(readApp?.role, "arg");
+  assert.equal(readApp?.inMethod, "persist()");
+  assert.equal(readApp?.edges.length, 0, "external console.log is terminal");
+
+  // 8. Reverse `up` trace from `this.savedToken` -> back to `token` -> `opts` -> `Session` -> `verifyJwt` -> `cleaned`!
+  const up1 = await runStep(deps, {
+    path: "src/auth.ts",
+    line: 14,
+    column: 21, // `savedToken` in `console.log(this.savedToken)`
+    direction: "up",
+  });
+  // Switching direction never removes appearances — `writeApp` on line 10 holds the `up` edge!
+  assert.equal(up1.appearances.length, step7.appearances.length);
+  const upFieldSource = allEdges(up1, "up").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "token",
+  );
+  assert.ok(upFieldSource, "up from this.savedToken should find `token` write in constructor");
+
+  const up2 = await runStep(deps, {
+    ...upFieldSource.cursor,
+    direction: "up",
+  });
+  const upOpts = allEdges(up2, "up").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "opts.token",
+  );
+  assert.ok(upOpts, "up from destructured `token` should find `opts.token`");
+
+  const up3 = await runStep(deps, {
+    ...upOpts.cursor,
+    direction: "up",
+  });
+  const upCaller = allEdges(up3, "up").find(
+    (e) => e.kind === "caller" && e.targetPath === "src/auth.ts",
+  );
+  assert.ok(upCaller, "up from Session constructor `opts` should find `new Session(opts)` caller");
+
+  // Up from `verifyJwt` parameter `opts` (line 18, col 26) -> cross-file caller in `src/handler.ts`!
+  const up4 = await runStep(deps, {
+    path: "src/auth.ts",
+    line: 18,
+    column: 26,
+    direction: "up",
+  });
+  const handlerCaller = allEdges(up4, "up").find(
+    (e) => e.kind === "caller" && e.targetPath === "src/handler.ts",
+  );
+  assert.ok(handlerCaller, "up from verifyJwt(opts) should find caller in src/handler.ts");
+  assert.equal(handlerCaller.targetSymbol, "cleaned");
+  assert.equal(handlerCaller.confidence, "exact");
+});
+
+void test("TypeScript: lexical shadowing in nested blocks never collides with outer variable", async () => {
+  const files: Record<string, string> = {
+    "src/shadow.ts": [
+      "export function outer(x: string) {",
+      "  if (x.length > 0) {",
+      "    const x = 'shadowed';",
+      "    console.warn(x);",
+      "  }",
+      "  console.info(x);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+  const res = await runStep(deps, {
+    path: "src/shadow.ts",
+    line: 1,
+    column: 22,
+    direction: "down",
+  });
+  assert.equal(
+    res.appearances.some((a) => a.line === 4),
+    false,
+    "must not include inner shadowed `x` on line 4",
+  );
+  assert.ok(res.appearances.some((a) => a.line === 6 && a.role === "arg"));
+});
+
+void test("Python: down & up across `self` methods, keyword arguments `fn(key=val)`, and `self.attr`", async () => {
+  const files: Record<string, string> = {
+    "service.py": [
+      "class AuthService:",
+      "    def __init__(self, secret):",
+      "        self.secret = secret",
+      "",
+      "    def sign(self, payload, *, key=None):",
+      "        combined = key + payload",
+      "        print(combined)",
+      "",
+      "    def run(self, user_id):",
+      "        self.sign(user_id, key=self.secret)",
+      "",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  // `down` from `secret` param in `__init__` (line 2, col 23) — `self` must be skipped so paramIndex is 0!
+  const step1 = await runStep(deps, {
+    path: "service.py",
+    line: 2,
+    column: 23,
+    direction: "down",
+  });
+  assert.equal(step1.language, "python");
+  assert.equal(step1.binding.displayName, "secret");
+  const selfAttrEdge = allEdges(step1, "down").find((e) => e.kind === "field");
+  assert.ok(selfAttrEdge, "expected self.secret field edge in run()");
+  assert.equal(selfAttrEdge.targetLine, 10);
+
+  // Expand `self.secret` -> `sign(..., key=self.secret)` matches keyword parameter `key`!
+  const step2 = await runStep(deps, {
+    ...selfAttrEdge.cursor,
+    direction: "down",
+  });
+  const callEdge = allEdges(step2, "down").find((e) => e.kind === "call");
+  assert.ok(callEdge, "expected call edge to sign()");
+  assert.equal(callEdge.targetSymbol, "key");
+  assert.equal(callEdge.cursor.paramIndex, 1);
+  assert.equal(callEdge.cursor.memberName, undefined);
+
+  // `up` from `combined` (line 6, col 8) -> `key` -> caller `self.sign(..., key=self.secret)`!
+  const up1 = await runStep(deps, {
+    path: "service.py",
+    line: 6,
+    column: 8,
+    direction: "up",
+  });
+  const keyOrigin = allEdges(up1, "up").find((e) => e.kind === "alias" && e.targetSymbol === "key");
+  assert.ok(keyOrigin);
+
+  const up2 = await runStep(deps, {
+    ...keyOrigin.cursor,
+    direction: "up",
+  });
+  const callerEdge = allEdges(up2, "up").find((e) => e.kind === "caller");
+  assert.ok(callerEdge, "up from keyword param `key` should find caller in run()");
+  assert.equal(callerEdge.targetLine, 10);
+});
+
+void test("Go & Rust: language-agnostic down & up value flow", async () => {
+  const files: Record<string, string> = {
+    "server.go": [
+      "package main",
+      "",
+      "type Server struct {",
+      "  token string",
+      "}",
+      "",
+      "func sanitize(raw string) string {",
+      "  return raw",
+      "}",
+      "",
+      "func (s *Server) SetToken(input string) {",
+      "  clean := sanitize(input)",
+      "  s.token = clean",
+      "}",
+      "",
+      "func (s *Server) UseToken() {",
+      "  println(s.token)",
+      "}",
+      "",
+    ].join("\n"),
+    "lib.rs": [
+      "struct Store {",
+      "    key: String,",
+      "}",
+      "",
+      "impl Store {",
+      "    fn store_key(&mut self, raw: String) {",
+      "        let normalized = raw.clone();",
+      "        self.key = normalized;",
+      "    }",
+      "",
+      "    fn read_key(&self) -> &str {",
+      "        &self.key",
+      "    }",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  // Go: `down` from `input` in `(s *Server) SetToken(input string)` (line 11, col 26)
+  const goStep1 = await runStep(deps, {
+    path: "server.go",
+    line: 11,
+    column: 26,
+    direction: "down",
+  });
+  assert.equal(goStep1.language, "go");
+  assert.equal(goStep1.binding.displayName, "input");
+  const goCall = allEdges(goStep1, "down").find((e) => e.kind === "call");
+  assert.ok(goCall, "Go: expected call edge into sanitize(raw)");
+  assert.equal(goCall.targetSymbol, "raw");
+  assert.equal(goCall.cursor.returnTo?.outerSymbol, "clean");
+
+  // Go: enter `sanitize(raw)` with `returnTo` -> returns to `clean` (`:=` short var decl) -> `s.token` -> `UseToken()` read!
+  const goSanitize = await runStep(deps, { ...goCall.cursor, direction: "down" });
+  const goReturnToClean = allEdges(goSanitize, "down").find((e) => e.kind === "return");
+  assert.ok(goReturnToClean, "Go: expected return edge back to `clean`");
+  assert.equal(goReturnToClean.targetLine, 12);
+
+  const goClean = await runStep(deps, { ...goReturnToClean.cursor, direction: "down" });
+  assert.equal(goClean.binding.displayName, "clean");
+  const goField = allEdges(goClean, "down").find((e) => e.kind === "field");
+  assert.ok(goField, "Go: expected receiver field edge `s.token` across Go methods");
+  assert.equal(goField.targetLine, 17);
+
+  // Rust: `down` from `raw` in `fn store_key(&mut self, raw: String)` (line 6, col 28) — `&mut self` skipped!
+  const rsStep1 = await runStep(deps, {
+    path: "lib.rs",
+    line: 6,
+    column: 28,
+    direction: "down",
+  });
+  assert.equal(rsStep1.language, "rust");
+  assert.equal(rsStep1.binding.displayName, "raw");
+  const rsAlias = allEdges(rsStep1, "down").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "normalized",
+  );
+  assert.ok(rsAlias, "Rust: expected `let normalized = raw.clone()` alias");
+
+  // Rust: `normalized` -> `self.key` -> `read_key()` tail return!
+  const rsStep2 = await runStep(deps, { ...rsAlias.cursor, direction: "down" });
+  const rsField = allEdges(rsStep2, "down").find((e) => e.kind === "field");
+  assert.ok(rsField, "Rust: expected `self.key` edge to `read_key()`");
+  assert.equal(rsField.targetLine, 12);
+
+  // Rust: `up` from `normalized` (line 7, col 12) -> `raw`
+  const rsUp = await runStep(deps, { path: "lib.rs", line: 7, column: 12, direction: "up" });
+  assert.ok(allEdges(rsUp, "up").some((e) => e.kind === "alias" && e.targetSymbol === "raw"));
+});
+
+void test("GET /api/pr/:owner/:repo/:number/rabbit-hole & /api/repos/:owner/:repo/rabbit-hole: ROUTE_SCOPES, diff.state, footprints, below, round-tripping & 503", async (t) => {
+  assert.deepEqual(routeScopeParams("GET rabbit-hole"), ["query.scope"]);
+
+  const root = tmpDir(t, "purr-rabbithole-route-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "rhsmoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+
+  mkdirSync(join(cloneDir, "src"), { recursive: true });
+  writeFileSync(
+    join(cloneDir, "src/app.ts"),
+    ["export function existingSink(val: string): void {", "  console.log(val);", "}", ""].join(
+      "\n",
+    ),
+  );
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+
+  writeFileSync(
+    join(cloneDir, "src/helper.ts"),
+    ["export function forwardToken(tok: string): void {", "  console.warn(tok);", "}", ""].join(
+      "\n",
+    ),
+  );
+  writeFileSync(
+    join(cloneDir, "src/app.ts"),
+    [
+      'import { forwardToken } from "./helper.ts";',
+      "",
+      "export function existingSink(val: string): void {",
+      "  forwardToken(val);",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "pr changes");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+
+  writeStateFile(stateDir, "octo/rhsmoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const prUrl = `${baseUrl}/api/pr/octo/rhsmoke/1`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_rh1",
+      number: 1,
+      title: "Rabbit hole PR",
+      body: "",
+      url: "https://github.com/octo/rhsmoke/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 5,
+      deletions: 1,
+      changedFiles: 2,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "pr changes",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [
+        { path: "src/app.ts", additions: 2, deletions: 1 },
+        { path: "src/helper.ts", additions: 3, deletions: 0 },
+      ],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+
+  const opened = await fetch(`${prUrl}/session`);
+  assert.equal(opened.status, 200);
+
+  // 1. PR route `down` from `val` in `src/app.ts` (line 3, col 29)
+  const prDownRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&side=RIGHT&path=src%2Fapp.ts&line=3&column=29&direction=down`,
+  );
+  assert.equal(prDownRes.status, 200, await prDownRes.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const prDown = (await prDownRes.json()) as RabbitHolePayload;
+  assert.equal(prDown.binding.displayName, "val");
+  assert.equal(prDown.fileInDiff, true);
+  assert.equal(prDown.enclosingChanged, true);
+  assert.ok(prDown.blob && /^[0-9a-f]{40}$/.test(prDown.blob));
+
+  const valDef = prDown.appearances.find((a) => a.line === 3);
+  const valCall = prDown.appearances.find((a) => a.line === 4);
+  assert.equal(valDef?.diff.state, "context");
+  assert.deepEqual(valDef?.diff.footprint, []);
+  assert.equal(valCall?.diff.state, "modified");
+  assert.deepEqual(valCall?.diff.footprint, [
+    { side: "LEFT", start: 2, end: 2 },
+    { side: "RIGHT", start: 4, end: 4 },
+  ]);
+
+  const helperCall = valCall?.edges.find(
+    (e) => e.kind === "call" && e.targetPath === "src/helper.ts",
+  );
+  assert.ok(helperCall);
+  assert.equal(helperCall.targetSymbol, "tok");
+  assert.deepEqual(helperCall.below, {
+    changedCount: 2,
+    nearestChangedDepth: 1,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // Follow `helperCall.cursor` (including `transferLabel` & `returnTo`) via query params!
+  const rtParams = new URLSearchParams({
+    rev: "head",
+    side: "RIGHT",
+    path: helperCall.cursor.path,
+    line: String(helperCall.cursor.line),
+    column: String(helperCall.cursor.column),
+    direction: "down",
+  });
+  if (helperCall.cursor.paramIndex !== undefined) {
+    rtParams.set("paramIndex", String(helperCall.cursor.paramIndex));
+  }
+  if (helperCall.cursor.transferLabel) {
+    rtParams.set("transferLabel", helperCall.cursor.transferLabel);
+  }
+  if (helperCall.cursor.returnTo) {
+    rtParams.set("returnToPath", helperCall.cursor.returnTo.path);
+    rtParams.set("returnToLine", String(helperCall.cursor.returnTo.line));
+    rtParams.set("returnToCol", String(helperCall.cursor.returnTo.column));
+    rtParams.set("returnToCallee", helperCall.cursor.returnTo.calleeName);
+  }
+  const helperFollowRes = await fetch(`${prUrl}/rabbit-hole?${rtParams.toString()}`);
+  assert.equal(helperFollowRes.status, 200, await helperFollowRes.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const helperFollow = (await helperFollowRes.json()) as RabbitHolePayload;
+  assert.equal(helperFollow.scopeKey, helperCall.destinationKey);
+  assert.equal(helperFollow.transferLabel, helperCall.cursor.transferLabel);
+
+  // 2. PR route `up` from `tok` in `src/helper.ts` (line 1, col 29) -> `src/app.ts`
+  const prUpRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&side=RIGHT&path=src%2Fhelper.ts&line=1&column=29&direction=up`,
+  );
+  assert.equal(prUpRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const prUp = (await prUpRes.json()) as RabbitHolePayload;
+  const appCaller = allEdges(prUp, "up").find(
+    (e) => e.kind === "caller" && e.targetPath === "src/app.ts",
+  );
+  assert.ok(appCaller);
+  assert.equal(appCaller.targetSymbol, "val");
+
+  // 3. Repo route `/api/repos/:owner/:repo/rabbit-hole` with `diffOid` & JSON `returnTo` + `keywordName`
+  const repoRes = await fetch(
+    `${baseUrl}/api/repos/octo/rhsmoke/rabbit-hole?rev=${headOid}&diffOid=${headOid}&path=src%2Fapp.ts&line=3&column=29&direction=down`,
+  );
+  assert.equal(repoRes.status, 200, await repoRes.clone().text());
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const repoPayload = (await repoRes.json()) as RabbitHolePayload;
+  const repoHelperEdge = allEdges(repoPayload, "down").find((e) => e.kind === "call");
+  assert.equal(repoHelperEdge?.targetPath, "src/helper.ts");
+  assert.deepEqual(repoHelperEdge?.below, {
+    changedCount: 2,
+    nearestChangedDepth: 1,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // 4. Bad request validation
+  const badDir = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&direction=sideways`,
+  );
+  assert.equal(badDir.status, 400);
+
+  const badReturnTo = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnTo=not-json`,
+  );
+  assert.equal(badReturnTo.status, 400);
+
+  const badStackJson = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=not-json`,
+  );
+  assert.equal(badStackJson.status, 400);
+
+  const badStackNonArray = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=${encodeURIComponent("{}")}`,
+  );
+  assert.equal(badStackNonArray.status, 400);
+
+  const tooLongStack = Array.from({ length: 17 }, () => ({
+    path: "src/app.ts",
+    line: 1,
+    column: 0,
+    calleeName: "fn",
+  }));
+  const badStackTooLong = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=${encodeURIComponent(JSON.stringify(tooLongStack))}`,
+  );
+  assert.equal(badStackTooLong.status, 400);
+
+  const stack12 = Array.from({ length: 12 }, () => ({
+    path: "src/app.ts",
+    line: 4,
+    column: 15,
+    calleeName: "forwardToken",
+  }));
+  const stack12Res = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fhelper.ts&line=1&column=29&returnStack=${encodeURIComponent(JSON.stringify(stack12))}`,
+  );
+  assert.equal(stack12Res.status, 200);
+
+  for (const badQuery of [
+    "maxCallsiteFiles=0",
+    "maxCallsiteFiles=257",
+    "maxCallsiteFiles=abc",
+    "maxCandidates=0",
+    "maxCandidates=49",
+    "maxCandidates=1.5",
+  ]) {
+    const badRes = await fetch(
+      `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&${badQuery}`,
+    );
+    assert.equal(badRes.status, 400, `expected 400 for ${badQuery}`);
+  }
+
+  const badStackField = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fapp.ts&line=3&column=29&returnStack=${encodeURIComponent(JSON.stringify([{ path: "src/app.ts", line: 0, column: 0, calleeName: "fn" }]))}`,
+  );
+  assert.equal(badStackField.status, 400);
+
+  const validStack = [
+    { path: "src/app.ts", line: 4, column: 15, calleeName: "forwardToken", outerSymbol: "val" },
+  ];
+  const stackOkRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fhelper.ts&line=1&column=29&elementCarrier=true&returnStack=${encodeURIComponent(JSON.stringify(validStack))}`,
+  );
+  assert.equal(stackOkRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const stackOkPayload = (await stackOkRes.json()) as RabbitHolePayload;
+  assert.equal(stackOkPayload.binding.elementCarrier, true);
+  assert.equal(stackOkPayload.binding.displayName, "tok[]");
+
+  // 5. `OutlineUnavailableError` maps to 503 (using an uncached line/col position)
+  const origFlow = highlightService.flow.bind(highlightService);
+  highlightService.flow = () =>
+    Promise.reject(new OutlineUnavailableError("simulated flow outage"));
+  t.after(() => {
+    highlightService.flow = origFlow;
+  });
+  const unavailableRes = await fetch(
+    `${prUrl}/rabbit-hole?rev=head&path=src%2Fhelper.ts&line=2&column=15&direction=down`,
+  );
+  assert.equal(unavailableRes.status, 503);
+  assert.deepEqual(await unavailableRes.json(), {
+    error: "simulated flow outage",
+    code: "outline_unavailable",
+  });
+});
+
+void test("line placement never lands one line above on wrapped arrows, hooks, decorators, JSX props, or multi-line returns", async () => {
+  const files: Record<string, string> = {
+    "src/View.tsx": [
+      'import { runWrapped, ChildCard } from "./Child.tsx";',
+      "export function ParentView(inputToken: string) {",
+      "  const onAction = useCallback(",
+      "    (innerTok: string) => {",
+      "      console.warn(",
+      '        "tag",',
+      "        innerTok,",
+      "      );",
+      "    },",
+      "    [],",
+      "  );",
+      "  onAction(inputToken);",
+      "  runWrapped(inputToken);",
+      "  const box = {",
+      "    other: 1,",
+      "    token: inputToken,",
+      "  };",
+      "  return (",
+      "    <ChildCard",
+      "      label={box.token}",
+      "      direct={inputToken}",
+      "    />",
+      "  );",
+      "}",
+    ].join("\n"),
+    "src/Child.tsx": [
+      "export const runWrapped =",
+      "  (wrappedParam: string) => {",
+      "    return {",
+      "      ok: true,",
+      "      wrappedParam,",
+      "    };",
+      "  };",
+      "",
+      "export const ChildCard = ({",
+      "  label,",
+      "  direct,",
+      "}: {",
+      "  label: string;",
+      "  direct: string;",
+      "}) => {",
+      "  return <span>{direct}:{label}</span>;",
+      "};",
+    ].join("\n"),
+    "src/handler.py": [
+      "@app.post('/auth')",
+      "def handle_login(",
+      "    raw_token: str,",
+      "):",
+      "    return raw_token.strip()",
+      "",
+      "def entry(tok: str):",
+      "    return handle_login(tok)",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. Trace `inputToken` in `ParentView` (line 2, col 27)
+  const root = await traceRabbitHole(
+    { commit: "c", path: "src/View.tsx", line: 2, column: 27, direction: "down" },
+    deps,
+  );
+
+  // `onAction(inputToken)` -> must land on line 4 (`(innerTok: string) =>`)!
+  const hookCall = allEdges(root, "down").find(
+    (e) => e.kind === "call" && e.targetPath === "src/View.tsx",
+  );
+  assert.ok(hookCall, "expected call edge to inner useCallback onAction");
+  assert.equal(hookCall.targetSymbol, "innerTok");
+  assert.equal(hookCall.targetLine, 4);
+
+  // Drill down into `innerTok` -> multi-line `console.warn(...)` appearance is on line 7!
+  const innerSlice = await traceRabbitHole(
+    { commit: "c", ...hookCall.cursor, direction: "down" },
+    deps,
+  );
+  assert.equal(innerSlice.appearances[0]?.line, 4);
+  const warnApp = innerSlice.appearances.find((a) => a.line === 7);
+  assert.ok(warnApp);
+  assert.equal(warnApp.role, "arg");
+
+  // `runWrapped(inputToken)` -> must land on line 2 of Child.tsx!
+  const wrappedCall = allEdges(root, "down").find(
+    (e) =>
+      e.kind === "call" && e.targetPath === "src/Child.tsx" && e.targetSymbol === "wrappedParam",
+  );
+  assert.ok(wrappedCall, "expected call edge to multi-line const arrow runWrapped");
+  assert.equal(wrappedCall.targetLine, 2);
+
+  // Drill down into `wrappedParam` -> multi-line `return {\n ok: true,\n wrappedParam,\n}` is on line 5!
+  const wrappedSlice = await traceRabbitHole(
+    { commit: "c", ...wrappedCall.cursor, direction: "down" },
+    deps,
+  );
+  const retApp = wrappedSlice.appearances.find((a) => a.line === 5 && a.role === "return");
+  assert.ok(retApp);
+
+  // Multi-line object packing `const box = {\n other: 1,\n token: inputToken,\n}` -> line 16!
+  const boxApp = root.appearances.find((a) => a.line === 16);
+  assert.ok(boxApp);
+  assert.ok(boxApp.edges.some((e) => e.kind === "alias" && e.targetSymbol.startsWith("box")));
+
+  // JSX prop `<ChildCard ... direct={inputToken} />` -> drills into `direct` on line 11 of Child.tsx!
+  const jsxCall = allEdges(root, "down").find(
+    (e) => e.kind === "call" && e.targetPath === "src/Child.tsx" && e.targetSymbol === "direct",
+  );
+  assert.ok(jsxCall, "expected JSX prop edge to ChildCard({ direct })");
+  assert.equal(jsxCall.targetLine, 11);
+
+  // Decorated Python function `@app.post('/auth')\ndef handle_login(\n    raw_token: str,\n):` -> lands on line 3 (`raw_token`)!
+  const pyRoot = await traceRabbitHole(
+    { commit: "c", path: "src/handler.py", line: 7, column: 10, direction: "down" },
+    deps,
+  );
+  const pyCall = allEdges(pyRoot, "down").find((e) => e.kind === "call");
+  assert.ok(pyCall);
+  assert.equal(pyCall.targetSymbol, "raw_token");
+  assert.equal(pyCall.targetLine, 3);
+});
+
+void test("object rest destructuring ({a, ...params}: {a: string, b: number}) follows `b` from call property key, value var, inline type, and `params.b` (down & up)", async () => {
+  const files: Record<string, string> = {
+    "src/rest.ts": [
+      "const consumeB = ({ b }: { a?: string; b: number }) => {",
+      "  console.info(b);",
+      "};",
+      "const foo = ({",
+      "  a,",
+      "  ...params",
+      "}: {",
+      "  a: string;",
+      "  b: number;",
+      "}) => {",
+      "  console.debug((params as Record<string, unknown>).other);",
+      "  const direct = params.b;",
+      "  consumeB(params);",
+      "  return direct;",
+      "};",
+      "export function caller(bInput: number) {",
+      '  foo({ a: "", b: 2 });',
+      '  foo({ a: "", b: bInput });',
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. Clicking property key `b` directly in `foo({ a: "", b: 2 })` (line 17, col 15)
+  const fromKey = await traceRabbitHole(
+    { commit: "c", path: "src/rest.ts", line: 17, column: 15, direction: "down" },
+    deps,
+  );
+  assert.equal(fromKey.binding.displayName, "b");
+  const keyToFoo = allEdges(fromKey, "down").find((e) => e.kind === "call");
+  assert.ok(keyToFoo, "expected call edge from object property key `b` into `foo`");
+  assert.equal(keyToFoo.targetLine, 6, "must land on `...params` (line 6), NOT `a` on line 5!");
+  assert.equal(keyToFoo.targetSymbol, "params.b");
+
+  // 2. Drill down into `params.b` inside `foo`: follows `params.b` (line 12) and `consumeB(params)` -> `b` (line 1), ignoring `.other`!
+  const insideFoo = await traceRabbitHole(
+    { commit: "c", ...keyToFoo.cursor, direction: "down" },
+    deps,
+  );
+  assert.equal(insideFoo.scopeKey, keyToFoo.destinationKey);
+  assert.equal(
+    insideFoo.appearances.some((a) => a.line === 11),
+    false,
+    "must ignore `params.other` on line 11",
+  );
+  const directAlias = allEdges(insideFoo, "down").find(
+    (e) => e.kind === "alias" && e.targetSymbol === "direct",
+  );
+  assert.ok(directAlias, "expected alias edge `const direct = params.b` on line 12");
+  const forwardedCall = allEdges(insideFoo, "down").find(
+    (e) => e.kind === "call" && e.targetSymbol === "b",
+  );
+  assert.ok(
+    forwardedCall,
+    "expected forwarded `consumeB(params)` to resolve to destructured `b` on line 1",
+  );
+  assert.equal(forwardedCall.targetLine, 1);
+
+  // 3. Tracing variable `bInput` in `foo({ a: "", b: bInput })` (line 16, col 23) also lands on `params.b` (line 6)!
+  const fromVar = await traceRabbitHole(
+    { commit: "c", path: "src/rest.ts", line: 16, column: 23, direction: "down" },
+    deps,
+  );
+  const varToFoo = allEdges(fromVar, "down").find((e) => e.kind === "call");
+  assert.ok(varToFoo);
+  assert.equal(varToFoo.targetLine, 6);
+  assert.equal(varToFoo.targetSymbol, "params.b");
+
+  // 4. Clicking `b` inside inline parameter type `{ a: string; b: number }` (line 9, col 2) traces `params.b` down!
+  const fromTypeProp = await traceRabbitHole(
+    { commit: "c", path: "src/rest.ts", line: 9, column: 2, direction: "down" },
+    deps,
+  );
+  assert.equal(fromTypeProp.binding.displayName, "params.b");
+  assert.ok(
+    allEdges(fromTypeProp, "down").some((e) => e.kind === "alias" && e.targetSymbol === "direct"),
+  );
+
+  // 5. Clicking `b` in `params.b` (line 12, col 24) in `up` direction traces back through `...params` to both `b: 2` (line 17) and `bInput` (line 18)!
+  const upFromMember = await traceRabbitHole(
+    { commit: "c", path: "src/rest.ts", line: 12, column: 24, direction: "up" },
+    deps,
+  );
+  assert.equal(upFromMember.binding.displayName, "params.b");
+  assert.ok(
+    allEdges(upFromMember, "up").some((e) => e.kind === "caller" && e.targetLine === 17),
+    "expected caller edge to `b: 2` on line 17",
+  );
+  assert.ok(
+    allEdges(upFromMember, "up").some(
+      (e) => e.kind === "caller" && e.targetLine === 18 && e.targetSymbol === "bInput",
+    ),
+    "expected caller edge to `bInput` on line 18",
+  );
+});
+
+void test("OfflineIndicator.tsx: ordered appearances, ordinalOnLine, guard/controls vs derived vs arg, innermost call boundary, call-context returnTo, and toast appearances", async () => {
+  const files: Record<string, string> = {
+    "src/store.ts": [
+      "export const toast = (message: string, action?: string): void => {",
+      "  useUi.setState({ toast: action ? { message, action } : { message } });",
+      "};",
+    ].join("\n"),
+    "src/OfflineIndicator.tsx": [
+      'import { toast } from "./store.ts";',
+      'const plural = (count: number): string => (count === 1 ? "" : "s");',
+      "export function OfflineIndicator(lastSync: { synced: number; failed: number }) {",
+      "  const { synced, failed } = lastSync;",
+      "  if (failed > 0) {",
+      "    toast(",
+      "      `Couldn't sync ${failed} comment${plural(failed)}` +",
+      '        (synced > 0 ? ` (${synced} synced)` : ""),',
+      "    );",
+      "  } else if (synced > 0) {",
+      "    toast(`Synced ${synced} comment${plural(synced)}`);",
+      "  }",
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+  const step1 = await traceRabbitHole(
+    { commit: "c", path: "src/OfflineIndicator.tsx", line: 4, column: 10, direction: "down" },
+    deps,
+  );
+
+  // All 6 syntactic appearances in strict `(line, col)` order; `"synced"` inside `" synced)"` excluded!
+  assert.equal(step1.appearances.length, 6);
+  assert.equal(step1.initialAppearanceIndex, 0);
+
+  const [aDef, aTernaryGuard, aTernaryTpl, aBlockGuard, aToastTpl, aPluralArg] = step1.appearances;
+
+  // 1. Line 4: def
+  assert.equal(aDef?.line, 4);
+  assert.equal(aDef?.ordinalOnLine, undefined);
+  assert.equal(aDef?.role, "def");
+  assert.equal(aDef?.inlineOrigin, "← lastSync.synced");
+  const upToLastSync = aDef?.edges.find((e) => e.direction === "up" && e.kind === "alias");
+  assert.ok(upToLastSync);
+  assert.equal(upToLastSync.targetSymbol, "lastSync.synced");
+
+  // 2. Line 8 · 1: ternary condition -> `guard` with `controls` edge to `toast` (NEVER normal `arg`)!
+  assert.equal(aTernaryGuard?.line, 8);
+  assert.equal(aTernaryGuard?.ordinalOnLine, 1);
+  assert.equal(aTernaryGuard?.role, "guard");
+  assert.equal(aTernaryGuard?.edges.length, 1);
+  assert.equal(aTernaryGuard?.edges[0]?.kind, "controls");
+  assert.equal(aTernaryGuard?.edges[0]?.qualifier, "controls value");
+  assert.equal(aTernaryGuard?.edges[0]?.targetPath, "src/store.ts");
+
+  // 3. Line 8 · 2: template substitution inside ternary -> `derived` with `call` edge to `toast` (`in template`)!
+  assert.equal(aTernaryTpl?.line, 8);
+  assert.equal(aTernaryTpl?.ordinalOnLine, 2);
+  assert.equal(aTernaryTpl?.role, "derived");
+  assert.equal(aTernaryTpl?.edges.length, 1);
+  assert.equal(aTernaryTpl?.edges[0]?.kind, "call");
+  assert.equal(aTernaryTpl?.edges[0]?.qualifier, "in template");
+  assert.equal(aTernaryTpl?.edges[0]?.targetPath, "src/store.ts");
+  assert.ok(aTernaryTpl?.edges[0]?.cursor.transferLabel?.includes("contains synced"));
+  assert.ok(aTernaryGuard?.excerptSpan && aTernaryTpl?.excerptSpan);
+  assert.equal(
+    aTernaryGuard.excerpt.slice(aTernaryGuard.excerptSpan.start, aTernaryGuard.excerptSpan.end),
+    "synced",
+  );
+  assert.equal(
+    aTernaryTpl.excerpt.slice(aTernaryTpl.excerptSpan.start, aTernaryTpl.excerptSpan.end),
+    "synced",
+  );
+  assert.ok(aTernaryTpl.excerptSpan.start > aTernaryGuard.excerptSpan.start);
+
+  // 4. Line 10: `else if (synced > 0)` plain block guard -> strictly terminal (`edges: []`)!
+  assert.equal(aBlockGuard?.line, 10);
+  assert.equal(aBlockGuard?.ordinalOnLine, undefined);
+  assert.equal(aBlockGuard?.role, "guard");
+  assert.deepEqual(aBlockGuard?.edges, []);
+
+  // 5. Line 11 · 1: `Synced ${synced}` -> `derived` with `call` edge to `toast` (`in template`)!
+  assert.equal(aToastTpl?.line, 11);
+  assert.equal(aToastTpl?.ordinalOnLine, 1);
+  assert.equal(aToastTpl?.role, "derived");
+  assert.equal(aToastTpl?.edges.length, 1);
+  assert.equal(aToastTpl?.edges[0]?.kind, "call");
+  assert.equal(aToastTpl?.edges[0]?.qualifier, "in template");
+  assert.equal(aToastTpl?.edges[0]?.targetPath, "src/store.ts");
+
+  // 6. Line 11 · 2: `plural(synced)` -> `arg` ONLY to `plural` (NOT `toast`!), carrying `returnTo`!
+  assert.equal(aPluralArg?.line, 11);
+  assert.equal(aPluralArg?.ordinalOnLine, 2);
+  assert.equal(aPluralArg?.role, "arg");
+  assert.equal(aPluralArg?.edges.length, 1);
+  const pluralEdge = aPluralArg?.edges[0];
+  assert.equal(pluralEdge?.kind, "call");
+  assert.equal(pluralEdge?.targetSymbol, "count");
+  assert.deepEqual(pluralEdge?.cursor.returnTo, {
+    path: "src/OfflineIndicator.tsx",
+    line: 11,
+    column: aPluralArg.col,
+    calleeName: "plural",
+    outerSymbol: "toast",
+  });
+
+  // Expand `plural` WITH `returnTo`: `count === 1` has single targeted `controls` return edge back to `11:col` (NO fan-out to `plural(failed)`)!
+  assert.ok(pluralEdge);
+  const pluralWithCtx = await traceRabbitHole(
+    { commit: "c", ...pluralEdge.cursor, direction: "down" },
+    deps,
+  );
+  assert.equal(pluralWithCtx.appearances.length, 2);
+  const countGuard = pluralWithCtx.appearances[1];
+  assert.equal(countGuard?.role, "guard");
+  assert.equal(countGuard?.edges.length, 1);
+  const retEdge = countGuard?.edges[0];
+  assert.equal(retEdge?.kind, "controls");
+  assert.equal(retEdge?.qualifier, "controls return");
+  assert.equal(retEdge?.label, "↩ back to OfflineIndicator.tsx:11");
+  assert.equal(retEdge?.targetPath, "src/OfflineIndicator.tsx");
+  assert.equal(retEdge?.targetLine, 11);
+  assert.equal(retEdge?.cursor.line, 11);
+  assert.equal(retEdge?.cursor.column, aPluralArg.col);
+
+  // Query `plural` WITHOUT `returnTo`: fans out to both `plural(failed)` (line 7) and `plural(synced)` (line 11)!
+  const pluralRooted = await traceRabbitHole(
+    { commit: "c", path: "src/OfflineIndicator.tsx", line: 2, column: 16, direction: "down" },
+    deps,
+  );
+  const rootedReturnEdges = pluralRooted.appearances[1]?.edges ?? [];
+  assert.equal(rootedReturnEdges.length, 2);
+  assert.ok(rootedReturnEdges.some((e) => e.targetLine === 7));
+  assert.ok(rootedReturnEdges.some((e) => e.targetLine === 11));
+
+  // Verify `scopeKey === destinationKey` for all 3 edges targeting `toast`!
+  const toastCursor = aTernaryTpl?.edges[0]?.cursor;
+  assert.ok(toastCursor);
+  const toastPayload = await traceRabbitHole(
+    { commit: "c", ...toastCursor, direction: "down" },
+    deps,
+  );
+  assert.equal(toastPayload.scopeKey, aTernaryGuard?.edges[0]?.destinationKey);
+  assert.equal(toastPayload.scopeKey, aTernaryTpl?.edges[0]?.destinationKey);
+  assert.equal(toastPayload.scopeKey, aToastTpl?.edges[0]?.destinationKey);
+
+  // `toast` preserves ALL 3 appearances (`line 1 def`, `line 2 · 1`, `line 2 · 2`)!
+  assert.equal(toastPayload.appearances.length, 3);
+  assert.equal(toastPayload.appearances[0]?.line, 1);
+  assert.equal(toastPayload.appearances[0]?.role, "def");
+  assert.equal(toastPayload.appearances[1]?.line, 2);
+  assert.equal(toastPayload.appearances[1]?.ordinalOnLine, 1);
+  assert.equal(toastPayload.appearances[2]?.line, 2);
+  assert.equal(toastPayload.appearances[2]?.ordinalOnLine, 2);
+});
+
+void test("diff.state, both-side statement diff.footprint, untouched file, edge.below 1-hop lookahead, and per-blob flow cache", async () => {
+  const files: Record<string, string> = {
+    "src/caller.ts": [
+      'import { callee } from "./callee.ts";',
+      "export function run(input: string) {",
+      "  const unchanged = input;",
+      "  callee(",
+      "    unchanged,",
+      "  );",
+      "}",
+    ].join("\n"),
+    "src/callee.ts": [
+      "export function callee(param: string) {",
+      "  const kept = param;",
+      "  const added = kept.trim();",
+      "  return added;",
+      "}",
+    ].join("\n"),
+    "src/untouched.ts": ["export function untouchedFn(x: string) {", "  return x;", "}"].join("\n"),
+  };
+
+  const diffFiles: DiffFile[] = [
+    {
+      oldPath: "src/caller.ts",
+      path: "src/caller.ts",
+      oldBlob: "0".repeat(40),
+      newBlob: "1".repeat(40),
+      status: "modified",
+      binary: false,
+      displayPath: "src/caller.ts",
+      additions: 3,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -3,3 +3,5 @@",
+          oldStart: 3,
+          newStart: 3,
+          lines: [
+            { type: "context", oldNumber: 3, newNumber: 3, text: "  const unchanged = input;" },
+            { type: "del", oldNumber: 4, newNumber: null, text: "  oldCall(unchanged);" },
+            { type: "add", oldNumber: null, newNumber: 4, text: "  callee(" },
+            { type: "add", oldNumber: null, newNumber: 5, text: "    unchanged," },
+            { type: "add", oldNumber: null, newNumber: 6, text: "  );" },
+          ],
+        },
+      ],
+    },
+    {
+      oldPath: "src/callee.ts",
+      path: "src/callee.ts",
+      oldBlob: "2".repeat(40),
+      newBlob: "3".repeat(40),
+      status: "modified",
+      binary: false,
+      displayPath: "src/callee.ts",
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -2,2 +2,3 @@",
+          oldStart: 2,
+          newStart: 2,
+          lines: [
+            { type: "context", oldNumber: 2, newNumber: 2, text: "  const kept = param;" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "  const added = kept.trim();" },
+            { type: "context", oldNumber: 3, newNumber: 4, text: "  return added;" },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const cacheScope = createDisposerScope();
+  const flowCache = createRabbitHoleFlowCache(cacheScope);
+  let flowCallCount = 0;
+
+  const deps = makeMemoryDeps(files, diffFiles, {
+    blobMap: {
+      "src/caller.ts": "1".repeat(40),
+      "src/callee.ts": "3".repeat(40),
+      "src/untouched.ts": "4".repeat(40),
+    },
+    flowCache,
+    onFlowCall: () => {
+      flowCallCount++;
+    },
+  });
+
+  // 1. Check `unchanged` in `src/caller.ts`: line 3 is context (`footprint: []`), line 5 is modified (`footprint` has BOTH LEFT line 4 and RIGHT lines 4..6)!
+  const callerRes = await traceRabbitHole(
+    { commit: "c", path: "src/caller.ts", line: 3, column: 8, direction: "down" },
+    deps,
+  );
+  assert.equal(callerRes.fileInDiff, true);
+  assert.equal(callerRes.enclosingChanged, true);
+  assert.equal(callerRes.appearances[0]?.diff.state, "context");
+  assert.deepEqual(callerRes.appearances[0]?.diff.footprint, []);
+  assert.equal(callerRes.appearances[1]?.diff.state, "modified");
+  assert.deepEqual(callerRes.appearances[1]?.diff.footprint, [
+    { side: "LEFT", start: 4, end: 4 },
+    { side: "RIGHT", start: 4, end: 6 },
+  ]);
+
+  // 2. Check `edge.below` multi-hop lookahead into `src/callee.ts` (`param` -> `kept` -> `added` on line 3 at depth 2!)
+  const calleeEdge = callerRes.appearances[1]?.edges[0];
+  assert.ok(calleeEdge);
+  assert.deepEqual(calleeEdge.below, {
+    changedCount: 2,
+    nearestChangedDepth: 2,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // Stepping into `kept` in `src/callee.ts` has `added` appearance on line 3 at depth 1!
+  const keptEdgeCheck = await traceRabbitHole(
+    { commit: "c", path: "src/callee.ts", line: 1, column: 23, direction: "down" },
+    deps,
+  );
+  const toKeptEdge = allEdges(keptEdgeCheck, "down").find((e) => e.targetSymbol === "kept");
+  assert.ok(toKeptEdge);
+  assert.deepEqual(toKeptEdge.below, {
+    changedCount: 2,
+    nearestChangedDepth: 1,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // 3. Untouched file (`src/untouched.ts`) has `fileInDiff: false`, `enclosingChanged: false`, `state: "untouched"`, `footprint: []`
+  const untouchedRes = await traceRabbitHole(
+    { commit: "c", path: "src/untouched.ts", line: 1, column: 28, direction: "down" },
+    deps,
+  );
+  assert.equal(untouchedRes.fileInDiff, false);
+  assert.equal(untouchedRes.enclosingChanged, false);
+  assert.ok(untouchedRes.appearances.every((a) => a.diff.state === "untouched"));
+  assert.ok(untouchedRes.appearances.every((a) => a.diff.footprint.length === 0));
+
+  // 4. Per-blob cache hit: re-running exact same query with real 40-hex oid `blob` makes 0 `flowFor` calls!
+  const countBefore = flowCallCount;
+  await traceRabbitHole(
+    { commit: "c", path: "src/caller.ts", line: 3, column: 8, direction: "down" },
+    deps,
+  );
+  assert.equal(
+    flowCallCount,
+    countBefore,
+    "repeated query on immutable blob oid should hit flowCache",
+  );
+});
+
+void test("JSX spread <Card {...params} />, if-return controls guard, and Python **kwargs", async () => {
+  const files: Record<string, string> = {
+    "src/Card.tsx": [
+      "export function Card({ b }: { b: number }) {",
+      "  if (b === 0) return 'zero';",
+      "  return String(b);",
+      "}",
+      "export function Wrapper({ a, ...params }: { a: string; b: number }) {",
+      "  return <Card {...params} />;",
+      "}",
+      "export function Host(bVal: number) {",
+      "  return <Card b={bVal} />;",
+      "}",
+    ].join("\n"),
+    "src/kw.py": [
+      "def sink(token=None):",
+      "    return token",
+      "",
+      "def forward(**kwargs):",
+      "    return sink(**kwargs)",
+      "",
+      "def caller(secret):",
+      "    return forward(token=secret)",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. JSX spread `<Card {...params} />` when tracking `params.b`
+  const wrapperRes = await traceRabbitHole(
+    { commit: "c", path: "src/Card.tsx", line: 5, column: 32, memberName: "b", direction: "down" },
+    deps,
+  );
+  const spreadApp = wrapperRes.appearances.find((a) => a.line === 6);
+  assert.equal(spreadApp?.role, "spread");
+  assert.equal(spreadApp?.edges[0]?.qualifier, "carries .b");
+  assert.equal(spreadApp?.edges[0]?.targetSymbol, "b");
+
+  // 2. `if (b === 0) return 'zero';` -> `guard` with `controls return`
+  const cardRes = await traceRabbitHole(
+    { commit: "c", path: "src/Card.tsx", line: 1, column: 23, direction: "down" },
+    deps,
+  );
+  const ifReturnApp = cardRes.appearances.find((a) => a.line === 2);
+  assert.equal(ifReturnApp?.role, "guard");
+  assert.equal(ifReturnApp?.edges[0]?.kind, "controls");
+  assert.equal(ifReturnApp?.edges[0]?.qualifier, "controls return");
+
+  // 3. Python `caller(secret)` -> `forward(token=secret)` -> `forward(**kwargs)` with `memberName: "token"`
+  const pyCaller = await traceRabbitHole(
+    { commit: "c", path: "src/kw.py", line: 7, column: 11, direction: "down" },
+    deps,
+  );
+  const forwardEdge = allEdges(pyCaller, "down").find((e) => e.kind === "call");
+  assert.ok(forwardEdge);
+  assert.equal(forwardEdge.cursor.keywordName, "token");
+  assert.equal(forwardEdge.targetSymbol, "kwargs.token");
+});
+
+void test("Multi-frame returnStack (3+ levels) unwinds A -> B -> C -> B -> A without fanning out", async () => {
+  const files: Record<string, string> = {
+    "src/stack.ts": [
+      "export function leafC(y: string) {",
+      "  return y;",
+      "}",
+      "export function midB(x: string) {",
+      "  const z = leafC(x);",
+      "  return z;",
+      "}",
+      "export function callerA(raw: string) {",
+      "  const out = midB(raw);",
+      "  console.log(out);",
+      "}",
+      "export function otherCallerOfMidB(alt: string) {",
+      "  return midB(alt);",
+      "}",
+      "export function otherCallerOfLeafC(alt2: string) {",
+      "  return leafC(alt2);",
+      "}",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  // 1. Start at `raw` in `callerA` (line 8, col 25) -> enters `midB(x)` with 1-frame stack
+  const stepA = await runStep(deps, {
+    path: "src/stack.ts",
+    line: 8,
+    column: 25,
+    direction: "down",
+  });
+  const callB = allEdges(stepA, "down").find((e) => e.kind === "call" && e.targetSymbol === "x");
+  assert.ok(callB);
+  assert.equal(callB.cursor.returnStack?.length, 1);
+  assert.equal(callB.cursor.returnStack?.[0]?.outerSymbol, "out");
+  assert.equal(callB.cursor.returnStack?.[0]?.line, 9);
+
+  // 2. Inside `midB(x)` -> enters `leafC(y)` with 2-frame stack [frame_midB, frame_callerA]
+  const stepB = await runStep(deps, { ...callB.cursor, direction: "down" });
+  const callC = allEdges(stepB, "down").find((e) => e.kind === "call" && e.targetSymbol === "y");
+  assert.ok(callC);
+  assert.equal(callC.cursor.returnStack?.length, 2);
+  assert.equal(callC.cursor.returnStack?.[0]?.outerSymbol, "z");
+  assert.equal(callC.cursor.returnStack?.[0]?.line, 5);
+  assert.equal(callC.cursor.returnStack?.[1]?.outerSymbol, "out");
+  assert.equal(callC.cursor.returnStack?.[1]?.line, 9);
+
+  // 3. Inside `leafC(y)` -> returns ONLY to `z` in `midB` (line 5), popping top frame -> 1 frame left!
+  const stepC = await runStep(deps, { ...callC.cursor, direction: "down" });
+  const retEdgesFromC = allEdges(stepC, "down").filter((e) => e.kind === "return");
+  assert.equal(
+    retEdgesFromC.length,
+    1,
+    "must unwind solely to midB, never fan out to otherCallerOfLeafC",
+  );
+  assert.equal(retEdgesFromC[0]?.targetLine, 5);
+  assert.equal(retEdgesFromC[0]?.cursor.returnStack?.length, 1);
+  assert.equal(retEdgesFromC[0]?.cursor.returnStack?.[0]?.outerSymbol, "out");
+
+  // 4. Resume `z` in `midB` -> returns ONLY to `out` in `callerA` (line 9), popping last frame!
+  const stepBackB = await runStep(deps, { ...retEdgesFromC[0].cursor, direction: "down" });
+  const retEdgesFromB = allEdges(stepBackB, "down").filter((e) => e.kind === "return");
+  assert.equal(
+    retEdgesFromB.length,
+    1,
+    "must unwind solely to callerA, never fan out to otherCallerOfMidB",
+  );
+  assert.equal(retEdgesFromB[0]?.targetLine, 9);
+  assert.equal(retEdgesFromB[0]?.cursor.returnStack, undefined);
+  assert.equal(retEdgesFromB[0]?.cursor.returnTo, undefined);
+
+  // 5. Resume `out` in `callerA` -> reaches `console.log(out)` on line 10!
+  const stepBackA = await runStep(deps, { ...retEdgesFromB[0].cursor, direction: "down" });
+  assert.equal(stepBackA.binding.displayName, "out");
+  assert.ok(stepBackA.appearances.some((a) => a.line === 10 && a.role === "arg"));
+});
+
+void test("Collection, iterator, & higher-order callback element flow across TS, Python, Go, and Rust", async () => {
+  const files: Record<string, string> = {
+    "src/collections.ts": [
+      "function render(row: string) {",
+      "  console.log(row);",
+      "}",
+      "function transform(row: string) {",
+      "  return row.trim();",
+      "}",
+      "function processBatch(batch: string[]) {",
+      "  batch.map((row) => render(row));",
+      "  const mapped = batch.map((r) => {",
+      "    return r;",
+      "  });",
+      "  return mapped;",
+      "}",
+      "export function runTs(secret: string, key: string) {",
+      "  const items: string[] = [];",
+      "  items.push(secret);",
+      "  for (const item of items) {",
+      "    console.info(item);",
+      "  }",
+      "  const [first] = items;",
+      "  const second = items[1];",
+      "  const bucket = new Map<string, string>();",
+      "  bucket.set(key, secret);",
+      "  const picked = bucket.get(key);",
+      "  processBatch(items);",
+      "  return [first, second, picked];",
+      "}",
+    ].join("\n"),
+    "src/col.py": [
+      "def run_py(secret):",
+      "    items = []",
+      "    items.append(secret)",
+      "    for item in items:",
+      "        print(item)",
+      "    for idx, val in enumerate(items):",
+      "        print(val)",
+    ].join("\n"),
+    "src/col.go": [
+      "package main",
+      "func runGo(secret string) {",
+      "  var items []string",
+      "  items = append(items, secret)",
+      "  for _, item := range items {",
+      "    println(item)",
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/col.rs": [
+      "fn render_rs(item: &String) {}",
+      "fn run_rs(secret: String) {",
+      "    let items = vec![secret];",
+      "    items.iter().map(|row| render_rs(row));",
+      "    for elem in &items {",
+      '        println!("{}", elem);',
+      "    }",
+      "}",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  // 1. TS: `secret` -> `items.push(secret)` -> `items[]` -> `for (const item of items)` -> `item`
+  const tsSecret = await runStep(deps, {
+    path: "src/collections.ts",
+    line: 14,
+    column: 22,
+    direction: "down",
+  });
+  const pushEdge = allEdges(tsSecret, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "items[]",
+  );
+  assert.ok(pushEdge, "expected `element` edge from secret to items[]");
+  assert.equal(pushEdge.cursor.elementCarrier, true);
+
+  const itemsCarrier = await runStep(deps, { ...pushEdge.cursor, direction: "down" });
+  assert.equal(itemsCarrier.binding.elementCarrier, true);
+  assert.equal(itemsCarrier.binding.displayName, "items[]");
+  assert.equal(itemsCarrier.scopeKey, pushEdge.destinationKey);
+
+  // `items[]` has `write` appearance on `items.push(secret)` with `up` edge to `secret`!
+  const pushWriteApp = itemsCarrier.appearances.find((a) => a.line === 16);
+  assert.equal(pushWriteApp?.role, "write");
+  const upToSecret = pushWriteApp?.edges.find((e) => e.direction === "up" && e.kind === "element");
+  assert.ok(upToSecret);
+  assert.equal(upToSecret.targetSymbol, "secret");
+  assert.equal(upToSecret.cursor.elementCarrier, undefined);
+
+  // `items[]` unpacks to `item` in `for (const item of items)`, `first` in `[first] = items`, `second` in `items[1]`, and passes `batch[]` to `processBatch(items)`!
+  const forEachEdge = allEdges(itemsCarrier, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "item",
+  );
+  assert.ok(forEachEdge);
+  assert.equal(Boolean(forEachEdge.cursor.elementCarrier), false);
+
+  const destructEdge = allEdges(itemsCarrier, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "first",
+  );
+  assert.ok(destructEdge);
+  assert.equal(Boolean(destructEdge.cursor.elementCarrier), false);
+
+  const subReadEdge = allEdges(itemsCarrier, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "second",
+  );
+  assert.ok(subReadEdge);
+  assert.equal(Boolean(subReadEdge.cursor.elementCarrier), false);
+
+  // Upward from `item` in `for (const item of items)` -> points back to `items[]`!
+  const upFromItem = await runStep(deps, { ...forEachEdge.cursor, direction: "up" });
+  const upToItems = allEdges(upFromItem, "up").find(
+    (e) => e.kind === "element" && e.targetSymbol === "items[]",
+  );
+  assert.ok(upToItems);
+  assert.equal(upToItems.cursor.elementCarrier, true);
+
+  // Cross-function container carrier: `processBatch(items)` -> `batch[]` -> `batch.map((row) => render(row))` & `mapped[]`!
+  const batchCall = allEdges(itemsCarrier, "down").find(
+    (e) => e.kind === "call" && e.targetPath === "src/collections.ts" && e.targetLine === 7,
+  );
+  assert.ok(batchCall);
+  assert.equal(batchCall.cursor.elementCarrier, true);
+  assert.equal(batchCall.targetSymbol, "batch[]");
+
+  const batchSlice = await runStep(deps, { ...batchCall.cursor, direction: "down" });
+  assert.equal(batchSlice.binding.displayName, "batch[]");
+  const mapRowEdge = allEdges(batchSlice, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "row",
+  );
+  assert.ok(mapRowEdge, "expected batch.map((row) => ...) element edge");
+  assert.equal(Boolean(mapRowEdge.cursor.elementCarrier), false);
+
+  // `r` inside `const mapped = batch.map((r) => { return r; })` flows back to `mapped[]`!
+  const mapREdge = allEdges(batchSlice, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "r",
+  );
+  assert.ok(mapREdge);
+  const rSlice = await runStep(deps, { ...mapREdge.cursor, direction: "down" });
+  const toMapped = allEdges(rSlice, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "mapped[]",
+  );
+  assert.ok(toMapped, "return inside .map callback should flow into mapped[]");
+  assert.equal(toMapped.cursor.elementCarrier, true);
+
+  // Map `bucket.set(key, secret)` -> `bucket.get(key)` -> `picked`
+  const setEdge = allEdges(tsSecret, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "bucket[]",
+  );
+  assert.ok(setEdge);
+  const bucketSlice = await runStep(deps, { ...setEdge.cursor, direction: "down" });
+  const getEdge = allEdges(bucketSlice, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "picked",
+  );
+  assert.ok(getEdge);
+  assert.equal(Boolean(getEdge.cursor.elementCarrier), false);
+
+  // 2. Python: `items.append(secret)` -> `for item in items:` & `for idx, val in enumerate(items):`
+  const pySecret = await runStep(deps, {
+    path: "src/col.py",
+    line: 1,
+    column: 11,
+    direction: "down",
+  });
+  const pyAppend = allEdges(pySecret, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "items[]",
+  );
+  assert.ok(pyAppend);
+  const pyItems = await runStep(deps, { ...pyAppend.cursor, direction: "down" });
+  assert.ok(
+    allEdges(pyItems, "down").some((e) => e.kind === "element" && e.targetSymbol === "item"),
+  );
+  assert.ok(
+    allEdges(pyItems, "down").some((e) => e.kind === "element" && e.targetSymbol === "val"),
+  );
+
+  // 3. Go: `items = append(items, secret)` -> `for _, item := range items`
+  const goSecret = await runStep(deps, {
+    path: "src/col.go",
+    line: 2,
+    column: 11,
+    direction: "down",
+  });
+  const goAppend = allEdges(goSecret, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "items[]",
+  );
+  assert.ok(goAppend);
+  const goItems = await runStep(deps, { ...goAppend.cursor, direction: "down" });
+  const goFor = allEdges(goItems, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "item",
+  );
+  assert.ok(goFor);
+  const goUpItem = await runStep(deps, { ...goFor.cursor, direction: "up" });
+  assert.ok(
+    allEdges(goUpItem, "up").some((e) => e.kind === "element" && e.targetSymbol === "items[]"),
+  );
+
+  // 4. Rust: `let items = vec![secret];` -> `items.iter().map(|row| ...)` & `for elem in &items`
+  const rsSecret = await runStep(deps, {
+    path: "src/col.rs",
+    line: 2,
+    column: 10,
+    direction: "down",
+  });
+  const rsVec = allEdges(rsSecret, "down").find(
+    (e) => e.kind === "element" && e.targetSymbol === "items[]",
+  );
+  assert.ok(rsVec);
+  const rsItems = await runStep(deps, { ...rsVec.cursor, direction: "down" });
+  assert.ok(
+    allEdges(rsItems, "down").some((e) => e.kind === "element" && e.targetSymbol === "row"),
+  );
+  assert.ok(
+    allEdges(rsItems, "down").some((e) => e.kind === "element" && e.targetSymbol === "elem"),
+  );
+});
+
+void test("Async / Result / Option unwrapping & class getters/setters", async () => {
+  const files: Record<string, string> = {
+    "src/async.ts": [
+      "async function loadToken(raw: string): Promise<string> {",
+      "  return Promise.resolve(raw);",
+      "}",
+      "function verify(tok: string) {",
+      "  console.log(tok);",
+      "}",
+      "export async function run(raw: string, promise: Promise<string>) {",
+      "  const tok = await loadToken(raw);",
+      "  verify(tok);",
+      "  loadToken(raw).then((res) => verify(res));",
+      "  promise.then((resolved) => verify(resolved));",
+      "}",
+      "export class SecretBox {",
+      "  private _t = '';",
+      "  get token() {",
+      "    return this._t;",
+      "  }",
+      "  set token(v: string) {",
+      "    this._t = v;",
+      "  }",
+      "  store(val: string) {",
+      "    this.token = val;",
+      "  }",
+      "  read() {",
+      "    verify(this.token);",
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/res.rs": [
+      "fn parse(raw: String) -> Result<String, ()> {",
+      "    Ok(raw)",
+      "}",
+      "fn use_rs(raw: String, opt: Option<String>) -> Result<String, ()> {",
+      "    let tok = parse(raw)?;",
+      "    let u = opt.unwrap();",
+      "    Ok(tok)",
+      "}",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  // 1. TS `await loadToken(raw)` & `.then((res) => verify(res))`
+  const tsRun = await runStep(deps, {
+    path: "src/async.ts",
+    line: 7,
+    column: 26,
+    direction: "down",
+  });
+  const loadCalls = allEdges(tsRun, "down").filter((e) => e.kind === "call" && e.targetLine === 1);
+  assert.equal(loadCalls.length, 2);
+  // Second call is `loadToken(raw).then((res) => ...)` -> `returnTo` points to `res`!
+  const thenCall = loadCalls[1]!;
+  assert.equal(thenCall.cursor.returnTo?.outerSymbol, "res");
+  const insideLoad = await runStep(deps, { ...thenCall.cursor, direction: "down" });
+  const retToRes = allEdges(insideLoad, "down").find((e) => e.kind === "return");
+  assert.ok(retToRes);
+  assert.equal(retToRes.targetSymbol, "res");
+  assert.equal(retToRes.targetLine, 10);
+
+  // `promise.then((resolved) => verify(resolved))`
+  const promiseSlice = await runStep(deps, {
+    path: "src/async.ts",
+    line: 7,
+    column: 39,
+    direction: "down",
+  });
+  const toResolved = allEdges(promiseSlice, "down").find((e) => e.targetSymbol === "resolved");
+  assert.ok(toResolved);
+
+  // Upward from `tok = await loadToken(raw)` (line 8, col 8) -> `← loadToken()`
+  const upTok = await runStep(deps, { path: "src/async.ts", line: 8, column: 8, direction: "up" });
+  assert.ok(allEdges(upTok, "up").some((e) => e.kind === "return" && e.targetLine === 2));
+
+  // 2. TS getters & setters: `this.token = val` -> `set token(v)` -> `this._t` -> `get token()` -> `this.token`
+  const storeVal = await runStep(deps, {
+    path: "src/async.ts",
+    line: 21,
+    column: 8,
+    direction: "down",
+  });
+  const toSetter = allEdges(storeVal, "down").find((e) => e.label.includes("set token(v)"));
+  assert.ok(toSetter, "this.token = val should flow into set token(v) param 0");
+
+  // `return this._t;` inside `get token()` flows down to `this.token` read on line 25
+  const fieldT = await runStep(deps, {
+    path: "src/async.ts",
+    line: 16,
+    column: 16,
+    direction: "down",
+  });
+  assert.ok(
+    allEdges(fieldT, "down").some((e) => e.kind === "field" && e.targetSymbol === "this.token"),
+  );
+
+  // `up` from `this.token` in `verify(this.token)` (line 25, col 16) -> finds `this._t` via `get token()`!
+  const upTokenGetter = await runStep(deps, {
+    path: "src/async.ts",
+    line: 25,
+    column: 16,
+    direction: "up",
+  });
+  assert.ok(
+    allEdges(upTokenGetter, "up").some((e) => e.kind === "field" && e.targetSymbol === "this._t"),
+  );
+
+  // 3. Rust `let tok = parse(raw)?;` & `opt.unwrap()` & `Ok(raw)`
+  const rsUp = await runStep(deps, { path: "src/res.rs", line: 5, column: 8, direction: "up" });
+  assert.ok(allEdges(rsUp, "up").some((e) => e.kind === "return" && e.targetLine === 2));
+  const rsOptUp = await runStep(deps, { path: "src/res.rs", line: 6, column: 8, direction: "up" });
+  assert.ok(allEdges(rsOptUp, "up").some((e) => e.kind === "alias" && e.targetSymbol === "opt"));
+
+  // 4. Python @property / @token.setter
+  const pyPropFiles: Record<string, string> = {
+    "src/prop.py": [
+      "class Box:",
+      "    @property",
+      "    def token(self):",
+      "        return self._t",
+      "    @token.setter",
+      "    def token(self, v):",
+      "        self._t = v",
+      "    def store(self, val):",
+      "        self.token = val",
+      "    def read(self):",
+      "        print(self.token)",
+    ].join("\n"),
+  };
+  const pyPropDeps = makeMemoryDeps(pyPropFiles);
+  const pyStore = await runStep(pyPropDeps, {
+    path: "src/prop.py",
+    line: 8,
+    column: 20,
+    direction: "down",
+  });
+  assert.ok(allEdges(pyStore, "down").some((e) => e.label.includes("set token(v)")));
+  const pyReadUp = await runStep(pyPropDeps, {
+    path: "src/prop.py",
+    line: 11,
+    column: 19,
+    direction: "up",
+  });
+  assert.ok(
+    allEdges(pyReadUp, "up").some((e) => e.kind === "field" && e.targetSymbol === "this._t"),
+  );
+});
+
+void test("Explicit receiver type & constructor resolution disambiguates identically named methods", async () => {
+  const files: Record<string, string> = {
+    "src/authService.ts": [
+      "export class AuthService {",
+      "  save(token: string) {",
+      "    console.log(token);",
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/unrelatedCache.ts": [
+      "export class UnrelatedCache {",
+      "  save(val: string) {",
+      "    console.warn(val);",
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/useAuth.ts": [
+      'import { AuthService } from "./authService.ts";',
+      "",
+      "export function runTyped(svc: AuthService, token: string) {",
+      "  svc.save(token);",
+      "}",
+      "export function runWrappedType(svc: Readonly<AuthService>, token: string) {",
+      "  svc.save(token);",
+      "}",
+      "export function runCtor(token: string) {",
+      "  const client = new AuthService();",
+      "  client.save(token);",
+      "}",
+    ].join("\n"),
+  };
+  const deps = makeMemoryDeps(files);
+
+  for (const [label, line, col] of [
+    ["annotated param", 3, 43],
+    ["Readonly<AuthService>", 6, 59],
+    ["new AuthService()", 9, 24],
+  ] as const) {
+    const res = await runStep(deps, {
+      path: "src/useAuth.ts",
+      line,
+      column: col,
+      direction: "down",
+    });
+    const saveEdges = allEdges(res, "down").filter((e) => e.kind === "call");
+    assert.equal(saveEdges.length, 1, `${label}: must resolve ONLY to AuthService.save`);
+    assert.equal(saveEdges[0]?.targetPath, "src/authService.ts");
+    assert.equal(saveEdges[0]?.targetLine, 2);
+    assert.equal(saveEdges[0]?.confidence, "exact");
+  }
+});
+
+void test("Bounded multi-hop edge.below lookahead reports depth, counts diamonds once, and handles cycles", async () => {
+  const files: Record<string, string> = {
+    "src/entry.ts": [
+      'import { passThrough } from "./passThrough.ts";',
+      "export function entry(x: string) {",
+      "  passThrough(x);",
+      "}",
+    ].join("\n"),
+    "src/passThrough.ts": [
+      'import { leafChanged } from "./leafChanged.ts";',
+      "export function passThrough(mid: string) {",
+      "  leafChanged(mid);",
+      "}",
+    ].join("\n"),
+    "src/leafChanged.ts": [
+      "export function leafChanged(y: string) {",
+      "  console.log(y);",
+      "}",
+    ].join("\n"),
+    "src/cycle.ts": [
+      "export function cycA(a: string) { return cycB(a); }",
+      "export function cycB(b: string) { return cycA(b); }",
+    ].join("\n"),
+  };
+  const diffFiles: DiffFile[] = [
+    {
+      oldPath: "src/leafChanged.ts",
+      path: "src/leafChanged.ts",
+      oldBlob: "a".repeat(40),
+      newBlob: "b".repeat(40),
+      status: "modified",
+      binary: false,
+      displayPath: "src/leafChanged.ts",
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -2,1 +2,1 @@",
+          oldStart: 2,
+          newStart: 2,
+          lines: [
+            { type: "del", oldNumber: 2, newNumber: null, text: "  console.info(y);" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "  console.log(y);" },
+          ],
+        },
+      ],
+    },
+  ];
+  const deps = makeMemoryDeps(files, diffFiles);
+
+  // 1. 3-hop chain: entry.ts (unchanged) -> passThrough.ts (unchanged) -> leafChanged.ts (1 modified appearance at depth 2!)
+  const entryRes = await runStep(deps, {
+    path: "src/entry.ts",
+    line: 2,
+    column: 22,
+    direction: "down",
+  });
+  const passEdge = allEdges(entryRes, "down").find((e) => e.targetPath === "src/passThrough.ts");
+  assert.ok(passEdge);
+  assert.deepEqual(passEdge.below, {
+    changedCount: 1,
+    nearestChangedDepth: 2,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // 2. Cycle `cycA -> cycB -> cycA` terminates cleanly with `complete: true` and `changedCount: 0`
+  const cycRes = await runStep(deps, {
+    path: "src/cycle.ts",
+    line: 1,
+    column: 21,
+    direction: "down",
+  });
+  const cycEdge = allEdges(cycRes, "down").find((e) => e.kind === "call");
+  assert.ok(cycEdge);
+  assert.deepEqual(cycEdge.below, {
+    changedCount: 0,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // 3. Diamond `dRoot -> (dLeft & dRight) -> leafChanged` counts shared leaf once and caps at MAX_BELOW_SCOPES=20
+  const diamondFiles: Record<string, string> = {
+    ...files,
+    "src/diamond.ts": [
+      'import { leafChanged } from "./leafChanged.ts";',
+      "function dLeft(a: string) { leafChanged(a); }",
+      "function dRight(b: string) { leafChanged(b); }",
+      "export function dRoot(x: string) {",
+      "  dLeft(x);",
+      "  dRight(x);",
+      "}",
+    ].join("\n"),
+    "src/wide.ts": [
+      ...Array.from({ length: 11 }, (_, i) => [
+        `function s${i + 1}(x: string) { s${i + 1}b(x); }`,
+        `function s${i + 1}b(x: string) { console.log(x); }`,
+      ]).flat(),
+      "export function wide(x: string) {",
+      "  s1(x); s2(x); s3(x); s4(x); s5(x); s6(x); s7(x); s8(x); s9(x); s10(x); s11(x);",
+      "}",
+    ].join("\n"),
+  };
+  const diamondDeps = makeMemoryDeps(diamondFiles, diffFiles);
+  const dRes = await runStep(diamondDeps, {
+    path: "src/diamond.ts",
+    line: 4,
+    column: 22,
+    direction: "down",
+  });
+  const dLeftEdge = allEdges(dRes, "down").find((e) => e.targetLine === 2);
+  const dRightEdge = allEdges(dRes, "down").find((e) => e.targetLine === 3);
+  assert.deepEqual(dLeftEdge?.below, {
+    changedCount: 1,
+    nearestChangedDepth: 2,
+    scannedDepth: 4,
+    complete: true,
+  });
+  assert.deepEqual(dRightEdge?.below, {
+    changedCount: 1,
+    nearestChangedDepth: 2,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  // Wide fanout > 20 scopes hits budget cap (`complete: false`, `truncatedReason: "budget"` on later edges)
+  const wRes = await runStep(diamondDeps, {
+    path: "src/wide.ts",
+    line: 23,
+    column: 21,
+    direction: "down",
+  });
+  const wEdges = allEdges(wRes, "down");
+  assert.equal(wEdges.length, 11);
+  assert.ok(
+    wEdges.some(
+      (e) =>
+        e.below?.complete === false &&
+        e.below.truncatedReason === "budget" &&
+        e.below.scannedDepth === 4,
+    ),
+    "expected budget cap to mark overflow edge below.complete = false with truncatedReason='budget'",
+  );
+});
+
+void test("Call-site file cap (> 16 callers) emits honest truncations and supports progressive maxCallsiteFiles", async (t) => {
+  const files: Record<string, string> = {
+    "src/logger.ts": [
+      "export function sharedLog(msg: string) {",
+      "  console.log(msg);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  for (let i = 1; i <= 20; i++) {
+    const tag = String(i).padStart(2, "0");
+    files[`src/callers/c${tag}.ts`] = [
+      'import { sharedLog } from "../logger.ts";',
+      `export function run${tag}(x${tag}: string) {`,
+      `  sharedLog(x${tag});`,
+      "}",
+      "",
+    ].join("\n");
+  }
+
+  const deps = makeMemoryDeps(files);
+  const cappedRes = await runStep(deps, {
+    path: "src/logger.ts",
+    line: 1,
+    column: 26,
+    direction: "up",
+  });
+  assert.equal(cappedRes.complete, false);
+  const expectedCap = [
+    {
+      kind: "callsite_files",
+      direction: "up",
+      scanned: 16,
+      total: 20,
+      nextLimit: 20,
+    },
+  ];
+  assert.deepEqual(cappedRes.appearances[0]?.truncations, expectedCap);
+  assert.deepEqual(cappedRes.truncations, expectedCap);
+  assert.equal(allEdges(cappedRes, "up").length, 16);
+
+  const fullRes = await runStep(deps, {
+    path: "src/logger.ts",
+    line: 1,
+    column: 26,
+    direction: "up",
+    maxCallsiteFiles: 20,
+  });
+  assert.equal(fullRes.complete, true);
+  assert.equal(fullRes.appearances[0]?.truncations, undefined);
+  assert.equal(fullRes.truncations, undefined);
+  assert.equal(allEdges(fullRes, "up").length, 20);
+
+  // Also verify HTTP GET /rabbit-hole?maxCallsiteFiles=20 end-to-end
+  const root = tmpDir(t, "purr-rabbithole-callsite-cap-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "rhcap.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+
+  for (const [relPath, content] of Object.entries(files)) {
+    const absPath = join(cloneDir, relPath);
+    mkdirSync(join(absPath, ".."), { recursive: true });
+    writeFileSync(absPath, content);
+  }
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "20 callers");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/heads/main`);
+
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  // Wait for repo registration via startServer? Wait: repos route needs the repo registered or cloned via state.
+  // Check if /api/repos/octo/rhcap resolves from PURR_STATE_DIR or PR session:
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  writeStateFile(stateDir, "octo/rhcap", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+  gh.respond(
+    rawPrResponse({
+      id: "PR_rhcap",
+      number: 1,
+      title: "Callsite cap",
+      body: "",
+      url: "https://github.com/octo/rhcap/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "20 callers",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "src/logger.ts", additions: 1, deletions: 0 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+  const opened = await fetch(`${baseUrl}/api/pr/octo/rhcap/1/session`);
+  assert.equal(opened.status, 200);
+
+  const httpDefaultRes = await fetch(
+    `${baseUrl}/api/pr/octo/rhcap/1/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up`,
+  );
+  assert.equal(httpDefaultRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const httpDefault = (await httpDefaultRes.json()) as RabbitHolePayload;
+  assert.equal(httpDefault.complete, false);
+  assert.deepEqual(httpDefault.truncations, expectedCap);
+
+  const httpMoreRes = await fetch(
+    `${baseUrl}/api/pr/octo/rhcap/1/rabbit-hole?rev=head&path=src%2Flogger.ts&line=1&column=26&direction=up&maxCallsiteFiles=20`,
+  );
+  assert.equal(httpMoreRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const httpMore = (await httpMoreRes.json()) as RabbitHolePayload;
+  assert.equal(httpMore.complete, true);
+  assert.equal(httpMore.truncations, undefined);
+  assert.equal(allEdges(httpMore, "up").length, 20);
+});
+
+void test("Definition candidate cap (> 4 classes) emits honest truncations and supports progressive maxCandidates", async () => {
+  const files: Record<string, string> = {
+    "src/host.ts": [
+      "export function dispatch(renderer: any, token: string) {",
+      "  renderer.render(token);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  for (let i = 1; i <= 6; i++) {
+    files[`src/renderers/r${i}.ts`] = [
+      `export class Renderer${i} {`,
+      "  render(val: string) {",
+      "    return val;",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+  }
+
+  const deps = makeMemoryDeps(files);
+  const cappedRes = await runStep(deps, {
+    path: "src/host.ts",
+    line: 1,
+    column: 40,
+    direction: "down",
+  });
+  assert.equal(cappedRes.complete, false);
+  const callApp = cappedRes.appearances.find((a) => a.line === 2);
+  assert.ok(callApp);
+  const expectedCap = [
+    {
+      kind: "definition_candidates",
+      direction: "down",
+      scanned: 4,
+      total: 6,
+      nextLimit: 6,
+    },
+  ];
+  assert.deepEqual(callApp.truncations, expectedCap);
+  assert.deepEqual(cappedRes.truncations, expectedCap);
+  assert.equal(callApp.edges.filter((e) => e.kind === "call").length, 4);
+
+  const fullRes = await runStep(deps, {
+    path: "src/host.ts",
+    line: 1,
+    column: 40,
+    direction: "down",
+    maxCandidates: 6,
+  });
+  assert.equal(fullRes.complete, true);
+  assert.equal(fullRes.truncations, undefined);
+  const fullCallApp = fullRes.appearances.find((a) => a.line === 2);
+  assert.equal(fullCallApp?.truncations, undefined);
+  assert.equal(fullCallApp?.edges.filter((e) => e.kind === "call").length, 6);
+});
+
+void test("Depth-4 horizon honesty: change at hop 5 marks below.complete=false with truncatedReason='depth', resolved by deepBelow", async (t) => {
+  const files: Record<string, string> = {
+    "src/f0.ts": [
+      'import { f1 } from "./f1.ts";',
+      "export function f0(x: string) { f1(x); }",
+      "",
+    ].join("\n"),
+    "src/f1.ts": [
+      'import { f2 } from "./f2.ts";',
+      "export function f1(x: string) { f2(x); }",
+      "",
+    ].join("\n"),
+    "src/f2.ts": [
+      'import { f3 } from "./f3.ts";',
+      "export function f2(x: string) { f3(x); }",
+      "",
+    ].join("\n"),
+    "src/f3.ts": [
+      'import { f4 } from "./f4.ts";',
+      "export function f3(x: string) { f4(x); }",
+      "",
+    ].join("\n"),
+    "src/f4.ts": [
+      'import { f5 } from "./f5.ts";',
+      "export function f4(x: string) { f5(x); }",
+      "",
+    ].join("\n"),
+    "src/f5.ts": ["export function f5(y: string) {", "  console.log(y);", "}", ""].join("\n"),
+  };
+
+  const diffFiles: DiffFile[] = [
+    {
+      oldPath: "src/f5.ts",
+      path: "src/f5.ts",
+      oldBlob: "a".repeat(40),
+      newBlob: "b".repeat(40),
+      status: "modified",
+      binary: false,
+      displayPath: "src/f5.ts",
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          header: "@@ -2,1 +2,1 @@",
+          oldStart: 2,
+          newStart: 2,
+          lines: [
+            { type: "del", oldNumber: 2, newNumber: null, text: "  console.info(y);" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "  console.log(y);" },
+          ],
+        },
+      ],
+    },
+  ];
+
+  const deps = makeMemoryDeps(files, diffFiles);
+
+  // Default depth=4 stops at f4 without inspecting f5; f4 has raw edge to f5 so horizon is NOT complete!
+  const shallowRes = await runStep(deps, {
+    path: "src/f0.ts",
+    line: 2,
+    column: 19,
+    direction: "down",
+  });
+  const shallowEdge = allEdges(shallowRes, "down").find((e) => e.targetPath === "src/f1.ts");
+  assert.ok(shallowEdge);
+  assert.deepEqual(shallowEdge.below, {
+    changedCount: 0,
+    scannedDepth: 4,
+    truncatedReason: "depth",
+    complete: false,
+  });
+
+  // `deepBelow: true` scans up to depth=8 and finds the modified appearance in f5 at depth 5!
+  const deepRes = await runStep(deps, {
+    path: "src/f0.ts",
+    line: 2,
+    column: 19,
+    direction: "down",
+    deepBelow: true,
+  });
+  const deepEdge = allEdges(deepRes, "down").find((e) => e.targetPath === "src/f1.ts");
+  assert.ok(deepEdge);
+  assert.deepEqual(deepEdge.below, {
+    changedCount: 1,
+    nearestChangedDepth: 5,
+    scannedDepth: 8,
+    complete: true,
+  });
+
+  // Also verify HTTP ?deepBelow=1 end-to-end
+  const root = tmpDir(t, "purr-rabbithole-deepbelow-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "rhdeep.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+
+  mkdirSync(join(cloneDir, "src"), { recursive: true });
+  for (const [relPath, content] of Object.entries(files)) {
+    writeFileSync(
+      join(cloneDir, relPath),
+      relPath === "src/f5.ts" ? content.replace("console.log", "console.info") : content,
+    );
+  }
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+
+  writeFileSync(join(cloneDir, "src/f5.ts"), files["src/f5.ts"]!);
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "change f5");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+
+  writeStateFile(stateDir, "octo/rhdeep", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_rhdeep",
+      number: 1,
+      title: "Deep below",
+      body: "",
+      url: "https://github.com/octo/rhdeep/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "change f5",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "src/f5.ts", additions: 1, deletions: 1 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+  const opened = await fetch(`${baseUrl}/api/pr/octo/rhdeep/1/session`);
+  assert.equal(opened.status, 200);
+
+  const httpDeepRes = await fetch(
+    `${baseUrl}/api/pr/octo/rhdeep/1/rabbit-hole?rev=head&path=src%2Ff0.ts&line=2&column=19&direction=down&deepBelow=1`,
+  );
+  assert.equal(httpDeepRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const httpDeep = (await httpDeepRes.json()) as RabbitHolePayload;
+  const httpDeepEdge = allEdges(httpDeep, "down").find((e) => e.targetPath === "src/f1.ts");
+  assert.deepEqual(httpDeepEdge?.below, {
+    changedCount: 1,
+    nearestChangedDepth: 5,
+    scannedDepth: 8,
+    complete: true,
+  });
+});
+
+void test("HTTP includeBelow=0 skips edge.below computation while returning identical appearances and edges", async (t) => {
+  const files: Record<string, string> = {
+    "src/entry.ts": [
+      'import { passThrough } from "./passThrough.ts";',
+      "export function entry(x: string) {",
+      "  passThrough(x);",
+      "}",
+      "",
+    ].join("\n"),
+    "src/passThrough.ts": [
+      'import { leafChanged } from "./leafChanged.ts";',
+      "export function passThrough(mid: string) {",
+      "  leafChanged(mid);",
+      "}",
+      "",
+    ].join("\n"),
+    "src/leafChanged.ts": [
+      "export function leafChanged(y: string) {",
+      "  console.log(y);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  const root = tmpDir(t, "purr-rabbithole-includebelow0-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "rhbelow0.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+
+  mkdirSync(join(cloneDir, "src"), { recursive: true });
+  for (const [relPath, content] of Object.entries(files)) {
+    writeFileSync(
+      join(cloneDir, relPath),
+      relPath === "src/leafChanged.ts" ? content.replace("console.log", "console.info") : content,
+    );
+  }
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "base");
+  const baseOid = git(cloneDir, "rev-parse", "HEAD");
+
+  writeFileSync(join(cloneDir, "src/leafChanged.ts"), files["src/leafChanged.ts"]!);
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "change leaf");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  git(cloneDir, "checkout", "-qB", "main", baseOid);
+
+  writeStateFile(stateDir, "octo/rhbelow0", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_rhbelow0",
+      number: 1,
+      title: "includeBelow=0",
+      body: "",
+      url: "https://github.com/octo/rhbelow0/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 1,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "change leaf",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "src/leafChanged.ts", additions: 1, deletions: 1 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+  const opened = await fetch(`${baseUrl}/api/pr/octo/rhbelow0/1/session`);
+  assert.equal(opened.status, 200);
+
+  const baseQuery = `${baseUrl}/api/pr/octo/rhbelow0/1/rabbit-hole?rev=head&path=src%2Fentry.ts&line=2&column=22&direction=down`;
+  const withBelowRes = await fetch(baseQuery);
+  assert.equal(withBelowRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const withBelow = (await withBelowRes.json()) as RabbitHolePayload;
+  const passEdgeWithBelow = allEdges(withBelow, "down").find(
+    (e) => e.targetPath === "src/passThrough.ts",
+  );
+  assert.deepEqual(passEdgeWithBelow?.below, {
+    changedCount: 1,
+    nearestChangedDepth: 2,
+    scannedDepth: 4,
+    complete: true,
+  });
+
+  const withoutBelowRes = await fetch(`${baseQuery}&includeBelow=0`);
+  assert.equal(withoutBelowRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const withoutBelow = (await withoutBelowRes.json()) as RabbitHolePayload;
+  for (const edge of allEdges(withoutBelow)) {
+    assert.equal(edge.below, undefined, "includeBelow=0 must omit edge.below");
+  }
+
+  assert.deepEqual(
+    withoutBelow.appearances.map((a) => ({
+      ...a,
+      edges: a.edges.map(({ below: _below, ...edgeRest }) => edgeRest),
+    })),
+    withBelow.appearances.map((a) => ({
+      ...a,
+      edges: a.edges.map(({ below: _below, ...edgeRest }) => edgeRest),
+    })),
+  );
+});
+
+void test("onlyDirection: true and HTTP ?direction=down resolve down cross-file edges and skip up param_callers grepFiles", async (t) => {
+  const files: Record<string, string> = {
+    "src/sink.ts": [
+      "export function recordToken(t: string): void {",
+      "  console.log(t);",
+      "}",
+      "",
+    ].join("\n"),
+    "src/handler.ts": [
+      'import { recordToken } from "./sink.ts";',
+      "export function handleToken(tok: string): void {",
+      "  const copy = tok;",
+      "  recordToken(copy);",
+      "}",
+      "",
+    ].join("\n"),
+    "src/caller.ts": [
+      'import { handleToken } from "./handler.ts";',
+      "export function invokeHandler(raw: string): void {",
+      "  handleToken(raw);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  const greppedWords: string[] = [];
+  const baseDeps = makeMemoryDeps(files);
+  const trackedDeps: RabbitHoleDeps = {
+    ...baseDeps,
+    grepFiles: async (commit, word, sig) => {
+      greppedWords.push(word);
+      return baseDeps.grepFiles(commit, word, sig);
+    },
+  };
+
+  // With onlyDirection: true and direction: "down", `tok` resolves intra-file local `copy`
+  // and does NOT call grepFiles("handleToken") for the `up` param_callers raw edge!
+  const onlyDownDef = await runStep(trackedDeps, {
+    path: "src/handler.ts",
+    line: 2,
+    column: 28,
+    direction: "down",
+    onlyDirection: true,
+  });
+  assert.ok(
+    allEdges(onlyDownDef, "down").some((e) => e.kind === "alias" && e.targetSymbol === "copy"),
+    "expected intra-file local alias edge",
+  );
+  assert.equal(
+    allEdges(onlyDownDef, "up").some((e) => e.kind === "caller"),
+    false,
+    "onlyDirection=true with direction=down must skip up param_callers cross-file edges",
+  );
+  assert.equal(
+    greppedWords.includes("handleToken"),
+    false,
+    "onlyDirection=true with direction=down must not grep for handleToken callers",
+  );
+
+  // Also test a line with BOTH an up `param_callers` edge AND a down `call` edge:
+  // `tok` in `handleToken(tok: string)` -> `recordToken(tok)` directly
+  const bothFiles: Record<string, string> = {
+    ...files,
+    "src/handler.ts": [
+      'import { recordToken } from "./sink.ts";',
+      "export function handleToken(tok: string): void {",
+      "  recordToken(tok);",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  const bothGrepped: string[] = [];
+  const bothBaseDeps = makeMemoryDeps(bothFiles);
+  const bothDeps: RabbitHoleDeps = {
+    ...bothBaseDeps,
+    grepFiles: async (commit, word, sig) => {
+      bothGrepped.push(word);
+      return bothBaseDeps.grepFiles(commit, word, sig);
+    },
+  };
+  const downOnlyBoth = await runStep(bothDeps, {
+    path: "src/handler.ts",
+    line: 2,
+    column: 28,
+    direction: "down",
+    onlyDirection: true,
+  });
+  assert.ok(
+    allEdges(downOnlyBoth, "down").some((e) => e.kind === "call" && e.targetPath === "src/sink.ts"),
+    "expected down call edge into src/sink.ts",
+  );
+  assert.equal(
+    allEdges(downOnlyBoth, "up").some((e) => e.kind === "caller"),
+    false,
+    "onlyDirection=true must omit up cross-file caller edges",
+  );
+  assert.equal(
+    bothGrepped.includes("handleToken"),
+    false,
+    "onlyDirection=true must skip param_callers grepFiles for handleToken",
+  );
+
+  // Without onlyDirection, legacy behavior resolves BOTH directions and greps handleToken
+  bothGrepped.length = 0;
+  const legacyBoth = await runStep(bothDeps, {
+    path: "src/handler.ts",
+    line: 2,
+    column: 28,
+    direction: "down",
+  });
+  assert.ok(
+    allEdges(legacyBoth, "up").some((e) => e.kind === "caller" && e.targetPath === "src/caller.ts"),
+  );
+  assert.ok(bothGrepped.includes("handleToken"));
+
+  // Verify HTTP ?direction=down sets onlyDirection: true end-to-end
+  const root = tmpDir(t, "purr-rabbithole-onlydir-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const originDir = join(root, "github.com", "octo", "rhdir.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.email", "s@s");
+  git(cloneDir, "config", "user.name", "smoke");
+
+  for (const [relPath, content] of Object.entries(bothFiles)) {
+    const absPath = join(cloneDir, relPath);
+    mkdirSync(join(absPath, ".."), { recursive: true });
+    writeFileSync(absPath, content);
+  }
+  git(cloneDir, "add", ".");
+  git(cloneDir, "commit", "-qm", "init");
+  const headOid = git(cloneDir, "rev-parse", "HEAD");
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/heads/main`);
+  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  writeStateFile(stateDir, "octo/rhdir", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const highlightService = new HighlightService({ cacheDir: join(root, "hl-cache"), poolSize: 1 });
+  t.after(() => highlightService.stop());
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    highlightService,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_rhdir",
+      number: 1,
+      title: "onlyDirection",
+      body: "",
+      url: "https://github.com/octo/rhdir/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 1,
+      deletions: 0,
+      changedFiles: 1,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "init",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+      files: [{ path: "src/handler.ts", additions: 1, deletions: 0 }],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:01:00Z",
+    }),
+  );
+  const opened = await fetch(`${baseUrl}/api/pr/octo/rhdir/1/session`);
+  assert.equal(opened.status, 200);
+
+  const httpDownRes = await fetch(
+    `${baseUrl}/api/pr/octo/rhdir/1/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=down`,
+  );
+  assert.equal(httpDownRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const httpDown = (await httpDownRes.json()) as RabbitHolePayload;
+  assert.ok(allEdges(httpDown, "down").some((e) => e.targetPath === "src/sink.ts"));
+  assert.equal(
+    allEdges(httpDown, "up").some((e) => e.kind === "caller"),
+    false,
+  );
+
+  const httpUpRes = await fetch(
+    `${baseUrl}/api/pr/octo/rhdir/1/rabbit-hole?rev=head&path=src%2Fhandler.ts&line=2&column=28&direction=up`,
+  );
+  assert.equal(httpUpRes.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response JSON
+  const httpUp = (await httpUpRes.json()) as RabbitHolePayload;
+  assert.ok(
+    allEdges(httpUp, "up").some((e) => e.kind === "caller" && e.targetPath === "src/caller.ts"),
+  );
+  assert.equal(
+    allEdges(httpUp, "down").some((e) => e.kind === "call"),
+    false,
+  );
+});
+
+void test("Repeated flow + resolve calls on the same file and concurrent LRU eviction return exact results", async () => {
+  const engine = createEngine({ grammarsDir: testGrammarsDir() });
+  const source = [
+    'import { helper } from "./helper";',
+    "export function compute(inputVal: string): string {",
+    "  const trimmed = inputVal.trim();",
+    "  return helper(trimmed);",
+    "}",
+    "",
+  ].join("\n");
+
+  const firstSlice = await engine.flow(source, "typescript", {
+    mode: "slice",
+    line: 2,
+    column: 24,
+    direction: "down",
+  });
+  const firstResolve = await engine.resolve(source, "typescript", 4, 9);
+  const firstCallsites = await engine.flow(source, "typescript", {
+    mode: "callsites",
+    targetName: "helper",
+  });
+  const firstReturns = await engine.flow(source, "typescript", {
+    mode: "returns",
+    line: 2,
+  });
+
+  // Repeat on cached AST + ScopeTree
+  const secondResolve = await engine.resolve(source, "typescript", 4, 9);
+  const secondSlice = await engine.flow(source, "typescript", {
+    mode: "slice",
+    line: 2,
+    column: 24,
+    direction: "down",
+  });
+  const secondCallsites = await engine.flow(source, "typescript", {
+    mode: "callsites",
+    targetName: "helper",
+  });
+  const secondReturns = await engine.flow(source, "typescript", {
+    mode: "returns",
+    line: 2,
+  });
+
+  assert.deepEqual(secondSlice, firstSlice);
+  assert.deepEqual(secondResolve, firstResolve);
+  assert.deepEqual(secondCallsites, firstCallsites);
+  assert.deepEqual(secondReturns, firstReturns);
+  assert.equal(firstResolve?.binding.kind, "import");
+
+  // Exercise concurrent >6-entry LRU eviction + post-eviction re-parse
+  const otherFiles = Array.from(
+    { length: 10 },
+    (_, i) => `export function fn${i}(arg${i}: number): number { return arg${i} + ${i}; }\n`,
+  );
+  const concurrentResults = await Promise.all(
+    otherFiles.map((code, i) =>
+      engine.flow(code, "typescript", {
+        mode: "callsites",
+        targetName: `missing${i}`,
+      }),
+    ),
+  );
+  for (const res of concurrentResults) {
+    assert.deepEqual(res, { mode: "callsites", callsites: [] });
+  }
+
+  const afterEvictionResolve = await engine.resolve(source, "typescript", 4, 9);
+  const afterEvictionSlice = await engine.flow(source, "typescript", {
+    mode: "slice",
+    line: 2,
+    column: 24,
+    direction: "down",
+  });
+  assert.deepEqual(afterEvictionResolve, firstResolve);
+  assert.deepEqual(afterEvictionSlice, firstSlice);
+});
+
+void test("Hardening 1: expanding ← import on `export function helper(x)` resolves non-empty scope with exact col > 0", async () => {
+  const files: Record<string, string> = {
+    "src/lib.ts": [
+      "export function helper(x: string) {",
+      "  return x.trim();",
+      "}",
+      "export function localCaller() {",
+      "  return helper('hi');",
+      "}",
+    ].join("\n"),
+    "src/app.ts": [
+      'import { helper } from "./lib.ts";',
+      "export function main() {",
+      "  return helper('world');",
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // Start on `helper` import in `src/app.ts` (line 1, col 9 = `helper`)
+  const importRes = await runStep(deps, {
+    path: "src/app.ts",
+    line: 1,
+    column: 9,
+    direction: "up",
+  });
+  const importEdge = allEdges(importRes, "up").find((e) => e.label.includes("helper"));
+  assert.ok(importEdge, "expected ← helper import_def edge");
+  assert.ok(
+    importEdge.cursor.column > 0,
+    `expected cursor.column > 0 on export function declaration, got ${importEdge.cursor.column}`,
+  );
+
+  // Follow `← import` cursor into `src/lib.ts`
+  const targetRes = await runStep(deps, {
+    ...importEdge.cursor,
+    direction: "up",
+  });
+  assert.equal(targetRes.path, "src/lib.ts");
+  assert.equal(targetRes.scopeKey, importEdge.destinationKey);
+  assert.ok(
+    targetRes.appearances.length >= 2,
+    `expected def + call appearances for helper, got ${targetRes.appearances.length}`,
+  );
+  assert.equal(targetRes.appearances[0]?.line, 1);
+  assert.equal(targetRes.appearances[0]?.col, 16);
+  assert.equal(targetRes.appearances[0]?.role, "def");
+
+  // Also verify `column: 0` directly on `export function helper(x)` snaps to `helper`
+  const col0Res = await runStep(deps, {
+    path: "src/lib.ts",
+    line: 1,
+    column: 0,
+    direction: "down",
+  });
+  assert.equal(col0Res.binding.name, "helper");
+  assert.ok(col0Res.appearances.length >= 2);
+});
+
+void test("Hardening 2: constructor `up` tracing matches `new AuthClient(secret)` across files, ignores `new UnrelatedThing(other)`, and checks same-file receiver confidence", async () => {
+  const files: Record<string, string> = {
+    "src/client.ts": [
+      "export class UnrelatedThing {",
+      "  constructor(public other: string) {}",
+      "}",
+      "export class AuthClient {",
+      "  constructor(private apiKey: string) {}",
+      "  save(token: string) {",
+      "    return token;",
+      "  }",
+      "  runSame(val: string) {",
+      "    this.save(val);",
+      "  }",
+      "}",
+      "export function makeOther(other: string, unrelatedObj: { save: (v: string) => void }, v: string) {",
+      "  unrelatedObj.save(v);",
+      "  return new UnrelatedThing(other);",
+      "}",
+    ].join("\n"),
+    "src/caller.ts": [
+      'import { AuthClient } from "./client.ts";',
+      "export function initClient(secret: string) {",
+      "  return new AuthClient(secret);",
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. Trace `Up` from `apiKey` parameter of `AuthClient.constructor` (line 5, col 22)
+  const ctorParamRes = await runStep(deps, {
+    path: "src/client.ts",
+    line: 5,
+    column: 22,
+    direction: "up",
+  });
+  const callerEdges = allEdges(ctorParamRes, "up").filter((e) => e.kind === "caller");
+  assert.equal(
+    callerEdges.length,
+    1,
+    `expected only AuthClient caller, got ${JSON.stringify(callerEdges)}`,
+  );
+  assert.equal(callerEdges[0]?.targetPath, "src/caller.ts");
+  assert.equal(callerEdges[0]?.targetLine, 3);
+  assert.equal(callerEdges[0]?.targetSymbol, "secret");
+  assert.equal(callerEdges[0]?.confidence, "exact");
+
+  // 2. Same-file method `save(token)` caller confidence: `this.save(val)` is exact, `unrelatedObj.save(v)` is heuristic
+  const saveParamRes = await runStep(deps, {
+    path: "src/client.ts",
+    line: 6,
+    column: 8,
+    direction: "up",
+  });
+  const saveCallers = allEdges(saveParamRes, "up").filter((e) => e.kind === "caller");
+  const thisSaveCaller = saveCallers.find((e) => e.targetLine === 10);
+  const unrelatedSaveCaller = saveCallers.find((e) => e.targetLine === 14);
+  assert.equal(thisSaveCaller?.confidence, "exact");
+  assert.equal(unrelatedSaveCaller?.confidence, "heuristic");
+});
+
+void test("Hardening 3: block shadowing isolation in TS (ScopeTree) and Rust (lexical fallback), nested class `this` isolation, and PHP `$this`", async () => {
+  const files: Record<string, string> = {
+    "src/shadow.ts": [
+      "export function shadowTs(cond: boolean) {",
+      "  let x = 1;",
+      "  if (cond) {",
+      "    let x = 2;",
+      "    console.log(x);",
+      "  }",
+      "  return x;",
+      "}",
+      "export class Outer {",
+      "  token = 'outer';",
+      "  useOuter() {",
+      "    const fn = () => this.token;",
+      "    class Inner {",
+      "      token = 'inner';",
+      "      useInner() {",
+      "        return this.token;",
+      "      }",
+      "    }",
+      "    function detached(this: { token: string }) {",
+      "      return this.token;",
+      "    }",
+      "    return [fn, Inner, detached];",
+      "  }",
+      "}",
+    ].join("\n"),
+    "src/shadow.rs": [
+      "fn shadow_rs(cond: bool) -> i32 {",
+      "    let x = 1;",
+      "    if cond {",
+      "        let x = 2;",
+      "        sink(x);",
+      "    }",
+      "    return x;",
+      "}",
+    ].join("\n"),
+    "src/service.php": [
+      "<?php",
+      "class Service {",
+      "  private string $token;",
+      "  public function setToken(string $t) {",
+      "    $this->token = $t;",
+      "  }",
+      "  public function getToken(): string {",
+      "    return $this->token;",
+      "  }",
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  // 1. TS outer `x` (line 2, col 6) vs inner `x` (line 4, col 8)
+  const tsOuter = await runStep(deps, {
+    path: "src/shadow.ts",
+    line: 2,
+    column: 6,
+    direction: "down",
+  });
+  assert.deepEqual(
+    tsOuter.appearances.map((a) => a.line),
+    [2, 7],
+  );
+  const tsInner = await runStep(deps, {
+    path: "src/shadow.ts",
+    line: 4,
+    column: 8,
+    direction: "down",
+  });
+  assert.deepEqual(
+    tsInner.appearances.map((a) => a.line),
+    [4, 5],
+  );
+
+  // 2. Rust outer `x` (line 2, col 8) vs inner `x` (line 4, col 12)
+  const rsOuter = await runStep(deps, {
+    path: "src/shadow.rs",
+    line: 2,
+    column: 8,
+    direction: "down",
+  });
+  assert.deepEqual(
+    rsOuter.appearances.map((a) => a.line),
+    [2, 7],
+  );
+  const rsInner = await runStep(deps, {
+    path: "src/shadow.rs",
+    line: 4,
+    column: 12,
+    direction: "down",
+  });
+  assert.deepEqual(
+    rsInner.appearances.map((a) => a.line),
+    [4, 5],
+  );
+
+  // 3. Nested class & standalone `function` don't leak `this.token` into `Outer`
+  const outerField = await runStep(deps, {
+    path: "src/shadow.ts",
+    line: 12,
+    column: 26,
+    direction: "down",
+  });
+  assert.deepEqual(
+    outerField.appearances.map((a) => a.line),
+    [12],
+  );
+
+  // 4. PHP `$this->token` connects write on line 5 and read on line 8
+  const phpField = await runStep(deps, {
+    path: "src/service.php",
+    line: 5,
+    column: 11,
+    direction: "down",
+  });
+  assert.deepEqual(
+    phpField.appearances.map((a) => a.line),
+    [5, 8],
+  );
+});
+
+void test("Hardening 4: two anonymous .map((item) => ...) callbacks in the same file produce distinct scopeKeys", async () => {
+  const files: Record<string, string> = {
+    "src/callbacks.ts": [
+      "export function run(a: string[], b: string[]) {",
+      "  const r1 = a.map((item) => item.trim());",
+      "  const r2 = b.map((item) => item.toUpperCase());",
+      "  return [r1, r2];",
+      "}",
+    ].join("\n"),
+  };
+
+  const deps = makeMemoryDeps(files);
+
+  const cb1 = await runStep(deps, {
+    path: "src/callbacks.ts",
+    line: 2,
+    column: 20,
+    direction: "down",
+  });
+  const cb2 = await runStep(deps, {
+    path: "src/callbacks.ts",
+    line: 3,
+    column: 20,
+    direction: "down",
+  });
+  assert.notEqual(
+    cb1.scopeKey,
+    cb2.scopeKey,
+    `expected distinct scopeKeys for anonymous callbacks on lines 2 and 3, both got ${cb1.scopeKey}`,
+  );
+
+  // Also verify inline `element` edge destinationKey matches callback's scopeKey!
+  const aParam = await runStep(deps, {
+    path: "src/callbacks.ts",
+    line: 1,
+    column: 20,
+    elementCarrier: true,
+    direction: "down",
+  });
+  const mapEdge = allEdges(aParam, "down").find((e) => e.kind === "element");
+  assert.ok(mapEdge, "expected element edge into anonymous .map callback");
+  assert.equal(mapEdge.destinationKey, cb1.scopeKey);
+});
+
+void test("Hardening 5: grepFiles failure marks complete=false, blanked lines mark complete=false, and dead nextLimit is omitted", async () => {
+  const files: Record<string, string> = {
+    "src/a.ts": [
+      'import { missingFn } from "./missing.ts";',
+      "export function fn(token: string) {",
+      "  return token;",
+      "}",
+      "export function useMissing() {",
+      "  return missingFn();",
+      "}",
+    ].join("\n"),
+  };
+
+  // 1. grepFiles failure -> complete: false
+  const failingGrepDeps: RabbitHoleDeps = {
+    ...makeMemoryDeps(files),
+    grepFiles: async () => {
+      throw new Error("grep failed");
+    },
+  };
+  const grepFailRes = await runStep(failingGrepDeps, {
+    path: "src/a.ts",
+    line: 2,
+    column: 19,
+    direction: "up",
+  });
+  assert.equal(grepFailRes.complete, false);
+
+  // 2. hasBlankedLines -> complete: false
+  const blankedDeps: RabbitHoleDeps = {
+    ...makeMemoryDeps(files),
+    flowFor: async (_commit, path, query) => {
+      const text = files[path];
+      const lang = languageFor(path);
+      if (text === undefined || !lang) return null;
+      const res = await sharedEngine.flow(text, lang, query);
+      if (res?.mode === "slice" && res.slice) {
+        return { mode: "slice", slice: { ...res.slice, hasBlankedLines: true } };
+      }
+      return res;
+    },
+  };
+  const blankedRes = await runStep(blankedDeps, {
+    path: "src/a.ts",
+    line: 2,
+    column: 19,
+    direction: "down",
+  });
+  assert.equal(blankedRes.complete, false);
+
+  // 3. When findDefinitions caps internally (e.g. MAX_DEFINITION_CANDIDATES=20 < maxCandidates=24), omit dead nextLimit
+  const manyFiles: Record<string, string> = {
+    ...files,
+    ...Object.fromEntries(
+      Array.from({ length: 25 }, (_, i) => [
+        `src/f${i}.ts`,
+        "export function missingFn() { return 1; }\n",
+      ]),
+    ),
+  };
+  const cappedDefDeps = makeMemoryDeps(manyFiles);
+  const cappedRes = await runStep(cappedDefDeps, {
+    path: "src/a.ts",
+    line: 1,
+    column: 9,
+    direction: "up",
+    maxCandidates: 24,
+  });
+  assert.equal(cappedRes.complete, false);
+  const candCap = cappedRes.truncations?.find((t) => t.kind === "definition_candidates");
+  assert.ok(candCap, "expected definition_candidates truncation cap when findDefinitions capped");
+  assert.equal(candCap.nextLimit, undefined);
+});
+
+void test("Hardening 6: level-by-level includeBelow evaluates depth 1 of all root edges before depth 2+ budget exhaustion", async () => {
+  // Edge 0 (`fan0`) fans out to 25 children at depth 2 (exceeding DEFAULT_BELOW_SCOPES=20);
+  // Edge 1 (`changedTarget`) is modified right at depth 1.
+  const fanCalls = Array.from(
+    { length: 25 },
+    (_, i) => `export function sub${i}(v: string) { return v; }`,
+  ).join("\n");
+  const fanBody = Array.from({ length: 25 }, (_, i) => `  sub${i}(x);`).join("\n");
+
+  const entryLines = [
+    "export function changedTarget(y: string) {",
+    "  const modified = y.trim();",
+    "  return modified;",
+    "}",
+    "export function fan0(x: string) {",
+    fanBody,
+    "  return x;",
+    "}",
+    fanCalls,
+    "export function root(secret: string) {",
+    "  fan0(secret);",
+    "  changedTarget(secret);",
+    "}",
+  ].join("\n");
+  const rootLine =
+    entryLines.split("\n").findIndex((l) => l.startsWith("export function root")) + 1;
+  const files: Record<string, string> = {
+    "src/entry.ts": entryLines,
+  };
+
+  const diffFiles: DiffFile[] = [
+    {
+      oldPath: "src/entry.ts",
+      path: "src/entry.ts",
+      oldBlob: "0".repeat(40),
+      newBlob: "1".repeat(40),
+      status: "modified",
+      binary: false,
+      displayPath: "src/entry.ts",
+      additions: 1,
+      deletions: 0,
+      hunks: [
+        {
+          header: "@@ -1,3 +1,4 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            {
+              type: "context",
+              oldNumber: 1,
+              newNumber: 1,
+              text: "export function changedTarget(y: string) {",
+            },
+            { type: "add", oldNumber: null, newNumber: 2, text: "  const modified = y.trim();" },
+            { type: "context", oldNumber: 2, newNumber: 3, text: "  return modified;" },
+          ],
+        },
+      ],
+    },
+  ];
+
+  // Make fan0 slightly faster or same speed, and verify depth-1 changedTarget is never starved
+  const deps = makeMemoryDeps(files, diffFiles, {
+    blobMap: { "src/entry.ts": "1".repeat(40) },
+  });
+  const res = await runStep(deps, {
+    path: "src/entry.ts",
+    line: rootLine,
+    column: 21,
+    direction: "down",
+  });
+  const edges = allEdges(res, "down");
+  const changedEdge = edges.find((e) => e.label.includes("changedTarget"));
+  assert.ok(changedEdge, "expected edge to changedTarget");
+  assert.equal(changedEdge.below?.nearestChangedDepth, 1);
+  assert.ok((changedEdge.below?.changedCount ?? 0) >= 1);
+});

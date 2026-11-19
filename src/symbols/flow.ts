@@ -1,0 +1,6210 @@
+import type {
+  DefinitionCandidateKind,
+  RabbitHoleConfidence,
+  RabbitHoleDirection,
+  RabbitHoleEnclosingSymbol,
+  RabbitHoleAppearanceRole,
+  RabbitHoleEdgeKind,
+} from "@purr/api-types";
+import {
+  decodeJsStringLiteral,
+  hasAnonymousChild,
+  nodeEndLine,
+  unwrapSyntaxExpression,
+} from "./identifiers.ts";
+import type { OutlineSyntaxNode } from "./extract.ts";
+import {
+  isNodeWithin,
+  type ScopeDefinitionEntry,
+  type ScopeNode,
+  type ScopeSyntaxNode,
+  type ScopeTree,
+} from "./scopes.ts";
+
+export interface FlowSliceQuery {
+  readonly line: number;
+  readonly column: number;
+  readonly direction?: RabbitHoleDirection;
+  readonly paramIndex?: number;
+  readonly memberName?: string;
+  readonly keywordName?: string;
+  readonly elementCarrier?: boolean;
+  readonly hasBlankedLines?: boolean;
+}
+
+export interface FlowRawEdge {
+  readonly kind: RabbitHoleEdgeKind;
+  readonly direction: RabbitHoleDirection;
+  readonly label: string;
+  readonly qualifier?: string;
+  readonly confidence: RabbitHoleConfidence;
+  readonly targetKind: "call" | "local" | "field" | "return_out" | "param_callers" | "import_def";
+  readonly calleeLine?: number;
+  readonly calleeColumn?: number;
+  readonly calleeName?: string;
+  readonly receiverTypeName?: string;
+  readonly receiverTypeDeclLine?: number;
+  readonly receiverTypeDeclCol?: number;
+  readonly argIndex?: number;
+  readonly memberName?: string;
+  readonly keywordName?: string;
+  readonly targetElementCarrier?: boolean;
+  readonly callReturnTo?: {
+    readonly line: number;
+    readonly column: number;
+    readonly calleeName: string;
+    readonly outerSymbol?: string;
+  };
+  readonly targetLine?: number;
+  readonly targetColumn?: number;
+  readonly targetSymbol?: string;
+  readonly targetBindingName?: string;
+  readonly targetMemberName?: string;
+  readonly targetEnclosingStartLine?: number;
+  readonly returnOrigin?: FlowReturnOrigin;
+  readonly paramOrigin?: FlowParamOrigin;
+  readonly importOrigin?: {
+    readonly localName: string;
+    readonly line: number;
+    readonly column: number;
+  };
+  readonly transferLabel?: string;
+}
+
+export interface FlowAppearance {
+  readonly line: number;
+  readonly col: number;
+  readonly endCol: number;
+  readonly ordinalOnLine?: number;
+  readonly role: RabbitHoleAppearanceRole;
+  readonly excerpt: string;
+  readonly excerptSpan?: { readonly start: number; readonly end: number };
+  readonly statementRange: { readonly startLine: number; readonly endLine: number };
+  readonly inlineOrigin?: string;
+  readonly inMethod?: string;
+  readonly edges: FlowRawEdge[];
+}
+
+export interface FlowParamOrigin {
+  readonly fnName: string;
+  readonly fnLine: number;
+  readonly fnColumn: number;
+  readonly paramIndex: number;
+  readonly paramName: string;
+  readonly memberName?: string;
+  readonly isMethod: boolean;
+  readonly className?: string;
+}
+
+export interface FlowReturnOrigin {
+  readonly fnName: string;
+  readonly fnLine: number;
+  readonly fnColumn: number;
+  readonly isMethod: boolean;
+  readonly className?: string;
+}
+
+export interface FlowSliceResult {
+  readonly focus: {
+    readonly line: number;
+    readonly column: number;
+    readonly symbolName: string;
+    readonly bindingName: string;
+    readonly memberName?: string;
+    readonly elementCarrier?: boolean;
+    readonly kind: DefinitionCandidateKind;
+    readonly expression: string;
+    readonly paramIndex?: number;
+    readonly scopeStartLine: number;
+    readonly enclosingSymbol?: RabbitHoleEnclosingSymbol;
+  };
+  readonly appearances: FlowAppearance[];
+  readonly initialAppearanceIndex: number;
+  readonly hasBlankedLines?: boolean;
+}
+
+export interface VerifiedCallSiteObjectProp {
+  readonly key: string;
+  readonly line: number;
+  readonly column: number;
+  readonly expression: string;
+  readonly identName?: string;
+  readonly identLine?: number;
+  readonly identColumn?: number;
+}
+
+export interface VerifiedCallSiteArg {
+  readonly index: number;
+  readonly keywordName?: string;
+  readonly expression: string;
+  readonly line: number;
+  readonly column: number;
+  readonly identName?: string;
+  readonly identLine?: number;
+  readonly identColumn?: number;
+  readonly objectProps?: readonly VerifiedCallSiteObjectProp[];
+}
+
+export interface VerifiedCallSiteCapture {
+  readonly name: string;
+  readonly line: number;
+  readonly column: number;
+  readonly memberName?: string;
+}
+
+export interface VerifiedCallSite {
+  readonly callLine: number;
+  readonly callColumn: number;
+  readonly calleeName: string;
+  readonly isMethodCall: boolean;
+  readonly receiverName?: string;
+  readonly expression: string;
+  readonly enclosingSymbol?: RabbitHoleEnclosingSymbol;
+  readonly args: VerifiedCallSiteArg[];
+  readonly captures: VerifiedCallSiteCapture[];
+  readonly directReturn?: {
+    readonly line: number;
+    readonly column: number;
+    readonly expression: string;
+  };
+  readonly directOuterCall?: {
+    readonly calleeName: string;
+    readonly calleeLine: number;
+    readonly calleeColumn: number;
+    readonly argIndex: number;
+    readonly expression: string;
+  };
+}
+
+export interface FunctionReturnEntry {
+  readonly line: number;
+  readonly column: number;
+  readonly expression: string;
+  readonly identName?: string;
+  readonly identLine?: number;
+  readonly identColumn?: number;
+}
+
+export type HighlightFlowEngineQuery =
+  | {
+      mode: "slice";
+      line: number;
+      column: number;
+      direction?: RabbitHoleDirection;
+      paramIndex?: number;
+      memberName?: string;
+      keywordName?: string;
+      elementCarrier?: boolean;
+    }
+  | {
+      mode: "callsites";
+      targetName: string;
+      targetClassName?: string;
+    }
+  | {
+      mode: "returns";
+      line: number;
+    };
+
+export type HighlightFlowEngineResult =
+  | { mode: "slice"; slice: FlowSliceResult | null }
+  | { mode: "callsites"; callsites: VerifiedCallSite[] }
+  | { mode: "returns"; returns: FunctionReturnEntry[] };
+
+/* ------------------------------------------------------------------ *
+ * Declarative, language-agnostic AST classification tables            *
+ * ------------------------------------------------------------------ */
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const FUNCTION_NODE_TYPES: ReadonlySet<string> = new Set([
+  "function_declaration",
+  "function_definition",
+  "function_expression",
+  "function_item",
+  "function_signature_item",
+  "function_signature",
+  "generator_function_declaration",
+  "generator_function",
+  "method_definition",
+  "method_declaration",
+  "method_signature",
+  "abstract_method_signature",
+  "method",
+  "singleton_method",
+  "constructor_declaration",
+  "init_declaration",
+  "local_function_statement",
+  "arrow_function",
+  "lambda_expression",
+  "lambda",
+  "lambda_literal",
+  "closure_expression",
+  "func_literal",
+  "anonymous_function",
+  "do_block",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: standalone functions that rebind `this`
+const REBINDS_THIS_FUNCTION_TYPES: ReadonlySet<string> = new Set([
+  "function_declaration",
+  "function_expression",
+  "generator_function",
+  "generator_function_declaration",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const CLASS_CONTAINER_TYPES: ReadonlySet<string> = new Set([
+  "class_declaration",
+  "abstract_class_declaration",
+  "class_definition",
+  "class",
+  "record_declaration",
+  "struct_item",
+  "impl_item",
+  "trait_item",
+  "struct_declaration",
+  "object_declaration",
+  "interface_declaration",
+  "type_spec",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const BLOCK_SCOPE_TYPES: ReadonlySet<string> = new Set([
+  "block",
+  "statement_block",
+  "compound_statement",
+  "body_statement",
+  "declaration_list",
+  "block_expression",
+  "for_statement",
+  "for_in_statement",
+  "for_of_statement",
+  "for_range_statement",
+  "for_expression",
+  "enhanced_for_statement",
+  "while_statement",
+  "if_statement",
+  "match_arm",
+  "case_clause",
+  "catch_clause",
+  "except_clause",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const CALL_NODE_TYPES: ReadonlySet<string> = new Set([
+  "call_expression",
+  "call",
+  "method_invocation",
+  "invocation_expression",
+  "function_call_expression",
+  "member_call_expression",
+  "scoped_call_expression",
+  "nullsafe_member_call_expression",
+  "new_expression",
+  "object_creation_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const NEW_EXPR_NODE_TYPES: ReadonlySet<string> = new Set([
+  "new_expression",
+  "object_creation_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const MEMBER_NODE_TYPES: ReadonlySet<string> = new Set([
+  "member_expression",
+  "optional_chain",
+  "subscript_expression",
+  "attribute",
+  "selector_expression",
+  "field_expression",
+  "field_access",
+  "member_access_expression",
+  "navigation_expression",
+  "scoped_identifier",
+  "qualified_identifier",
+  "scope_resolution",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const RETURN_NODE_TYPES: ReadonlySet<string> = new Set(["return_statement", "return_expression"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const DECLARATION_WRAPPER_TYPES: ReadonlySet<string> = new Set([
+  "decorated_definition",
+  "export_statement",
+  "ambient_declaration",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const PARAM_LIST_NODE_TYPES: ReadonlySet<string> = new Set([
+  "formal_parameters",
+  "parameters",
+  "parameter_list",
+  "block_parameters",
+  "function_value_parameters",
+  "lambda_parameters",
+  "closure_parameters",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const PARAM_WRAPPER_TYPES: ReadonlySet<string> = new Set([
+  "required_parameter",
+  "optional_parameter",
+  "rest_parameter",
+  "parameter_declaration",
+  "parameter",
+  "formal_parameter",
+  "spread_parameter",
+  "typed_parameter",
+  "default_parameter",
+  "typed_default_parameter",
+  "list_splat_parameter",
+  "dictionary_splat_parameter",
+  "variadic_parameter_declaration",
+  "self_parameter",
+  "closure_parameter",
+  "simple_parameter",
+  "block_parameter",
+  "keyword_parameter",
+  "optional_keyword_parameter",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const PATTERN_CONTAINER_TYPES: ReadonlySet<string> = new Set([
+  "object_pattern",
+  "array_pattern",
+  "tuple_pattern",
+  "list_pattern",
+  "pattern_list",
+  "expression_list",
+  "tuple_struct_pattern",
+  "struct_pattern",
+  "rest_pattern",
+  "list_splat_pattern",
+  "dictionary_splat_pattern",
+  "splat_pattern",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const OBJECT_PATTERN_TYPES: ReadonlySet<string> = new Set(["object_pattern", "struct_pattern"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const ASSIGN_DECL_TYPES: ReadonlySet<string> = new Set([
+  "variable_declarator",
+  "short_var_declaration",
+  "var_spec",
+  "const_spec",
+  "let_declaration",
+  "init_declarator",
+  "property_declaration",
+  "assignment",
+  "augmented_assignment",
+  "assignment_expression",
+  "augmented_assignment_expression",
+  "assignment_statement",
+  "compound_assignment_expr",
+  "operator_assignment",
+  "named_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const IDENT_LEAF_TYPES: ReadonlySet<string> = new Set([
+  "identifier",
+  "type_identifier",
+  "field_identifier",
+  "property_identifier",
+  "private_property_identifier",
+  "shorthand_property_identifier",
+  "shorthand_property_identifier_pattern",
+  "simple_identifier",
+  "variable_name",
+  "name",
+  "constant",
+  "instance_variable",
+  "class_variable",
+  "self",
+  "this",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const KEYWORD_ARG_TYPES: ReadonlySet<string> = new Set(["keyword_argument", "value_argument"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const OBJECT_PAIR_TYPES: ReadonlySet<string> = new Set([
+  "pair",
+  "keyed_element",
+  "field_initializer",
+  "shorthand_field_initializer",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const OBJECT_LITERAL_TYPES: ReadonlySet<string> = new Set([
+  "object",
+  "dictionary",
+  "literal_value",
+  "field_initializer_list",
+  "struct_expression",
+  "hash",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const NON_CODE_ANCESTOR_TYPES: ReadonlySet<string> = new Set([
+  "comment",
+  "line_comment",
+  "block_comment",
+  "string",
+  "string_literal",
+  "raw_string_literal",
+  "interpreted_string_literal",
+  "char_literal",
+  "string_fragment",
+  "string_content",
+  "regex",
+  "regex_pattern",
+  "heredoc_body",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const INTERPOLATION_CONTAINER_TYPES: ReadonlySet<string> = new Set([
+  "template_substitution",
+  "interpolation",
+  "string_interpolation",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const NON_VALUE_REFERENCE_PARENTS: ReadonlySet<string> = new Set([
+  "type_annotation",
+  "type_arguments",
+  "type_parameters",
+  "type_alias_declaration",
+  "interface_declaration",
+  "import_specifier",
+  "import_clause",
+  "import_statement",
+  "import_from_statement",
+  "export_specifier",
+  "namespace_import",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST node type set
+const EXTRA_UNWRAP_TYPES: ReadonlySet<string> = new Set([
+  "await_expression",
+  "try_expression",
+  "reference_expression",
+  "pointer_expression",
+  "spread_element",
+  "splat_argument",
+  "cast_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST receiver identifier set
+const RECEIVER_IDENT_NAMES: ReadonlySet<string> = new Set(["this", "self", "cls", "$this"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static constructor name set
+export const CONSTRUCTOR_METHOD_NAMES: ReadonlySet<string> = new Set([
+  "constructor",
+  "__init__",
+  "new",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static parameter modifier token set
+const RECEIVER_MODIFIER_TOKENS: ReadonlySet<string> = new Set([
+  "public",
+  "private",
+  "protected",
+  "readonly",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static comparison operator set
+const COMPARISON_OPERATORS: ReadonlySet<string> = new Set([
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  "<=",
+  ">",
+  ">=",
+  "is",
+  "is not",
+  "in",
+  "not in",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static AST comparison node set
+const COMPARISON_NODE_TYPES: ReadonlySet<string> = new Set([
+  "comparison_operator",
+  "relational_expression",
+  "equality_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static logical-and operator set
+const LOGICAL_AND_OPERATORS: ReadonlySet<string> = new Set(["&&", "and"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static negation operator set
+const NEGATION_OPERATORS: ReadonlySet<string> = new Set(["!", "not"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static control condition container set
+const IF_CONTROL_TYPES: ReadonlySet<string> = new Set([
+  "if_statement",
+  "elif_clause",
+  "else_if_clause",
+  "while_statement",
+  "do_statement",
+  "if_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static ternary expression node set
+const TERNARY_NODE_TYPES: ReadonlySet<string> = new Set([
+  "ternary_expression",
+  "conditional_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static spread AST node set
+const SPREAD_NODE_TYPES: ReadonlySet<string> = new Set([
+  "spread_element",
+  "jsx_spread_attribute",
+  "dictionary_splat",
+  "splat_argument",
+  "list_splat",
+  "rest_element",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static statement AST node set
+const STATEMENT_NODE_TYPES: ReadonlySet<string> = new Set([
+  "expression_statement",
+  "lexical_declaration",
+  "variable_declaration",
+  "short_var_declaration",
+  "var_declaration",
+  "let_declaration",
+  "const_declaration",
+  "field_declaration",
+  "property_declaration",
+  "local_variable_declaration",
+  "return_statement",
+  "return_expression",
+  "throw_statement",
+  "yield_statement",
+  "assignment_statement",
+  "augmented_assignment_statement",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static control-flow header container set
+const CONTROL_HEADER_CONTAINER_TYPES: ReadonlySet<string> = new Set([
+  "if_statement",
+  "elif_clause",
+  "else_if_clause",
+  "while_statement",
+  "do_statement",
+  "for_statement",
+  "for_in_statement",
+  "for_of_statement",
+  "for_range_statement",
+  "for_expression",
+  "switch_statement",
+  "match_expression",
+  "match_statement",
+  "catch_clause",
+  "except_clause",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static binary/expression container set
+const EXPRESSION_WRAP_TYPES: ReadonlySet<string> = new Set([
+  "binary_expression",
+  "unary_expression",
+  "not_operator",
+  "boolean_operator",
+  "arithmetic_operator",
+  "subscript_expression",
+  "subscript",
+  "element_access_expression",
+  "index_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static container mutator method set (value arg 0)
+const CONTAINER_PUSH_METHODS: ReadonlySet<string> = new Set([
+  "push",
+  "unshift",
+  "append",
+  "add",
+  "put",
+  "offer",
+  "enqueue",
+  "send",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static keyed/indexed container mutator method set (value arg 1)
+const CONTAINER_KEYED_MUTATORS: ReadonlySet<string> = new Set(["insert", "set", "put"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static container/array literal AST node set
+const ARRAY_LITERAL_TYPES: ReadonlySet<string> = new Set([
+  "array",
+  "list",
+  "set",
+  "tuple",
+  "slice_literal",
+  "array_expression",
+  "array_creation_expression",
+  "list_comprehension",
+  "set_comprehension",
+  "slice_expression",
+  "composite_literal",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static subscript AST node set
+const SUBSCRIPT_NODE_TYPES: ReadonlySet<string> = new Set([
+  "subscript_expression",
+  "subscript",
+  "element_access_expression",
+  "index_expression",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static for-loop AST node set
+const FOR_LOOP_NODE_TYPES: ReadonlySet<string> = new Set([
+  "for_in_statement",
+  "for_of_statement",
+  "for_statement",
+  "for_range_statement",
+  "for_expression",
+  "enhanced_for_statement",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static higher-order iteration callback method set
+const ITERATION_CALLBACK_METHODS: ReadonlySet<string> = new Set([
+  "map",
+  "filter",
+  "forEach",
+  "find",
+  "findLast",
+  "some",
+  "every",
+  "flatMap",
+  "tap",
+  "each",
+  "select",
+  "reject",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static reduce/fold callback method set (element param index 1)
+const REDUCE_CALLBACK_METHODS: ReadonlySet<string> = new Set([
+  "reduce",
+  "reduceRight",
+  "fold",
+  "inject",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static iterator adapter method set
+const ITERATOR_ADAPTER_METHODS: ReadonlySet<string> = new Set([
+  "iter",
+  "into_iter",
+  "iter_mut",
+  "values",
+  "keys",
+  "entries",
+  "enumerate",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static free-function iterable wrapper set
+const ITERABLE_WRAPPER_FNS: ReadonlySet<string> = new Set(["enumerate", "values", "keys", "list"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static container element read method set
+const CONTAINER_READ_METHODS: ReadonlySet<string> = new Set([
+  "at",
+  "pop",
+  "shift",
+  "get",
+  "first",
+  "last",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static array/tuple destructuring pattern set
+const ARRAY_PATTERN_TYPES: ReadonlySet<string> = new Set([
+  "array_pattern",
+  "tuple_pattern",
+  "list_pattern",
+  "pattern_list",
+  "tuple_struct_pattern",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static promise continuation method set
+const PROMISE_THEN_METHODS: ReadonlySet<string> = new Set(["then"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static transparent result/option unwrap method set
+const UNWRAP_CALL_METHODS: ReadonlySet<string> = new Set([
+  "unwrap",
+  "expect",
+  "unwrap_or",
+  "unwrap_or_default",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static transparent wrapper constructor set
+const WRAPPER_CALL_NAMES: ReadonlySet<string> = new Set(["Ok", "Some"]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static generic wrapper type names to unwrap
+const UNWRAP_TYPE_WRAPPERS: ReadonlySet<string> = new Set([
+  "Arc",
+  "Box",
+  "Rc",
+  "Mutex",
+  "RwLock",
+  "RefCell",
+  "Cell",
+  "Option",
+  "Result",
+  "Readonly",
+  "Partial",
+  "Required",
+  "Promise",
+  "Optional",
+  "NonNull",
+  "Pin",
+]);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: static factory method names for constructor receiver inference
+const FACTORY_METHOD_NAMES: ReadonlySet<string> = new Set(["new", "create", "default", "from"]);
+
+const IDENT_TEXT_RE = /^[@$#]?[\p{L}_$][\p{L}\p{N}_$]*[?!]?$/u;
+
+/* ------------------------------------------------------------------ *
+ * Low-level AST navigation helpers                                   *
+ * ------------------------------------------------------------------ */
+
+const isPointWithinNode = (node: OutlineSyntaxNode, row: number, column: number): boolean => {
+  const { startPosition, endPosition } = node;
+  if (row < startPosition.row || row > endPosition.row) return false;
+  if (row === startPosition.row && column < startPosition.column) return false;
+  if (row === endPosition.row && column >= endPosition.column) return false;
+  return true;
+};
+
+const findDeepestTokenAt = (
+  root: OutlineSyntaxNode,
+  row: number,
+  column: number,
+): OutlineSyntaxNode | null => {
+  if (!isPointWithinNode(root, row, column)) return null;
+  let cur: OutlineSyntaxNode = root;
+  while (true) {
+    let next: OutlineSyntaxNode | null = null;
+    for (const child of cur.namedChildren) {
+      if (child && isPointWithinNode(child, row, column)) {
+        next = child;
+        break;
+      }
+    }
+    if (!next && cur.children) {
+      for (const child of cur.children) {
+        if (child && isPointWithinNode(child, row, column)) {
+          next = child;
+          break;
+        }
+      }
+    }
+    if (!next) break;
+    cur = next;
+  }
+  return cur;
+};
+
+const isInNonCodeContext = (node: OutlineSyntaxNode): boolean => {
+  let cur: OutlineSyntaxNode | null = node;
+  while (cur) {
+    if (INTERPOLATION_CONTAINER_TYPES.has(cur.type)) {
+      return false;
+    }
+    if (NON_CODE_ANCESTOR_TYPES.has(cur.type)) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const isInNonValuePosition = (node: OutlineSyntaxNode): boolean => {
+  let cur: OutlineSyntaxNode | null = node.parent;
+  while (cur) {
+    if (NON_VALUE_REFERENCE_PARENTS.has(cur.type)) return true;
+    if (FUNCTION_NODE_TYPES.has(cur.type) || CLASS_CONTAINER_TYPES.has(cur.type)) break;
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const singleLineSnippet = (raw: string, maxLen = 96): string => {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 1)}…`;
+};
+
+const lineSnippetAt = (lines: readonly string[], line1Based: number, fallback: string): string => {
+  const lineText = lines[line1Based - 1];
+  if (lineText !== undefined) {
+    const trimmed = lineText.trim();
+    if (trimmed.length > 0) return singleLineSnippet(trimmed);
+  }
+  return singleLineSnippet(fallback);
+};
+
+const excerptWithSpanAt = (
+  lines: readonly string[],
+  line1Based: number,
+  col: number,
+  endCol: number,
+  fallback: string,
+): {
+  readonly excerpt: string;
+  readonly excerptSpan?: { readonly start: number; readonly end: number };
+} => {
+  const lineText = lines[line1Based - 1];
+  if (lineText === undefined) {
+    return { excerpt: singleLineSnippet(fallback) };
+  }
+  const leadingWs = lineText.length - lineText.trimStart().length;
+  const trimmed = lineText.trim();
+  if (trimmed.length === 0) {
+    return { excerpt: singleLineSnippet(fallback) };
+  }
+  let excerpt = "";
+  let spanStart = -1;
+  let spanEnd = -1;
+  let inWs = false;
+  for (let i = leadingWs; i < leadingWs + trimmed.length; i++) {
+    if (i === col) spanStart = excerpt.length;
+    const ch = lineText[i]!;
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      if (!inWs) {
+        excerpt += " ";
+        inWs = true;
+      }
+    } else {
+      excerpt += ch;
+      inWs = false;
+    }
+    if (i + 1 === endCol) spanEnd = excerpt.length;
+  }
+  if (spanStart >= 0 && spanEnd > spanStart && spanEnd <= excerpt.length) {
+    if (excerpt.length <= 120) {
+      return { excerpt, excerptSpan: { start: spanStart, end: spanEnd } };
+    }
+    const winStart = Math.max(0, Math.min(spanStart - 24, excerpt.length - 118));
+    const winEnd = Math.min(excerpt.length, winStart + 118);
+    const prefix = winStart > 0 ? "…" : "";
+    const suffix = winEnd < excerpt.length ? "…" : "";
+    return {
+      excerpt: `${prefix}${excerpt.slice(winStart, winEnd)}${suffix}`,
+      excerptSpan: {
+        start: spanStart - winStart + prefix.length,
+        end: spanEnd - winStart + prefix.length,
+      },
+    };
+  }
+  return { excerpt: singleLineSnippet(trimmed) };
+};
+
+const unwrapExpr = (node: OutlineSyntaxNode | null): OutlineSyntaxNode | null => {
+  let cur = unwrapSyntaxExpression(node);
+  while (cur) {
+    if (EXTRA_UNWRAP_TYPES.has(cur.type)) {
+      const inner =
+        cur.childForFieldName("argument") ??
+        cur.childForFieldName("value") ??
+        cur.namedChildren[0] ??
+        null;
+      if (!inner || inner.id === cur.id) break;
+      cur = unwrapSyntaxExpression(inner);
+      continue;
+    }
+    if (CALL_NODE_TYPES.has(cur.type)) {
+      const inner = unwrapTransparentCall(cur);
+      if (inner && inner.id !== cur.id) {
+        cur = unwrapSyntaxExpression(inner);
+        continue;
+      }
+    }
+    break;
+  }
+  return cur;
+};
+
+const unwrapSingleLhs = (node: OutlineSyntaxNode | null): OutlineSyntaxNode | null => {
+  let cur = unwrapExpr(node);
+  while (
+    cur &&
+    (cur.type === "expression_list" || cur.type === "pattern_list") &&
+    cur.namedChildren.length === 1
+  ) {
+    cur = unwrapExpr(cur.namedChildren[0] ?? null);
+  }
+  return cur;
+};
+const isRubyClosureBlock = (node: OutlineSyntaxNode): boolean => {
+  if (node.type !== "block") return false;
+  const parent = node.parent;
+  if (!parent || !CALL_NODE_TYPES.has(parent.type)) return false;
+  return node.namedChildren.some((c) => c?.type === "block_parameters");
+};
+
+const isFunctionNode = (node: OutlineSyntaxNode): boolean =>
+  FUNCTION_NODE_TYPES.has(node.type) || isRubyClosureBlock(node);
+
+const findEnclosingFunction = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  let cur: OutlineSyntaxNode | null = node.parent;
+  while (cur) {
+    if (isFunctionNode(cur)) return cur;
+    cur = cur.parent;
+  }
+  return null;
+};
+
+const findEnclosingClass = (node: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  let cur: OutlineSyntaxNode | null = node.parent;
+  while (cur) {
+    if (CLASS_CONTAINER_TYPES.has(cur.type)) return cur;
+    cur = cur.parent;
+  }
+  return null;
+};
+
+const getClassName = (classNode: OutlineSyntaxNode): string | undefined => {
+  const nameNode =
+    classNode.childForFieldName("name") ?? classNode.childForFieldName("type") ?? null;
+  if (!nameNode) return undefined;
+  const raw = nameNode.text.trim();
+  // Strip generic args (`Foo<T>` -> `Foo`) or pointer markers (`*Foo` -> `Foo`)
+  const m = /[\p{L}_$][\p{L}\p{N}_$]*/u.exec(raw);
+  return m?.[0];
+};
+
+const getGoReceiverInfo = (
+  fnNode: OutlineSyntaxNode,
+): { receiverVar?: string; receiverType?: string } => {
+  const recvField = fnNode.childForFieldName("receiver");
+  if (!recvField) return {};
+  // `receiver: (parameter_list (parameter_declaration name: (identifier) type: ...))`
+  let receiverVar: string | undefined;
+  let receiverType: string | undefined;
+  const walk = (n: OutlineSyntaxNode): void => {
+    if (n.type === "parameter_declaration") {
+      const nameNode = n.childForFieldName("name");
+      if (nameNode) receiverVar = nameNode.text.trim();
+      const typeNode = n.childForFieldName("type");
+      if (typeNode) {
+        const m = /[\p{L}_$][\p{L}\p{N}_$]*/u.exec(typeNode.text.trim());
+        if (m) receiverType = m[0];
+      }
+      return;
+    }
+    for (const c of n.namedChildren) {
+      if (c) walk(c);
+    }
+  };
+  walk(recvField);
+  return { receiverVar, receiverType };
+};
+
+const getFunctionNameAndKind = (
+  fnNode: OutlineSyntaxNode,
+): {
+  name: string;
+  kind: DefinitionCandidateKind;
+  nameNode: OutlineSyntaxNode | null;
+  isMethod: boolean;
+  className?: string;
+} => {
+  const enclosingClass = findEnclosingClass(fnNode);
+  const goRecv = getGoReceiverInfo(fnNode);
+  const className = enclosingClass ? getClassName(enclosingClass) : goRecv.receiverType;
+  const isMethod =
+    Boolean(enclosingClass) ||
+    Boolean(goRecv.receiverType) ||
+    fnNode.type === "method_definition" ||
+    fnNode.type === "method_declaration" ||
+    fnNode.type === "method" ||
+    fnNode.type === "singleton_method" ||
+    fnNode.type === "constructor_declaration" ||
+    fnNode.type === "init_declaration";
+
+  const directName = fnNode.childForFieldName("name");
+  if (directName) {
+    return {
+      name: directName.text.trim(),
+      kind: isMethod ? "method" : "function",
+      nameNode: directName,
+      isMethod,
+      className,
+    };
+  }
+
+  // Anonymous arrow/function assigned to variable or property (`const fn = () => {}`)
+  const parent = fnNode.parent;
+  if (parent) {
+    if (
+      parent.type === "variable_declarator" ||
+      parent.type === "pair" ||
+      parent.type === "assignment"
+    ) {
+      const lhs =
+        parent.childForFieldName("name") ??
+        parent.childForFieldName("key") ??
+        parent.childForFieldName("left");
+      if (lhs && IDENT_LEAF_TYPES.has(lhs.type)) {
+        return {
+          name: lhs.text.trim(),
+          kind: isMethod ? "method" : "function",
+          nameNode: lhs,
+          isMethod,
+          className,
+        };
+      }
+    }
+  }
+
+  return {
+    name: "<anonymous>",
+    kind: isMethod ? "method" : "function",
+    nameNode: null,
+    isMethod,
+    className,
+  };
+};
+
+const extractEnclosingSymbol = (node: OutlineSyntaxNode): RabbitHoleEnclosingSymbol | undefined => {
+  const fnNode = findEnclosingFunction(node);
+  if (fnNode) {
+    const info = getFunctionNameAndKind(fnNode);
+    if (info.name !== "<anonymous>") {
+      return {
+        name: info.name,
+        kind: info.kind,
+        startLine: fnNode.startPosition.row + 1,
+        endLine: Math.max(fnNode.startPosition.row + 1, nodeEndLine(fnNode)),
+      };
+    }
+  }
+  const classNode = findEnclosingClass(node);
+  if (classNode) {
+    const name = getClassName(classNode);
+    if (name) {
+      return {
+        name,
+        kind: "class",
+        startLine: classNode.startPosition.row + 1,
+        endLine: Math.max(classNode.startPosition.row + 1, nodeEndLine(classNode)),
+      };
+    }
+  }
+  return undefined;
+};
+
+/* ------------------------------------------------------------------ *
+ * Function parameter & pattern binding extraction                    *
+ * ------------------------------------------------------------------ */
+
+interface ExtractedBinding {
+  readonly name: string;
+  readonly node: OutlineSyntaxNode;
+  readonly propName?: string;
+  readonly isRest?: boolean;
+}
+
+interface ExtractedParam {
+  readonly index: number; // 0-based non-receiver parameter index
+  readonly rawNode: OutlineSyntaxNode;
+  readonly bindings: ExtractedBinding[];
+  readonly isRest: boolean;
+  readonly isObjectPattern: boolean;
+  readonly isDictRest: boolean;
+  readonly isConstructorProperty: boolean;
+}
+
+const isConstructorPropertyParam = (
+  paramNode: OutlineSyntaxNode,
+  fnNode: OutlineSyntaxNode,
+): boolean => {
+  const fnName = fnNode.childForFieldName("name")?.text.trim();
+  if (fnName !== "constructor" && fnNode.type !== "constructor_declaration") return false;
+  if (!paramNode.children) return false;
+  for (const child of paramNode.children) {
+    if (!child) continue;
+    if (child.type === "accessibility_modifier" || child.type === "override_modifier") return true;
+    if (child.isNamed === false && RECEIVER_MODIFIER_TOKENS.has(child.type)) return true;
+  }
+  return false;
+};
+
+const collectPatternBindings = (
+  node: OutlineSyntaxNode,
+  out: ExtractedBinding[],
+  propName?: string,
+  isRest = false,
+): void => {
+  if (
+    node.type === "type_annotation" ||
+    node.type === "type_parameters" ||
+    node.type === "type_identifier"
+  ) {
+    return;
+  }
+  if (node.type === "variable_name") {
+    out.push({
+      name: node.text.trim(),
+      node,
+      ...(propName ? { propName } : {}),
+      ...(isRest ? { isRest } : {}),
+    });
+    return;
+  }
+  if (IDENT_LEAF_TYPES.has(node.type)) {
+    const name = node.text.trim();
+    if (name && IDENT_TEXT_RE.test(name)) {
+      out.push({ name, node, ...(propName ? { propName } : {}), ...(isRest ? { isRest } : {}) });
+    }
+    return;
+  }
+  if (node.type === "pair_pattern" || node.type === "field_pattern") {
+    const keyNode = node.childForFieldName("key") ?? node.childForFieldName("name");
+    const valNode = node.childForFieldName("value") ?? node.childForFieldName("pattern");
+    const keyName = keyNode?.text.trim();
+    if (valNode) {
+      collectPatternBindings(valNode, out, keyName, isRest);
+    }
+    return;
+  }
+  if (node.type === "object_assignment_pattern" || node.type === "assignment_pattern") {
+    const left = node.childForFieldName("left") ?? node.namedChildren[0];
+    if (left) collectPatternBindings(left, out, propName, isRest);
+    return;
+  }
+  if (
+    node.type === "rest_pattern" ||
+    node.type === "list_splat_pattern" ||
+    node.type === "dictionary_splat_pattern" ||
+    node.type === "splat_pattern"
+  ) {
+    for (const c of node.namedChildren) {
+      if (c) collectPatternBindings(c, out, propName, true);
+    }
+    return;
+  }
+  if (OBJECT_PATTERN_TYPES.has(node.type)) {
+    for (const c of node.namedChildren) {
+      if (!c) continue;
+      if (
+        c.type === "shorthand_property_identifier_pattern" ||
+        c.type === "field_identifier" ||
+        c.type === "identifier"
+      ) {
+        const name = c.text.trim();
+        out.push({ name, node: c, propName: name });
+      } else {
+        collectPatternBindings(c, out, undefined, isRest);
+      }
+    }
+    return;
+  }
+  if (PATTERN_CONTAINER_TYPES.has(node.type)) {
+    for (const c of node.namedChildren) {
+      if (c) collectPatternBindings(c, out, undefined, isRest);
+    }
+    return;
+  }
+  if (PARAM_WRAPPER_TYPES.has(node.type)) {
+    const patternOrName = node.childForFieldName("pattern") ?? node.childForFieldName("name");
+    if (patternOrName) {
+      collectPatternBindings(
+        patternOrName,
+        out,
+        propName,
+        isRest ||
+          node.type.includes("rest") ||
+          node.type.includes("splat") ||
+          node.type.includes("variadic"),
+      );
+      return;
+    }
+    // Fallback for wrappers like Python `typed_parameter` (`x: int`) where name has no field name
+    const typeField = node.childForFieldName("type");
+    for (const c of node.namedChildren) {
+      if (!c || (typeField && c.id === typeField.id)) continue;
+      if (
+        c.type === "type" ||
+        c.type === "type_annotation" ||
+        c.type === "accessibility_modifier" ||
+        c.type === "override_modifier"
+      ) {
+        continue;
+      }
+      collectPatternBindings(
+        c,
+        out,
+        propName,
+        isRest ||
+          node.type.includes("rest") ||
+          node.type.includes("splat") ||
+          node.type.includes("variadic"),
+      );
+      if (out.length > 0) return;
+    }
+    return;
+  }
+};
+
+const isReceiverParameterNode = (
+  paramNode: OutlineSyntaxNode,
+  bindings: readonly ExtractedBinding[],
+): boolean => {
+  if (paramNode.type === "self_parameter") return true;
+  if (bindings.length === 1 && RECEIVER_IDENT_NAMES.has(bindings[0]!.name)) return true;
+  return false;
+};
+
+const extractFunctionParams = (fnNode: OutlineSyntaxNode): ExtractedParam[] => {
+  let paramsContainer =
+    fnNode.childForFieldName("parameters") ??
+    fnNode.childForFieldName("formal_parameters") ??
+    fnNode.childForFieldName("parameter");
+
+  if (!paramsContainer) {
+    for (const c of fnNode.namedChildren) {
+      if (c && PARAM_LIST_NODE_TYPES.has(c.type)) {
+        paramsContainer = c;
+        break;
+      }
+    }
+  }
+  if (!paramsContainer) return [];
+
+  // Single-parameter arrow function without parens (`x => x + 1`)
+  const rawNodes: OutlineSyntaxNode[] = PARAM_LIST_NODE_TYPES.has(paramsContainer.type)
+    ? paramsContainer.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null)
+    : [paramsContainer];
+
+  const result: ExtractedParam[] = [];
+  let idx = 0;
+
+  for (const rawNode of rawNodes) {
+    if (
+      rawNode.type === "comment" ||
+      rawNode.type === "line_comment" ||
+      rawNode.type === "block_comment" ||
+      rawNode.type === "positional_separator" ||
+      rawNode.type === "keyword_separator"
+    ) {
+      continue;
+    }
+    // Handle multi-name parameter declarations (e.g. Go `func foo(a, b string)`)
+    const nameField = rawNode.childForFieldName("name");
+    if (rawNode.type === "parameter_declaration" && nameField) {
+      const typeField = rawNode.childForFieldName("type");
+      const multiNames = rawNode.namedChildren.filter(
+        (c): c is OutlineSyntaxNode =>
+          c !== null && IDENT_LEAF_TYPES.has(c.type) && (!typeField || !isNodeWithin(c, typeField)),
+      );
+      if (multiNames.length > 1) {
+        for (const nameNode of multiNames) {
+          const bindings: ExtractedBinding[] = [{ name: nameNode.text.trim(), node: nameNode }];
+          if (idx === 0 && isReceiverParameterNode(rawNode, bindings)) continue;
+          result.push({
+            index: idx++,
+            rawNode,
+            bindings,
+            isRest: false,
+            isObjectPattern: false,
+            isDictRest: false,
+            isConstructorProperty: false,
+          });
+        }
+        continue;
+      }
+    }
+
+    const hasObjectPattern = (n: OutlineSyntaxNode): boolean => {
+      if (OBJECT_PATTERN_TYPES.has(n.type)) return true;
+      if (
+        PARAM_WRAPPER_TYPES.has(n.type) ||
+        n.type === "assignment_pattern" ||
+        n.type === "object_assignment_pattern"
+      ) {
+        const inner =
+          n.childForFieldName("pattern") ??
+          n.childForFieldName("left") ??
+          n.childForFieldName("name") ??
+          n.namedChildren[0];
+        return inner ? hasObjectPattern(inner) : false;
+      }
+      return false;
+    };
+
+    const bindings: ExtractedBinding[] = [];
+    collectPatternBindings(rawNode, bindings);
+    if (bindings.length === 0 && rawNode.type !== "self_parameter") continue;
+    if (idx === 0 && isReceiverParameterNode(rawNode, bindings)) {
+      continue;
+    }
+    const isObjectPattern = hasObjectPattern(rawNode);
+    const isDictRest =
+      rawNode.type === "dictionary_splat_pattern" ||
+      rawNode.type === "hash_splat_parameter" ||
+      (rawNode.type === "typed_default_parameter" &&
+        rawNode.namedChildren.some((c) => c?.type === "dictionary_splat_pattern")) ||
+      (rawNode.type === "typed_parameter" &&
+        rawNode.namedChildren.some((c) => c?.type === "dictionary_splat_pattern"));
+    const isRest =
+      (!isObjectPattern && bindings.some((b) => b.isRest)) ||
+      rawNode.type.includes("rest") ||
+      rawNode.type.includes("splat") ||
+      rawNode.type.includes("variadic");
+    result.push({
+      index: idx++,
+      rawNode,
+      bindings,
+      isRest,
+      isObjectPattern,
+      isDictRest,
+      isConstructorProperty: isConstructorPropertyParam(rawNode, fnNode),
+    });
+  }
+
+  return result;
+};
+
+/* ------------------------------------------------------------------ *
+ * Member access & receiver field inspection                          *
+ * ------------------------------------------------------------------ */
+
+const getMemberParts = (
+  memberNode: OutlineSyntaxNode,
+): { objectNode: OutlineSyntaxNode | null; propNode: OutlineSyntaxNode | null } => {
+  const objectNode =
+    memberNode.childForFieldName("object") ??
+    memberNode.childForFieldName("value") ??
+    memberNode.childForFieldName("operand") ??
+    memberNode.childForFieldName("argument") ??
+    memberNode.childForFieldName("receiver") ??
+    memberNode.childForFieldName("path") ??
+    memberNode.childForFieldName("scope") ??
+    memberNode.namedChildren[0] ??
+    null;
+  const propNode =
+    memberNode.childForFieldName("property") ??
+    memberNode.childForFieldName("field") ??
+    memberNode.childForFieldName("attribute") ??
+    memberNode.childForFieldName("name") ??
+    memberNode.childForFieldName("index") ??
+    memberNode.namedChildren[memberNode.namedChildren.length - 1] ??
+    null;
+  return { objectNode, propNode };
+};
+
+const getEnclosingReceiverNames = (node: OutlineSyntaxNode): ReadonlySet<string> => {
+  const fnNode = isFunctionNode(node) ? node : findEnclosingFunction(node);
+  if (!fnNode) return RECEIVER_IDENT_NAMES;
+  const goRecv = getGoReceiverInfo(fnNode);
+  if (!goRecv.receiverVar) return RECEIVER_IDENT_NAMES;
+  return new Set([...RECEIVER_IDENT_NAMES, goRecv.receiverVar]);
+};
+
+interface ReceiverFieldAccess {
+  readonly fieldName: string;
+  readonly fieldNode: OutlineSyntaxNode;
+  readonly accessNode: OutlineSyntaxNode;
+  readonly isWrite: boolean;
+  readonly writeAssignNode?: OutlineSyntaxNode;
+}
+
+const isAssignmentLhs = (
+  node: OutlineSyntaxNode,
+): { isWrite: boolean; assignNode?: OutlineSyntaxNode } => {
+  let cur: OutlineSyntaxNode | null = node;
+  while (cur && cur.parent) {
+    const p: OutlineSyntaxNode = cur.parent;
+    if (ASSIGN_DECL_TYPES.has(p.type)) {
+      const lhs =
+        p.childForFieldName("left") ??
+        p.childForFieldName("name") ??
+        p.childForFieldName("pattern") ??
+        p.childForFieldName("declarator");
+      if (lhs && (lhs.id === cur.id || isNodeWithin(node, lhs))) {
+        return { isWrite: true, assignNode: p };
+      }
+      return { isWrite: false };
+    }
+    if (p.type === "pattern_list" || p.type === "expression_list") {
+      cur = p;
+      continue;
+    }
+    break;
+  }
+  return { isWrite: false };
+};
+
+const extractReceiverFieldAccess = (
+  node: OutlineSyntaxNode,
+  receiverNames: ReadonlySet<string>,
+): ReceiverFieldAccess | null => {
+  if (node.type === "instance_variable") {
+    const fieldName = node.text.trim().replace(/^@+/, "");
+    if (!fieldName) return null;
+    const { isWrite, assignNode } = isAssignmentLhs(node);
+    return {
+      fieldName,
+      fieldNode: node,
+      accessNode: node,
+      isWrite,
+      writeAssignNode: assignNode,
+    };
+  }
+  const parent = node.parent;
+  if (!parent || !MEMBER_NODE_TYPES.has(parent.type)) return null;
+  const { objectNode, propNode } = getMemberParts(parent);
+  if (!objectNode || !propNode || propNode.id !== node.id) return null;
+  const objText = objectNode.text.trim().replace(/^\$/, "");
+  if (!receiverNames.has(objText)) return null;
+  const fieldName = propNode.text.trim();
+  if (!fieldName) return null;
+  const { isWrite, assignNode } = isAssignmentLhs(parent);
+  return {
+    fieldName,
+    fieldNode: propNode,
+    accessNode: parent,
+    isWrite,
+    writeAssignNode: assignNode,
+  };
+};
+
+/* ------------------------------------------------------------------ *
+ * Call expression inspection                                         *
+ * ------------------------------------------------------------------ */
+
+interface CallParts {
+  readonly calleeNode: OutlineSyntaxNode;
+  readonly calleeIdentNode: OutlineSyntaxNode;
+  readonly calleeName: string;
+  readonly isMethodCall: boolean;
+  readonly receiverNode: OutlineSyntaxNode | null;
+  readonly argsContainer: OutlineSyntaxNode | null;
+  readonly argNodes: OutlineSyntaxNode[];
+}
+
+const extractCalleeParts = (callNode: OutlineSyntaxNode): CallParts | null => {
+  let calleeNode =
+    callNode.childForFieldName("function") ??
+    callNode.childForFieldName("constructor") ??
+    callNode.childForFieldName("method") ??
+    callNode.childForFieldName("name") ??
+    callNode.childForFieldName("type") ??
+    null;
+
+  // Java `method_invocation` has `object` + `name` directly on `callNode`
+  const directObject =
+    callNode.childForFieldName("object") ?? callNode.childForFieldName("receiver");
+  if (!calleeNode) {
+    calleeNode = callNode.namedChildren[0] ?? null;
+  }
+  if (!calleeNode) return null;
+
+  let calleeIdentNode: OutlineSyntaxNode = calleeNode;
+  let receiverNode: OutlineSyntaxNode | null = directObject;
+  let isMethodCall = Boolean(directObject);
+
+  if (MEMBER_NODE_TYPES.has(calleeNode.type)) {
+    const { objectNode, propNode } = getMemberParts(calleeNode);
+    if (propNode) {
+      calleeIdentNode = propNode;
+      receiverNode = objectNode;
+      isMethodCall = true;
+    }
+  } else if (calleeNode.type === "generic_type" || calleeNode.type === "scoped_type_identifier") {
+    const base = calleeNode.namedChildren[0];
+    if (base) calleeIdentNode = base;
+  }
+
+  const calleeName = calleeIdentNode.text.trim();
+  if (!calleeName) return null;
+
+  let argsContainer = callNode.childForFieldName("arguments");
+  if (!argsContainer) {
+    for (const c of callNode.namedChildren) {
+      if (
+        c &&
+        (c.type === "arguments" || c.type === "argument_list" || c.type === "value_arguments")
+      ) {
+        argsContainer = c;
+        break;
+      }
+    }
+  }
+
+  const argNodes: OutlineSyntaxNode[] = [];
+  if (argsContainer) {
+    for (const c of argsContainer.namedChildren) {
+      if (!c) continue;
+      if (c.type === "comment" || c.type === "line_comment" || c.type === "block_comment") continue;
+      argNodes.push(c);
+    }
+  }
+
+  return {
+    calleeNode,
+    calleeIdentNode,
+    calleeName,
+    isMethodCall,
+    receiverNode,
+    argsContainer,
+    argNodes,
+  };
+};
+
+const extractKeywordArgParts = (
+  argNode: OutlineSyntaxNode,
+): { keywordName?: string; valueNode: OutlineSyntaxNode } => {
+  if (KEYWORD_ARG_TYPES.has(argNode.type)) {
+    const nameNode = argNode.childForFieldName("name");
+    const valueNode =
+      argNode.childForFieldName("value") ??
+      argNode.childForFieldName("expression") ??
+      argNode.namedChildren[argNode.namedChildren.length - 1] ??
+      argNode;
+    const keywordName = nameNode?.text.trim();
+    return { ...(keywordName ? { keywordName } : {}), valueNode };
+  }
+  // Ruby keyword arg inside argument_list: `(pair key: ... value: ...)`
+  if (argNode.type === "pair" && argNode.parent?.type === "argument_list") {
+    const keyNode = argNode.childForFieldName("key");
+    const valNode = argNode.childForFieldName("value");
+    if (keyNode && valNode) {
+      const keywordName = keyNode.text.trim().replace(/^:/, "").replace(/:$/, "");
+      return { keywordName, valueNode: valNode };
+    }
+  }
+  return { valueNode: argNode };
+};
+
+const unwrapTransparentCall = (callNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  const parts = extractCalleeParts(callNode);
+  if (!parts) return null;
+  if (parts.isMethodCall) {
+    if (UNWRAP_CALL_METHODS.has(parts.calleeName) && parts.receiverNode) {
+      return parts.receiverNode;
+    }
+    if (
+      parts.calleeName === "resolve" &&
+      parts.receiverNode?.text.trim() === "Promise" &&
+      parts.argNodes.length >= 1
+    ) {
+      return parts.argNodes[0]!;
+    }
+    return null;
+  }
+  if (WRAPPER_CALL_NAMES.has(parts.calleeName) && parts.argNodes.length >= 1) {
+    return parts.argNodes[0]!;
+  }
+  return null;
+};
+
+interface ForLoopInfo {
+  readonly loopNode: OutlineSyntaxNode;
+  readonly lhs: OutlineSyntaxNode;
+  readonly rhs: OutlineSyntaxNode;
+  readonly allBindings: ExtractedBinding[];
+  readonly valueBinding: ExtractedBinding | null;
+}
+
+const extractForLoopInfo = (node: OutlineSyntaxNode): ForLoopInfo | null => {
+  let target: OutlineSyntaxNode = node;
+  if (FOR_LOOP_NODE_TYPES.has(node.type)) {
+    const rangeChild = node.namedChildren.find((c) => c?.type === "range_clause") ?? null;
+    if (rangeChild) target = rangeChild;
+  } else if (node.type !== "range_clause") {
+    return null;
+  }
+
+  const lhs =
+    target.childForFieldName("left") ??
+    target.childForFieldName("pattern") ??
+    target.childForFieldName("name");
+  const rhs = target.childForFieldName("right") ?? target.childForFieldName("value");
+  if (!lhs || !rhs) return null;
+
+  const allBindings: ExtractedBinding[] = [];
+  collectPatternBindings(lhs, allBindings);
+  if (allBindings.length === 0) return null;
+
+  const nonWildcard = allBindings.filter((b) => b.name !== "_");
+  const valueBinding =
+    nonWildcard.length >= 2 && allBindings.length >= 2
+      ? nonWildcard[nonWildcard.length - 1]!
+      : (nonWildcard[0] ?? null);
+
+  return { loopNode: node, lhs, rhs, allBindings, valueBinding };
+};
+
+const unwrapIterableExpr = (exprNode: OutlineSyntaxNode | null): OutlineSyntaxNode | null => {
+  let cur = unwrapExpr(exprNode);
+  while (cur && CALL_NODE_TYPES.has(cur.type)) {
+    const parts = extractCalleeParts(cur);
+    if (!parts) break;
+    if (
+      parts.isMethodCall &&
+      ITERATOR_ADAPTER_METHODS.has(parts.calleeName) &&
+      parts.receiverNode
+    ) {
+      cur = unwrapExpr(parts.receiverNode);
+      continue;
+    }
+    if (
+      !parts.isMethodCall &&
+      ITERABLE_WRAPPER_FNS.has(parts.calleeName) &&
+      parts.argNodes.length >= 1
+    ) {
+      cur = unwrapExpr(parts.argNodes[0]!);
+      continue;
+    }
+    if (
+      parts.isMethodCall &&
+      parts.receiverNode?.text.trim() === "Object" &&
+      (parts.calleeName === "values" ||
+        parts.calleeName === "keys" ||
+        parts.calleeName === "entries") &&
+      parts.argNodes.length >= 1
+    ) {
+      cur = unwrapExpr(parts.argNodes[0]!);
+      continue;
+    }
+    break;
+  }
+  return cur;
+};
+
+interface NominalTypeInfo {
+  readonly name: string;
+  readonly node: OutlineSyntaxNode;
+}
+
+const extractNominalTypeInfo = (typeNode: OutlineSyntaxNode | null): NominalTypeInfo | null => {
+  if (!typeNode) return null;
+  if (
+    typeNode.type === "type_annotation" ||
+    typeNode.type === "type" ||
+    typeNode.type === "pointer_type" ||
+    typeNode.type === "reference_type" ||
+    typeNode.type === "nullable_type" ||
+    typeNode.type === "optional_type" ||
+    typeNode.type === "parenthesized_type" ||
+    typeNode.type === "type_arguments"
+  ) {
+    const inner =
+      typeNode.childForFieldName("type") ??
+      typeNode.namedChildren.find(
+        (c) => c !== null && c.type !== "lifetime" && c.type !== "mutable_specifier",
+      ) ??
+      null;
+    return extractNominalTypeInfo(inner);
+  }
+  if (
+    typeNode.type === "generic_type" ||
+    typeNode.type === "type_application" ||
+    typeNode.type === "subscript" ||
+    typeNode.type === "subscript_expression"
+  ) {
+    const base =
+      typeNode.childForFieldName("name") ??
+      typeNode.childForFieldName("type") ??
+      typeNode.childForFieldName("value") ??
+      typeNode.namedChildren[0] ??
+      null;
+    const args =
+      typeNode.childForFieldName("type_arguments") ??
+      typeNode.childForFieldName("subscript") ??
+      typeNode.namedChildren[1] ??
+      null;
+    const baseInfo = extractNominalTypeInfo(base);
+    if (baseInfo && UNWRAP_TYPE_WRAPPERS.has(baseInfo.name) && args) {
+      const innerArg = args.namedChildren.find((c) => c !== null) ?? args;
+      const unwrapped = extractNominalTypeInfo(innerArg);
+      if (unwrapped) return unwrapped;
+    }
+    return baseInfo;
+  }
+  if (typeNode.type === "union_type" || typeNode.type === "intersection_type") {
+    for (const c of typeNode.namedChildren) {
+      if (!c) continue;
+      const hit = extractNominalTypeInfo(c);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (
+    typeNode.type === "scoped_type_identifier" ||
+    typeNode.type === "qualified_identifier" ||
+    MEMBER_NODE_TYPES.has(typeNode.type)
+  ) {
+    const last =
+      typeNode.childForFieldName("name") ??
+      typeNode.childForFieldName("property") ??
+      typeNode.namedChildren[typeNode.namedChildren.length - 1] ??
+      null;
+    return extractNominalTypeInfo(last);
+  }
+  if (IDENT_LEAF_TYPES.has(typeNode.type)) {
+    const txt = typeNode.text.trim();
+    if (/^[A-Z][\p{L}\p{N}_$]*$/u.test(txt)) {
+      return { name: txt, node: typeNode };
+    }
+  }
+  return null;
+};
+
+const extractReceiverTypeFromDeclNode = (declNode: OutlineSyntaxNode): NominalTypeInfo | null => {
+  const parent = declNode.parent;
+  if (!parent) return null;
+
+  // 1. Type annotation on parameter or variable declaration
+  const typeCandidates: (OutlineSyntaxNode | null)[] = [
+    parent.childForFieldName("type"),
+    parent.parent?.type === "local_variable_declaration" ||
+    parent.parent?.type === "field_declaration" ||
+    parent.parent?.type === "variable_declaration"
+      ? parent.parent.childForFieldName("type")
+      : null,
+  ];
+  for (const tc of typeCandidates) {
+    if (tc) {
+      const info = extractNominalTypeInfo(tc);
+      if (info) return info;
+    }
+  }
+
+  // 2. Constructor / factory initializer on enclosing declaration/assignment
+  let assignNode: OutlineSyntaxNode | null = null;
+  if (ASSIGN_DECL_TYPES.has(parent.type)) {
+    assignNode = parent;
+  } else if (
+    (parent.type === "expression_list" || parent.type === "pattern_list") &&
+    parent.parent &&
+    ASSIGN_DECL_TYPES.has(parent.parent.type)
+  ) {
+    assignNode = parent.parent;
+  }
+
+  if (assignNode) {
+    const rhs =
+      assignNode.childForFieldName("value") ??
+      assignNode.childForFieldName("right") ??
+      assignNode.namedChildren[assignNode.namedChildren.length - 1] ??
+      null;
+    if (rhs && !isNodeWithin(declNode, rhs)) {
+      const init = unwrapExpr(rhs);
+      if (init && NEW_EXPR_NODE_TYPES.has(init.type)) {
+        const ctor =
+          init.childForFieldName("constructor") ??
+          init.childForFieldName("type") ??
+          init.namedChildren[0] ??
+          null;
+        return extractNominalTypeInfo(ctor);
+      }
+      if (init && CALL_NODE_TYPES.has(init.type)) {
+        const parts = extractCalleeParts(init);
+        if (parts && !parts.isMethodCall && /^[A-Z]/.test(parts.calleeName)) {
+          if (
+            parts.calleeName.startsWith("New") &&
+            parts.calleeName.length > 3 &&
+            /^[A-Z]/.test(parts.calleeName[3]!)
+          ) {
+            return { name: parts.calleeName.slice(3), node: parts.calleeIdentNode };
+          }
+          return { name: parts.calleeName, node: parts.calleeIdentNode };
+        }
+        if (
+          parts &&
+          parts.isMethodCall &&
+          parts.receiverNode &&
+          FACTORY_METHOD_NAMES.has(parts.calleeName)
+        ) {
+          return extractNominalTypeInfo(parts.receiverNode);
+        }
+      }
+    }
+  }
+
+  return null;
+};
+
+/* ------------------------------------------------------------------ *
+ * Scope resolution (ScopeTree when available, lexical fallback else) *
+ * ------------------------------------------------------------------ */
+
+interface ResolvedScopeBinding {
+  readonly name: string;
+  readonly declNodes: readonly OutlineSyntaxNode[];
+  readonly searchRoot: OutlineSyntaxNode;
+  readonly isParameter: boolean;
+  readonly paramIndex?: number;
+  readonly isConstructorProperty?: boolean;
+  readonly isImport: boolean;
+  readonly scopeNode?: ScopeNode;
+  readonly scopeTree?: ScopeTree;
+}
+
+const findInnermostScopeNode = (scopeTree: ScopeTree, node: OutlineSyntaxNode): ScopeNode => {
+  let cur: OutlineSyntaxNode | null = node;
+  while (cur) {
+    const found = scopeTree.scopeBySyntaxId.get(cur.id);
+    if (found) return found;
+    cur = scopeTree.parentById.get(cur.id) ?? cur.parent;
+  }
+  return scopeTree.rootScope;
+};
+
+const findMatchingParamIndex = (
+  fnNode: OutlineSyntaxNode,
+  declNode: OutlineSyntaxNode,
+): { paramIndex: number; isConstructorProperty: boolean } | null => {
+  const params = extractFunctionParams(fnNode);
+  for (const p of params) {
+    if (
+      p.rawNode.id === declNode.id ||
+      isNodeWithin(declNode, p.rawNode) ||
+      p.bindings.some((b) => b.node.id === declNode.id)
+    ) {
+      return { paramIndex: p.index, isConstructorProperty: p.isConstructorProperty };
+    }
+  }
+  return null;
+};
+
+const resolveWithScopeTree = (
+  scopeTree: ScopeTree,
+  targetNode: OutlineSyntaxNode,
+): ResolvedScopeBinding | null => {
+  const identName = targetNode.text.trim();
+  if (!identName || !IDENT_TEXT_RE.test(identName)) return null;
+
+  let curScope: ScopeNode | null = findInnermostScopeNode(scopeTree, targetNode);
+  let matchedScope: ScopeNode | null = null;
+  let matchedEntries: ScopeDefinitionEntry[] = [];
+
+  while (curScope) {
+    const entries = curScope.definitions.get(identName);
+    if (entries && entries.length > 0) {
+      matchedScope = curScope;
+      matchedEntries = entries;
+      break;
+    }
+    curScope = curScope.parent;
+  }
+
+  if (!matchedScope || matchedEntries.length === 0) return null;
+
+  const primary = matchedEntries[0]!;
+  const isParameter = matchedEntries.some((e) => e.isParameter);
+  const isImport = matchedEntries.some((e) => e.isImportAlias || e.importMeta !== undefined);
+  let paramIndex: number | undefined;
+  let isConstructorProperty = false;
+
+  if (isParameter) {
+    const fnNode = findEnclosingFunction(primary.node);
+    if (fnNode) {
+      const matched = findMatchingParamIndex(fnNode, primary.node);
+      if (matched) {
+        paramIndex = matched.paramIndex;
+        isConstructorProperty = matched.isConstructorProperty;
+      }
+    }
+  }
+
+  // Keep searchRoot strictly at matchedScope.syntaxNode so block-scoped declarations
+  // never widen into an enclosing function and sweep outer references.
+  const searchRoot = matchedScope.syntaxNode;
+
+  return {
+    name: identName,
+    declNodes: matchedEntries.map((e) => e.node),
+    searchRoot,
+    isParameter,
+    ...(paramIndex !== undefined ? { paramIndex } : {}),
+    isConstructorProperty,
+    isImport,
+    scopeNode: matchedScope,
+    scopeTree,
+  };
+};
+
+/**
+ * Fallback lexical binding resolver for grammars without `ScopeTree` (Go, Rust,
+ * Java, C, C++, C#, Ruby, PHP, Kotlin, Swift, …).
+ */
+const resolveLexicalFallback = (
+  rootNode: OutlineSyntaxNode,
+  targetNode: OutlineSyntaxNode,
+): ResolvedScopeBinding | null => {
+  const identName = targetNode.text.trim();
+  if (!identName || !IDENT_TEXT_RE.test(identName)) return null;
+
+  if (
+    targetNode.parent &&
+    (isFunctionNode(targetNode.parent) || CLASS_CONTAINER_TYPES.has(targetNode.parent.type))
+  ) {
+    const parentName = targetNode.parent.childForFieldName("name");
+    if (parentName && parentName.id === targetNode.id) {
+      const searchRoot =
+        findEnclosingFunction(targetNode.parent) ??
+        findEnclosingClass(targetNode.parent) ??
+        rootNode;
+      return {
+        name: identName,
+        declNodes: [targetNode],
+        searchRoot,
+        isParameter: false,
+        isImport: false,
+      };
+    }
+  }
+
+  // Walk up through enclosing blocks and functions to see if a parameter or local declares `identName`.
+  let cur: OutlineSyntaxNode | null = targetNode;
+  while (cur) {
+    if (isFunctionNode(cur)) {
+      const params = extractFunctionParams(cur);
+      for (const p of params) {
+        const hit = p.bindings.find((b) => b.name === identName);
+        if (hit) {
+          return {
+            name: identName,
+            declNodes: [hit.node],
+            searchRoot: cur,
+            isParameter: true,
+            paramIndex: p.index,
+            isConstructorProperty: p.isConstructorProperty,
+            isImport: false,
+          };
+        }
+      }
+      // Check local declarations directly inside this function (before hitting inner nested functions/blocks)
+      const localDecls = findDeclNodesInContainer(cur, identName, targetNode.startIndex);
+      if (localDecls.length > 0) {
+        return {
+          name: identName,
+          declNodes: localDecls,
+          searchRoot: cur,
+          isParameter: false,
+          isImport: false,
+        };
+      }
+    }
+    if (BLOCK_SCOPE_TYPES.has(cur.type)) {
+      const loopInfo = extractForLoopInfo(cur);
+      if (loopInfo && !isNodeWithin(targetNode, loopInfo.rhs)) {
+        const hit = loopInfo.allBindings.find((b) => b.name === identName);
+        if (hit) {
+          return {
+            name: identName,
+            declNodes: [hit.node],
+            searchRoot: cur,
+            isParameter: false,
+            isImport: false,
+          };
+        }
+      }
+      const blockDecls = findDirectBlockDecls(cur, identName, targetNode.startIndex);
+      if (blockDecls.length > 0) {
+        return {
+          name: identName,
+          declNodes: blockDecls,
+          searchRoot: cur,
+          isParameter: false,
+          isImport: false,
+        };
+      }
+    }
+    cur = cur.parent;
+  }
+
+  const fallbackContainer = findEnclosingFunction(targetNode) ?? rootNode;
+  return {
+    name: identName,
+    declNodes: [],
+    searchRoot: fallbackContainer,
+    isParameter: false,
+    isImport: false,
+  };
+};
+
+const isDeclarationNodeForIdent = (
+  node: OutlineSyntaxNode,
+  identName: string,
+): OutlineSyntaxNode | null => {
+  if (ASSIGN_DECL_TYPES.has(node.type)) {
+    // Only declarations (`var_spec`, `let_declaration`, `variable_declarator`, `short_var_declaration`, `init_declarator`, `property_declaration`)
+    if (
+      node.type === "assignment_expression" ||
+      node.type === "augmented_assignment_expression" ||
+      node.type === "assignment_statement" ||
+      node.type === "augmented_assignment" ||
+      node.type === "compound_assignment_expr" ||
+      node.type === "operator_assignment"
+    ) {
+      return null;
+    }
+    // Python `assignment` can be a local declaration; allow if parent is a statement (`expression_statement`)
+    const lhs =
+      node.childForFieldName("name") ??
+      node.childForFieldName("pattern") ??
+      node.childForFieldName("left") ??
+      node.childForFieldName("declarator");
+    if (lhs) {
+      const found = findIdentInPattern(lhs, identName);
+      if (found) return found;
+    }
+  }
+  return null;
+};
+
+const findIdentInPattern = (
+  node: OutlineSyntaxNode,
+  identName: string,
+): OutlineSyntaxNode | null => {
+  if (IDENT_LEAF_TYPES.has(node.type) && node.text.trim() === identName) return node;
+  if (
+    node.type === "expression_list" ||
+    node.type === "pattern_list" ||
+    PATTERN_CONTAINER_TYPES.has(node.type) ||
+    node.type === "variable_declaration"
+  ) {
+    for (const c of node.namedChildren) {
+      if (!c) continue;
+      const hit = findIdentInPattern(c, identName);
+      if (hit) return hit;
+    }
+  }
+  return null;
+};
+
+const findDirectBlockDecls = (
+  blockNode: OutlineSyntaxNode,
+  identName: string,
+  maxStartIndex: number,
+): OutlineSyntaxNode[] => {
+  const decls: OutlineSyntaxNode[] = [];
+  const loopInfo = extractForLoopInfo(blockNode);
+  if (loopInfo) {
+    for (const b of loopInfo.allBindings) {
+      if (b.name === identName && b.node.startIndex <= maxStartIndex) {
+        decls.push(b.node);
+      }
+    }
+  }
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (n.startIndex > maxStartIndex) return;
+    if (n.id !== blockNode.id && (isFunctionNode(n) || BLOCK_SCOPE_TYPES.has(n.type))) return;
+    const hit = isDeclarationNodeForIdent(n, identName);
+    if (hit) decls.push(hit);
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  for (const c of blockNode.namedChildren) {
+    if (c) visit(c);
+  }
+  return decls;
+};
+
+const findDeclNodesInContainer = (
+  fnNode: OutlineSyntaxNode,
+  identName: string,
+  maxStartIndex: number,
+): OutlineSyntaxNode[] => {
+  const decls: OutlineSyntaxNode[] = [];
+  const fnBodyId =
+    fnNode.childForFieldName("body")?.id ??
+    fnNode.namedChildren.find(
+      (c) =>
+        c !== null &&
+        BLOCK_SCOPE_TYPES.has(c.type) &&
+        !IF_CONTROL_TYPES.has(c.type) &&
+        !FOR_LOOP_NODE_TYPES.has(c.type),
+    )?.id;
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (n.startIndex > maxStartIndex) return;
+    if (
+      n.id !== fnNode.id &&
+      n.id !== fnBodyId &&
+      (isFunctionNode(n) || BLOCK_SCOPE_TYPES.has(n.type))
+    ) {
+      return;
+    }
+    const hit = isDeclarationNodeForIdent(n, identName);
+    if (hit) decls.push(hit);
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(fnNode);
+  return decls;
+};
+
+const isIdentInReferencePosition = (node: OutlineSyntaxNode): boolean => {
+  const parent = node.parent;
+  if (!parent) return true;
+  if (isInNonCodeContext(node) || isInNonValuePosition(node)) return false;
+
+  // Skip member property side (`obj.prop` -> skip `prop` when tracking `obj`!)
+  if (MEMBER_NODE_TYPES.has(parent.type)) {
+    const { objectNode, propNode } = getMemberParts(parent);
+    if (propNode && propNode.id === node.id && objectNode && objectNode.id !== node.id) {
+      return false;
+    }
+  }
+
+  // Skip object literal key (`{ key: value }`)
+  if (OBJECT_PAIR_TYPES.has(parent.type)) {
+    const keyNode = parent.childForFieldName("key") ?? parent.childForFieldName("field");
+    if (keyNode && keyNode.id === node.id) {
+      // Shorthand field initializer (`Config { token }`) IS a value reference!
+      return parent.type === "shorthand_field_initializer";
+    }
+  }
+
+  // Skip keyword argument name (`fn(key=value)`)
+  if (KEYWORD_ARG_TYPES.has(parent.type)) {
+    const nameNode = parent.childForFieldName("name");
+    if (nameNode && nameNode.id === node.id) return false;
+  }
+
+  // Skip function/class declaration name itself unless it matches the tracked decl
+  if (isFunctionNode(parent) || CLASS_CONTAINER_TYPES.has(parent.type)) {
+    const nameNode = parent.childForFieldName("name");
+    if (nameNode && nameNode.id === node.id) return false;
+  }
+
+  return true;
+};
+
+const resolvesToScopeNode = (
+  scopeTree: ScopeTree,
+  node: OutlineSyntaxNode,
+  name: string,
+  targetScopeId: number,
+): boolean => {
+  let cur: ScopeNode | null = findInnermostScopeNode(scopeTree, node);
+  while (cur) {
+    const entries = cur.definitions.get(name);
+    if (entries && entries.length > 0) {
+      return cur.id === targetScopeId;
+    }
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const collectBindingOccurrences = (binding: ResolvedScopeBinding): OutlineSyntaxNode[] => {
+  const out: OutlineSyntaxNode[] = [];
+  const seenIds = new Set<number>();
+  const declIdSet = new Set(binding.declNodes.map((n) => n.id));
+  const { name, scopeTree, scopeNode, searchRoot } = binding;
+
+  const visit = (node: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(node)) return;
+
+    // Respect lexical shadowing
+    if (node.id !== searchRoot.id) {
+      if (scopeTree && scopeNode) {
+        const innerScope = scopeTree.scopeBySyntaxId.get(node.id);
+        if (
+          innerScope &&
+          innerScope.id !== scopeNode.id &&
+          !innerScope.transparent &&
+          innerScope.definitions.has(name)
+        ) {
+          return;
+        }
+      } else {
+        if (isFunctionNode(node)) {
+          const params = extractFunctionParams(node);
+          if (params.some((p) => p.bindings.some((b) => b.name === name))) return;
+          if (findDeclNodesInContainer(node, name, Number.MAX_SAFE_INTEGER).length > 0) return;
+        } else if (BLOCK_SCOPE_TYPES.has(node.type)) {
+          const blockDecls = findDirectBlockDecls(node, name, Number.MAX_SAFE_INTEGER);
+          if (blockDecls.length > 0 && !blockDecls.some((d) => declIdSet.has(d.id))) {
+            return;
+          }
+        }
+      }
+    }
+
+    if (IDENT_LEAF_TYPES.has(node.type) && node.text.trim() === name) {
+      if (
+        declIdSet.has(node.id) ||
+        (isIdentInReferencePosition(node) &&
+          (!scopeTree || !scopeNode || resolvesToScopeNode(scopeTree, node, name, scopeNode.id)))
+      ) {
+        if (!seenIds.has(node.id)) {
+          seenIds.add(node.id);
+          out.push(node);
+        }
+      }
+    }
+
+    for (const c of node.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+
+  visit(searchRoot);
+  out.sort((a, b) => a.startIndex - b.startIndex);
+  return out;
+};
+
+/* ------------------------------------------------------------------ *
+ * Class-wide receiver field search (this.foo / self.foo / @foo)      *
+ * ------------------------------------------------------------------ */
+
+const findAllClassFieldAccesses = (
+  rootNode: OutlineSyntaxNode,
+  enclosingClass: OutlineSyntaxNode | null,
+  goReceiverType: string | undefined,
+  fieldName: string,
+): { access: ReceiverFieldAccess; enclosingFn: OutlineSyntaxNode | null }[] => {
+  const results: { access: ReceiverFieldAccess; enclosingFn: OutlineSyntaxNode | null }[] = [];
+  const containers: OutlineSyntaxNode[] = [];
+
+  if (enclosingClass) {
+    const className = getClassName(enclosingClass);
+    containers.push(enclosingClass);
+    // Include other `impl` blocks for the same Rust struct in the same file
+    if (enclosingClass.type === "impl_item" && className) {
+      for (const c of rootNode.namedChildren) {
+        if (
+          c &&
+          c.id !== enclosingClass.id &&
+          c.type === "impl_item" &&
+          getClassName(c) === className
+        ) {
+          containers.push(c);
+        }
+      }
+    }
+  } else if (goReceiverType) {
+    for (const c of rootNode.namedChildren) {
+      if (
+        c &&
+        c.type === "method_declaration" &&
+        getGoReceiverInfo(c).receiverType === goReceiverType
+      ) {
+        containers.push(c);
+      }
+    }
+  } else {
+    containers.push(rootNode);
+  }
+
+  for (const container of containers) {
+    const visit = (n: OutlineSyntaxNode, currentFn: OutlineSyntaxNode | null): void => {
+      if (isInNonCodeContext(n)) return;
+      if (
+        n.id !== container.id &&
+        (CLASS_CONTAINER_TYPES.has(n.type) || REBINDS_THIS_FUNCTION_TYPES.has(n.type))
+      ) {
+        return;
+      }
+      const nextFn = isFunctionNode(n) ? n : currentFn;
+      const recvNames = nextFn ? getEnclosingReceiverNames(nextFn) : RECEIVER_IDENT_NAMES;
+      if (n.type === "instance_variable") {
+        const acc = extractReceiverFieldAccess(n, recvNames);
+        if (acc && acc.fieldName === fieldName) {
+          results.push({ access: acc, enclosingFn: nextFn });
+        }
+        return;
+      }
+      if (MEMBER_NODE_TYPES.has(n.type)) {
+        const { propNode } = getMemberParts(n);
+        if (propNode && propNode.text.trim() === fieldName) {
+          const acc = extractReceiverFieldAccess(propNode, recvNames);
+          if (acc && acc.fieldName === fieldName) {
+            results.push({ access: acc, enclosingFn: nextFn });
+          }
+        }
+      }
+      for (const c of n.namedChildren) {
+        if (c) visit(c, nextFn);
+      }
+    };
+    visit(container, isFunctionNode(container) ? container : null);
+  }
+
+  results.sort((a, b) => a.access.fieldNode.startIndex - b.access.fieldNode.startIndex);
+  return results;
+};
+
+const getAccessorMethodKind = (
+  fnNode: OutlineSyntaxNode,
+): { kind: "getter" | "setter"; propName: string } | null => {
+  const nameNode = fnNode.childForFieldName("name");
+  const propName = nameNode?.text.trim();
+  if (!propName) return null;
+
+  if (hasAnonymousChild(fnNode, "get")) {
+    return { kind: "getter", propName };
+  }
+  if (hasAnonymousChild(fnNode, "set")) {
+    return { kind: "setter", propName };
+  }
+
+  const parent = fnNode.parent;
+  if (parent && parent.type === "decorated_definition") {
+    for (const c of parent.namedChildren) {
+      if (!c || !isAttributeOrDecoratorNode(c)) continue;
+      const decBody = c.namedChildren[0] ?? null;
+      if (!decBody) continue;
+      if (IDENT_LEAF_TYPES.has(decBody.type)) {
+        const dName = decBody.text.trim();
+        if (dName === "property" || dName === "cached_property") {
+          return { kind: "getter", propName };
+        }
+      } else if (MEMBER_NODE_TYPES.has(decBody.type)) {
+        const { objectNode, propNode } = getMemberParts(decBody);
+        if (propNode?.text.trim() === "setter" && objectNode?.text.trim() === propName) {
+          return { kind: "setter", propName };
+        }
+      }
+    }
+  }
+  return null;
+};
+
+const findClassAccessors = (
+  enclosingClass: OutlineSyntaxNode | null,
+  propName: string,
+): { getters: OutlineSyntaxNode[]; setters: OutlineSyntaxNode[] } => {
+  const getters: OutlineSyntaxNode[] = [];
+  const setters: OutlineSyntaxNode[] = [];
+  if (!enclosingClass) return { getters, setters };
+
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (n.id !== enclosingClass.id && CLASS_CONTAINER_TYPES.has(n.type)) return;
+    if (isFunctionNode(n)) {
+      const acc = getAccessorMethodKind(n);
+      if (acc && acc.propName === propName) {
+        if (acc.kind === "getter") getters.push(n);
+        else setters.push(n);
+      }
+      return;
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(enclosingClass);
+  return { getters, setters };
+};
+
+const findReturnExprsInFn = (fnNode: OutlineSyntaxNode): OutlineSyntaxNode[] => {
+  const out: OutlineSyntaxNode[] = [];
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(n)) return;
+    if (n.id !== fnNode.id && isFunctionNode(n)) return;
+    if (RETURN_NODE_TYPES.has(n.type)) {
+      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
+      if (expr) out.push(expr);
+      return;
+    }
+    if (isRustTailReturn(n)) {
+      out.push(n);
+      return;
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(fnNode);
+  return out;
+};
+
+interface ResolvedContainerTarget {
+  readonly targetKind: "local" | "field";
+  readonly targetLine: number;
+  readonly targetColumn: number;
+  readonly targetSymbol: string;
+  readonly targetBindingName: string;
+  readonly targetMemberName?: string;
+  readonly targetEnclosingStartLine: number;
+  readonly displayName: string;
+}
+
+const computeTargetScopeStartLine = (
+  node: OutlineSyntaxNode,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): number => {
+  const binding = scopeTree
+    ? resolveWithScopeTree(scopeTree, node)
+    : resolveLexicalFallback(rootNode, node);
+  if (binding) {
+    return binding.searchRoot.id === rootNode.id ? 0 : binding.searchRoot.startPosition.row + 1;
+  }
+  const fnNode = findEnclosingFunction(node);
+  if (fnNode) return fnNode.startPosition.row + 1;
+  const classNode = findEnclosingClass(node);
+  if (classNode) return classNode.startPosition.row + 1;
+  return 0;
+};
+
+const resolveContainerTarget = (
+  exprNode: OutlineSyntaxNode | null,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+): ResolvedContainerTarget | null => {
+  const expr = unwrapExpr(exprNode);
+  if (!expr) return null;
+  const recvNames = getEnclosingReceiverNames(expr);
+  if (expr.type === "instance_variable") {
+    const fieldAcc = extractReceiverFieldAccess(expr, recvNames);
+    if (fieldAcc) {
+      return {
+        targetKind: "field",
+        targetLine: fieldAcc.fieldNode.startPosition.row + 1,
+        targetColumn: fieldAcc.fieldNode.startPosition.column,
+        targetSymbol: `this.${fieldAcc.fieldName}[]`,
+        targetBindingName: `this.${fieldAcc.fieldName}`,
+        targetMemberName: fieldAcc.fieldName,
+        targetEnclosingStartLine: getEnclosingClassStartLine(fieldAcc.fieldNode),
+        displayName: `this.${fieldAcc.fieldName}`,
+      };
+    }
+  }
+  if (MEMBER_NODE_TYPES.has(expr.type)) {
+    const { propNode } = getMemberParts(expr);
+    if (propNode) {
+      const fieldAcc = extractReceiverFieldAccess(propNode, recvNames);
+      if (fieldAcc) {
+        return {
+          targetKind: "field",
+          targetLine: fieldAcc.fieldNode.startPosition.row + 1,
+          targetColumn: fieldAcc.fieldNode.startPosition.column,
+          targetSymbol: `this.${fieldAcc.fieldName}[]`,
+          targetBindingName: `this.${fieldAcc.fieldName}`,
+          targetMemberName: fieldAcc.fieldName,
+          targetEnclosingStartLine: getEnclosingClassStartLine(fieldAcc.fieldNode),
+          displayName: `this.${fieldAcc.fieldName}`,
+        };
+      }
+    }
+  }
+  if (IDENT_LEAF_TYPES.has(expr.type)) {
+    const name = expr.text.trim();
+    if (name && IDENT_TEXT_RE.test(name) && !RECEIVER_IDENT_NAMES.has(name)) {
+      return {
+        targetKind: "local",
+        targetLine: expr.startPosition.row + 1,
+        targetColumn: expr.startPosition.column,
+        targetSymbol: `${name}[]`,
+        targetBindingName: name,
+        targetEnclosingStartLine: computeTargetScopeStartLine(expr, rootNode, scopeTree),
+        displayName: name,
+      };
+    }
+  }
+  return null;
+};
+
+/* ------------------------------------------------------------------ *
+ * Appearance-first role & edge classification                         *
+ * ------------------------------------------------------------------ */
+
+const extractObjectPackingKey = (
+  occ: OutlineSyntaxNode,
+  argNode: OutlineSyntaxNode,
+): string | undefined => {
+  let cur: OutlineSyntaxNode | null = occ.parent;
+  while (cur && cur.id !== argNode.id) {
+    if (
+      cur.type === "shorthand_property_identifier" ||
+      cur.type === "shorthand_field_initializer"
+    ) {
+      return cur.text.trim();
+    }
+    if (OBJECT_PAIR_TYPES.has(cur.type)) {
+      const valNode =
+        cur.childForFieldName("value") ?? cur.namedChildren[cur.namedChildren.length - 1];
+      if (valNode && (valNode.id === occ.id || isNodeWithin(occ, valNode))) {
+        const keyNode =
+          cur.childForFieldName("key") ?? cur.childForFieldName("field") ?? cur.namedChildren[0];
+        if (keyNode) {
+          const raw = keyNode.text.trim();
+          return raw.startsWith('"') || raw.startsWith("'") ? decodeJsStringLiteral(raw) : raw;
+        }
+      }
+    }
+    if (CALL_NODE_TYPES.has(cur.type) || isFunctionNode(cur)) break;
+    cur = cur.parent;
+  }
+  if (OBJECT_LITERAL_TYPES.has(argNode.type) && occ.parent?.id === argNode.id) {
+    if (
+      occ.type === "shorthand_property_identifier" ||
+      occ.type === "shorthand_field_initializer"
+    ) {
+      return occ.text.trim();
+    }
+  }
+  return undefined;
+};
+
+const isRustTailReturn = (exprNode: OutlineSyntaxNode): boolean => {
+  if (exprNode.type.endsWith("_statement")) return false;
+  const parent = exprNode.parent;
+  if (!parent || parent.type !== "block" || !parent.parent || !isFunctionNode(parent.parent)) {
+    return false;
+  }
+  if (!hasAnonymousChild(parent, "{")) return false;
+  const named = parent.namedChildren.filter((c): c is OutlineSyntaxNode => c !== null);
+  const last = named[named.length - 1];
+  if (!last || last.id !== exprNode.id) return false;
+  if (ASSIGN_DECL_TYPES.has(exprNode.type) || RETURN_NODE_TYPES.has(exprNode.type)) return false;
+  return !exprNode.text.trimEnd().endsWith(";");
+};
+
+const extractLhsBindings = (lhsNode: OutlineSyntaxNode): ExtractedBinding[] => {
+  const out: ExtractedBinding[] = [];
+  collectPatternBindings(lhsNode, out);
+  return out;
+};
+
+const computeStatementRange = (
+  occ: OutlineSyntaxNode,
+): { readonly startLine: number; readonly endLine: number } => {
+  const occStart = occ.startPosition.row + 1;
+  const occEnd = Math.max(occStart, nodeEndLine(occ));
+  const enclosingFn = findEnclosingFunction(occ);
+  const minLine = enclosingFn ? enclosingFn.startPosition.row + 1 : 1;
+  const maxLine = enclosingFn
+    ? Math.max(minLine, nodeEndLine(enclosingFn))
+    : Number.MAX_SAFE_INTEGER;
+  const clamp = (start: number, end: number) => ({
+    startLine: Math.max(minLine, start),
+    endLine: Math.min(maxLine, Math.max(start, end)),
+  });
+
+  // Parameter declaration inside parameter list
+  let pCheck: OutlineSyntaxNode | null = occ;
+  let paramWrapper: OutlineSyntaxNode | null = null;
+  let inObjPattern = false;
+  while (pCheck) {
+    if (OBJECT_PATTERN_TYPES.has(pCheck.type)) inObjPattern = true;
+    if (PARAM_WRAPPER_TYPES.has(pCheck.type)) paramWrapper = pCheck;
+    if (PARAM_LIST_NODE_TYPES.has(pCheck.type)) {
+      if (inObjPattern) {
+        return { startLine: occStart, endLine: occEnd };
+      }
+      const target = paramWrapper ?? occ;
+      return {
+        startLine: target.startPosition.row + 1,
+        endLine: Math.max(target.startPosition.row + 1, nodeEndLine(target)),
+      };
+    }
+    if (isFunctionNode(pCheck) || BLOCK_SCOPE_TYPES.has(pCheck.type)) break;
+    pCheck = pCheck.parent;
+  }
+
+  let cur: OutlineSyntaxNode | null = occ;
+  while (cur) {
+    if (enclosingFn && cur.id === enclosingFn.id) break;
+    const parent: OutlineSyntaxNode | null = cur.parent;
+
+    // Header/condition child of control-flow container (do NOT expand to the whole if/while body)
+    if (
+      parent &&
+      CONTROL_HEADER_CONTAINER_TYPES.has(parent.type) &&
+      !BLOCK_SCOPE_TYPES.has(cur.type) &&
+      !STATEMENT_NODE_TYPES.has(cur.type)
+    ) {
+      const cond = parent.childForFieldName("condition");
+      if (!cond || cond.id === cur.id || isNodeWithin(cur, cond)) {
+        return clamp(cur.startPosition.row + 1, nodeEndLine(cur));
+      }
+    }
+
+    if (
+      STATEMENT_NODE_TYPES.has(cur.type) ||
+      (cur.type.endsWith("_statement") &&
+        !BLOCK_SCOPE_TYPES.has(cur.type) &&
+        !CONTROL_HEADER_CONTAINER_TYPES.has(cur.type) &&
+        cur.type !== "try_statement") ||
+      (cur.type === "assignment" &&
+        parent !== null &&
+        (parent.type === "expression_statement" ||
+          BLOCK_SCOPE_TYPES.has(parent.type) ||
+          parent.type === "module"))
+    ) {
+      return clamp(cur.startPosition.row + 1, nodeEndLine(cur));
+    }
+
+    if (parent && parent.type === "arrow_function") {
+      const body = parent.childForFieldName("body");
+      if (body && body.id === cur.id && body.type !== "statement_block") {
+        return clamp(cur.startPosition.row + 1, nodeEndLine(cur));
+      }
+    }
+
+    if (parent && BLOCK_SCOPE_TYPES.has(parent.type)) {
+      return clamp(cur.startPosition.row + 1, nodeEndLine(cur));
+    }
+
+    cur = parent;
+  }
+
+  return clamp(occStart, occEnd);
+};
+
+const getOperatorText = (node: OutlineSyntaxNode): string => {
+  const opNode =
+    node.childForFieldName("operator") ??
+    node.children?.find((c) => c !== null && c.isNamed === false);
+  return opNode?.text.trim() ?? "";
+};
+
+const getConditionChild = (node: OutlineSyntaxNode): OutlineSyntaxNode | null =>
+  node.childForFieldName("condition") ??
+  (node.type === "conditional_expression" ? (node.namedChildren[1] ?? null) : null);
+
+const isSingleReturnBranch = (branchNode: OutlineSyntaxNode | null): boolean => {
+  if (!branchNode) return false;
+  if (RETURN_NODE_TYPES.has(branchNode.type)) return true;
+  if (BLOCK_SCOPE_TYPES.has(branchNode.type)) {
+    const named = branchNode.namedChildren.filter(
+      (c): c is OutlineSyntaxNode => c !== null && !c.type.includes("comment"),
+    );
+    return named.length === 1 && RETURN_NODE_TYPES.has(named[0]!.type);
+  }
+  return false;
+};
+
+type GuardContext =
+  | { readonly kind: "block_guard" }
+  | { readonly kind: "return_guard"; readonly fnNode: OutlineSyntaxNode | null }
+  | { readonly kind: "value_guard"; readonly guardExprNode: OutlineSyntaxNode };
+
+const inspectGuardContext = (effectiveOcc: OutlineSyntaxNode): GuardContext | null => {
+  let cur: OutlineSyntaxNode | null = effectiveOcc;
+  let sawComparisonOrNegation = false;
+
+  while (cur && cur.parent) {
+    const parent: OutlineSyntaxNode = cur.parent;
+
+    if (IF_CONTROL_TYPES.has(parent.type)) {
+      const cond = getConditionChild(parent);
+      if (cond && (cond.id === cur.id || isNodeWithin(cur, cond))) {
+        if (
+          parent.type === "if_statement" ||
+          parent.type === "elif_clause" ||
+          parent.type === "else_if_clause"
+        ) {
+          const cons = parent.childForFieldName("consequence");
+          const alt = parent.childForFieldName("alternative");
+          if (isSingleReturnBranch(cons) && (!alt || isSingleReturnBranch(alt))) {
+            return { kind: "return_guard", fnNode: findEnclosingFunction(parent) };
+          }
+        }
+        return { kind: "block_guard" };
+      }
+      break;
+    }
+
+    if (TERNARY_NODE_TYPES.has(parent.type)) {
+      const cond = getConditionChild(parent);
+      if (cond && (cond.id === cur.id || isNodeWithin(cur, cond))) {
+        return { kind: "value_guard", guardExprNode: parent };
+      }
+      break;
+    }
+
+    if (COMPARISON_NODE_TYPES.has(parent.type)) {
+      sawComparisonOrNegation = true;
+      cur = parent;
+      continue;
+    }
+
+    if (parent.type === "binary_expression" || parent.type === "boolean_operator") {
+      const op = getOperatorText(parent);
+      if (COMPARISON_OPERATORS.has(op)) {
+        sawComparisonOrNegation = true;
+        cur = parent;
+        continue;
+      }
+      if (LOGICAL_AND_OPERATORS.has(op)) {
+        const left = parent.childForFieldName("left") ?? parent.namedChildren[0];
+        if (left && (left.id === cur.id || isNodeWithin(cur, left))) {
+          // Walk up to see if this `&&` is inside an `if`/`ternary` condition or directly selects a value
+          let up: OutlineSyntaxNode | null = parent.parent;
+          let insideIfOrTernaryCond = false;
+          while (up && !isFunctionNode(up)) {
+            if (IF_CONTROL_TYPES.has(up.type) || TERNARY_NODE_TYPES.has(up.type)) {
+              const cond = getConditionChild(up);
+              if (cond && (cond.id === parent.id || isNodeWithin(parent, cond))) {
+                insideIfOrTernaryCond = true;
+              }
+              break;
+            }
+            if (
+              CALL_NODE_TYPES.has(up.type) ||
+              ASSIGN_DECL_TYPES.has(up.type) ||
+              RETURN_NODE_TYPES.has(up.type)
+            ) {
+              break;
+            }
+            up = up.parent;
+          }
+          if (insideIfOrTernaryCond) {
+            cur = parent;
+            continue;
+          }
+          return { kind: "value_guard", guardExprNode: parent };
+        }
+      }
+      break;
+    }
+
+    if (parent.type === "not_operator") {
+      sawComparisonOrNegation = true;
+      cur = parent;
+      continue;
+    }
+
+    if (parent.type === "unary_expression") {
+      const op = getOperatorText(parent);
+      if (NEGATION_OPERATORS.has(op)) {
+        sawComparisonOrNegation = true;
+        cur = parent;
+        continue;
+      }
+      break;
+    }
+
+    if (
+      parent.type === "parenthesized_expression" ||
+      parent.type === "non_null_expression" ||
+      parent.type === "as_expression" ||
+      parent.type === "satisfies_expression"
+    ) {
+      cur = parent;
+      continue;
+    }
+
+    if (RETURN_NODE_TYPES.has(parent.type) || parent.type === "arrow_function") {
+      if (sawComparisonOrNegation) {
+        return {
+          kind: "return_guard",
+          fnNode: findEnclosingFunction(parent) ?? (isFunctionNode(parent) ? parent : null),
+        };
+      }
+      break;
+    }
+
+    if (ASSIGN_DECL_TYPES.has(parent.type)) {
+      if (sawComparisonOrNegation) {
+        return { kind: "value_guard", guardExprNode: cur };
+      }
+      break;
+    }
+
+    if (CALL_NODE_TYPES.has(parent.type) || parent.type === "jsx_expression") {
+      if (sawComparisonOrNegation) {
+        return { kind: "value_guard", guardExprNode: cur };
+      }
+      break;
+    }
+
+    break;
+  }
+
+  return null;
+};
+
+const findCallReturnToContext = (
+  callNode: OutlineSyntaxNode,
+  occLine: number,
+  occCol: number,
+  calleeName: string,
+): FlowRawEdge["callReturnTo"] => {
+  let cur: OutlineSyntaxNode | null = callNode;
+  while (cur && cur.parent) {
+    const parent: OutlineSyntaxNode = cur.parent;
+    if (CALL_NODE_TYPES.has(parent.type)) {
+      const outerParts = extractCalleeParts(parent);
+      if (outerParts && outerParts.argsContainer && isNodeWithin(cur, outerParts.argsContainer)) {
+        return {
+          line: occLine,
+          column: occCol,
+          calleeName,
+          outerSymbol: outerParts.calleeName,
+        };
+      }
+      if (
+        outerParts &&
+        outerParts.receiverNode &&
+        isNodeWithin(callNode, outerParts.receiverNode) &&
+        PROMISE_THEN_METHODS.has(outerParts.calleeName)
+      ) {
+        const cb = outerParts.argNodes[0];
+        if (cb && isFunctionNode(cb)) {
+          const cbBinding = extractFunctionParams(cb)[0]?.bindings[0];
+          if (cbBinding) {
+            return {
+              line: cbBinding.node.startPosition.row + 1,
+              column: cbBinding.node.startPosition.column,
+              calleeName,
+              outerSymbol: cbBinding.name,
+            };
+          }
+        }
+      }
+      return { line: occLine, column: occCol, calleeName };
+    }
+    if (ASSIGN_DECL_TYPES.has(parent.type)) {
+      const lhs =
+        parent.childForFieldName("name") ??
+        parent.childForFieldName("pattern") ??
+        parent.childForFieldName("left") ??
+        parent.childForFieldName("declarator");
+      const rhs =
+        parent.childForFieldName("value") ??
+        parent.childForFieldName("right") ??
+        parent.namedChildren[parent.namedChildren.length - 1];
+      if (lhs && rhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
+        const lbs = extractLhsBindings(lhs);
+        if (lbs.length > 0) {
+          const lb = lbs[0]!;
+          return {
+            line: lb.node.startPosition.row + 1,
+            column: lb.node.startPosition.column,
+            calleeName,
+            outerSymbol: lb.name,
+          };
+        }
+      }
+      return { line: occLine, column: occCol, calleeName };
+    }
+    if (RETURN_NODE_TYPES.has(parent.type) || isFunctionNode(parent)) {
+      return { line: occLine, column: occCol, calleeName };
+    }
+    if (BLOCK_SCOPE_TYPES.has(parent.type) || STATEMENT_NODE_TYPES.has(parent.type)) {
+      return { line: occLine, column: occCol, calleeName };
+    }
+    cur = parent;
+  }
+  return { line: occLine, column: occCol, calleeName };
+};
+
+const getEnclosingClassStartLine = (node: OutlineSyntaxNode): number => {
+  const cls = findEnclosingClass(node);
+  return cls ? cls.startPosition.row + 1 : 0;
+};
+
+const buildReturnOriginForFn = (fnNode: OutlineSyntaxNode | null): FlowReturnOrigin | undefined => {
+  if (!fnNode) return undefined;
+  const fnInfo = getFunctionNameAndKind(fnNode);
+  if (fnInfo.name === "<anonymous>") return undefined;
+  return {
+    fnName: fnInfo.name,
+    fnLine: fnNode.startPosition.row + 1,
+    fnColumn: (fnInfo.nameNode ?? fnNode).startPosition.column,
+    isMethod: fnInfo.isMethod,
+    ...(fnInfo.className ? { className: fnInfo.className } : {}),
+  };
+};
+
+const unwrapMemberTargetForMemberTrace = (
+  occ: OutlineSyntaxNode,
+  trackedMemberName: string | undefined,
+): {
+  readonly effectiveOcc: OutlineSyntaxNode;
+  readonly effectiveMemberName: string | undefined;
+  readonly skipped: boolean;
+} => {
+  if (!trackedMemberName) {
+    return { effectiveOcc: occ, effectiveMemberName: undefined, skipped: false };
+  }
+  let unwrappedChild = occ;
+  while (
+    unwrappedChild.parent &&
+    (unwrappedChild.parent.type === "parenthesized_expression" ||
+      unwrappedChild.parent.type === "as_expression" ||
+      unwrappedChild.parent.type === "satisfies_expression" ||
+      unwrappedChild.parent.type === "type_assertion" ||
+      unwrappedChild.parent.type === "non_null_expression")
+  ) {
+    unwrappedChild = unwrappedChild.parent;
+  }
+  const p = unwrappedChild.parent;
+  if (p && MEMBER_NODE_TYPES.has(p.type)) {
+    const { objectNode, propNode } = getMemberParts(p);
+    if (
+      objectNode &&
+      (objectNode.id === unwrappedChild.id || isNodeWithin(unwrappedChild, objectNode))
+    ) {
+      const accessedProp = propNode?.text.trim();
+      if (accessedProp !== trackedMemberName) {
+        return { effectiveOcc: occ, effectiveMemberName: trackedMemberName, skipped: true };
+      }
+      return { effectiveOcc: p, effectiveMemberName: undefined, skipped: false };
+    }
+  } else if (
+    p &&
+    (p.type === "subscript_expression" ||
+      p.type === "subscript" ||
+      p.type === "element_access_expression" ||
+      p.type === "index_expression")
+  ) {
+    const objNode =
+      p.childForFieldName("object") ??
+      p.childForFieldName("value") ??
+      p.childForFieldName("operand") ??
+      p.namedChildren[0];
+    const idxNode =
+      p.childForFieldName("index") ?? p.childForFieldName("subscript") ?? p.namedChildren[1];
+    if (objNode && (objNode.id === unwrappedChild.id || isNodeWithin(unwrappedChild, objNode))) {
+      const rawIdx = idxNode?.text.trim() ?? "";
+      if (rawIdx.startsWith('"') || rawIdx.startsWith("'")) {
+        const decodedIdx = decodeJsStringLiteral(rawIdx);
+        if (decodedIdx !== trackedMemberName) {
+          return { effectiveOcc: occ, effectiveMemberName: trackedMemberName, skipped: true };
+        }
+        return { effectiveOcc: p, effectiveMemberName: undefined, skipped: false };
+      }
+    }
+  }
+  return { effectiveOcc: occ, effectiveMemberName: trackedMemberName, skipped: false };
+};
+
+const findAssignedMappingTargetForCallback = (
+  fnNode: OutlineSyntaxNode,
+): ExtractedBinding[] | null => {
+  let cur: OutlineSyntaxNode | null = fnNode.parent;
+  let iterCall: OutlineSyntaxNode | null = null;
+  while (cur) {
+    if (CALL_NODE_TYPES.has(cur.type)) {
+      const parts = extractCalleeParts(cur);
+      if (
+        parts &&
+        (ITERATION_CALLBACK_METHODS.has(parts.calleeName) ||
+          REDUCE_CALLBACK_METHODS.has(parts.calleeName)) &&
+        ((parts.argNodes[0] &&
+          (parts.argNodes[0].id === fnNode.id || isNodeWithin(fnNode, parts.argNodes[0]))) ||
+          isRubyClosureBlock(fnNode))
+      ) {
+        iterCall = cur;
+      }
+      break;
+    }
+    if (
+      cur.type === "arguments" ||
+      cur.type === "argument_list" ||
+      cur.type === "value_arguments" ||
+      cur.type === "parenthesized_expression"
+    ) {
+      cur = cur.parent;
+      continue;
+    }
+    break;
+  }
+  if (!iterCall) return null;
+
+  let up: OutlineSyntaxNode | null = iterCall;
+  while (up && up.parent) {
+    const p: OutlineSyntaxNode = up.parent;
+    if (ASSIGN_DECL_TYPES.has(p.type)) {
+      const rhs =
+        p.childForFieldName("value") ??
+        p.childForFieldName("right") ??
+        p.namedChildren[p.namedChildren.length - 1];
+      const lhs =
+        p.childForFieldName("name") ??
+        p.childForFieldName("pattern") ??
+        p.childForFieldName("left") ??
+        p.childForFieldName("declarator");
+      if (rhs && lhs && (rhs.id === up.id || isNodeWithin(up, rhs))) {
+        const lbs = extractLhsBindings(lhs);
+        return lbs.length > 0 ? lbs : null;
+      }
+      return null;
+    }
+    if (
+      MEMBER_NODE_TYPES.has(p.type) ||
+      CALL_NODE_TYPES.has(p.type) ||
+      EXTRA_UNWRAP_TYPES.has(p.type) ||
+      p.type === "parenthesized_expression"
+    ) {
+      up = p;
+      continue;
+    }
+    break;
+  }
+  return null;
+};
+
+const emitDownwardFlowFromStart = (
+  startNode: OutlineSyntaxNode,
+  occ: OutlineSyntaxNode,
+  trackedName: string,
+  effectiveMemberName: string | undefined,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  lines: readonly string[],
+  focusLine: number,
+  focusCol: number,
+  options: {
+    readonly forceControls: boolean;
+    readonly defaultRole: RabbitHoleAppearanceRole;
+    readonly isElementCarrier?: boolean;
+  },
+  edges: FlowRawEdge[],
+): RabbitHoleAppearanceRole => {
+  const occLine = startNode.startPosition.row + 1;
+  const occCol = startNode.startPosition.column;
+  let inTemplate = false;
+  let inExpression = false;
+  let inSpread = false;
+  let inArrayLiteral = false;
+  let packingIntoCollection = false;
+  let carrier = Boolean(options.isElementCarrier);
+  const startedAsCarrier = Boolean(options.isElementCarrier);
+
+  const isSpreadCtx = (): boolean => inSpread;
+  const isDerivedCtx = (): boolean => inTemplate || inExpression;
+  const qualifierForCtx = (): string | undefined => {
+    if (options.forceControls) return "controls value";
+    if (inSpread) return effectiveMemberName ? `carries .${effectiveMemberName}` : "spread";
+    if (inTemplate) return "in template";
+    if (inExpression) return "in expression";
+    return undefined;
+  };
+  const roleForCall = (): RabbitHoleAppearanceRole => {
+    if (options.forceControls) return "guard";
+    if (isSpreadCtx()) return "spread";
+    if (isDerivedCtx()) return "derived";
+    return "arg";
+  };
+
+  const emitReturnBehavior = (fnNodeForRet: OutlineSyntaxNode | null): void => {
+    if (fnNodeForRet) {
+      const mappedTargets = findAssignedMappingTargetForCallback(fnNodeForRet);
+      if (mappedTargets && mappedTargets.length > 0) {
+        for (const lb of mappedTargets) {
+          const lbLine = lb.node.startPosition.row + 1;
+          const lbCol = lb.node.startPosition.column;
+          edges.push({
+            kind: options.forceControls ? "controls" : "element",
+            direction: "down",
+            label: `→ ${lb.name}[]`,
+            confidence: "exact",
+            targetKind: "local",
+            targetLine: lbLine,
+            targetColumn: lbCol,
+            targetSymbol: `${lb.name}[]`,
+            targetBindingName: lb.name,
+            targetElementCarrier: true,
+            targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+            transferLabel: `mapped into ${lb.name}[]`,
+          });
+        }
+        return;
+      }
+
+      const acc = getAccessorMethodKind(fnNodeForRet);
+      if (acc && acc.kind === "getter") {
+        const enclosingClass = findEnclosingClass(fnNodeForRet);
+        const goRecv = getGoReceiverInfo(fnNodeForRet);
+        const accesses = findAllClassFieldAccesses(
+          rootNode,
+          enclosingClass,
+          goRecv.receiverType,
+          acc.propName,
+        );
+        const reads = accesses.filter((a) => !a.access.isWrite);
+        if (reads.length > 0) {
+          const firstTarget = reads[0]!.access;
+          edges.push({
+            kind: options.forceControls ? "controls" : "field",
+            direction: "down",
+            label: `→ this.${acc.propName}`,
+            confidence: "exact",
+            targetKind: "field",
+            targetLine: firstTarget.fieldNode.startPosition.row + 1,
+            targetColumn: firstTarget.fieldNode.startPosition.column,
+            targetSymbol: `this.${acc.propName}`,
+            targetBindingName: `this.${acc.propName}`,
+            targetMemberName: acc.propName,
+            targetEnclosingStartLine: getEnclosingClassStartLine(firstTarget.fieldNode),
+            transferLabel: `from get ${acc.propName}()`,
+          });
+        }
+      }
+    }
+
+    const retOrigin = buildReturnOriginForFn(fnNodeForRet);
+    const qualifier = options.forceControls
+      ? "controls return"
+      : inTemplate
+        ? "in template"
+        : inExpression
+          ? "in expression"
+          : undefined;
+    edges.push({
+      kind: options.forceControls ? "controls" : "return",
+      direction: "down",
+      label: "↩ return",
+      ...(qualifier ? { qualifier } : {}),
+      confidence: "exact",
+      targetKind: "return_out",
+      ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
+      ...(retOrigin ? { returnOrigin: retOrigin } : {}),
+    });
+  };
+
+  let cur: OutlineSyntaxNode | null = startNode;
+  let prevCur: OutlineSyntaxNode = startNode;
+  while (cur && cur.parent) {
+    const parent: OutlineSyntaxNode = cur.parent;
+
+    if (INTERPOLATION_CONTAINER_TYPES.has(parent.type) || parent.type === "template_string") {
+      inTemplate = true;
+    } else if (SPREAD_NODE_TYPES.has(parent.type)) {
+      inSpread = true;
+    } else if (
+      ARRAY_LITERAL_TYPES.has(parent.type) ||
+      (parent.type === "token_tree" &&
+        parent.parent?.type === "macro_invocation" &&
+        parent.parent.namedChildren[0]?.text.trim() === "vec")
+    ) {
+      inArrayLiteral = true;
+    } else if (SUBSCRIPT_NODE_TYPES.has(parent.type)) {
+      const objNode =
+        parent.childForFieldName("object") ??
+        parent.childForFieldName("value") ??
+        parent.childForFieldName("operand") ??
+        parent.namedChildren[0];
+      if (
+        carrier &&
+        objNode &&
+        (objNode.id === cur.id || isNodeWithin(cur, objNode)) &&
+        !isAssignmentLhs(parent).isWrite
+      ) {
+        carrier = false;
+      } else {
+        inExpression = true;
+      }
+    } else if (
+      EXPRESSION_WRAP_TYPES.has(parent.type) ||
+      TERNARY_NODE_TYPES.has(parent.type) ||
+      COMPARISON_NODE_TYPES.has(parent.type)
+    ) {
+      inExpression = true;
+    }
+
+    // For-each / range loops (`for (const item of items)`, `for _, item := range items`, etc.)
+    if (carrier && (FOR_LOOP_NODE_TYPES.has(parent.type) || parent.type === "range_clause")) {
+      const loopInfo = extractForLoopInfo(parent);
+      if (
+        loopInfo &&
+        (cur.id === loopInfo.rhs.id || isNodeWithin(cur, loopInfo.rhs)) &&
+        loopInfo.valueBinding
+      ) {
+        const vb = loopInfo.valueBinding;
+        edges.push({
+          kind: options.forceControls ? "controls" : "element",
+          direction: "down",
+          label: `→ each ${vb.name}`,
+          confidence: "exact",
+          targetKind: "local",
+          targetLine: vb.node.startPosition.row + 1,
+          targetColumn: vb.node.startPosition.column,
+          targetSymbol: vb.name,
+          targetBindingName: vb.name,
+          targetElementCarrier: false,
+          targetEnclosingStartLine: computeTargetScopeStartLine(vb.node, rootNode, scopeTree),
+          transferLabel: `element of ${trackedName}[]`,
+        });
+        return "read";
+      }
+    }
+
+    // 0. JSX attribute prop (`<Card label={val} />` or `<Card {...params} />`)
+    if (parent.type === "jsx_opening_element" || parent.type === "jsx_self_closing_element") {
+      const tagNode = parent.childForFieldName("name") ?? parent.namedChildren[0] ?? null;
+      const attrNode =
+        parent.namedChildren.find(
+          (c) =>
+            c !== null &&
+            (c.type === "jsx_attribute" ||
+              c.type === "jsx_spread_attribute" ||
+              (c.type === "jsx_expression" &&
+                c.namedChildren.some((ch) => ch !== null && SPREAD_NODE_TYPES.has(ch.type)))) &&
+            (c.id === startNode.id || isNodeWithin(startNode, c)),
+        ) ?? null;
+      if (tagNode && attrNode) {
+        const isSpread =
+          attrNode.type === "jsx_spread_attribute" ||
+          (attrNode.type === "jsx_expression" &&
+            attrNode.namedChildren.some((ch) => ch !== null && SPREAD_NODE_TYPES.has(ch.type)));
+        if (isSpread) inSpread = true;
+        const propName = isSpread ? effectiveMemberName : attrNode.namedChildren[0]?.text.trim();
+        let tagIdentNode: OutlineSyntaxNode = tagNode;
+        if (MEMBER_NODE_TYPES.has(tagNode.type)) {
+          const { propNode } = getMemberParts(tagNode);
+          if (propNode) tagIdentNode = propNode;
+        }
+        const tagName = tagIdentNode.text.trim();
+        if (propName && tagName && /^[A-Z_$]/.test(tagName)) {
+          const qualifier = qualifierForCtx();
+          edges.push({
+            kind: options.forceControls ? "controls" : "call",
+            direction: "down",
+            label: `→ <${tagName}> · ${propName}`,
+            ...(qualifier ? { qualifier } : {}),
+            confidence: "exact",
+            targetKind: "call",
+            calleeLine: tagIdentNode.startPosition.row + 1,
+            calleeColumn: tagIdentNode.startPosition.column,
+            calleeName: tagName,
+            argIndex: 0,
+            memberName: propName,
+            ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
+            callReturnTo: findCallReturnToContext(parent, occLine, occCol, tagName),
+          });
+        }
+        return roleForCall();
+      }
+    }
+
+    // 1. Call argument or receiver: `callee(..., arg, ...)` / `obj.method(...)`
+    if (CALL_NODE_TYPES.has(parent.type)) {
+      const parts = extractCalleeParts(parent);
+      const argProbe = parts?.argsContainer && cur.id === parts.argsContainer.id ? prevCur : cur;
+      if (
+        parts &&
+        parts.argsContainer &&
+        (argProbe.id === parts.argsContainer.id || isNodeWithin(argProbe, parts.argsContainer))
+      ) {
+        // Transparent wrappers (`Ok(x)`, `Some(x)`, `Promise.resolve(x)`) pass value straight through
+        if (unwrapTransparentCall(parent)) {
+          prevCur = cur;
+          cur = parent;
+          continue;
+        }
+        const argIdx = parts.argNodes.findIndex(
+          (a) => a.id === argProbe.id || isNodeWithin(argProbe, a),
+        );
+        if (argIdx !== -1) {
+          // Go `append(list, x)`
+          if (!parts.isMethodCall && parts.calleeName === "append" && parts.argNodes.length >= 2) {
+            if (!carrier && argIdx >= 1) {
+              packingIntoCollection = true;
+              const enclosingAssign =
+                parent.parent &&
+                (ASSIGN_DECL_TYPES.has(parent.parent.type) ||
+                  ((parent.parent.type === "expression_list" ||
+                    parent.parent.type === "pattern_list") &&
+                    parent.parent.parent &&
+                    ASSIGN_DECL_TYPES.has(parent.parent.parent.type)));
+              if (!enclosingAssign) {
+                const target = resolveContainerTarget(parts.argNodes[0]!, rootNode, scopeTree);
+                if (target) {
+                  edges.push({
+                    kind: options.forceControls ? "controls" : "element",
+                    direction: "down",
+                    label: `→ ${target.displayName}[]`,
+                    confidence: "exact",
+                    targetKind: target.targetKind,
+                    targetLine: target.targetLine,
+                    targetColumn: target.targetColumn,
+                    targetSymbol: target.targetSymbol,
+                    targetBindingName: target.targetBindingName,
+                    ...(target.targetMemberName
+                      ? { targetMemberName: target.targetMemberName }
+                      : {}),
+                    targetElementCarrier: true,
+                    targetEnclosingStartLine: target.targetEnclosingStartLine,
+                    transferLabel: `added to ${target.displayName}[]`,
+                  });
+                  return roleForCall();
+                }
+              }
+              prevCur = cur;
+              cur = parent;
+              continue;
+            }
+            if (carrier && argIdx === 0) {
+              prevCur = cur;
+              cur = parent;
+              continue;
+            }
+          }
+
+          // Mutating container write calls (`list.push(x)`, `list.insert(i, x)`, `map.set(k, x)`)
+          const isKeyedMutator =
+            !carrier &&
+            parts.isMethodCall &&
+            CONTAINER_KEYED_MUTATORS.has(parts.calleeName) &&
+            parts.argNodes.length >= 2 &&
+            argIdx === 1;
+          const isPushMutator =
+            !carrier &&
+            parts.isMethodCall &&
+            CONTAINER_PUSH_METHODS.has(parts.calleeName) &&
+            (!CONTAINER_KEYED_MUTATORS.has(parts.calleeName) || parts.argNodes.length === 1);
+          if ((isKeyedMutator || isPushMutator) && parts.receiverNode) {
+            const target = resolveContainerTarget(parts.receiverNode, rootNode, scopeTree);
+            if (target) {
+              const qualifier = qualifierForCtx();
+              edges.push({
+                kind: options.forceControls ? "controls" : "element",
+                direction: "down",
+                label: `→ ${target.displayName}[]`,
+                ...(qualifier ? { qualifier } : {}),
+                confidence: "exact",
+                targetKind: target.targetKind,
+                targetLine: target.targetLine,
+                targetColumn: target.targetColumn,
+                targetSymbol: target.targetSymbol,
+                targetBindingName: target.targetBindingName,
+                ...(target.targetMemberName ? { targetMemberName: target.targetMemberName } : {}),
+                targetElementCarrier: true,
+                targetEnclosingStartLine: target.targetEnclosingStartLine,
+                transferLabel: `added to ${target.displayName}[]`,
+              });
+              return roleForCall();
+            }
+          }
+
+          // Iterable wrappers (`enumerate(items)`, `Object.values(items)`) when tracing `items[]`
+          if (
+            carrier &&
+            ((!parts.isMethodCall && ITERABLE_WRAPPER_FNS.has(parts.calleeName)) ||
+              (parts.isMethodCall &&
+                parts.receiverNode?.text.trim() === "Object" &&
+                (parts.calleeName === "values" ||
+                  parts.calleeName === "keys" ||
+                  parts.calleeName === "entries")))
+          ) {
+            prevCur = cur;
+            cur = parent;
+            continue;
+          }
+
+          const argNode = parts.argNodes[argIdx]!;
+          const kw = extractKeywordArgParts(argNode);
+          const packedKey = extractObjectPackingKey(startNode, kw.valueNode);
+          const resolvedMember = packedKey ?? effectiveMemberName;
+          const qualifier = qualifierForCtx();
+
+          let recvTypeInfo: NominalTypeInfo | null = null;
+          if (parts.isMethodCall && parts.receiverNode) {
+            const unwrappedRecv = unwrapExpr(parts.receiverNode);
+            if (
+              unwrappedRecv &&
+              IDENT_LEAF_TYPES.has(unwrappedRecv.type) &&
+              !RECEIVER_IDENT_NAMES.has(unwrappedRecv.text.trim())
+            ) {
+              const recvBinding = scopeTree
+                ? resolveWithScopeTree(scopeTree, unwrappedRecv)
+                : resolveLexicalFallback(rootNode, unwrappedRecv);
+              if (recvBinding && !recvBinding.isImport) {
+                for (const dn of recvBinding.declNodes) {
+                  recvTypeInfo = extractReceiverTypeFromDeclNode(dn);
+                  if (recvTypeInfo) break;
+                }
+              }
+            }
+          }
+
+          edges.push({
+            kind: options.forceControls ? "controls" : "call",
+            direction: "down",
+            label: `→ ${parts.calleeName}`,
+            ...(qualifier ? { qualifier } : {}),
+            confidence: "exact",
+            targetKind: "call",
+            calleeLine: parts.calleeIdentNode.startPosition.row + 1,
+            calleeColumn: parts.calleeIdentNode.startPosition.column,
+            calleeName: parts.calleeName,
+            ...(recvTypeInfo
+              ? {
+                  receiverTypeName: recvTypeInfo.name,
+                  receiverTypeDeclLine: recvTypeInfo.node.startPosition.row + 1,
+                  receiverTypeDeclCol: recvTypeInfo.node.startPosition.column,
+                }
+              : {}),
+            argIndex: argIdx,
+            ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
+            ...(resolvedMember ? { memberName: resolvedMember } : {}),
+            ...(carrier || inArrayLiteral ? { targetElementCarrier: true } : {}),
+            callReturnTo: findCallReturnToContext(parent, occLine, occCol, parts.calleeName),
+          });
+          return roleForCall();
+        }
+      } else if (
+        parts &&
+        parts.receiverNode &&
+        (parts.calleeNode && cur.id === parts.calleeNode.id
+          ? prevCur.id === parts.receiverNode.id || isNodeWithin(prevCur, parts.receiverNode)
+          : cur.id === parts.receiverNode.id || isNodeWithin(cur, parts.receiverNode))
+      ) {
+        // Transparent unwrap methods (`.unwrap()`, `.expect(...)`)
+        if (unwrapTransparentCall(parent)) {
+          prevCur = cur;
+          cur = parent;
+          continue;
+        }
+        // `.then((res) => ...)` continuation
+        if (PROMISE_THEN_METHODS.has(parts.calleeName) && parts.argNodes.length >= 1) {
+          const cb = parts.argNodes[0]!;
+          if (isFunctionNode(cb)) {
+            const cbBinding = extractFunctionParams(cb)[0]?.bindings[0];
+            if (cbBinding) {
+              edges.push({
+                kind: options.forceControls ? "controls" : "alias",
+                direction: "down",
+                label: `→ .then(${cbBinding.name})`,
+                confidence: "exact",
+                targetKind: "local",
+                targetLine: cbBinding.node.startPosition.row + 1,
+                targetColumn: cbBinding.node.startPosition.column,
+                targetSymbol: carrier ? `${cbBinding.name}[]` : cbBinding.name,
+                targetBindingName: cbBinding.name,
+                ...(carrier ? { targetElementCarrier: true } : {}),
+                targetEnclosingStartLine: computeTargetScopeStartLine(
+                  cbBinding.node,
+                  rootNode,
+                  scopeTree,
+                ),
+                transferLabel: `resolved from ${trackedName}`,
+              });
+              return "read";
+            }
+          } else {
+            const cbIdent = pickArgIdentNode(cb);
+            if (cbIdent) {
+              edges.push({
+                kind: options.forceControls ? "controls" : "call",
+                direction: "down",
+                label: `→ ${cbIdent.text.trim()} (.then)`,
+                confidence: "exact",
+                targetKind: "call",
+                calleeLine: cbIdent.startPosition.row + 1,
+                calleeColumn: cbIdent.startPosition.column,
+                calleeName: cbIdent.text.trim(),
+                argIndex: 0,
+                ...(carrier ? { targetElementCarrier: true } : {}),
+                callReturnTo: findCallReturnToContext(parent, occLine, occCol, cbIdent.text.trim()),
+              });
+              return "read";
+            }
+          }
+        }
+
+        if (carrier) {
+          if (ITERATOR_ADAPTER_METHODS.has(parts.calleeName)) {
+            prevCur = cur;
+            cur = parent;
+            continue;
+          }
+          if (
+            ITERATION_CALLBACK_METHODS.has(parts.calleeName) ||
+            REDUCE_CALLBACK_METHODS.has(parts.calleeName)
+          ) {
+            const isReduce = REDUCE_CALLBACK_METHODS.has(parts.calleeName);
+            const cbParamIdx = isReduce ? 1 : 0;
+            const rubyBlock = parent.namedChildren.find((c) => c !== null && isRubyClosureBlock(c));
+            const cbNode = parts.argNodes[0] ?? rubyBlock ?? null;
+            if (cbNode && isFunctionNode(cbNode)) {
+              const cbBinding = extractFunctionParams(cbNode)[cbParamIdx]?.bindings[0];
+              if (cbBinding) {
+                edges.push({
+                  kind: options.forceControls ? "controls" : "element",
+                  direction: "down",
+                  label: `→ ${parts.calleeName}(${cbBinding.name})`,
+                  confidence: "exact",
+                  targetKind: "local",
+                  targetLine: cbBinding.node.startPosition.row + 1,
+                  targetColumn: cbBinding.node.startPosition.column,
+                  targetSymbol: cbBinding.name,
+                  targetBindingName: cbBinding.name,
+                  targetElementCarrier: false,
+                  targetEnclosingStartLine: computeTargetScopeStartLine(
+                    cbBinding.node,
+                    rootNode,
+                    scopeTree,
+                  ),
+                  transferLabel: `${parts.calleeName} element of ${trackedName}[]`,
+                });
+              }
+            } else if (cbNode) {
+              const cbIdent = pickArgIdentNode(cbNode);
+              if (cbIdent) {
+                const fnName = cbIdent.text.trim();
+                edges.push({
+                  kind: options.forceControls ? "controls" : "call",
+                  direction: "down",
+                  label: `→ ${fnName} (${parts.calleeName})`,
+                  confidence: "exact",
+                  targetKind: "call",
+                  calleeLine: cbIdent.startPosition.row + 1,
+                  calleeColumn: cbIdent.startPosition.column,
+                  calleeName: fnName,
+                  argIndex: cbParamIdx,
+                  targetElementCarrier: false,
+                  callReturnTo: findCallReturnToContext(parent, occLine, occCol, fnName),
+                });
+              }
+            }
+            if (
+              parent.parent &&
+              MEMBER_NODE_TYPES.has(parent.parent.type) &&
+              parent.parent.parent &&
+              CALL_NODE_TYPES.has(parent.parent.parent.type)
+            ) {
+              prevCur = cur;
+              cur = parent;
+              continue;
+            }
+            return "read";
+          }
+          if (CONTAINER_READ_METHODS.has(parts.calleeName)) {
+            carrier = false;
+            prevCur = cur;
+            cur = parent;
+            continue;
+          }
+        }
+
+        // `raw.trim()` where `raw` is receiver -> transforms value (`inExpression = true`)
+        inExpression = true;
+        prevCur = cur;
+        cur = parent;
+        continue;
+      }
+      prevCur = cur;
+      cur = parent;
+      continue;
+    }
+
+    // 2. Assignment / variable declaration RHS (`const y = x`, `this.foo = x`, `bucket[k] = x`)
+    if (ASSIGN_DECL_TYPES.has(parent.type)) {
+      const rhs =
+        parent.childForFieldName("value") ??
+        parent.childForFieldName("right") ??
+        parent.namedChildren[parent.namedChildren.length - 1];
+      const lhs =
+        parent.childForFieldName("name") ??
+        parent.childForFieldName("pattern") ??
+        parent.childForFieldName("left") ??
+        parent.childForFieldName("declarator");
+
+      if (rhs && lhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
+        const recvNames = getEnclosingReceiverNames(parent);
+        const lhsUnwrapped = unwrapSingleLhs(lhs);
+        let handledAsSpecialTarget = false;
+
+        // 2a. Subscript write (`bucket[k] = x`)
+        if (lhsUnwrapped && SUBSCRIPT_NODE_TYPES.has(lhsUnwrapped.type) && !carrier) {
+          const subObj =
+            lhsUnwrapped.childForFieldName("object") ??
+            lhsUnwrapped.childForFieldName("value") ??
+            lhsUnwrapped.childForFieldName("operand") ??
+            lhsUnwrapped.namedChildren[0] ??
+            null;
+          const target = resolveContainerTarget(subObj, rootNode, scopeTree);
+          if (target) {
+            handledAsSpecialTarget = true;
+            const qualifier = qualifierForCtx();
+            edges.push({
+              kind: options.forceControls ? "controls" : "element",
+              direction: "down",
+              label: `→ ${target.displayName}[]`,
+              ...(qualifier ? { qualifier } : {}),
+              confidence: "exact",
+              targetKind: target.targetKind,
+              targetLine: target.targetLine,
+              targetColumn: target.targetColumn,
+              targetSymbol: target.targetSymbol,
+              targetBindingName: target.targetBindingName,
+              ...(target.targetMemberName ? { targetMemberName: target.targetMemberName } : {}),
+              targetElementCarrier: true,
+              targetEnclosingStartLine: target.targetEnclosingStartLine,
+              transferLabel: `stored in ${target.displayName}[]`,
+            });
+          }
+        }
+
+        // 2b. Receiver field write (`this.foo = x` or setter `set foo(v)`)
+        if (!handledAsSpecialTarget && lhsUnwrapped) {
+          const checkTarget =
+            lhsUnwrapped.type === "instance_variable"
+              ? lhsUnwrapped
+              : MEMBER_NODE_TYPES.has(lhsUnwrapped.type)
+                ? getMemberParts(lhsUnwrapped).propNode
+                : null;
+          if (checkTarget) {
+            const fieldAcc = extractReceiverFieldAccess(checkTarget, recvNames);
+            if (fieldAcc) {
+              handledAsSpecialTarget = true;
+              const enclosingClass = findEnclosingClass(parent);
+              const accessors = findClassAccessors(enclosingClass, fieldAcc.fieldName);
+              if (accessors.setters.length > 0 && !carrier && !inArrayLiteral) {
+                for (const setter of accessors.setters) {
+                  const p0 = extractFunctionParams(setter)[0]?.bindings[0];
+                  if (p0) {
+                    edges.push({
+                      kind: options.forceControls ? "controls" : "call",
+                      direction: "down",
+                      label: `→ set ${fieldAcc.fieldName}(${p0.name})`,
+                      confidence: "exact",
+                      targetKind: "local",
+                      targetLine: p0.node.startPosition.row + 1,
+                      targetColumn: p0.node.startPosition.column,
+                      targetSymbol: p0.name,
+                      targetBindingName: p0.name,
+                      targetEnclosingStartLine: computeTargetScopeStartLine(
+                        p0.node,
+                        rootNode,
+                        scopeTree,
+                      ),
+                      transferLabel: `setter ${fieldAcc.fieldName}`,
+                    });
+                  }
+                }
+              } else {
+                const fnNode = findEnclosingFunction(parent);
+                const goRecv = fnNode ? getGoReceiverInfo(fnNode) : {};
+                const accesses = findAllClassFieldAccesses(
+                  rootNode,
+                  enclosingClass,
+                  goRecv.receiverType,
+                  fieldAcc.fieldName,
+                );
+                const classStartLine = getEnclosingClassStartLine(fieldAcc.fieldNode);
+                const reads = accesses.filter((a) => !a.access.isWrite);
+                const firstTarget = reads[0]?.access ?? fieldAcc;
+                const fLine = firstTarget.fieldNode.startPosition.row + 1;
+                const fCol = firstTarget.fieldNode.startPosition.column;
+                const qualifier = qualifierForCtx();
+                const becomesCarrier = carrier || inArrayLiteral || packingIntoCollection;
+                edges.push({
+                  kind: options.forceControls
+                    ? "controls"
+                    : !startedAsCarrier && becomesCarrier
+                      ? "element"
+                      : "field",
+                  direction: "down",
+                  label: becomesCarrier
+                    ? `→ this.${fieldAcc.fieldName}[]`
+                    : `→ this.${fieldAcc.fieldName}`,
+                  ...(qualifier ? { qualifier } : {}),
+                  confidence: "exact",
+                  targetKind: "field",
+                  targetLine: fLine,
+                  targetColumn: fCol,
+                  targetSymbol: becomesCarrier
+                    ? `this.${fieldAcc.fieldName}[]`
+                    : `this.${fieldAcc.fieldName}`,
+                  targetBindingName: `this.${fieldAcc.fieldName}`,
+                  targetMemberName: fieldAcc.fieldName,
+                  ...(becomesCarrier ? { targetElementCarrier: true } : {}),
+                  targetEnclosingStartLine: classStartLine,
+                  transferLabel: `from ${trackedName}`,
+                });
+              }
+            }
+          }
+        }
+
+        if (!handledAsSpecialTarget) {
+          const lhsBindings = extractLhsBindings(lhs);
+          const isObjPattern = OBJECT_PATTERN_TYPES.has(lhs.type);
+          const isArrPattern = ARRAY_PATTERN_TYPES.has(lhs.type);
+          const packedRhsKey =
+            !isObjPattern && !isArrPattern ? extractObjectPackingKey(startNode, rhs) : undefined;
+          const hasExplicitDestructuredMatch =
+            Boolean(effectiveMemberName) &&
+            isObjPattern &&
+            lhsBindings.some(
+              (lb) => !lb.isRest && (lb.propName ?? lb.name) === effectiveMemberName,
+            );
+
+          for (const lb of lhsBindings) {
+            let carryRestMember = false;
+            if (effectiveMemberName && isObjPattern) {
+              if (lb.isRest) {
+                if (hasExplicitDestructuredMatch) continue;
+                carryRestMember = true;
+              } else {
+                const propKey = lb.propName ?? lb.name;
+                if (propKey !== effectiveMemberName) continue;
+              }
+            }
+            const lbLine = lb.node.startPosition.row + 1;
+            const lbCol = lb.node.startPosition.column;
+            if (lbLine === focusLine && lbCol === focusCol) continue;
+
+            // Unpacking array pattern (`const [first, ...rest] = items`)
+            if (startedAsCarrier && isArrPattern) {
+              const restCarrier = Boolean(lb.isRest);
+              edges.push({
+                kind: options.forceControls ? "controls" : "element",
+                direction: "down",
+                label: restCarrier ? `→ ${lb.name}[]` : `→ ${lb.name}`,
+                confidence: "exact",
+                targetKind: "local",
+                targetLine: lbLine,
+                targetColumn: lbCol,
+                targetSymbol: restCarrier ? `${lb.name}[]` : lb.name,
+                targetBindingName: lb.name,
+                targetElementCarrier: restCarrier,
+                targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+                transferLabel: `from ${trackedName}[]`,
+              });
+              continue;
+            }
+
+            // Packing scalar into collection (`const arr = [x]` or `res := append(list, x)`)
+            if (!startedAsCarrier && (packingIntoCollection || inArrayLiteral)) {
+              const qualifier = qualifierForCtx();
+              edges.push({
+                kind: options.forceControls ? "controls" : "element",
+                direction: "down",
+                label: `→ ${lb.name}[]`,
+                ...(qualifier ? { qualifier } : {}),
+                confidence: "exact",
+                targetKind: "local",
+                targetLine: lbLine,
+                targetColumn: lbCol,
+                targetSymbol: `${lb.name}[]`,
+                targetBindingName: lb.name,
+                targetElementCarrier: true,
+                targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+                transferLabel: `packed into ${lb.name}[]`,
+              });
+              continue;
+            }
+
+            // Unpacked from container (`const x = items[0]`, `const x = map.get(k)`)
+            if (startedAsCarrier && !carrier) {
+              const qualifier = qualifierForCtx();
+              edges.push({
+                kind: options.forceControls ? "controls" : "element",
+                direction: "down",
+                label: `→ ${lb.name}`,
+                ...(qualifier ? { qualifier } : {}),
+                confidence: "exact",
+                targetKind: "local",
+                targetLine: lbLine,
+                targetColumn: lbCol,
+                targetSymbol: lb.name,
+                targetBindingName: lb.name,
+                targetElementCarrier: false,
+                targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+                transferLabel: `element from ${trackedName}[]`,
+              });
+              continue;
+            }
+
+            const nextMember =
+              packedRhsKey ??
+              (effectiveMemberName && (!isObjPattern || carryRestMember)
+                ? effectiveMemberName
+                : undefined);
+            const targetSym = carrier
+              ? nextMember
+                ? `${lb.name}.${nextMember}[]`
+                : `${lb.name}[]`
+              : nextMember
+                ? `${lb.name}.${nextMember}`
+                : lb.name;
+            const qualifier = qualifierForCtx();
+            edges.push({
+              kind: options.forceControls ? "controls" : "alias",
+              direction: "down",
+              label: `→ ${targetSym}`,
+              ...(qualifier ? { qualifier } : {}),
+              confidence: "exact",
+              targetKind: "local",
+              targetLine: lbLine,
+              targetColumn: lbCol,
+              targetSymbol: targetSym,
+              targetBindingName: lb.name,
+              ...(nextMember ? { targetMemberName: nextMember } : {}),
+              ...(carrier ? { targetElementCarrier: true } : {}),
+              targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+              transferLabel: `from ${effectiveMemberName ? `${trackedName}.${effectiveMemberName}` : trackedName}`,
+            });
+          }
+        }
+      }
+      if (options.forceControls) return "guard";
+      if (isSpreadCtx()) return "spread";
+      if (isDerivedCtx()) return "derived";
+      return options.defaultRole;
+    }
+
+    // 3. Return statement (`return x`)
+    if (RETURN_NODE_TYPES.has(parent.type)) {
+      emitReturnBehavior(findEnclosingFunction(parent));
+      if (options.forceControls) return "guard";
+      if (isSpreadCtx()) return "spread";
+      if (isDerivedCtx()) return "derived";
+      return "return";
+    }
+
+    // 4. Implicit arrow expression body (`x => ...`) or Rust tail return
+    if (parent.type === "arrow_function") {
+      const body = parent.childForFieldName("body");
+      if (
+        body &&
+        body.type !== "statement_block" &&
+        (body.id === cur.id || isNodeWithin(cur, body))
+      ) {
+        emitReturnBehavior(parent);
+        if (options.forceControls) return "guard";
+        if (isSpreadCtx()) return "spread";
+        if (isDerivedCtx()) return "derived";
+        return "return";
+      }
+    }
+
+    if (isRustTailReturn(cur)) {
+      emitReturnBehavior(findEnclosingFunction(cur));
+      if (options.forceControls) return "guard";
+      if (isSpreadCtx()) return "spread";
+      if (isDerivedCtx()) return "derived";
+      return "return";
+    }
+
+    if (isFunctionNode(parent)) break;
+    prevCur = cur;
+    cur = parent;
+  }
+
+  if (options.forceControls) return "guard";
+  if (isSpreadCtx()) return "spread";
+  if (isDerivedCtx()) return "derived";
+  void occ;
+  return options.defaultRole;
+};
+
+/* ------------------------------------------------------------------ *
+ * Upward flow extraction from RHS / writes                           *
+ * ------------------------------------------------------------------ */
+
+const findRhsSourceComponents = (
+  rhsNode: OutlineSyntaxNode,
+): {
+  calls: CallParts[];
+  fieldAccesses: ReceiverFieldAccess[];
+  idents: OutlineSyntaxNode[];
+  containerUnpackSources: OutlineSyntaxNode[];
+  appendCalls: { baseNode: OutlineSyntaxNode; valNodes: OutlineSyntaxNode[] }[];
+} => {
+  const calls: CallParts[] = [];
+  const fieldAccesses: ReceiverFieldAccess[] = [];
+  const idents: OutlineSyntaxNode[] = [];
+  const containerUnpackSources: OutlineSyntaxNode[] = [];
+  const appendCalls: { baseNode: OutlineSyntaxNode; valNodes: OutlineSyntaxNode[] }[] = [];
+  const seenIdentIds = new Set<number>();
+  const recvNames = getEnclosingReceiverNames(rhsNode);
+
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(n) || isInNonValuePosition(n)) return;
+
+    if (n.type === "macro_invocation") {
+      for (let i = 1; i < n.namedChildren.length; i++) {
+        const c = n.namedChildren[i];
+        if (c) visit(c);
+      }
+      return;
+    }
+
+    if (CALL_NODE_TYPES.has(n.type)) {
+      const parts = extractCalleeParts(n);
+      const transparentInner = unwrapTransparentCall(n);
+      if (transparentInner) {
+        if (parts?.receiverNode) visit(parts.receiverNode);
+        for (const arg of parts?.argNodes ?? []) {
+          const kw = extractKeywordArgParts(arg);
+          visit(kw.valueNode);
+        }
+        return;
+      }
+      if (
+        parts &&
+        !parts.isMethodCall &&
+        parts.calleeName === "append" &&
+        parts.argNodes.length >= 2
+      ) {
+        appendCalls.push({
+          baseNode: parts.argNodes[0]!,
+          valNodes: parts.argNodes.slice(1),
+        });
+        return;
+      }
+      if (
+        parts &&
+        parts.isMethodCall &&
+        parts.receiverNode &&
+        CONTAINER_READ_METHODS.has(parts.calleeName)
+      ) {
+        containerUnpackSources.push(parts.receiverNode);
+        return;
+      }
+      if (parts) calls.push(parts);
+      if (parts?.receiverNode) {
+        visit(parts.receiverNode);
+      }
+      for (const arg of parts?.argNodes ?? []) {
+        const kw = extractKeywordArgParts(arg);
+        visit(kw.valueNode);
+      }
+      return;
+    }
+
+    if (SUBSCRIPT_NODE_TYPES.has(n.type)) {
+      const objNode =
+        n.childForFieldName("object") ??
+        n.childForFieldName("value") ??
+        n.childForFieldName("operand") ??
+        n.namedChildren[0];
+      if (objNode) {
+        containerUnpackSources.push(objNode);
+        return;
+      }
+    }
+
+    if (n.type === "instance_variable") {
+      const acc = extractReceiverFieldAccess(n, recvNames);
+      if (acc) {
+        fieldAccesses.push(acc);
+        return;
+      }
+    }
+
+    if (MEMBER_NODE_TYPES.has(n.type)) {
+      const { objectNode, propNode } = getMemberParts(n);
+      if (propNode) {
+        const acc = extractReceiverFieldAccess(propNode, recvNames);
+        if (acc) {
+          fieldAccesses.push(acc);
+          return;
+        }
+      }
+      if (objectNode) {
+        visit(objectNode);
+        return;
+      }
+    }
+
+    if (IDENT_LEAF_TYPES.has(n.type)) {
+      const txt = n.text.trim();
+      if (
+        txt &&
+        IDENT_TEXT_RE.test(txt) &&
+        !RECEIVER_IDENT_NAMES.has(txt) &&
+        isIdentInReferencePosition(n) &&
+        !seenIdentIds.has(n.id)
+      ) {
+        seenIdentIds.add(n.id);
+        idents.push(n);
+      }
+      return;
+    }
+
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+
+  visit(rhsNode);
+  return { calls, fieldAccesses, idents, containerUnpackSources, appendCalls };
+};
+
+const emitElementUpFromTarget = (
+  target: ResolvedContainerTarget,
+  targetElementCarrier: boolean,
+  trackedName: string,
+  occLine: number,
+  occCol: number,
+  edges: FlowRawEdge[],
+): void => {
+  if (target.targetLine === occLine && target.targetColumn === occCol) return;
+  const labelName = targetElementCarrier ? `${target.displayName}[]` : target.displayName;
+  edges.push({
+    kind: "element",
+    direction: "up",
+    label: `← ${labelName}`,
+    confidence: "exact",
+    targetKind: target.targetKind,
+    targetLine: target.targetLine,
+    targetColumn: target.targetColumn,
+    targetSymbol: labelName,
+    targetBindingName: target.targetBindingName,
+    ...(target.targetMemberName ? { targetMemberName: target.targetMemberName } : {}),
+    targetElementCarrier,
+    targetEnclosingStartLine: target.targetEnclosingStartLine,
+    transferLabel: targetElementCarrier
+      ? `element into ${trackedName}`
+      : `added to ${trackedName}[]`,
+  });
+};
+
+const collectUpwardEdgesFromRhs = (
+  rhsNode: OutlineSyntaxNode,
+  trackedName: string,
+  occLine: number,
+  occCol: number,
+  edges: FlowRawEdge[],
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  destructuredMemberKey?: string,
+  options?: {
+    readonly forceElementFromValue?: boolean;
+    readonly isArrayDestructured?: boolean;
+    readonly isElementCarrier?: boolean;
+  },
+): void => {
+  const { calls, fieldAccesses, idents, containerUnpackSources, appendCalls } =
+    findRhsSourceComponents(rhsNode);
+
+  for (const call of calls) {
+    const cLine = call.calleeIdentNode.startPosition.row + 1;
+    const cCol = call.calleeIdentNode.startPosition.column;
+    edges.push({
+      kind: "return",
+      direction: "up",
+      label: `← ${call.calleeName}()`,
+      confidence: "exact",
+      targetKind: "call",
+      calleeLine: cLine,
+      calleeColumn: cCol,
+      calleeName: call.calleeName,
+      transferLabel: `returned into ${trackedName}`,
+    });
+  }
+
+  for (const appCall of appendCalls) {
+    const baseTarget = resolveContainerTarget(appCall.baseNode, rootNode, scopeTree);
+    if (baseTarget && baseTarget.targetBindingName !== trackedName) {
+      emitElementUpFromTarget(baseTarget, true, trackedName, occLine, occCol, edges);
+    }
+    for (const valNode of appCall.valNodes) {
+      collectUpwardEdgesFromRhs(
+        valNode,
+        trackedName,
+        occLine,
+        occCol,
+        edges,
+        rootNode,
+        scopeTree,
+        undefined,
+        {
+          forceElementFromValue: true,
+        },
+      );
+    }
+  }
+
+  for (const src of containerUnpackSources) {
+    const target = resolveContainerTarget(src, rootNode, scopeTree);
+    if (target) {
+      emitElementUpFromTarget(target, true, trackedName, occLine, occCol, edges);
+    }
+  }
+
+  for (const fa of fieldAccesses) {
+    const fLine = fa.fieldNode.startPosition.row + 1;
+    const fCol = fa.fieldNode.startPosition.column;
+    const classStartLine = getEnclosingClassStartLine(fa.fieldNode);
+    const isElementFromVal = Boolean(options?.forceElementFromValue);
+    edges.push({
+      kind: isElementFromVal ? "element" : "field",
+      direction: "up",
+      label: `← this.${fa.fieldName}`,
+      confidence: "exact",
+      targetKind: "field",
+      targetLine: fLine,
+      targetColumn: fCol,
+      targetSymbol: `this.${fa.fieldName}`,
+      targetBindingName: `this.${fa.fieldName}`,
+      targetMemberName: fa.fieldName,
+      ...(isElementFromVal ? { targetElementCarrier: false } : {}),
+      targetEnclosingStartLine: classStartLine,
+      transferLabel: `assigned to ${trackedName}`,
+    });
+  }
+
+  const rhsUnwrapped = unwrapExpr(rhsNode);
+  const directIdentMember =
+    destructuredMemberKey && rhsUnwrapped && IDENT_LEAF_TYPES.has(rhsUnwrapped.type)
+      ? destructuredMemberKey
+      : undefined;
+  const isArrLit =
+    Boolean(options?.isElementCarrier) &&
+    rhsUnwrapped !== null &&
+    (ARRAY_LITERAL_TYPES.has(rhsUnwrapped.type) ||
+      (rhsUnwrapped.type === "macro_invocation" &&
+        rhsUnwrapped.namedChildren[0]?.text.trim() === "vec"));
+
+  for (const id of idents) {
+    const iLine = id.startPosition.row + 1;
+    const iCol = id.startPosition.column;
+    if (iLine === occLine && iCol === occCol) continue;
+    const idName = id.text.trim();
+    if (idName === trackedName && calls.length === 0 && fieldAccesses.length === 0) continue;
+
+    if (options?.isArrayDestructured) {
+      edges.push({
+        kind: "element",
+        direction: "up",
+        label: `← ${idName}[]`,
+        confidence: "exact",
+        targetKind: "local",
+        targetLine: iLine,
+        targetColumn: iCol,
+        targetSymbol: `${idName}[]`,
+        targetBindingName: idName,
+        targetElementCarrier: true,
+        targetEnclosingStartLine: computeTargetScopeStartLine(id, rootNode, scopeTree),
+        transferLabel: `element into ${trackedName}`,
+      });
+      continue;
+    }
+
+    if (options?.forceElementFromValue || isArrLit) {
+      const inSpread =
+        id.parent !== null &&
+        (SPREAD_NODE_TYPES.has(id.parent.type) ||
+          id.parent.parent?.type === "spread_element" ||
+          id.parent.parent?.type === "list_splat");
+      const targetCarrier = isArrLit ? inSpread : false;
+      edges.push({
+        kind: "element",
+        direction: "up",
+        label: targetCarrier ? `← ${idName}[]` : `← ${idName}`,
+        confidence: "exact",
+        targetKind: "local",
+        targetLine: iLine,
+        targetColumn: iCol,
+        targetSymbol: targetCarrier ? `${idName}[]` : idName,
+        targetBindingName: idName,
+        targetElementCarrier: targetCarrier,
+        targetEnclosingStartLine: computeTargetScopeStartLine(id, rootNode, scopeTree),
+        transferLabel: `added to ${trackedName}[]`,
+      });
+      continue;
+    }
+
+    const targetMember =
+      directIdentMember && id.id === rhsUnwrapped?.id ? directIdentMember : undefined;
+    const targetSym = targetMember ? `${idName}.${targetMember}` : idName;
+    edges.push({
+      kind: "alias",
+      direction: "up",
+      label: `← ${targetSym}`,
+      confidence: "exact",
+      targetKind: "local",
+      targetLine: iLine,
+      targetColumn: iCol,
+      targetSymbol: targetSym,
+      targetBindingName: idName,
+      ...(targetMember ? { targetMemberName: targetMember } : {}),
+      targetEnclosingStartLine: computeTargetScopeStartLine(id, rootNode, scopeTree),
+      transferLabel: `into ${trackedName}`,
+    });
+  }
+};
+
+const getDestructuredMemberKey = (occ: OutlineSyntaxNode): string | undefined => {
+  const p = occ.parent;
+  if (!p) return undefined;
+  if (
+    p.type === "shorthand_property_identifier_pattern" ||
+    occ.type === "shorthand_property_identifier_pattern"
+  ) {
+    return occ.text.trim();
+  }
+  if (p.type === "pair_pattern" || p.type === "field_pattern") {
+    const valNode = p.childForFieldName("value") ?? p.childForFieldName("pattern");
+    const keyNode = p.childForFieldName("key") ?? p.childForFieldName("name");
+    if (valNode && (valNode.id === occ.id || isNodeWithin(occ, valNode)) && keyNode) {
+      return keyNode.text.trim();
+    }
+  }
+  if (OBJECT_PATTERN_TYPES.has(p.type) && IDENT_LEAF_TYPES.has(occ.type)) {
+    return occ.text.trim();
+  }
+  return undefined;
+};
+
+const findEnclosingAssignRhs = (
+  occ: OutlineSyntaxNode,
+): { assignNode: OutlineSyntaxNode; rhs: OutlineSyntaxNode } | null => {
+  const { assignNode } = isAssignmentLhs(occ);
+  let containerAssign = assignNode;
+  if (!containerAssign) {
+    let cur: OutlineSyntaxNode | null = occ.parent;
+    while (cur && !isFunctionNode(cur)) {
+      if (ASSIGN_DECL_TYPES.has(cur.type)) {
+        containerAssign = cur;
+        break;
+      }
+      cur = cur.parent;
+    }
+  }
+  if (!containerAssign) return null;
+  const rhs =
+    containerAssign.childForFieldName("value") ?? containerAssign.childForFieldName("right");
+  if (!rhs || isNodeWithin(occ, rhs)) return null;
+  return { assignNode: containerAssign, rhs };
+};
+
+const formatInlineOriginFromRhs = (
+  rhs: OutlineSyntaxNode,
+  destructuredKey: string | undefined,
+): string => {
+  if (destructuredKey && (IDENT_LEAF_TYPES.has(rhs.type) || MEMBER_NODE_TYPES.has(rhs.type))) {
+    return `← ${singleLineSnippet(rhs.text, 28)}.${destructuredKey}`;
+  }
+  return `← ${singleLineSnippet(rhs.text, 36)}`;
+};
+
+const extractContainerMutatorValueNodes = (occ: OutlineSyntaxNode): OutlineSyntaxNode[] | null => {
+  let recvTarget: OutlineSyntaxNode = occ;
+  if (
+    occ.parent &&
+    MEMBER_NODE_TYPES.has(occ.parent.type) &&
+    getMemberParts(occ.parent).propNode?.id === occ.id
+  ) {
+    const { objectNode } = getMemberParts(occ.parent);
+    if (objectNode && RECEIVER_IDENT_NAMES.has(objectNode.text.trim().replace(/^\$/, ""))) {
+      recvTarget = occ.parent;
+    }
+  }
+  const memberParent = recvTarget.parent;
+  if (!memberParent || !MEMBER_NODE_TYPES.has(memberParent.type)) return null;
+  const { objectNode } = getMemberParts(memberParent);
+  if (!objectNode || (objectNode.id !== recvTarget.id && !isNodeWithin(recvTarget, objectNode))) {
+    return null;
+  }
+  const callNode = memberParent.parent;
+  if (!callNode || !CALL_NODE_TYPES.has(callNode.type)) return null;
+  const parts = extractCalleeParts(callNode);
+  if (!parts || !parts.isMethodCall) return null;
+  if (CONTAINER_KEYED_MUTATORS.has(parts.calleeName) && parts.argNodes.length >= 2) {
+    return [parts.argNodes[1]!];
+  }
+  if (CONTAINER_PUSH_METHODS.has(parts.calleeName) && parts.argNodes.length >= 1) {
+    return parts.argNodes;
+  }
+  return null;
+};
+
+const isSubscriptWriteTarget = (occ: OutlineSyntaxNode): boolean => {
+  let cur: OutlineSyntaxNode | null = occ.parent;
+  while (cur && !isFunctionNode(cur)) {
+    if (SUBSCRIPT_NODE_TYPES.has(cur.type)) {
+      const objNode =
+        cur.childForFieldName("object") ??
+        cur.childForFieldName("value") ??
+        cur.childForFieldName("operand") ??
+        cur.namedChildren[0];
+      if (objNode && (objNode.id === occ.id || isNodeWithin(occ, objNode))) {
+        return isAssignmentLhs(cur).isWrite;
+      }
+      return false;
+    }
+    if (ASSIGN_DECL_TYPES.has(cur.type)) return false;
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const isInsideNonRestArrayPattern = (occ: OutlineSyntaxNode): boolean => {
+  let cur: OutlineSyntaxNode | null = occ.parent;
+  while (cur && !ASSIGN_DECL_TYPES.has(cur.type) && !isFunctionNode(cur)) {
+    if (cur.type === "rest_pattern" || cur.type === "list_splat_pattern") return false;
+    if (ARRAY_PATTERN_TYPES.has(cur.type)) return true;
+    cur = cur.parent;
+  }
+  return false;
+};
+
+const findEnclosingForLoopRhs = (occ: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  let cur: OutlineSyntaxNode | null = occ.parent;
+  while (cur && !isFunctionNode(cur)) {
+    if (FOR_LOOP_NODE_TYPES.has(cur.type) || cur.type === "range_clause") {
+      const info = extractForLoopInfo(cur);
+      if (info && (info.lhs.id === occ.id || isNodeWithin(occ, info.lhs))) {
+        return info.rhs;
+      }
+      return null;
+    }
+    if (BLOCK_SCOPE_TYPES.has(cur.type)) return null;
+    cur = cur.parent;
+  }
+  return null;
+};
+
+const findEnclosingCallbackCall = (
+  occ: OutlineSyntaxNode,
+): { parts: CallParts; callNode: OutlineSyntaxNode } | null => {
+  let cur: OutlineSyntaxNode | null = occ.parent;
+  let fnNode: OutlineSyntaxNode | null = null;
+  while (cur) {
+    if (isFunctionNode(cur)) {
+      fnNode = cur;
+      break;
+    }
+    cur = cur.parent;
+  }
+  if (!fnNode) return null;
+  let up: OutlineSyntaxNode | null = fnNode.parent;
+  while (up) {
+    if (CALL_NODE_TYPES.has(up.type)) {
+      const parts = extractCalleeParts(up);
+      if (
+        parts &&
+        ((parts.argNodes[0] &&
+          (parts.argNodes[0].id === fnNode.id || isNodeWithin(fnNode, parts.argNodes[0]))) ||
+          isRubyClosureBlock(fnNode))
+      ) {
+        return { parts, callNode: up };
+      }
+      return null;
+    }
+    if (
+      up.type === "arguments" ||
+      up.type === "argument_list" ||
+      up.type === "value_arguments" ||
+      up.type === "parenthesized_expression"
+    ) {
+      up = up.parent;
+      continue;
+    }
+    return null;
+  }
+  return null;
+};
+
+const buildAppearanceForOccurrence = (
+  occ: OutlineSyntaxNode,
+  trackedName: string,
+  effectiveMemberName: string | undefined,
+  rootNode: OutlineSyntaxNode,
+  scopeTree: ScopeTree | null,
+  lines: readonly string[],
+  focusLine: number,
+  focusCol: number,
+  opts: {
+    readonly isDef: boolean;
+    readonly isWrite: boolean;
+    readonly isElementCarrier?: boolean;
+    readonly paramOrigin?: FlowParamOrigin;
+    readonly isImport?: boolean;
+    readonly isConstructorProperty?: boolean;
+    readonly inMethod?: string;
+    readonly rhsOverride?: OutlineSyntaxNode;
+  },
+): FlowAppearance => {
+  const occLine = occ.startPosition.row + 1;
+  const occCol = occ.startPosition.column;
+  const occEndCol = occ.endPosition.column;
+  const { excerpt, excerptSpan } = excerptWithSpanAt(
+    lines,
+    occLine,
+    occCol,
+    occEndCol,
+    occ.parent?.text ?? occ.text,
+  );
+  const statementRange = computeStatementRange(occ);
+  const edges: FlowRawEdge[] = [];
+  let inlineOrigin: string | undefined;
+
+  const mutatorValNodes = opts.isElementCarrier ? extractContainerMutatorValueNodes(occ) : null;
+  if (mutatorValNodes && mutatorValNodes.length > 0) {
+    inlineOrigin = `← ${singleLineSnippet(mutatorValNodes[0]!.text, 36)}`;
+    for (const valNode of mutatorValNodes) {
+      collectUpwardEdgesFromRhs(
+        valNode,
+        trackedName,
+        occLine,
+        occCol,
+        edges,
+        rootNode,
+        scopeTree,
+        undefined,
+        {
+          forceElementFromValue: true,
+        },
+      );
+    }
+    return {
+      line: occLine,
+      col: occCol,
+      endCol: occEndCol,
+      role: "write",
+      excerpt,
+      ...(excerptSpan ? { excerptSpan } : {}),
+      statementRange,
+      inlineOrigin,
+      ...(opts.inMethod ? { inMethod: opts.inMethod } : {}),
+      edges,
+    };
+  }
+
+  if (opts.isDef || opts.isWrite) {
+    const role: RabbitHoleAppearanceRole = opts.isDef ? "def" : "write";
+    if (opts.isDef && opts.paramOrigin) {
+      inlineOrigin = `← param ${opts.paramOrigin.paramIndex}`;
+      edges.push({
+        kind: "caller",
+        direction: "up",
+        label: "← callers",
+        confidence: "exact",
+        targetKind: "param_callers",
+        paramOrigin: opts.paramOrigin,
+      });
+    } else if (opts.isDef && opts.isImport) {
+      inlineOrigin = "← import";
+      edges.push({
+        kind: "alias",
+        direction: "up",
+        label: "← import",
+        confidence: "exact",
+        targetKind: "import_def",
+        importOrigin: {
+          localName: trackedName,
+          line: occLine,
+          column: occCol,
+        },
+      });
+    } else {
+      const rhs = opts.rhsOverride ?? findEnclosingAssignRhs(occ)?.rhs;
+      if (rhs) {
+        const destructuredKey = opts.isDef ? getDestructuredMemberKey(occ) : undefined;
+        const isArrDestructured =
+          opts.isDef && !opts.isElementCarrier && isInsideNonRestArrayPattern(occ);
+        const forceElementFromValue = Boolean(opts.isElementCarrier && isSubscriptWriteTarget(occ));
+        inlineOrigin = formatInlineOriginFromRhs(rhs, destructuredKey);
+        collectUpwardEdgesFromRhs(
+          rhs,
+          trackedName,
+          occLine,
+          occCol,
+          edges,
+          rootNode,
+          scopeTree,
+          destructuredKey,
+          {
+            forceElementFromValue,
+            isArrayDestructured: isArrDestructured,
+            isElementCarrier: Boolean(opts.isElementCarrier),
+          },
+        );
+      } else if (opts.isDef) {
+        const forRhs = findEnclosingForLoopRhs(occ);
+        if (forRhs) {
+          const containerExpr = unwrapIterableExpr(forRhs);
+          const target = resolveContainerTarget(containerExpr, rootNode, scopeTree);
+          if (target) {
+            inlineOrigin = `← ${target.displayName}[]`;
+            emitElementUpFromTarget(target, true, trackedName, occLine, occCol, edges);
+          }
+        } else {
+          const cbCall = findEnclosingCallbackCall(occ);
+          if (cbCall && cbCall.parts.isMethodCall && cbCall.parts.receiverNode) {
+            if (
+              ITERATION_CALLBACK_METHODS.has(cbCall.parts.calleeName) ||
+              REDUCE_CALLBACK_METHODS.has(cbCall.parts.calleeName)
+            ) {
+              const containerExpr = unwrapIterableExpr(cbCall.parts.receiverNode);
+              const target = resolveContainerTarget(containerExpr, rootNode, scopeTree);
+              if (target) {
+                inlineOrigin = `← ${target.displayName}[]`;
+                emitElementUpFromTarget(target, true, trackedName, occLine, occCol, edges);
+              }
+            } else if (PROMISE_THEN_METHODS.has(cbCall.parts.calleeName)) {
+              inlineOrigin = `← ${singleLineSnippet(cbCall.parts.receiverNode.text, 36)}`;
+              collectUpwardEdgesFromRhs(
+                cbCall.parts.receiverNode,
+                trackedName,
+                occLine,
+                occCol,
+                edges,
+                rootNode,
+                scopeTree,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    if (opts.isDef && opts.isConstructorProperty) {
+      const enclosingClass = findEnclosingClass(occ);
+      const accesses = findAllClassFieldAccesses(rootNode, enclosingClass, undefined, trackedName);
+      const reads = accesses.filter((a) => !a.access.isWrite);
+      if (reads.length > 0) {
+        const firstRead = reads[0]!;
+        edges.push({
+          kind: "field",
+          direction: "down",
+          label: `→ this.${trackedName}`,
+          confidence: "exact",
+          targetKind: "field",
+          targetLine: firstRead.access.fieldNode.startPosition.row + 1,
+          targetColumn: firstRead.access.fieldNode.startPosition.column,
+          targetSymbol: `this.${trackedName}`,
+          targetBindingName: `this.${trackedName}`,
+          targetMemberName: trackedName,
+          targetEnclosingStartLine: getEnclosingClassStartLine(firstRead.access.fieldNode),
+          transferLabel: `assigned from ${trackedName}`,
+        });
+      }
+    }
+
+    return {
+      line: occLine,
+      col: occCol,
+      endCol: occEndCol,
+      role,
+      excerpt,
+      ...(excerptSpan ? { excerptSpan } : {}),
+      statementRange,
+      ...(inlineOrigin ? { inlineOrigin } : {}),
+      ...(opts.inMethod ? { inMethod: opts.inMethod } : {}),
+      edges,
+    };
+  }
+
+  const { effectiveOcc, effectiveMemberName: resolvedMember } = unwrapMemberTargetForMemberTrace(
+    occ,
+    effectiveMemberName,
+  );
+
+  const guardCtx = inspectGuardContext(effectiveOcc);
+  let role: RabbitHoleAppearanceRole = "read";
+
+  if (guardCtx) {
+    role = "guard";
+    if (guardCtx.kind === "return_guard") {
+      const mappedTargets = findAssignedMappingTargetForCallback(guardCtx.fnNode ?? occ);
+      if (mappedTargets && mappedTargets.length > 0) {
+        for (const lb of mappedTargets) {
+          edges.push({
+            kind: "controls",
+            direction: "down",
+            label: `→ ${lb.name}[]`,
+            confidence: "exact",
+            targetKind: "local",
+            targetLine: lb.node.startPosition.row + 1,
+            targetColumn: lb.node.startPosition.column,
+            targetSymbol: `${lb.name}[]`,
+            targetBindingName: lb.name,
+            targetElementCarrier: true,
+            targetEnclosingStartLine: computeTargetScopeStartLine(lb.node, rootNode, scopeTree),
+            transferLabel: `controls ${lb.name}[]`,
+          });
+        }
+      } else {
+        const retOrigin = buildReturnOriginForFn(guardCtx.fnNode);
+        edges.push({
+          kind: "controls",
+          direction: "down",
+          label: "↩ controls return",
+          qualifier: "controls return",
+          confidence: "exact",
+          targetKind: "return_out",
+          ...(retOrigin ? { returnOrigin: retOrigin } : {}),
+        });
+      }
+    } else if (guardCtx.kind === "value_guard") {
+      emitDownwardFlowFromStart(
+        guardCtx.guardExprNode,
+        occ,
+        trackedName,
+        resolvedMember,
+        rootNode,
+        scopeTree,
+        lines,
+        focusLine,
+        focusCol,
+        {
+          forceControls: true,
+          defaultRole: "guard",
+          ...(opts.isElementCarrier ? { isElementCarrier: true } : {}),
+        },
+        edges,
+      );
+    }
+    // `block_guard` is strictly terminal: `edges` stays `[]`
+  } else {
+    role = emitDownwardFlowFromStart(
+      effectiveOcc,
+      occ,
+      trackedName,
+      resolvedMember,
+      rootNode,
+      scopeTree,
+      lines,
+      focusLine,
+      focusCol,
+      {
+        forceControls: false,
+        defaultRole: "read",
+        ...(opts.isElementCarrier ? { isElementCarrier: true } : {}),
+      },
+      edges,
+    );
+  }
+
+  return {
+    line: occLine,
+    col: occCol,
+    endCol: occEndCol,
+    role,
+    excerpt,
+    ...(excerptSpan ? { excerptSpan } : {}),
+    statementRange,
+    ...(opts.inMethod ? { inMethod: opts.inMethod } : {}),
+    edges,
+  };
+};
+
+const finalizeAppearances = (
+  raw: FlowAppearance[],
+  focusLine: number,
+  focusCol: number,
+): { readonly appearances: FlowAppearance[]; readonly initialAppearanceIndex: number } => {
+  const sorted = raw.toSorted((a, b) => a.line - b.line || a.col - b.col);
+  const lineCounts = new Map<number, number>();
+  for (const app of sorted) {
+    lineCounts.set(app.line, (lineCounts.get(app.line) ?? 0) + 1);
+  }
+  const lineOrdinals = new Map<number, number>();
+  const appearances: FlowAppearance[] = sorted.map((app) => {
+    const total = lineCounts.get(app.line) ?? 1;
+    if (total < 2) return app;
+    const nextOrdinal = (lineOrdinals.get(app.line) ?? 0) + 1;
+    lineOrdinals.set(app.line, nextOrdinal);
+    return { ...app, ordinalOnLine: nextOrdinal };
+  });
+
+  let initialAppearanceIndex = appearances.findIndex(
+    (a) => a.line === focusLine && a.col === focusCol,
+  );
+  if (initialAppearanceIndex === -1) {
+    initialAppearanceIndex = appearances.findIndex(
+      (a) => a.line === focusLine && focusCol >= a.col && focusCol <= a.endCol,
+    );
+  }
+  if (initialAppearanceIndex === -1) {
+    initialAppearanceIndex = appearances.findIndex((a) => a.line === focusLine);
+  }
+  if (initialAppearanceIndex === -1) {
+    initialAppearanceIndex = 0;
+  }
+
+  return { appearances, initialAppearanceIndex };
+};
+
+/* ------------------------------------------------------------------ *
+ * Main intra-file flow slicer                                        *
+ * ------------------------------------------------------------------ */
+
+const findConstructorInClass = (classNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  const className = getClassName(classNode);
+  let ctor: OutlineSyntaxNode | null = null;
+  const scanClass = (n: OutlineSyntaxNode): void => {
+    if (ctor) return;
+    if (isFunctionNode(n)) {
+      const fnName = n.childForFieldName("name")?.text.trim();
+      if (
+        n.type === "constructor_declaration" ||
+        n.type === "init_declaration" ||
+        (fnName && (CONSTRUCTOR_METHOD_NAMES.has(fnName) || fnName === className))
+      ) {
+        ctor = n;
+        return;
+      }
+    }
+    for (const c of n.namedChildren) {
+      if (c) scanClass(c);
+    }
+  };
+  scanClass(classNode);
+  return ctor;
+};
+
+const findFirstCallableInDeclaration = (declNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  if (isFunctionNode(declNode)) return declNode;
+  if (CLASS_CONTAINER_TYPES.has(declNode.type)) return findConstructorInClass(declNode);
+
+  // BFS so we find the outermost callable inside `export const fn =\n (x) => ...`
+  // or `const onAct = useCallback(\n (x) => ..., [])` rather than a deeply nested helper!
+  const queue: OutlineSyntaxNode[] = [...declNode.namedChildren].filter(
+    (c): c is OutlineSyntaxNode => c !== null,
+  );
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (isFunctionNode(cur)) return cur;
+    if (CLASS_CONTAINER_TYPES.has(cur.type)) {
+      const ctor = findConstructorInClass(cur);
+      if (ctor) return ctor;
+    }
+    for (const child of cur.namedChildren) {
+      if (child) queue.push(child);
+    }
+  }
+  return null;
+};
+
+const isAttributeOrDecoratorNode = (node: OutlineSyntaxNode): boolean =>
+  node.type === "decorator" ||
+  node.type === "attribute_item" ||
+  node.type === "attribute_list" ||
+  node.type === "attribute" ||
+  node.type === "annotation" ||
+  node.type === "marker_annotation";
+
+const findTargetFunctionAtLine = (
+  rootNode: OutlineSyntaxNode,
+  targetLine: number,
+): OutlineSyntaxNode | null => {
+  const found: {
+    exactLineFn: OutlineSyntaxNode | null;
+    exactLineDecl: OutlineSyntaxNode | null;
+    exactLineAttr: OutlineSyntaxNode | null;
+    enclosingFn: OutlineSyntaxNode | null;
+    enclosingClass: OutlineSyntaxNode | null;
+  } = {
+    exactLineFn: null,
+    exactLineDecl: null,
+    exactLineAttr: null,
+    enclosingFn: null,
+    enclosingClass: null,
+  };
+
+  const visit = (n: OutlineSyntaxNode): void => {
+    const sLine = n.startPosition.row + 1;
+    const eLine = nodeEndLine(n);
+    if (eLine < targetLine || sLine > targetLine) return;
+
+    if (sLine === targetLine) {
+      if (isFunctionNode(n)) {
+        // Outermost function starting on `targetLine` wins over default-param inner arrows
+        if (!found.exactLineFn) found.exactLineFn = n;
+      } else if (isAttributeOrDecoratorNode(n)) {
+        if (!found.exactLineAttr) found.exactLineAttr = n;
+      } else if (
+        ASSIGN_DECL_TYPES.has(n.type) ||
+        DECLARATION_WRAPPER_TYPES.has(n.type) ||
+        CLASS_CONTAINER_TYPES.has(n.type) ||
+        n.type === "lexical_declaration" ||
+        n.type === "variable_declaration" ||
+        n.type === "decorated_definition"
+      ) {
+        if (!found.exactLineDecl) found.exactLineDecl = n;
+      }
+    }
+
+    if (isFunctionNode(n)) {
+      if (!found.enclosingFn) {
+        found.enclosingFn = n;
+      } else {
+        const prevS = found.enclosingFn.startPosition.row + 1;
+        if (sLine > prevS || (sLine === prevS && n.endIndex < found.enclosingFn.endIndex)) {
+          found.enclosingFn = n;
+        }
+      }
+    } else if (
+      CLASS_CONTAINER_TYPES.has(n.type) &&
+      (sLine === targetLine || !found.enclosingClass)
+    ) {
+      found.enclosingClass = n;
+    }
+
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+  visit(rootNode);
+
+  if (found.exactLineFn) return found.exactLineFn;
+
+  if (found.exactLineDecl) {
+    const fromDecl = findFirstCallableInDeclaration(found.exactLineDecl);
+    if (fromDecl) return fromDecl;
+  }
+
+  const attrNode = found.exactLineAttr;
+  if (attrNode) {
+    // Check parent (`decorated_definition`) or subsequent named siblings (`#[inline]\npub fn foo`)
+    const parent = attrNode.parent;
+    if (parent) {
+      if (parent.type === "decorated_definition" || DECLARATION_WRAPPER_TYPES.has(parent.type)) {
+        const fromParent = findFirstCallableInDeclaration(parent);
+        if (fromParent) return fromParent;
+      }
+      const siblings = parent.namedChildren;
+      const idx = siblings.findIndex((s: OutlineSyntaxNode | null) => s?.id === attrNode.id);
+      if (idx !== -1) {
+        for (let i = idx + 1; i < siblings.length; i++) {
+          const sib = siblings[i];
+          if (!sib) continue;
+          if (isAttributeOrDecoratorNode(sib) || sib.type.includes("comment")) continue;
+          const fromSib = findFirstCallableInDeclaration(sib);
+          if (fromSib) return fromSib;
+          break;
+        }
+      }
+    }
+  }
+
+  if (found.enclosingFn) return found.enclosingFn;
+  if (found.enclosingClass) return findConstructorInClass(found.enclosingClass);
+  return null;
+};
+
+const selectParamBinding = (
+  matchedParam: ExtractedParam,
+  memberName: string | undefined,
+): { chosenBinding: ExtractedBinding | null; nextMemberName: string | undefined } => {
+  if (!memberName) {
+    return { chosenBinding: matchedParam.bindings[0] ?? null, nextMemberName: undefined };
+  }
+  const destructuredHit = matchedParam.bindings.find(
+    (b) =>
+      !b.isRest &&
+      (b.propName === memberName ||
+        (b.propName === undefined && matchedParam.isObjectPattern && b.name === memberName)),
+  );
+  if (destructuredHit) {
+    return { chosenBinding: destructuredHit, nextMemberName: undefined };
+  }
+  if (matchedParam.isObjectPattern) {
+    const restBinding = matchedParam.bindings.find((b) => b.isRest) ?? null;
+    return { chosenBinding: restBinding, nextMemberName: restBinding ? memberName : undefined };
+  }
+  return { chosenBinding: matchedParam.bindings[0] ?? null, nextMemberName: memberName };
+};
+
+const extractClickedPropertyEntry = (
+  node: OutlineSyntaxNode,
+): {
+  propName: string;
+  entryNode: OutlineSyntaxNode;
+  valueNode: OutlineSyntaxNode | null;
+} | null => {
+  const parent = node.parent;
+  if (!parent) return null;
+
+  // Object literal key (`foo({ a: "", b: 2 })` or `const x = { b: 2 }`)
+  if (
+    OBJECT_PAIR_TYPES.has(parent.type) &&
+    parent.type !== "shorthand_property_identifier" &&
+    parent.type !== "shorthand_field_initializer"
+  ) {
+    const keyNode =
+      parent.childForFieldName("key") ??
+      parent.childForFieldName("field") ??
+      parent.namedChildren[0];
+    if (keyNode && keyNode.id === node.id) {
+      const rawKey = keyNode.text.trim();
+      const propName =
+        rawKey.startsWith('"') || rawKey.startsWith("'") ? decodeJsStringLiteral(rawKey) : rawKey;
+      const valNode =
+        parent.childForFieldName("value") ??
+        parent.namedChildren[parent.namedChildren.length - 1] ??
+        null;
+      if (propName) {
+        return {
+          propName,
+          entryNode: parent,
+          valueNode: valNode && valNode.id !== keyNode.id ? valNode : null,
+        };
+      }
+    }
+  }
+
+  // JSX attribute name (`<Card b={2} />`)
+  if (parent.type === "jsx_attribute" && parent.namedChildren[0]?.id === node.id) {
+    const propName = node.text.trim();
+    const rawVal = parent.namedChildren[1] ?? null;
+    const valNode =
+      rawVal?.type === "jsx_expression" ? (rawVal.namedChildren[0] ?? rawVal) : rawVal;
+    if (propName) {
+      return { propName, entryNode: parent, valueNode: valNode };
+    }
+  }
+
+  // Keyword argument name (`foo(a="", b=2)`)
+  if (KEYWORD_ARG_TYPES.has(parent.type) && parent.childForFieldName("name")?.id === node.id) {
+    const propName = node.text.trim();
+    const valNode =
+      parent.childForFieldName("value") ??
+      parent.childForFieldName("expression") ??
+      parent.namedChildren[parent.namedChildren.length - 1] ??
+      null;
+    if (propName) {
+      return {
+        propName,
+        entryNode: parent,
+        valueNode: valNode && valNode.id !== node.id ? valNode : null,
+      };
+    }
+  }
+
+  return null;
+};
+
+const extractClickedParamTypeProperty = (
+  node: OutlineSyntaxNode,
+): { fnNode: OutlineSyntaxNode; paramIndex: number; propName: string } | null => {
+  const parent = node.parent;
+  if (!parent || parent.type !== "property_signature") return null;
+  const nameField = parent.childForFieldName("name") ?? parent.namedChildren[0];
+  if (!nameField || nameField.id !== node.id) return null;
+  const propName = node.text.trim();
+  if (!propName) return null;
+
+  let cur: OutlineSyntaxNode | null = parent.parent;
+  let paramCandidate: OutlineSyntaxNode | null = null;
+  while (cur) {
+    if (PARAM_WRAPPER_TYPES.has(cur.type) || PARAM_LIST_NODE_TYPES.has(cur.type)) {
+      if (PARAM_WRAPPER_TYPES.has(cur.type)) paramCandidate = cur;
+      if (PARAM_LIST_NODE_TYPES.has(cur.type)) break;
+    }
+    if (isFunctionNode(cur)) break;
+    cur = cur.parent;
+  }
+  const fnNode = cur ? (isFunctionNode(cur) ? cur : findEnclosingFunction(cur)) : null;
+  if (!fnNode || !paramCandidate) return null;
+  const params = extractFunctionParams(fnNode);
+  const matched = params.find(
+    (p) => p.rawNode.id === paramCandidate.id || isNodeWithin(paramCandidate, p.rawNode),
+  );
+  if (!matched) return null;
+  return { fnNode, paramIndex: matched.index, propName };
+};
+
+const findFirstIdentOnRow = (node: OutlineSyntaxNode, row: number): OutlineSyntaxNode | null => {
+  if (node.endPosition.row < row || node.startPosition.row > row) return null;
+  if (isInNonCodeContext(node)) return null;
+  if (IDENT_LEAF_TYPES.has(node.type) && node.startPosition.row === row) {
+    return node;
+  }
+  for (const c of node.namedChildren) {
+    if (!c) continue;
+    const hit = findFirstIdentOnRow(c, row);
+    if (hit) return hit;
+  }
+  return null;
+};
+
+const snapDeclarationTargetOnLine = (
+  rootNode: OutlineSyntaxNode,
+  row: number,
+): OutlineSyntaxNode | null => {
+  const visit = (n: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+    if (n.endPosition.row < row || n.startPosition.row > row) return null;
+    if (isInNonCodeContext(n)) return null;
+
+    if (n.startPosition.row === row) {
+      if (isFunctionNode(n) || CLASS_CONTAINER_TYPES.has(n.type)) {
+        const nameNode = n.childForFieldName("name") ?? n.childForFieldName("type") ?? null;
+        if (nameNode) {
+          const hit = findFirstIdentOnRow(nameNode, row);
+          if (hit) return hit;
+        }
+      }
+      if (ASSIGN_DECL_TYPES.has(n.type)) {
+        const lhs =
+          n.childForFieldName("name") ??
+          n.childForFieldName("pattern") ??
+          n.childForFieldName("left") ??
+          n.childForFieldName("declarator");
+        if (lhs) {
+          const bindings = extractLhsBindings(lhs);
+          const firstOnRow = bindings.find((b) => b.node.startPosition.row === row);
+          if (firstOnRow) return firstOnRow.node;
+          const hit = findFirstIdentOnRow(lhs, row);
+          if (hit) return hit;
+        }
+      }
+      const genericName = n.childForFieldName("name");
+      if (
+        genericName &&
+        !CALL_NODE_TYPES.has(n.type) &&
+        !MEMBER_NODE_TYPES.has(n.type) &&
+        genericName.startPosition.row === row
+      ) {
+        const hit = findFirstIdentOnRow(genericName, row);
+        if (hit) return hit;
+      }
+    }
+
+    for (const c of n.namedChildren) {
+      if (!c) continue;
+      const hit = visit(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  return visit(rootNode) ?? findFirstIdentOnRow(rootNode, row);
+};
+
+export const sliceFlowInAst = (
+  rootNode: ScopeSyntaxNode,
+  text: string,
+  scopeTree: ScopeTree | null,
+  query: FlowSliceQuery,
+): FlowSliceResult | null => {
+  if (
+    !Number.isInteger(query.line) ||
+    query.line < 1 ||
+    !Number.isInteger(query.column) ||
+    query.column < 0
+  ) {
+    return null;
+  }
+
+  const lines = text.split(/\r?\n/);
+  const isElementCarrier = Boolean(query.elementCarrier);
+
+  // Case 1: Entered via `paramIndex` (e.g. expanding a `"call"` edge into a callee function)
+  let targetNode: OutlineSyntaxNode | null = null;
+  let effectiveMemberName = query.memberName;
+  let resolvedParamIndex = query.paramIndex;
+
+  if (query.paramIndex !== undefined) {
+    let directParamHit = false;
+    if (query.column > 0 && !query.keywordName) {
+      const candidateTok = findDeepestTokenAt(rootNode, query.line - 1, query.column);
+      if (candidateTok && !isInNonCodeContext(candidateTok)) {
+        const ownerFn = findEnclosingFunction(candidateTok);
+        if (ownerFn) {
+          const matched = findMatchingParamIndex(ownerFn, candidateTok);
+          if (matched && matched.paramIndex === query.paramIndex) {
+            targetNode = candidateTok;
+            resolvedParamIndex = matched.paramIndex;
+            directParamHit = true;
+          }
+        }
+      }
+    }
+
+    if (!directParamHit) {
+      const fnNode = findTargetFunctionAtLine(rootNode, query.line);
+      if (!fnNode) return null;
+      const params = extractFunctionParams(fnNode);
+      let matchedParam: ExtractedParam | undefined;
+      if (query.keywordName) {
+        matchedParam = params.find(
+          (p) => !p.isDictRest && p.bindings.some((b) => b.name === query.keywordName),
+        );
+        if (matchedParam) {
+          effectiveMemberName = undefined;
+          resolvedParamIndex = matchedParam.index;
+        } else {
+          const dictRest = params.find((p) => p.isDictRest);
+          if (dictRest) {
+            matchedParam = dictRest;
+            effectiveMemberName = query.keywordName;
+            resolvedParamIndex = dictRest.index;
+          }
+        }
+      }
+      if (!matchedParam) {
+        matchedParam =
+          params[query.paramIndex] ??
+          (params.length > 0 && params[params.length - 1]!.isRest
+            ? params[params.length - 1]
+            : undefined);
+      }
+      const selected = matchedParam
+        ? selectParamBinding(matchedParam, effectiveMemberName)
+        : { chosenBinding: null, nextMemberName: effectiveMemberName };
+      if (!matchedParam || !selected.chosenBinding) {
+        const fnInfo = getFunctionNameAndKind(fnNode);
+        const focusNode = matchedParam?.rawNode ?? fnInfo.nameNode ?? fnNode;
+        const focusLine = focusNode.startPosition.row + 1;
+        const focusCol = focusNode.startPosition.column;
+        return {
+          focus: {
+            line: focusLine,
+            column: focusCol,
+            symbolName: fnInfo.name,
+            bindingName: fnInfo.name,
+            ...(effectiveMemberName ? { memberName: effectiveMemberName } : {}),
+            kind: "parameter",
+            expression: lineSnippetAt(lines, focusLine, fnNode.text),
+            ...(resolvedParamIndex !== undefined ? { paramIndex: resolvedParamIndex } : {}),
+            scopeStartLine: fnNode.startPosition.row + 1,
+            enclosingSymbol: {
+              name: fnInfo.name,
+              kind: fnInfo.kind,
+              startLine: fnNode.startPosition.row + 1,
+              endLine: Math.max(fnNode.startPosition.row + 1, nodeEndLine(fnNode)),
+            },
+          },
+          appearances: [],
+          initialAppearanceIndex: 0,
+          ...(query.hasBlankedLines ? { hasBlankedLines: true } : {}),
+        };
+      }
+
+      targetNode = selected.chosenBinding.node;
+      effectiveMemberName = selected.nextMemberName;
+      resolvedParamIndex = matchedParam.index;
+    }
+    if (!targetNode) return null;
+  } else {
+    targetNode = findDeepestTokenAt(rootNode, query.line - 1, query.column);
+    if (
+      query.column === 0 &&
+      (!targetNode || isInNonCodeContext(targetNode) || !IDENT_LEAF_TYPES.has(targetNode.type))
+    ) {
+      const snapped = snapDeclarationTargetOnLine(rootNode, query.line - 1);
+      if (snapped) targetNode = snapped;
+    }
+    if (!targetNode || isInNonCodeContext(targetNode)) return null;
+    if (targetNode.isNamed === false && targetNode.parent?.type === "variable_name") {
+      targetNode = targetNode.parent;
+    }
+
+    // Clicked directly on an inline parameter type property (`({ a, ...params }: { a: string; b: number })`)
+    const paramTypeProp = extractClickedParamTypeProperty(targetNode);
+    if (paramTypeProp) {
+      const params = extractFunctionParams(paramTypeProp.fnNode);
+      const matchedParam = params[paramTypeProp.paramIndex];
+      if (matchedParam) {
+        const selected = selectParamBinding(matchedParam, paramTypeProp.propName);
+        if (selected.chosenBinding) {
+          targetNode = selected.chosenBinding.node;
+          effectiveMemberName = selected.nextMemberName;
+          resolvedParamIndex = matchedParam.index;
+        }
+      }
+    } else {
+      // Clicked directly on an object-literal property key / JSX prop / keyword arg (`foo({ a: "", b: 2 })`)
+      const propEntry = extractClickedPropertyEntry(targetNode);
+      if (propEntry) {
+        const focusLine = targetNode.startPosition.row + 1;
+        const focusCol = targetNode.startPosition.column;
+        const edges: FlowRawEdge[] = [];
+        const startNode = propEntry.valueNode ?? propEntry.entryNode;
+        emitDownwardFlowFromStart(
+          startNode,
+          targetNode,
+          propEntry.propName,
+          undefined,
+          rootNode,
+          scopeTree,
+          lines,
+          focusLine,
+          focusCol,
+          { forceControls: false, defaultRole: "arg" },
+          edges,
+        );
+        if (propEntry.valueNode) {
+          collectUpwardEdgesFromRhs(
+            propEntry.valueNode,
+            propEntry.propName,
+            focusLine,
+            focusCol,
+            edges,
+            rootNode,
+            scopeTree,
+          );
+        }
+        const propScopeFn = findEnclosingFunction(targetNode);
+        const propScopeClass = findEnclosingClass(targetNode);
+        return {
+          focus: {
+            line: focusLine,
+            column: focusCol,
+            symbolName: propEntry.propName,
+            bindingName: propEntry.propName,
+            kind: "property",
+            expression: lineSnippetAt(lines, focusLine, propEntry.entryNode.text),
+            scopeStartLine: propScopeFn
+              ? propScopeFn.startPosition.row + 1
+              : propScopeClass
+                ? propScopeClass.startPosition.row + 1
+                : 0,
+            enclosingSymbol: extractEnclosingSymbol(targetNode),
+          },
+          appearances: [
+            (() => {
+              const { excerpt, excerptSpan } = excerptWithSpanAt(
+                lines,
+                focusLine,
+                focusCol,
+                targetNode.endPosition.column,
+                propEntry.entryNode.text,
+              );
+              return {
+                line: focusLine,
+                col: focusCol,
+                endCol: targetNode.endPosition.column,
+                role: edges.some((e) => e.direction === "down" && e.kind === "call")
+                  ? ("arg" as const)
+                  : ("def" as const),
+                excerpt,
+                ...(excerptSpan ? { excerptSpan } : {}),
+                statementRange: computeStatementRange(targetNode),
+                edges,
+              };
+            })(),
+          ],
+          initialAppearanceIndex: 0,
+          ...(query.hasBlankedLines ? { hasBlankedLines: true } : {}),
+        };
+      }
+    }
+  }
+
+  const receiverNames = getEnclosingReceiverNames(targetNode);
+  const receiverAccess = extractReceiverFieldAccess(targetNode, receiverNames);
+
+  // If clicked on `b` in `params.b` (where `params` is a local/param object, NOT `this`/`self`),
+  // bind to `params` with `effectiveMemberName = "b"`!
+  if (
+    !receiverAccess &&
+    !effectiveMemberName &&
+    targetNode.parent &&
+    MEMBER_NODE_TYPES.has(targetNode.parent.type)
+  ) {
+    const { objectNode, propNode } = getMemberParts(targetNode.parent);
+    const unwrappedObj = unwrapSyntaxExpression(objectNode);
+    if (
+      propNode &&
+      propNode.id === targetNode.id &&
+      unwrappedObj &&
+      IDENT_LEAF_TYPES.has(unwrappedObj.type) &&
+      !receiverNames.has(unwrappedObj.text.trim().replace(/^\$/, ""))
+    ) {
+      effectiveMemberName = propNode.text.trim();
+      targetNode = unwrappedObj;
+    }
+  }
+
+  // Case 2: Class field focus (`this.token`, `self.token`, `@token`, Go `s.token`)
+  if (receiverAccess) {
+    const fieldName = receiverAccess.fieldName;
+    const enclosingClass = findEnclosingClass(receiverAccess.fieldNode);
+    const enclosingFn = findEnclosingFunction(receiverAccess.fieldNode);
+    const goRecv = enclosingFn ? getGoReceiverInfo(enclosingFn) : {};
+    const accesses = findAllClassFieldAccesses(
+      rootNode,
+      enclosingClass,
+      goRecv.receiverType,
+      fieldName,
+    );
+
+    const focusLine = receiverAccess.fieldNode.startPosition.row + 1;
+    const focusCol = receiverAccess.fieldNode.startPosition.column;
+    const trackedName = `this.${fieldName}`;
+    const rawAppearances: FlowAppearance[] = [];
+    const accessors = findClassAccessors(enclosingClass, fieldName);
+
+    for (const a of accesses) {
+      const fnInfo = a.enclosingFn ? getFunctionNameAndKind(a.enclosingFn) : null;
+      const inMethod = fnInfo && fnInfo.name !== "<anonymous>" ? `${fnInfo.name}()` : undefined;
+      const rhs =
+        a.access.isWrite && a.access.writeAssignNode
+          ? (a.access.writeAssignNode.childForFieldName("right") ??
+            a.access.writeAssignNode.childForFieldName("value") ??
+            undefined)
+          : undefined;
+      const app = buildAppearanceForOccurrence(
+        a.access.fieldNode,
+        trackedName,
+        undefined,
+        rootNode,
+        scopeTree,
+        lines,
+        focusLine,
+        focusCol,
+        {
+          isDef: false,
+          isWrite: a.access.isWrite,
+          ...(isElementCarrier ? { isElementCarrier: true } : {}),
+          ...(inMethod ? { inMethod } : {}),
+          ...(rhs ? { rhsOverride: rhs } : {}),
+        },
+      );
+
+      if (!a.access.isWrite && accessors.getters.length > 0) {
+        for (const getter of accessors.getters) {
+          const prevLen = app.edges.length;
+          const retExprs = findReturnExprsInFn(getter);
+          for (const re of retExprs) {
+            collectUpwardEdgesFromRhs(
+              re,
+              trackedName,
+              app.line,
+              app.col,
+              app.edges,
+              rootNode,
+              scopeTree,
+            );
+          }
+          if (app.edges.length === prevLen) {
+            const gInfo = getFunctionNameAndKind(getter);
+            const gNode = gInfo.nameNode ?? getter;
+            app.edges.push({
+              kind: "return",
+              direction: "up",
+              label: `← get ${fieldName}()`,
+              confidence: "exact",
+              targetKind: "local",
+              targetLine: gNode.startPosition.row + 1,
+              targetColumn: gNode.startPosition.column,
+              targetSymbol: `get ${fieldName}()`,
+              targetBindingName: fieldName,
+              targetEnclosingStartLine: getEnclosingClassStartLine(getter),
+              transferLabel: `from get ${fieldName}()`,
+            });
+          }
+        }
+      }
+
+      if (a.access.isWrite && accessors.setters.length > 0) {
+        for (const setter of accessors.setters) {
+          const p0 = extractFunctionParams(setter)[0]?.bindings[0];
+          if (p0) {
+            app.edges.push({
+              kind: "call",
+              direction: "down",
+              label: `→ set ${fieldName}(${p0.name})`,
+              confidence: "exact",
+              targetKind: "local",
+              targetLine: p0.node.startPosition.row + 1,
+              targetColumn: p0.node.startPosition.column,
+              targetSymbol: p0.name,
+              targetBindingName: p0.name,
+              targetEnclosingStartLine: computeTargetScopeStartLine(p0.node, rootNode, scopeTree),
+              transferLabel: `setter ${fieldName}`,
+            });
+          }
+        }
+      }
+
+      // Attach TS constructor parameter properties (`constructor(private readonly foo: string)`)
+      // as `up` alias edges on writes or first access if applicable
+      if (a.access.isWrite && enclosingClass) {
+        const scanCtor = (n: OutlineSyntaxNode): void => {
+          if (n.id !== enclosingClass.id && CLASS_CONTAINER_TYPES.has(n.type)) return;
+          if (isFunctionNode(n)) {
+            const params = extractFunctionParams(n);
+            for (const p of params) {
+              if (p.isConstructorProperty) {
+                const match = p.bindings.find((b) => b.name === fieldName);
+                if (match) {
+                  const pLine = match.node.startPosition.row + 1;
+                  const pCol = match.node.startPosition.column;
+                  app.edges.push({
+                    kind: "alias",
+                    direction: "up",
+                    label: `← ${match.name}`,
+                    confidence: "exact",
+                    targetKind: "local",
+                    targetLine: pLine,
+                    targetColumn: pCol,
+                    targetSymbol: match.name,
+                    targetBindingName: match.name,
+                    targetEnclosingStartLine: getEnclosingClassStartLine(match.node),
+                    transferLabel: `assigned to ${trackedName}`,
+                  });
+                }
+              }
+            }
+          }
+          for (const c of n.namedChildren) {
+            if (c) scanCtor(c);
+          }
+        };
+        scanCtor(enclosingClass);
+      }
+
+      rawAppearances.push(app);
+    }
+
+    // Also include TS constructor parameter property itself when no explicit `this.foo =` write exists
+    if (enclosingClass && rawAppearances.every((a) => a.role !== "write")) {
+      const scanCtor = (n: OutlineSyntaxNode): void => {
+        if (n.id !== enclosingClass.id && CLASS_CONTAINER_TYPES.has(n.type)) return;
+        if (isFunctionNode(n)) {
+          const params = extractFunctionParams(n);
+          for (const p of params) {
+            if (p.isConstructorProperty) {
+              const match = p.bindings.find((b) => b.name === fieldName);
+              if (match) {
+                const fnInfo = getFunctionNameAndKind(n);
+                rawAppearances.push(
+                  buildAppearanceForOccurrence(
+                    match.node,
+                    match.name,
+                    undefined,
+                    rootNode,
+                    scopeTree,
+                    lines,
+                    focusLine,
+                    focusCol,
+                    {
+                      isDef: true,
+                      isWrite: false,
+                      ...(isElementCarrier ? { isElementCarrier: true } : {}),
+                      inMethod: `${fnInfo.name}()`,
+                      paramOrigin: {
+                        fnName: fnInfo.name,
+                        fnLine: n.startPosition.row + 1,
+                        fnColumn: (fnInfo.nameNode ?? n).startPosition.column,
+                        paramIndex: p.index,
+                        paramName: match.name,
+                        isMethod: fnInfo.isMethod,
+                        ...(fnInfo.className ? { className: fnInfo.className } : {}),
+                      },
+                    },
+                  ),
+                );
+              }
+            }
+          }
+        }
+        for (const c of n.namedChildren) {
+          if (c) scanCtor(c);
+        }
+      };
+      scanCtor(enclosingClass);
+    }
+
+    const { appearances, initialAppearanceIndex } = finalizeAppearances(
+      rawAppearances,
+      focusLine,
+      focusCol,
+    );
+
+    const className = enclosingClass ? getClassName(enclosingClass) : goRecv.receiverType;
+    const classEnclosing: RabbitHoleEnclosingSymbol | undefined =
+      enclosingClass && className
+        ? {
+            name: className,
+            kind: "class",
+            startLine: enclosingClass.startPosition.row + 1,
+            endLine: Math.max(enclosingClass.startPosition.row + 1, nodeEndLine(enclosingClass)),
+          }
+        : extractEnclosingSymbol(receiverAccess.fieldNode);
+
+    return {
+      focus: {
+        line: focusLine,
+        column: focusCol,
+        symbolName: isElementCarrier ? `${trackedName}[]` : trackedName,
+        bindingName: trackedName,
+        memberName: fieldName,
+        ...(isElementCarrier ? { elementCarrier: true } : {}),
+        kind: "field",
+        expression: lineSnippetAt(lines, focusLine, receiverAccess.accessNode.text),
+        scopeStartLine: classEnclosing?.startLine ?? 0,
+        ...(classEnclosing ? { enclosingSymbol: classEnclosing } : {}),
+      },
+      appearances,
+      initialAppearanceIndex,
+      ...(query.hasBlankedLines ? { hasBlankedLines: true } : {}),
+    };
+  }
+
+  // Case 3: Local / parameter / module variable binding
+  let binding = scopeTree
+    ? resolveWithScopeTree(scopeTree, targetNode)
+    : resolveLexicalFallback(rootNode, targetNode);
+
+  // Special case: clicked directly on a call expression's callee identifier (when not a local/param binding)
+  if ((!binding || (!binding.isParameter && binding.declNodes.length === 0)) && targetNode.parent) {
+    let callCandidate: OutlineSyntaxNode | null = targetNode.parent;
+    if (MEMBER_NODE_TYPES.has(callCandidate.type)) callCandidate = callCandidate.parent;
+    if (callCandidate && CALL_NODE_TYPES.has(callCandidate.type)) {
+      const parts = extractCalleeParts(callCandidate);
+      if (parts && parts.calleeIdentNode.id === targetNode.id) {
+        const focusLine = targetNode.startPosition.row + 1;
+        const focusCol = targetNode.startPosition.column;
+        const edges: FlowRawEdge[] = [];
+        collectUpwardEdgesFromRhs(
+          callCandidate,
+          parts.calleeName,
+          focusLine,
+          focusCol,
+          edges,
+          rootNode,
+          scopeTree,
+        );
+        const callScopeFn = findEnclosingFunction(targetNode);
+        const callScopeClass = findEnclosingClass(targetNode);
+        return {
+          focus: {
+            line: focusLine,
+            column: focusCol,
+            symbolName: `${parts.calleeName}()`,
+            bindingName: parts.calleeName,
+            kind: "function",
+            expression: lineSnippetAt(lines, focusLine, callCandidate.text),
+            scopeStartLine: callScopeFn
+              ? callScopeFn.startPosition.row + 1
+              : callScopeClass
+                ? callScopeClass.startPosition.row + 1
+                : 0,
+            enclosingSymbol: extractEnclosingSymbol(targetNode),
+          },
+          appearances: [
+            (() => {
+              const { excerpt, excerptSpan } = excerptWithSpanAt(
+                lines,
+                focusLine,
+                focusCol,
+                targetNode.endPosition.column,
+                callCandidate.text,
+              );
+              return {
+                line: focusLine,
+                col: focusCol,
+                endCol: targetNode.endPosition.column,
+                role: "read" as const,
+                excerpt,
+                ...(excerptSpan ? { excerptSpan } : {}),
+                statementRange: computeStatementRange(targetNode),
+                edges,
+              };
+            })(),
+          ],
+          initialAppearanceIndex: 0,
+          ...(query.hasBlankedLines ? { hasBlankedLines: true } : {}),
+        };
+      }
+    }
+  }
+
+  if (!binding) {
+    if (!IDENT_LEAF_TYPES.has(targetNode.type)) return null;
+    binding = resolveLexicalFallback(rootNode, targetNode);
+    if (!binding) return null;
+  }
+
+  const occurrences = collectBindingOccurrences(binding);
+  const declIdSet = new Set(binding.declNodes.map((n) => n.id));
+  const filteredOccurrences = effectiveMemberName
+    ? occurrences.filter((occ) => {
+        if (declIdSet.has(occ.id)) return true;
+        const { skipped } = unwrapMemberTargetForMemberTrace(occ, effectiveMemberName);
+        if (skipped) return false;
+        // Skip `const { other } = params` when `other` does not match `effectiveMemberName` and has no `...rest`
+        const p = occ.parent;
+        if (p && ASSIGN_DECL_TYPES.has(p.type)) {
+          const rhs =
+            p.childForFieldName("value") ??
+            p.childForFieldName("right") ??
+            p.namedChildren[p.namedChildren.length - 1];
+          const lhs =
+            p.childForFieldName("name") ??
+            p.childForFieldName("pattern") ??
+            p.childForFieldName("left") ??
+            p.childForFieldName("declarator");
+          if (rhs && lhs && rhs.id === occ.id && OBJECT_PATTERN_TYPES.has(lhs.type)) {
+            const lbs = extractLhsBindings(lhs);
+            const hasMatch = lbs.some(
+              (lb) => lb.isRest || (lb.propName ?? lb.name) === effectiveMemberName,
+            );
+            if (!hasMatch) return false;
+          }
+        }
+        return true;
+      })
+    : occurrences;
+
+  const focusAnchor = targetNode;
+  const focusLine = focusAnchor.startPosition.row + 1;
+  const focusCol = focusAnchor.startPosition.column;
+
+  let paramOrigin: FlowParamOrigin | undefined;
+  if (binding.isParameter && binding.paramIndex !== undefined) {
+    const fnNode = findEnclosingFunction(binding.declNodes[0] ?? targetNode);
+    if (fnNode) {
+      const fnInfo = getFunctionNameAndKind(fnNode);
+      if (fnInfo.name !== "<anonymous>") {
+        let originMemberName = effectiveMemberName;
+        if (!originMemberName && binding.declNodes[0]) {
+          const params = extractFunctionParams(fnNode);
+          const matchedP = params.find((p) => p.index === binding.paramIndex);
+          if (matchedP?.isObjectPattern) {
+            const matchedB = matchedP.bindings.find(
+              (b) => !b.isRest && b.node.id === binding.declNodes[0]!.id,
+            );
+            if (matchedB) {
+              originMemberName = matchedB.propName ?? matchedB.name;
+            }
+          }
+        }
+        paramOrigin = {
+          fnName: fnInfo.name,
+          fnLine: fnNode.startPosition.row + 1,
+          fnColumn: (fnInfo.nameNode ?? fnNode).startPosition.column,
+          paramIndex: binding.paramIndex,
+          paramName: binding.name,
+          ...(originMemberName ? { memberName: originMemberName } : {}),
+          isMethod: fnInfo.isMethod,
+          ...(fnInfo.className ? { className: fnInfo.className } : {}),
+        };
+      }
+    }
+  }
+
+  const rawAppearances: FlowAppearance[] = filteredOccurrences.map((occ) => {
+    const isDef = declIdSet.has(occ.id);
+    const isWrite = !isDef && isAssignmentLhs(occ).isWrite;
+    return buildAppearanceForOccurrence(
+      occ,
+      binding.name,
+      effectiveMemberName,
+      rootNode,
+      scopeTree,
+      lines,
+      focusLine,
+      focusCol,
+      {
+        isDef,
+        isWrite,
+        ...(isElementCarrier ? { isElementCarrier: true } : {}),
+        ...(isDef && paramOrigin ? { paramOrigin } : {}),
+        ...(isDef && binding.isImport ? { isImport: true } : {}),
+        ...(isDef && binding.isConstructorProperty ? { isConstructorProperty: true } : {}),
+      },
+    );
+  });
+
+  const { appearances, initialAppearanceIndex } = finalizeAppearances(
+    rawAppearances,
+    focusLine,
+    focusCol,
+  );
+
+  const baseSymbolName = effectiveMemberName
+    ? `${binding.name}.${effectiveMemberName}`
+    : binding.name;
+  const scopeStartLine =
+    binding.searchRoot.id === rootNode.id ? 0 : binding.searchRoot.startPosition.row + 1;
+  return {
+    focus: {
+      line: focusLine,
+      column: focusCol,
+      symbolName: isElementCarrier ? `${baseSymbolName}[]` : baseSymbolName,
+      bindingName: binding.name,
+      ...(effectiveMemberName ? { memberName: effectiveMemberName } : {}),
+      ...(isElementCarrier ? { elementCarrier: true } : {}),
+      kind: binding.isParameter ? "parameter" : "variable",
+      expression: lineSnippetAt(lines, focusLine, focusAnchor.parent?.text ?? focusAnchor.text),
+      ...(resolvedParamIndex !== undefined ? { paramIndex: resolvedParamIndex } : {}),
+      scopeStartLine,
+      enclosingSymbol: extractEnclosingSymbol(focusAnchor),
+    },
+    appearances,
+    initialAppearanceIndex,
+    ...(query.hasBlankedLines ? { hasBlankedLines: true } : {}),
+  };
+};
+
+/* ------------------------------------------------------------------ *
+ * Verified AST Call Site Extractor (for cross-file `up` & `return`)  *
+ * ------------------------------------------------------------------ */
+
+const pickArgIdentNode = (exprNode: OutlineSyntaxNode): OutlineSyntaxNode | null => {
+  const unwrapped = unwrapExpr(exprNode);
+  if (!unwrapped) return null;
+
+  if (CALL_NODE_TYPES.has(unwrapped.type)) {
+    const parts = extractCalleeParts(unwrapped);
+    return parts?.calleeIdentNode ?? null;
+  }
+
+  if (MEMBER_NODE_TYPES.has(unwrapped.type)) {
+    const { objectNode, propNode } = getMemberParts(unwrapped);
+    if (objectNode) {
+      const objText = objectNode.text.trim().replace(/^\$/, "");
+      if (RECEIVER_IDENT_NAMES.has(objText) && propNode) {
+        return propNode;
+      }
+      return pickArgIdentNode(objectNode) ?? propNode;
+    }
+  }
+
+  if (IDENT_LEAF_TYPES.has(unwrapped.type) && IDENT_TEXT_RE.test(unwrapped.text.trim())) {
+    return unwrapped;
+  }
+
+  // Expression like `a + b` or `{ token: raw }` -> first non-receiver identifier inside
+  let found: OutlineSyntaxNode | null = null;
+  const walk = (n: OutlineSyntaxNode): void => {
+    if (found || isInNonCodeContext(n) || isInNonValuePosition(n)) return;
+    if (IDENT_LEAF_TYPES.has(n.type) && IDENT_TEXT_RE.test(n.text.trim())) {
+      if (!RECEIVER_IDENT_NAMES.has(n.text.trim()) && isIdentInReferencePosition(n)) {
+        found = n;
+        return;
+      }
+    }
+    for (const c of n.namedChildren) {
+      if (c) walk(c);
+    }
+  };
+  walk(unwrapped);
+  return found;
+};
+
+const extractCallSiteContinuation = (
+  callExprNode: OutlineSyntaxNode,
+  lines: readonly string[],
+): {
+  readonly captures: VerifiedCallSiteCapture[];
+  readonly directReturn?: VerifiedCallSite["directReturn"];
+  readonly directOuterCall?: VerifiedCallSite["directOuterCall"];
+} => {
+  const captures: VerifiedCallSiteCapture[] = [];
+  let directReturn: VerifiedCallSite["directReturn"];
+  let directOuterCall: VerifiedCallSite["directOuterCall"];
+
+  let cur: OutlineSyntaxNode | null = callExprNode;
+  while (cur && cur.parent) {
+    const parent: OutlineSyntaxNode = cur.parent;
+    if (ASSIGN_DECL_TYPES.has(parent.type)) {
+      const rhs = parent.childForFieldName("value") ?? parent.childForFieldName("right");
+      const lhs =
+        parent.childForFieldName("name") ??
+        parent.childForFieldName("pattern") ??
+        parent.childForFieldName("left") ??
+        parent.childForFieldName("declarator");
+      if (rhs && lhs && (rhs.id === cur.id || isNodeWithin(cur, rhs))) {
+        const recvNames = getEnclosingReceiverNames(parent);
+        const lhsUnwrapped = unwrapSingleLhs(lhs);
+        const fieldCheck =
+          lhsUnwrapped && lhsUnwrapped.type === "instance_variable"
+            ? lhsUnwrapped
+            : lhsUnwrapped && MEMBER_NODE_TYPES.has(lhsUnwrapped.type)
+              ? getMemberParts(lhsUnwrapped).propNode
+              : null;
+        const fieldAcc = fieldCheck ? extractReceiverFieldAccess(fieldCheck, recvNames) : null;
+        if (fieldAcc) {
+          captures.push({
+            name: `this.${fieldAcc.fieldName}`,
+            line: fieldAcc.fieldNode.startPosition.row + 1,
+            column: fieldAcc.fieldNode.startPosition.column,
+            memberName: fieldAcc.fieldName,
+          });
+        } else {
+          for (const lb of extractLhsBindings(lhs)) {
+            captures.push({
+              name: lb.name,
+              line: lb.node.startPosition.row + 1,
+              column: lb.node.startPosition.column,
+            });
+          }
+        }
+      }
+      break;
+    }
+    if (RETURN_NODE_TYPES.has(parent.type)) {
+      const retLine = parent.startPosition.row + 1;
+      directReturn = {
+        line: retLine,
+        column: parent.startPosition.column,
+        expression: lineSnippetAt(lines, retLine, parent.text),
+      };
+      break;
+    }
+    if (CALL_NODE_TYPES.has(parent.type)) {
+      const outerParts = extractCalleeParts(parent);
+      if (
+        outerParts &&
+        outerParts.argsContainer &&
+        isNodeWithin(callExprNode, outerParts.argsContainer)
+      ) {
+        const argIndex = outerParts.argNodes.findIndex(
+          (a) => a.id === callExprNode.id || isNodeWithin(callExprNode, a),
+        );
+        if (argIndex !== -1) {
+          const outerLine = parent.startPosition.row + 1;
+          directOuterCall = {
+            calleeName: outerParts.calleeName,
+            calleeLine: outerParts.calleeIdentNode.startPosition.row + 1,
+            calleeColumn: outerParts.calleeIdentNode.startPosition.column,
+            argIndex,
+            expression: lineSnippetAt(lines, outerLine, parent.text),
+          };
+        }
+      } else if (
+        outerParts &&
+        outerParts.receiverNode &&
+        isNodeWithin(callExprNode, outerParts.receiverNode) &&
+        PROMISE_THEN_METHODS.has(outerParts.calleeName)
+      ) {
+        const cb = outerParts.argNodes[0];
+        if (cb && isFunctionNode(cb)) {
+          const cbBinding = extractFunctionParams(cb)[0]?.bindings[0];
+          if (cbBinding) {
+            captures.push({
+              name: cbBinding.name,
+              line: cbBinding.node.startPosition.row + 1,
+              column: cbBinding.node.startPosition.column,
+            });
+          }
+        }
+      }
+      break;
+    }
+    if (isFunctionNode(parent)) break;
+    cur = parent;
+  }
+
+  return { captures, directReturn, directOuterCall };
+};
+
+const isConstructorCallSiteMatch = (
+  node: OutlineSyntaxNode,
+  parts: CallParts,
+  targetClassName: string,
+): boolean => {
+  if (NEW_EXPR_NODE_TYPES.has(node.type)) {
+    return parts.calleeName === targetClassName;
+  }
+  if (!parts.isMethodCall && parts.calleeName === targetClassName) {
+    return true;
+  }
+  if (parts.isMethodCall && CONSTRUCTOR_METHOD_NAMES.has(parts.calleeName) && parts.receiverNode) {
+    return extractNominalTypeInfo(parts.receiverNode)?.name === targetClassName;
+  }
+  return false;
+};
+
+export const findVerifiedCallSites = (
+  rootNode: OutlineSyntaxNode,
+  text: string,
+  targetFnName: string,
+  targetClassName?: string,
+): VerifiedCallSite[] => {
+  if (!targetFnName) return [];
+  const lines = text.split(/\r?\n/);
+  const sites: VerifiedCallSite[] = [];
+  const isCtorTarget = Boolean(targetClassName && CONSTRUCTOR_METHOD_NAMES.has(targetFnName));
+
+  const visit = (node: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(node)) return;
+
+    if (CALL_NODE_TYPES.has(node.type)) {
+      const parts = extractCalleeParts(node);
+      const matched =
+        parts &&
+        (isCtorTarget
+          ? isConstructorCallSiteMatch(node, parts, targetClassName!)
+          : parts.calleeName === targetFnName ||
+            (/^[A-Z]/.test(targetFnName) &&
+              parts.isMethodCall &&
+              CONSTRUCTOR_METHOD_NAMES.has(parts.calleeName) &&
+              parts.receiverNode !== null &&
+              extractNominalTypeInfo(parts.receiverNode)?.name === targetFnName));
+
+      if (parts && matched) {
+        const callLine = parts.calleeIdentNode.startPosition.row + 1;
+        const callColumn = parts.calleeIdentNode.startPosition.column;
+        const expression =
+          singleLineSnippet(node.text) || lineSnippetAt(lines, callLine, node.text);
+        let receiverName: string | undefined;
+        if (parts.isMethodCall && parts.receiverNode) {
+          const unwrappedRecv = unwrapExpr(parts.receiverNode);
+          if (unwrappedRecv) {
+            receiverName =
+              IDENT_LEAF_TYPES.has(unwrappedRecv.type) ||
+              unwrappedRecv.type === "this" ||
+              unwrappedRecv.type === "self" ||
+              unwrappedRecv.type === "variable_name"
+                ? unwrappedRecv.text.trim()
+                : singleLineSnippet(unwrappedRecv.text, 64);
+          }
+        }
+        const args: VerifiedCallSiteArg[] = parts.argNodes.map((argNode, index) => {
+          const kw = extractKeywordArgParts(argNode);
+          const identNode = pickArgIdentNode(kw.valueNode);
+          const unwrappedVal = unwrapExpr(kw.valueNode);
+          let objectProps: VerifiedCallSiteObjectProp[] | undefined;
+          if (unwrappedVal && OBJECT_LITERAL_TYPES.has(unwrappedVal.type)) {
+            objectProps = [];
+            for (const child of unwrappedVal.namedChildren) {
+              if (!child) continue;
+              if (
+                child.type === "shorthand_property_identifier" ||
+                child.type === "shorthand_field_initializer"
+              ) {
+                const key = child.text.trim();
+                objectProps.push({
+                  key,
+                  line: child.startPosition.row + 1,
+                  column: child.startPosition.column,
+                  expression: singleLineSnippet(child.text, 64),
+                  identName: key,
+                  identLine: child.startPosition.row + 1,
+                  identColumn: child.startPosition.column,
+                });
+              } else if (OBJECT_PAIR_TYPES.has(child.type)) {
+                const keyNode =
+                  child.childForFieldName("key") ??
+                  child.childForFieldName("field") ??
+                  child.namedChildren[0];
+                const valNode =
+                  child.childForFieldName("value") ??
+                  child.namedChildren[child.namedChildren.length - 1];
+                if (keyNode && valNode) {
+                  const rawKey = keyNode.text.trim();
+                  const key =
+                    rawKey.startsWith('"') || rawKey.startsWith("'")
+                      ? decodeJsStringLiteral(rawKey)
+                      : rawKey;
+                  const propIdent = pickArgIdentNode(valNode);
+                  objectProps.push({
+                    key,
+                    line: keyNode.startPosition.row + 1,
+                    column: keyNode.startPosition.column,
+                    expression: singleLineSnippet(child.text, 64),
+                    ...(propIdent
+                      ? {
+                          identName: propIdent.text.trim(),
+                          identLine: propIdent.startPosition.row + 1,
+                          identColumn: propIdent.startPosition.column,
+                        }
+                      : {}),
+                  });
+                }
+              } else if (child.type === "spread_element" || child.type === "dictionary_splat") {
+                const spreadIdent = pickArgIdentNode(child);
+                objectProps.push({
+                  key: "*",
+                  line: child.startPosition.row + 1,
+                  column: child.startPosition.column,
+                  expression: singleLineSnippet(child.text, 64),
+                  ...(spreadIdent
+                    ? {
+                        identName: spreadIdent.text.trim(),
+                        identLine: spreadIdent.startPosition.row + 1,
+                        identColumn: spreadIdent.startPosition.column,
+                      }
+                    : {}),
+                });
+              }
+            }
+          }
+          return {
+            index,
+            ...(kw.keywordName ? { keywordName: kw.keywordName } : {}),
+            expression: singleLineSnippet(argNode.text, 64),
+            line: kw.valueNode.startPosition.row + 1,
+            column: kw.valueNode.startPosition.column,
+            ...(identNode
+              ? {
+                  identName: identNode.text.trim(),
+                  identLine: identNode.startPosition.row + 1,
+                  identColumn: identNode.startPosition.column,
+                }
+              : {}),
+            ...(objectProps && objectProps.length > 0 ? { objectProps } : {}),
+          };
+        });
+
+        const { captures, directReturn, directOuterCall } = extractCallSiteContinuation(
+          node,
+          lines,
+        );
+
+        sites.push({
+          callLine,
+          callColumn,
+          calleeName: parts.calleeName,
+          isMethodCall: parts.isMethodCall,
+          ...(receiverName ? { receiverName } : {}),
+          expression,
+          enclosingSymbol: extractEnclosingSymbol(node),
+          args,
+          captures,
+          ...(directReturn ? { directReturn } : {}),
+          ...(directOuterCall ? { directOuterCall } : {}),
+        });
+      }
+    } else if (node.type === "jsx_opening_element" || node.type === "jsx_self_closing_element") {
+      const tagNode = node.childForFieldName("name") ?? node.namedChildren[0] ?? null;
+      if (tagNode) {
+        let tagIdentNode = tagNode;
+        if (MEMBER_NODE_TYPES.has(tagNode.type)) {
+          const { propNode } = getMemberParts(tagNode);
+          if (propNode) tagIdentNode = propNode;
+        }
+        if (tagIdentNode.text.trim() === targetFnName) {
+          const callLine = tagIdentNode.startPosition.row + 1;
+          const callColumn = tagIdentNode.startPosition.column;
+          const objectProps: VerifiedCallSiteObjectProp[] = [];
+          for (const c of node.namedChildren) {
+            if (!c) continue;
+            if (c.type === "jsx_attribute") {
+              const nameNode = c.namedChildren[0];
+              const rawVal = c.namedChildren[1] ?? null;
+              const valNode =
+                rawVal?.type === "jsx_expression" ? (rawVal.namedChildren[0] ?? rawVal) : rawVal;
+              if (nameNode) {
+                const propIdent = valNode ? pickArgIdentNode(valNode) : null;
+                objectProps.push({
+                  key: nameNode.text.trim(),
+                  line: nameNode.startPosition.row + 1,
+                  column: nameNode.startPosition.column,
+                  expression: singleLineSnippet(c.text, 64),
+                  ...(propIdent
+                    ? {
+                        identName: propIdent.text.trim(),
+                        identLine: propIdent.startPosition.row + 1,
+                        identColumn: propIdent.startPosition.column,
+                      }
+                    : {}),
+                });
+              }
+            } else if (
+              c.type === "jsx_spread_attribute" ||
+              (c.type === "jsx_expression" &&
+                c.namedChildren.some((ch) => ch !== null && SPREAD_NODE_TYPES.has(ch.type)))
+            ) {
+              const spreadNode =
+                c.type === "jsx_expression"
+                  ? (c.namedChildren.find((ch) => ch !== null && SPREAD_NODE_TYPES.has(ch.type)) ??
+                    c)
+                  : c;
+              const spreadIdent = pickArgIdentNode(spreadNode);
+              objectProps.push({
+                key: "*",
+                line: c.startPosition.row + 1,
+                column: c.startPosition.column,
+                expression: singleLineSnippet(c.text, 64),
+                ...(spreadIdent
+                  ? {
+                      identName: spreadIdent.text.trim(),
+                      identLine: spreadIdent.startPosition.row + 1,
+                      identColumn: spreadIdent.startPosition.column,
+                    }
+                  : {}),
+              });
+            }
+          }
+          const jsxRoot = node.parent?.type === "jsx_element" ? node.parent : node;
+          const { captures, directReturn, directOuterCall } = extractCallSiteContinuation(
+            jsxRoot,
+            lines,
+          );
+          sites.push({
+            callLine,
+            callColumn,
+            calleeName: targetFnName,
+            isMethodCall: false,
+            expression: singleLineSnippet(node.text) || lineSnippetAt(lines, callLine, node.text),
+            enclosingSymbol: extractEnclosingSymbol(node),
+            args: [
+              {
+                index: 0,
+                expression: singleLineSnippet(node.text, 64),
+                line: callLine,
+                column: callColumn,
+                ...(objectProps.length > 0 ? { objectProps } : {}),
+              },
+            ],
+            captures,
+            ...(directReturn ? { directReturn } : {}),
+            ...(directOuterCall ? { directOuterCall } : {}),
+          });
+        }
+      }
+    }
+
+    for (const c of node.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+
+  visit(rootNode);
+  return sites;
+};
+
+/* ------------------------------------------------------------------ *
+ * Function return expression extractor (for `up` into callee fns)    *
+ * ------------------------------------------------------------------ */
+
+export const findFunctionReturns = (
+  rootNode: OutlineSyntaxNode,
+  text: string,
+  fnLine: number,
+): FunctionReturnEntry[] => {
+  const fnNode = findTargetFunctionAtLine(rootNode, fnLine);
+  if (!fnNode) return [];
+  const lines = text.split(/\r?\n/);
+  const entries: FunctionReturnEntry[] = [];
+
+  const pushReturnExpr = (
+    exprNode: OutlineSyntaxNode,
+    line: number,
+    column: number,
+    fullLineText: string,
+  ): void => {
+    const identNode = pickArgIdentNode(exprNode);
+    entries.push({
+      line,
+      column,
+      expression: lineSnippetAt(lines, line, fullLineText),
+      ...(identNode
+        ? {
+            identName: identNode.text.trim(),
+            identLine: identNode.startPosition.row + 1,
+            identColumn: identNode.startPosition.column,
+          }
+        : {}),
+    });
+  };
+
+  // Single-expression arrow function (`(x) => wrap(x)`)
+  if (fnNode.type === "arrow_function") {
+    const body = fnNode.childForFieldName("body");
+    if (body && body.type !== "statement_block") {
+      pushReturnExpr(body, body.startPosition.row + 1, body.startPosition.column, body.text);
+      return entries;
+    }
+  }
+
+  const visit = (n: OutlineSyntaxNode): void => {
+    if (isInNonCodeContext(n)) return;
+    if (n.id !== fnNode.id && isFunctionNode(n)) return;
+    if (RETURN_NODE_TYPES.has(n.type)) {
+      const expr = n.childForFieldName("argument") ?? n.namedChildren[0] ?? null;
+      if (expr) {
+        pushReturnExpr(expr, expr.startPosition.row + 1, expr.startPosition.column, n.text);
+      }
+      return;
+    }
+    if (isRustTailReturn(n)) {
+      pushReturnExpr(n, n.startPosition.row + 1, n.startPosition.column, n.text);
+      return;
+    }
+    for (const c of n.namedChildren) {
+      if (c) visit(c);
+    }
+  };
+
+  visit(fnNode);
+  return entries;
+};

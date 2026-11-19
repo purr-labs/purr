@@ -253,6 +253,56 @@ describe("DefinitionPeek and ⌘-hover / ⌘-click / F12", () => {
     expect(tokenSpan.hasAttribute("data-def-hover")).toBe(false);
   });
 
+  it("underlines an identifier on ⌥⇧-mousemove and resting ⌥⇧ keydown, and opens Rabbit Hole on ⌥⇧-click", () => {
+    renderDiffPane((c) => {
+      const hl: HighlightPayload = {
+        blob: "new-blob-222",
+        language: "typescript",
+        lines: [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          '  <span class="hl-keyword">await</span> <span class="hl-fn">backoffDelay</span>(attempt);',
+          '  job.<span class="hl-fn">report</span>(123);',
+        ],
+      };
+      c.setQueryData(
+        highlightKey(fixtureRef, "new-blob-222", "head-sha-222", "src/review/scheduler.ts"),
+        hl,
+      );
+    });
+
+    const tokenSpan = screen.getByText("backoffDelay");
+    // ⌥⇧-mousemove underlines the identifier span
+    fireEvent.mouseMove(tokenSpan, { altKey: true, shiftKey: true });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(true);
+
+    // Releasing Shift removes the underline immediately
+    fireEvent.keyUp(window, { key: "Shift", altKey: true, shiftKey: false });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(false);
+
+    // Pressing ⌥⇧ while the pointer is already resting over the token underlines without mousemove
+    fireEvent.keyDown(document, { key: "Shift", altKey: true, shiftKey: true });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(true);
+
+    // ⌥⇧-click clears the hover underline and opens Rabbit Hole on that identifier
+    fireEvent.click(tokenSpan, { altKey: true, shiftKey: true });
+    expect(tokenSpan.hasAttribute("data-def-hover")).toBe(false);
+    expect(useUi.getState().rabbitHole).toMatchObject({
+      path: "src/review/scheduler.ts",
+      line: 10,
+      column: 8,
+      side: "RIGHT",
+      symbolHint: "backoffDelay",
+    });
+  });
+
   it("wraps and unwraps a synthetic [data-def-hover] span cleanly on plain unhighlighted text, skipping keywords (F5)", () => {
     renderDiffPane();
     const cells = document.querySelectorAll<HTMLElement>("td[data-code-cell]");

@@ -10,6 +10,7 @@ import {
   type ParseCallback,
   type Point,
   type Range,
+  type Tree,
 } from "web-tree-sitter";
 
 import type { LineRun, OutlineSymbol } from "@purr/api-types";
@@ -25,6 +26,13 @@ import {
 
 import { classifyFormattingRuns, formattingGrammarForLanguage } from "./formatting.ts";
 import { extractOutline, type OutlineWithBindings } from "../symbols/extract.ts";
+import {
+  findFunctionReturns,
+  findVerifiedCallSites,
+  sliceFlowInAst,
+  type HighlightFlowEngineQuery,
+  type HighlightFlowEngineResult,
+} from "../symbols/flow.ts";
 import { outlineQueryForGrammar } from "../symbols/queries.ts";
 import {
   buildScopeTree,
@@ -38,6 +46,7 @@ import {
   type ScopeGrammarId,
   type ScopeResolveQuery,
   type ScopeResolveResult,
+  type ScopeTree,
 } from "../symbols/scopes.ts";
 import {
   grammarForLanguage,
@@ -62,6 +71,8 @@ const WARMUP_LINE =
 const WARMUP_LINES: readonly string[] = Array.from({ length: 40 }, () => WARMUP_LINE);
 const WARMUP_CODE = WARMUP_LINES.join("\n");
 
+export type { HighlightFlowEngineQuery, HighlightFlowEngineResult };
+
 export interface EngineOptions {
   grammarsDir: string;
   runtimeWasm?: string;
@@ -83,6 +94,11 @@ export interface HighlightEngine {
     column: number,
     query?: ScopeResolveQuery,
   ): Promise<ScopeResolveResult | null>;
+  flow?(
+    text: string,
+    language: string | null,
+    query: HighlightFlowEngineQuery,
+  ): Promise<HighlightFlowEngineResult | null>;
   classifyFormatting?(
     oldText: string,
     newText: string,
@@ -748,6 +764,42 @@ const getLocalsQuery = (grammar: LoadedGrammar, scopeId: ScopeGrammarId): Query 
   }
 };
 
+const MAX_PARSED_UNIT_CACHE = 6;
+
+interface CachedParsedUnit {
+  rawText: string;
+  input: string;
+  long: number[] | null;
+  tree: Tree;
+  scopeTreeComputed: boolean;
+  scopeTree: ScopeTree | null;
+  activeRefs: number;
+  evicted: boolean;
+}
+
+const hashTextFnv1a = (text: string): number => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+};
+
+const evictParsedUnit = (unit: CachedParsedUnit): void => {
+  unit.evicted = true;
+  if (unit.activeRefs <= 0) {
+    unit.tree.delete();
+  }
+};
+
+const releaseParsedUnit = (unit: CachedParsedUnit): void => {
+  unit.activeRefs -= 1;
+  if (unit.evicted && unit.activeRefs <= 0) {
+    unit.tree.delete();
+  }
+};
+
 export const createEngine = ({
   grammarsDir,
   runtimeWasm,
@@ -757,7 +809,91 @@ export const createEngine = ({
   const loadedLanguages = new Map<GrammarId, LoadedGrammar>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: in-flight grammar load promises for this worker
   const loadingLanguages = new Map<GrammarId, Promise<LoadedGrammar>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- cache: bounded 6-entry per-worker LRU of parsed AST + ScopeTree for resolve/flow
+  const parsedUnitCache = new Map<string, CachedParsedUnit>();
   let parserPromise: Promise<Parser> | null = null;
+
+  const acquireParsedUnit = async (
+    text: string,
+    language: string,
+    grammarId: GrammarId,
+    hostGrammar: LoadedGrammar,
+  ): Promise<CachedParsedUnit | null> => {
+    const hash = hashTextFnv1a(text);
+    const key = `${grammarId}\0${language}\0${text.length}\0${hash}`;
+    const existing = parsedUnitCache.get(key);
+    if (existing) {
+      if (existing.rawText === text) {
+        parsedUnitCache.delete(key);
+        parsedUnitCache.set(key, existing);
+        existing.activeRefs += 1;
+        return existing;
+      }
+      parsedUnitCache.delete(key);
+      evictParsedUnit(existing);
+    }
+
+    const { input, long } = prepareInput(text);
+    const parser = await getParser();
+    parser.setLanguage(hostGrammar.lang);
+    const tree = parser.parse(createParseCallback(input));
+    if (!tree) return null;
+
+    const raceWinner = parsedUnitCache.get(key);
+    if (raceWinner) {
+      if (raceWinner.rawText === text) {
+        tree.delete();
+        parsedUnitCache.delete(key);
+        parsedUnitCache.set(key, raceWinner);
+        raceWinner.activeRefs += 1;
+        return raceWinner;
+      }
+      parsedUnitCache.delete(key);
+      evictParsedUnit(raceWinner);
+    }
+
+    while (parsedUnitCache.size >= MAX_PARSED_UNIT_CACHE) {
+      const oldestKey = parsedUnitCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = parsedUnitCache.get(oldestKey);
+      parsedUnitCache.delete(oldestKey);
+      if (oldest) evictParsedUnit(oldest);
+    }
+
+    const unit: CachedParsedUnit = {
+      rawText: text,
+      input,
+      long: long ? Array.from(long) : null,
+      tree,
+      scopeTreeComputed: false,
+      scopeTree: null,
+      activeRefs: 1,
+      evicted: false,
+    };
+    parsedUnitCache.set(key, unit);
+    return unit;
+  };
+
+  const ensureScopeTree = (
+    unit: CachedParsedUnit,
+    language: string,
+    hostGrammar: LoadedGrammar,
+  ): ScopeTree | null => {
+    if (!unit.scopeTreeComputed) {
+      let scopeTree: ScopeTree | null = null;
+      const scopeId = scopeGrammarForLanguage(language);
+      if (scopeId) {
+        const localsQuery = getLocalsQuery(hostGrammar, scopeId);
+        if (localsQuery) {
+          const matches = localsQuery.matches(unit.tree.rootNode);
+          scopeTree = buildScopeTree(unit.tree.rootNode, matches, SCOPE_GRAMMAR_TABLES[scopeId]);
+        }
+      }
+      unit.scopeTree = scopeTree;
+      unit.scopeTreeComputed = true;
+    }
+    return unit.scopeTree;
+  };
 
   const getParser = (): Promise<Parser> => {
     if (!parserPromise) {
@@ -1171,61 +1307,98 @@ export const createEngine = ({
       }
 
       const hostGrammar = await loadGrammar(grammarId);
-      const { input, long } = prepareInput(text);
-      const parser = await getParser();
-      parser.setLanguage(hostGrammar.lang);
-      const tree = parser.parse(createParseCallback(input));
-      if (!tree) return null;
+      const unit = await acquireParsedUnit(text, language, grammarId, hostGrammar);
+      if (!unit) return null;
       try {
-        const scopeId = scopeGrammarForLanguage(language);
-        if (scopeId) {
-          const localsQuery = getLocalsQuery(hostGrammar, scopeId);
-          if (localsQuery) {
-            const matches = localsQuery.matches(tree.rootNode);
-            const scopeTree = buildScopeTree(tree.rootNode, matches, SCOPE_GRAMMAR_TABLES[scopeId]);
-            const resolveOpts = long !== null ? { hasBlankedLines: true } : undefined;
-            if (query?.exportedName !== undefined) {
-              const exportResolution = proveModuleExport(
-                scopeTree,
-                query.exportedName,
-                query.position ?? "value",
-                resolveOpts,
-              );
-              return {
-                identifier: query.exportedName,
-                chain: [query.exportedName],
-                position: query.position ?? "value",
-                binding: { kind: "unresolved" },
-                exportResolution,
-              };
-            }
-            if (query?.moduleBindingName !== undefined) {
-              const moduleBinding = proveModuleBinding(
-                scopeTree,
-                query.moduleBindingName,
-                query.position ?? "value",
-                {
-                  ...resolveOpts,
-                  ...(query.requireConstForChain ? { requireConstForChain: true } : {}),
-                },
-              );
-              return {
-                identifier: query.moduleBindingName,
-                chain: [query.moduleBindingName],
-                position: query.position ?? "value",
-                binding: { kind: "unresolved" },
-                moduleBinding,
-              };
-            }
-            return resolveAt(scopeTree, { line, column }, resolveOpts);
+        const scopeTree = ensureScopeTree(unit, language, hostGrammar);
+        if (scopeTree) {
+          const resolveOpts = unit.long !== null ? { hasBlankedLines: true } : undefined;
+          if (query?.exportedName !== undefined) {
+            const exportResolution = proveModuleExport(
+              scopeTree,
+              query.exportedName,
+              query.position ?? "value",
+              resolveOpts,
+            );
+            return {
+              identifier: query.exportedName,
+              chain: [query.exportedName],
+              position: query.position ?? "value",
+              binding: { kind: "unresolved" },
+              exportResolution,
+            };
           }
+          if (query?.moduleBindingName !== undefined) {
+            const moduleBinding = proveModuleBinding(
+              scopeTree,
+              query.moduleBindingName,
+              query.position ?? "value",
+              {
+                ...resolveOpts,
+                ...(query.requireConstForChain ? { requireConstForChain: true } : {}),
+              },
+            );
+            return {
+              identifier: query.moduleBindingName,
+              chain: [query.moduleBindingName],
+              position: query.position ?? "value",
+              binding: { kind: "unresolved" },
+              moduleBinding,
+            };
+          }
+          return resolveAt(scopeTree, { line, column }, resolveOpts);
         }
         if (query?.exportedName !== undefined || query?.moduleBindingName !== undefined) {
           return null;
         }
-        return resolveAstTokenOnly(tree.rootNode, { line, column });
+        return resolveAstTokenOnly(unit.tree.rootNode, { line, column });
       } finally {
-        tree.delete();
+        releaseParsedUnit(unit);
+      }
+    },
+    flow: async (
+      text: string,
+      language: string | null,
+      query: HighlightFlowEngineQuery,
+    ): Promise<HighlightFlowEngineResult | null> => {
+      if (!language || text.length > MAX_HIGHLIGHT_CHARS) return null;
+      const grammarId = grammarForLanguage(language);
+      if (!grammarId || grammarId === "markdown_inline") {
+        return null;
+      }
+
+      const hostGrammar = await loadGrammar(grammarId);
+      const unit = await acquireParsedUnit(text, language, grammarId, hostGrammar);
+      if (!unit) return null;
+      try {
+        if (query.mode === "callsites") {
+          return {
+            mode: "callsites",
+            callsites: findVerifiedCallSites(unit.tree.rootNode, unit.input, query.targetName),
+          };
+        }
+        if (query.mode === "returns") {
+          return {
+            mode: "returns",
+            returns: findFunctionReturns(unit.tree.rootNode, unit.input, query.line),
+          };
+        }
+        const scopeTree = ensureScopeTree(unit, language, hostGrammar);
+        return {
+          mode: "slice",
+          slice: sliceFlowInAst(unit.tree.rootNode, unit.input, scopeTree, {
+            line: query.line,
+            column: query.column,
+            ...(query.direction !== undefined ? { direction: query.direction } : {}),
+            ...(query.paramIndex !== undefined ? { paramIndex: query.paramIndex } : {}),
+            ...(query.memberName !== undefined ? { memberName: query.memberName } : {}),
+            ...(query.keywordName !== undefined ? { keywordName: query.keywordName } : {}),
+            ...(query.elementCarrier !== undefined ? { elementCarrier: query.elementCarrier } : {}),
+            hasBlankedLines: unit.long !== null,
+          }),
+        };
+      } finally {
+        releaseParsedUnit(unit);
       }
     },
     classifyFormatting: async (

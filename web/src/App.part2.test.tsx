@@ -350,9 +350,9 @@ describe("conversation pane", () => {
     expect(conversationPane()!.style.width).toBe("500px");
     expect(readGlobal().inspectorWidth).toBe(500);
 
-    // Clamped at the 720px max, and reset by a double-click.
+    // Clamped at the column budget (1600 - 320 dock - 12 handles - 260 sidebar = 1008px), and reset by a double-click.
     fireEvent.keyDown(handle, { key: "End" });
-    expect(conversationPane()!.style.width).toBe("720px");
+    expect(conversationPane()!.style.width).toBe("1008px");
     fireEvent.dblClick(handle);
     expect(conversationPane()!.style.width).toBe("320px");
   });
@@ -411,7 +411,7 @@ describe("side-column budgets", () => {
     renderApp({ initialPr: fixtureRef });
     await waitFor(() => expect(conversationPane()).not.toBeNull());
     fireEvent.keyDown(document.querySelector('[data-resize-handle="inspector"]')!, { key: "End" });
-    expect(conversationWidthPx()).toBe(720);
+    expect(conversationWidthPx()).toBe(1008);
 
     // 840 − 320 dock − 12 handles − 260 sidebar = 248, under the pane's own
     // 280 minimum, so it lands there.
@@ -419,7 +419,7 @@ describe("side-column budgets", () => {
     expect(conversationWidthPx()).toBe(280);
     // …and the width the user actually asked for comes back with the room.
     setViewportWidth(1600);
-    expect(conversationWidthPx()).toBe(720);
+    expect(conversationWidthPx()).toBe(1008);
   });
 
   it("opening the pane re-fits a sidebar that was using the pane's room", async () => {

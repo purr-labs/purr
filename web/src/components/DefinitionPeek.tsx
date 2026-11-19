@@ -20,6 +20,7 @@ import {
 import type { DefinitionCandidate, Side } from "@purr/api-types";
 import { escapeHtml } from "@purr/highlight";
 import { identifierAt, type IdentifierSpan } from "@purr/symbols";
+import { Route } from "lucide-react";
 
 import { jumpToDefinition } from "../actions.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
@@ -32,6 +33,7 @@ import {
   matchesShortcut,
   shortcutText,
   useDocumentShortcuts,
+  withShortcut,
 } from "../lib/shortcuts.ts";
 import { sanitizeHtml } from "../lib/sanitizeHtml.ts";
 import {
@@ -43,9 +45,18 @@ import {
 import { useBlobHighlight } from "../lib/useBlobHighlight.ts";
 import { useDefinition } from "../queries/definition.ts";
 import { useBlob, useConsumerSession, type DefinitionParams } from "../queries.ts";
-import { openFindUses, useUi, type OccurrenceAt, type OccurrenceState } from "../store.ts";
+import {
+  openFindUses,
+  openRabbitHole,
+  registerRabbitHoleTrigger,
+  useUi,
+  type OccurrenceAt,
+  type OccurrenceState,
+  type RabbitHoleAnchorRect,
+  type RabbitHoleSeed,
+} from "../store.ts";
 import { css, cva } from "styled-system/css";
-import { Button, Kbd } from "@/ui";
+import { Button, Kbd, Tooltip } from "@/ui";
 import { HoverSurface } from "./Hovercard.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 
@@ -825,7 +836,7 @@ const tokenPosition = (
   };
 };
 
-const PrStatusBadge = ({
+export const PrStatusBadge = ({
   status,
   subject,
   compact = false,
@@ -858,10 +869,11 @@ const PrStatusBadge = ({
  * a blob or commit surface (another revision than the scope's), `blob` is
  * `""`, so `useBlobHighlight` never mismatches it (F7).
  */
-const useCandidateFileLines = (
+export const useCandidateFileLines = (
   target: Pick<DefinitionPeekTarget, "commit" | "side" | "surface" | "owner" | "repo">,
   path: string,
   enabled = true,
+  explicitBlob?: string | null,
 ): { htmlLines: readonly string[] | null; plainLines: readonly string[] | null } => {
   const { commit, side, surface } = target;
   const pr = useUi((state) => state.pr);
@@ -881,12 +893,12 @@ const useCandidateFileLines = (
     () =>
       enabled
         ? {
-            blob: side === "LEFT" ? "" : (scopeFile?.blob ?? ""),
+            blob: explicitBlob || (side === "LEFT" ? "" : (scopeFile?.blob ?? "")),
             rev: commit,
             path,
           }
         : null,
-    [enabled, side, scopeFile?.blob, commit, path],
+    [enabled, explicitBlob, side, scopeFile?.blob, commit, path],
   );
   const htmlLines = useBlobHighlight(highlightSide, repoRef, BACKGROUND_HIGHLIGHT);
 
@@ -1017,6 +1029,35 @@ export const DefinitionPeekCard = ({
     openFindUses(effectiveName);
   }, [effectiveName, onClose]);
 
+  const handleRabbitHole = useCallback((): void => {
+    const cardRect = cardRef.current?.getBoundingClientRect();
+    const vh = typeof window !== "undefined" ? window.innerHeight || 768 : 768;
+    const top =
+      target.position.top ??
+      (cardRect ? cardRect.top : Math.max(24, vh - (target.position.bottom ?? 160) - 24));
+    const anchorRect: RabbitHoleAnchorRect = {
+      top,
+      bottom: cardRect ? cardRect.bottom : top + 24,
+      left: target.position.left,
+    };
+    onClose();
+    openRabbitHole({
+      commit: target.commit,
+      scope: target.scope,
+      path: target.path,
+      line: target.line,
+      column: target.column,
+      side: target.side,
+      surface: target.surface,
+      ...(target.owner ? { owner: target.owner } : {}),
+      ...(target.repo ? { repo: target.repo } : {}),
+      ...(target.diffOid ? { diffOid: target.diffOid } : {}),
+      ...(target.parent ? { parent: target.parent } : {}),
+      ...(effectiveName ? { symbolHint: effectiveName } : {}),
+      anchorRect,
+    });
+  }, [effectiveName, onClose, target]);
+
   useDismissible(true, onClose);
 
   useEffect(() => {
@@ -1052,6 +1093,12 @@ export const DefinitionPeekCard = ({
       }
       const el = event.target instanceof HTMLElement ? event.target : null;
       if (isTypingTarget(el)) return;
+      if (matchesShortcut(event, "peek.rabbitHole")) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleRabbitHole();
+        return;
+      }
       if (matchesShortcut(event, "peek.findUses")) {
         event.preventDefault();
         event.stopPropagation();
@@ -1089,6 +1136,15 @@ export const DefinitionPeekCard = ({
   const allNameMatches =
     candidates.length > 0 && candidates.every((cand) => (cand.match ?? "name") === "name");
 
+  const rabbitHoleAction = (
+    <Tooltip content={withShortcut("Trace value flow", "pr.rabbitHole")}>
+      <Button variant="ghost" onClick={handleRabbitHole}>
+        <Route size={13} aria-hidden="true" />
+        Trace flow
+      </Button>
+    </Tooltip>
+  );
+
   return (
     <HoverSurface
       id={id}
@@ -1104,6 +1160,7 @@ export const DefinitionPeekCard = ({
           <div className={peekHeaderClass}>
             <LoadingLine text={`Looking up ${effectiveName}…`} size="sm" />
             <div className={peekActionsClass}>
+              {rabbitHoleAction}
               <Button variant="ghost" onClick={handleFindUses}>
                 Find uses
               </Button>
@@ -1116,6 +1173,7 @@ export const DefinitionPeekCard = ({
               <Button variant="ghost" onClick={() => void query.refetch()}>
                 Retry
               </Button>
+              {rabbitHoleAction}
               <Button variant="ghost" onClick={handleFindUses}>
                 Find uses
               </Button>
@@ -1142,6 +1200,7 @@ export const DefinitionPeekCard = ({
                 >
                   Open
                 </Button>
+                {rabbitHoleAction}
                 <Button variant="ghost" onClick={handleFindUses}>
                   Find uses
                 </Button>
@@ -1165,6 +1224,7 @@ export const DefinitionPeekCard = ({
                 </span>
               </div>
               <div className={peekActionsClass}>
+                {rabbitHoleAction}
                 <Button variant="ghost" onClick={handleFindUses}>
                   Find uses
                 </Button>
@@ -1206,6 +1266,7 @@ export const DefinitionPeekCard = ({
               No definition found for <code className={peekIdentClass}>{effectiveName}</code>
             </span>
             <div className={peekActionsClass}>
+              {rabbitHoleAction}
               <Button variant="ghost" onClick={handleFindUses}>
                 Find uses
               </Button>
@@ -1230,6 +1291,9 @@ export const DefinitionPeekCard = ({
               </span>
             </>
           )}
+          <span className={peekKeyClass}>
+            <Kbd>{shortcutText("peek.rabbitHole")}</Kbd> trace flow
+          </span>
           <span className={peekKeyClass}>
             <Kbd>{shortcutText("peek.findUses")}</Kbd> find uses
           </span>
@@ -1315,7 +1379,7 @@ const applyHoverRecord = (token: ResolvedCellToken): ActiveHoverUnderline | null
   return null;
 };
 
-const SELECTION_ACTIONS_SIZE = { width: 168, height: 32 };
+const SELECTION_ACTIONS_SIZE = { width: 264, height: 32 };
 
 const selectionEndPosition = (
   token: ResolvedCellToken,
@@ -1445,10 +1509,12 @@ const SelectionActionsBar = ({
   target,
   onDefinition,
   onFindUses,
+  onRabbitHole,
 }: {
   target: SelectionActionsTarget;
   onDefinition: () => void;
   onFindUses: () => void;
+  onRabbitHole: () => void;
 }): ReactNode => {
   const id = useId();
   return (
@@ -1484,15 +1550,29 @@ const SelectionActionsBar = ({
         <Button variant="ghost" size="sm" onClick={onFindUses}>
           Find uses
         </Button>
+        <Button variant="ghost" size="sm" onClick={onRabbitHole}>
+          <Route size={13} aria-hidden="true" />
+          Trace flow
+        </Button>
       </div>
     </HoverSurface>
   );
 };
 
+const isHoverModifier = (event: {
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}): boolean => {
+  const isModHover = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey;
+  const isAltShiftHover = event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
+  return isModHover || isAltShiftHover;
+};
+
 /**
- * Delegated ⌘-hover identifier underline, ⌘-click / F12 definition peek, and
- * settled single-identifier selection actions ("Definition" / "Find uses") for
- * a pane of code tables: a PR diff, a file at a revision, or a commit's diff.
+ * Delegated ⌘-hover / ⌥⇧-hover identifier underline, ⌘-click / F12 definition peek,
+ * ⌥⇧-click / ⇧F12 Rabbit Hole trace, and settled single-identifier selection actions.
  */
 export const useDefinitionPeek = (
   paneRef: RefObject<HTMLDivElement | null>,
@@ -1517,6 +1597,7 @@ export const useDefinitionPeek = (
     clientX: number;
     clientY: number;
   } | null>(null);
+  const pointerInsideRef = useRef(false);
   const activeRef = useRef(active);
   activeRef.current = active;
 
@@ -1659,6 +1740,49 @@ export const useDefinitionPeek = (
     [clearHover, dismissCurrentSelectionTarget],
   );
 
+  const openRabbitHoleForToken = useCallback(
+    (token: ResolvedCellToken): void => {
+      clearHover();
+      dismissCurrentSelectionTarget();
+      setPeekTarget(null);
+      const rangeRect = tokenRangeRect(token);
+      const anchorRect: RabbitHoleAnchorRect =
+        rangeRect && (rangeRect.width > 0 || rangeRect.height > 0)
+          ? {
+              top: rangeRect.top,
+              bottom: rangeRect.bottom,
+              left: rangeRect.left,
+              right: rangeRect.right,
+            }
+          : (() => {
+              const cellRect = token.cell.getBoundingClientRect();
+              return {
+                top: cellRect.top,
+                bottom: cellRect.bottom,
+                left: cellRect.left + 16,
+                right: cellRect.right,
+              };
+            })();
+      const seed: RabbitHoleSeed = {
+        commit: token.commit,
+        scope: useUi.getState().scope,
+        path: token.path,
+        line: token.line,
+        column: token.ident.start,
+        side: token.side,
+        surface: token.surface,
+        ...(token.owner ? { owner: token.owner } : {}),
+        ...(token.repo ? { repo: token.repo } : {}),
+        ...(token.diffOid ? { diffOid: token.diffOid } : {}),
+        ...(token.parent ? { parent: token.parent } : {}),
+        symbolHint: token.ident.name,
+        anchorRect,
+      };
+      openRabbitHole(seed);
+    },
+    [clearHover, dismissCurrentSelectionTarget],
+  );
+
   const verifyTokenAtPoint = useCallback(
     (token: ResolvedCellToken, clientX: number, clientY: number): boolean => {
       if (clientX === 0 && clientY === 0) return true;
@@ -1686,31 +1810,10 @@ export const useDefinitionPeek = (
   );
 
   const attachedPaneRef = useRef<{ el: HTMLDivElement; cleanup: () => void } | null>(null);
-  const callbacksRef = useRef({ clearHover, openForToken, verifyTokenAtPoint });
-  callbacksRef.current = { clearHover, openForToken, verifyTokenAtPoint };
-
-  // Syncs delegated listeners to `paneRef.current` whenever the host DOM node
-  // mounts, swaps, or unmounts (e.g. after async detail loading in CommitViewer)
-  // without triggering an extra React render pass.
-  useEffect(() => {
-    const pane = paneRef.current;
-    if (attachedPaneRef.current?.el === pane) return;
-    attachedPaneRef.current?.cleanup();
-    attachedPaneRef.current = null;
-    if (!pane) return;
-
-    const onMouseMove = (event: MouseEvent): void => {
-      lastPointerRef.current = {
-        target: event.target,
-        clientX: event.clientX,
-        clientY: event.clientY,
-      };
-      if (!event.metaKey && !event.ctrlKey) {
-        callbacksRef.current.clearHover();
-        return;
-      }
-      const token = resolveTokenFromEventTarget(event.target, event.clientX, event.clientY);
-      if (!token || !callbacksRef.current.verifyTokenAtPoint(token, event.clientX, event.clientY)) {
+  const updateHoverAt = useCallback(
+    (target: EventTarget | null, clientX: number, clientY: number): void => {
+      const token = resolveTokenFromEventTarget(target, clientX, clientY);
+      if (!token || !verifyTokenAtPoint(token, clientX, clientY)) {
         if (hoverRef.current !== null) {
           clearHoverRecord(hoverRef.current);
           hoverRef.current = null;
@@ -1732,9 +1835,50 @@ export const useDefinitionPeek = (
         hoverRef.current = null;
       }
       hoverRef.current = applyHoverRecord(token);
+    },
+    [verifyTokenAtPoint],
+  );
+  const callbacksRef = useRef({
+    clearHover,
+    openForToken,
+    openRabbitHoleForToken,
+    verifyTokenAtPoint,
+    updateHoverAt,
+  });
+  callbacksRef.current = {
+    clearHover,
+    openForToken,
+    openRabbitHoleForToken,
+    verifyTokenAtPoint,
+    updateHoverAt,
+  };
+
+  // Syncs delegated listeners to `paneRef.current` whenever the host DOM node
+  // mounts, swaps, or unmounts (e.g. after async detail loading in CommitViewer)
+  // without triggering an extra React render pass.
+  useEffect(() => {
+    const pane = paneRef.current;
+    if (attachedPaneRef.current?.el === pane) return;
+    attachedPaneRef.current?.cleanup();
+    attachedPaneRef.current = null;
+    if (!pane) return;
+
+    const onMouseMove = (event: MouseEvent): void => {
+      pointerInsideRef.current = true;
+      lastPointerRef.current = {
+        target: event.target,
+        clientX: event.clientX,
+        clientY: event.clientY,
+      };
+      if (!isHoverModifier(event)) {
+        callbacksRef.current.clearHover();
+        return;
+      }
+      callbacksRef.current.updateHoverAt(event.target, event.clientX, event.clientY);
     };
 
     const onMouseLeave = (): void => {
+      pointerInsideRef.current = false;
       callbacksRef.current.clearHover();
     };
 
@@ -1746,7 +1890,9 @@ export const useDefinitionPeek = (
 
     const onClick = (event: MouseEvent): void => {
       if (event.button !== 0) return;
-      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+      const isAltShift = event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey;
+      const isModClick = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey;
+      if (!isAltShift && !isModClick) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       // A ⌘-click lands on the underline ⌘-hover drew. A synthetic underline
@@ -1764,16 +1910,21 @@ export const useDefinitionPeek = (
       }
       event.preventDefault();
       event.stopPropagation();
-      callbacksRef.current.openForToken(token);
+      if (isAltShift) {
+        callbacksRef.current.openRabbitHoleForToken(token);
+      } else {
+        callbacksRef.current.openForToken(token);
+      }
     };
 
     const onKeyUp = (event: KeyboardEvent): void => {
-      if (event.key === "Meta" || event.key === "Control" || (!event.metaKey && !event.ctrlKey)) {
+      if (!isHoverModifier(event)) {
         callbacksRef.current.clearHover();
       }
     };
 
     const onBlur = (): void => {
+      pointerInsideRef.current = false;
       callbacksRef.current.clearHover();
     };
 
@@ -1787,6 +1938,7 @@ export const useDefinitionPeek = (
     attachedPaneRef.current = {
       el: pane,
       cleanup: () => {
+        pointerInsideRef.current = false;
         callbacksRef.current.clearHover();
         pane.removeEventListener("mousemove", onMouseMove);
         pane.removeEventListener("mouseleave", onMouseLeave);
@@ -1806,9 +1958,58 @@ export const useDefinitionPeek = (
     [],
   );
 
+  const resolveActiveToken = useCallback(
+    (pane: HTMLElement): ResolvedCellToken | null => {
+      let token: ResolvedCellToken | null = null;
+      if (lastPointerRef.current) {
+        const { target, clientX, clientY } = lastPointerRef.current;
+        if (target instanceof Node && pane.contains(target)) {
+          const candidate = resolveTokenFromEventTarget(target, clientX, clientY);
+          if (candidate && verifyTokenAtPoint(candidate, clientX, clientY)) {
+            token = candidate;
+          }
+        }
+      }
+      if (!token) {
+        token = resolveTokenFromSelection(pane);
+      }
+      if (!token) {
+        token = resolveTokenFromFocusedLine(pane);
+      }
+      return token;
+    },
+    [verifyTokenAtPoint],
+  );
+
+  useEffect(() => {
+    return registerRabbitHoleTrigger(() => {
+      const pane = paneRef.current;
+      if (!pane || !activeRef.current) return false;
+      const selToken = resolveTokenFromSelection(pane);
+      const token = selToken ?? resolveActiveToken(pane);
+      if (!token) return false;
+      openRabbitHoleForToken(token);
+      return true;
+    });
+  }, [paneRef, resolveActiveToken, openRabbitHoleForToken]);
+
   useDocumentShortcuts((event: KeyboardEvent): void => {
     const pane = paneRef.current;
-    if (!pane || !matchesShortcut(event, "pr.definitionPeek") || !activeRef.current) {
+    if (pane) {
+      if (!isHoverModifier(event)) {
+        if (hoverRef.current !== null) {
+          clearHover();
+        }
+      } else if (pointerInsideRef.current && lastPointerRef.current) {
+        const { target, clientX, clientY } = lastPointerRef.current;
+        if (target instanceof Node && pane.contains(target)) {
+          updateHoverAt(target, clientX, clientY);
+        }
+      }
+    }
+    const isPeek = matchesShortcut(event, "pr.definitionPeek");
+    const isRabbit = matchesShortcut(event, "pr.rabbitHole");
+    if (!pane || (!isPeek && !isRabbit) || !activeRef.current) {
       return;
     }
     const ui = useUi.getState();
@@ -1832,26 +2033,15 @@ export const useDefinitionPeek = (
     if (isTypingTarget(targetEl)) return;
 
     clearHover();
-    let token: ResolvedCellToken | null = null;
-    if (lastPointerRef.current) {
-      const { target, clientX, clientY } = lastPointerRef.current;
-      if (target instanceof Node && pane.contains(target)) {
-        const candidate = resolveTokenFromEventTarget(target, clientX, clientY);
-        if (candidate && verifyTokenAtPoint(candidate, clientX, clientY)) {
-          token = candidate;
-        }
-      }
-    }
-    if (!token) {
-      token = resolveTokenFromSelection(pane);
-    }
-    if (!token) {
-      token = resolveTokenFromFocusedLine(pane);
-    }
+    const token = resolveActiveToken(pane);
     if (!token) return;
     event.preventDefault();
     event.stopPropagation();
-    openForToken(token);
+    if (isRabbit) {
+      openRabbitHoleForToken(token);
+    } else {
+      openForToken(token);
+    }
   });
 
   const closePeek = useCallback(() => setPeekTarget(null), []);
@@ -1870,6 +2060,13 @@ export const useDefinitionPeek = (
     openFindUses(name);
   }, [selectionTarget, dismissCurrentSelectionTarget]);
 
+  const handleSelectionRabbitHole = useCallback(() => {
+    if (!selectionTarget) return;
+    const { token } = selectionTarget;
+    setSelectionTarget(null);
+    openRabbitHoleForToken(token);
+  }, [selectionTarget, openRabbitHoleForToken]);
+
   if (peekTarget) {
     return <DefinitionPeekCard target={peekTarget} onClose={closePeek} />;
   }
@@ -1879,6 +2076,7 @@ export const useDefinitionPeek = (
         target={selectionTarget}
         onDefinition={handleSelectionDefinition}
         onFindUses={handleSelectionFindUses}
+        onRabbitHole={handleSelectionRabbitHole}
       />
     );
   }

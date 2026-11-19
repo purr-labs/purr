@@ -46,6 +46,7 @@ import type {
   PrIdentity,
   PrInvolvement,
   PrRefPayload,
+  RabbitHolePlacement,
   SearchMode,
   UiStatePayload,
   WhitespaceMode,
@@ -102,9 +103,12 @@ export type ImageZoomMode = "fit" | "1x" | "2x" | "4x" | "8x";
 export const isImageZoomMode = (val: unknown): val is ImageZoomMode =>
   val === "fit" || val === "1x" || val === "2x" || val === "4x" || val === "8x";
 
-export type InspectorTab = "convo" | "inbox" | "notes";
+export type InspectorTab = "convo" | "inbox" | "notes" | "rabbit";
 export const isInspectorTab = (value: unknown): value is InspectorTab =>
-  value === "convo" || value === "inbox" || value === "notes";
+  value === "convo" || value === "inbox" || value === "notes" || value === "rabbit";
+
+export const isRabbitHolePlacement = (val: string): val is RabbitHolePlacement =>
+  val === "dock" || val === "peek" || val === "inspector";
 
 export interface InspectorState {
   open: boolean;
@@ -184,6 +188,14 @@ export interface GlobalUiState {
   dismissedHints?: DiscoveryHintId[];
   guideSeen?: boolean;
   seenReleaseIds?: string[] | null;
+  /** Preferred surface placement for Down the Rabbit Hole ("dock" | "peek" | "inspector"). */
+  rabbitHolePlacement?: RabbitHolePlacement;
+  /** Height in pixels of the docked bottom Rabbit Hole drawer (default 280). */
+  rabbitHoleDockHeight?: number;
+  /** Width in pixels of the floating Rabbit Hole peek overlay (default 820). */
+  rabbitHolePeekWidth?: number;
+  /** Height in pixels of the floating Rabbit Hole peek overlay (default 440). */
+  rabbitHolePeekHeight?: number;
 }
 
 /**
@@ -609,6 +621,10 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "dismissedHints", asDismissedHints(raw.dismissedHints));
   set(out, "guideSeen", asBoolean(raw.guideSeen));
   set(out, "seenReleaseIds", asSeenReleaseIds(raw.seenReleaseIds));
+  set(out, "rabbitHolePlacement", asGuarded(raw.rabbitHolePlacement, isRabbitHolePlacement));
+  set(out, "rabbitHoleDockHeight", asFiniteNumber(raw.rabbitHoleDockHeight));
+  set(out, "rabbitHolePeekWidth", asFiniteNumber(raw.rabbitHolePeekWidth));
+  set(out, "rabbitHolePeekHeight", asFiniteNumber(raw.rabbitHolePeekHeight));
   return out;
 };
 

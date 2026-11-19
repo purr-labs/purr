@@ -32,6 +32,7 @@ import {
   toggleInbox,
   toggleSessionsMenu,
   toggleSidebar,
+  triggerRabbitHoleFromActiveCode,
   useUi,
 } from "../store.ts";
 import { findController } from "./findController.ts";
@@ -376,6 +377,25 @@ export const COMMAND_HANDLERS = {
     keywords: ["symbols", "outline", "functions", "methods", "classes"],
     run: () => {
       toggleChangedSymbolsMenu();
+    },
+  },
+  "pr.rabbitHole": {
+    title: "Trace value flow",
+    keywords: [
+      "value",
+      "trace",
+      "flow",
+      "dataflow",
+      "rabbit",
+      "hole",
+      "call",
+      "caller",
+      "callee",
+      "origin",
+      "sink",
+    ],
+    run: () => {
+      triggerRabbitHoleFromActiveCode();
     },
   },
   "pr.findOpen": {

@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 
 import type { LineRun } from "@purr/api-types";
-import { createEngine, type HighlightEngine } from "./highlight/engine.ts";
+import {
+  createEngine,
+  type HighlightEngine,
+  type HighlightFlowEngineQuery,
+  type HighlightFlowEngineResult,
+} from "./highlight/engine.ts";
 import type { GrammarId } from "./highlight/policy.ts";
 import type { OutlineExport, OutlineImport, ServerOutlineSymbol } from "./symbols/extract.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
@@ -55,6 +60,14 @@ export interface HighlightResolveJob {
   query?: ScopeResolveQuery;
 }
 
+export interface HighlightFlowJob {
+  id: number;
+  kind: "flow";
+  text: string;
+  language: string;
+  query: HighlightFlowEngineQuery;
+}
+
 export interface HighlightFormattingJob {
   id: number;
   kind: "formatting";
@@ -69,6 +82,7 @@ export type HighlightJob =
   | HighlightSnippetJob
   | HighlightOutlineJob
   | HighlightResolveJob
+  | HighlightFlowJob
   | HighlightFormattingJob;
 
 export interface HighlightWarmMessage {
@@ -91,6 +105,7 @@ export interface HighlightResult {
   exports?: OutlineExport[];
   outlinePending?: boolean;
   resolved?: ScopeResolveResult | null;
+  flowResult?: HighlightFlowEngineResult | null;
   formattingOnlyRuns?: LineRun[] | null;
   error?: string;
   retire?: boolean;
@@ -236,6 +251,17 @@ export const handleJob = async (
         resolved !== null && job.text.length > retireThresholdChars
           ? { id: job.id, resolved, retire: true, loadedGrammars }
           : { id: job.id, resolved, loadedGrammars };
+      postReply(result);
+      return;
+    }
+
+    if (job.kind === "flow") {
+      const flowResult = eng.flow ? await eng.flow(job.text, job.language, job.query) : null;
+      const loadedGrammars = eng.loadedGrammars();
+      const result: HighlightResult =
+        flowResult !== null && job.text.length > retireThresholdChars
+          ? { id: job.id, flowResult, retire: true, loadedGrammars }
+          : { id: job.id, flowResult, loadedGrammars };
       postReply(result);
       return;
     }

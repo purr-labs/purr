@@ -15,6 +15,7 @@ import { isFormattingLanguage } from "./highlight/formatting.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated, resolveRev } from "./git.ts";
 import type { HighlightPriority } from "./highlightService.ts";
+import type { HighlightFlowEngineQuery, HighlightFlowEngineResult } from "./symbols/flow.ts";
 import type { ServerBlobOutline } from "./symbols/extract.ts";
 import type { ScopeResolveQuery, ScopeResolveResult } from "./symbols/scopes.ts";
 import { ABSENT_BLOB } from "./state.ts";
@@ -124,6 +125,12 @@ export interface Highlighter {
     column: number,
     query?: ScopeResolveQuery,
   ) => Promise<ScopeResolveResult | null>;
+  flow?: (
+    blob: string,
+    language: string,
+    load: () => Promise<string | null>,
+    query: HighlightFlowEngineQuery,
+  ) => Promise<HighlightFlowEngineResult | null>;
   formatting?: (
     oldBlob: string,
     newBlob: string,
@@ -168,6 +175,13 @@ export const createHighlightSides = (
     knownRevs?: HighlightKnownRevs,
     query?: ScopeResolveQuery,
   ) => Promise<ScopeResolveResult | null>;
+  /** Runs intra-file flow slicing or AST call-site extraction on `side` at foreground priority. */
+  flow: (
+    dir: string,
+    side: HighlightSide,
+    query: HighlightFlowEngineQuery,
+    knownRevs?: HighlightKnownRevs,
+  ) => Promise<HighlightFlowEngineResult | null>;
   /** Formatting-only line runs among `runs` between `oldSide` and `newSide` (§6). */
   formatting: (
     dir: string,
@@ -510,6 +524,27 @@ export const createHighlightSides = (
         },
         line,
         column,
+        query,
+      );
+    },
+    flow: async (dir, side, query, knownRevs) => {
+      if (!service.flow) return null;
+      const flowFn = service.flow.bind(service);
+      const [resolvedSide] = await resolveRevs(dir, [side], knownRevs);
+      if (!resolvedSide) return null;
+      await resolve(dir, [resolvedSide]);
+      const blob = resolved.peek(keyOf(dir, resolvedSide))?.value;
+      const oid = blob?.oid;
+      if (!oid) return null;
+      const language = languageFor(resolvedSide.path);
+      if (!language || blob.generated) return null;
+      return flowFn(
+        oid,
+        language,
+        async () => {
+          const text = await deps.blobContent(oid, dir);
+          return text.slice(0, BINARY_PROBE).includes("\0") ? null : text;
+        },
         query,
       );
     },
