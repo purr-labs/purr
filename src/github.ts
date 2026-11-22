@@ -653,7 +653,7 @@ interface WireSearchNode {
   /** `into` for a merged row's court text ("merged … into main") — also a
    * cheap scalar. */
   baseRefName?: string;
-  author?: { login?: string; avatarUrl?: string } | null;
+  author?: { __typename?: string; login?: string; avatarUrl?: string } | null;
   repository?: { nameWithOwner?: string };
   comments?: { totalCount?: number };
   labels?: { nodes?: ({ name?: string; color?: string } | null)[] };
@@ -696,6 +696,7 @@ const finderNodeToRow = (
   if (typeof node.number !== "number") return null;
   const name = splitRepoName(node.repository?.nameWithOwner ?? "");
   if (!name) return null;
+  const authorIsBot = authorIsBotOf(node.author);
   return {
     owner: name.owner,
     repo: name.repo,
@@ -704,6 +705,7 @@ const finderNodeToRow = (
     branch: node.headRefName ?? undefined,
     updatedAt: node.updatedAt ?? "",
     author: node.author?.login,
+    ...(authorIsBot ? { authorIsBot: true } : {}),
     isDraft: node.isDraft === true,
     source: "search",
   };
@@ -2483,7 +2485,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       ... on PullRequest {
         number title isDraft createdAt updatedAt headRefName reviewDecision mergeable mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}
         state closedAt mergedAt mergedBy{login} baseRefName
-        author{login avatarUrl}
+        author{__typename login avatarUrl}
         repository{nameWithOwner}
         comments{totalCount}
         labels(first:5){nodes{name color}}
@@ -2512,7 +2514,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       __typename
       ... on PullRequest {
         number title isDraft updatedAt headRefName
-        author{login}
+        author{__typename login}
         repository{nameWithOwner}
       }
     }

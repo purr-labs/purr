@@ -1667,6 +1667,54 @@ describe("PrBrowser author filter and remote typed search", () => {
     );
   });
 
+  it("shows bot rows as <slug>[bot] in the table and Author filter, supports partial app/ search and Enter on sole bot match", async () => {
+    const { calls } = stubBrowseFetch(() =>
+      okPayload([
+        row({ number: 1, author: "dependabot", authorIsBot: true, title: "Bump vite" }),
+        row({ number: 2, author: "alice", title: "Human PR" }),
+      ]),
+    );
+    setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+    renderBrowser();
+    await screen.findByText("Bump vite");
+    // The PR table itself displays `<slug>[bot]` for bot authors:
+    expect(screen.getByText("dependabot[bot]")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Author:/ }));
+    const authorInput = await screen.findByLabelText("Filter or type a GitHub username");
+
+    // Partial `app/` prefix keeps matching bots visible in the dropdown:
+    fireEvent.change(authorInput, { target: { value: "app/dep" } });
+    expect(screen.getByRole("menuitemcheckbox", { name: /dependabot\[bot\]/ })).toBeDefined();
+
+    // Typing the bare bot slug and pressing Enter selects the sole matching bot suggestion:
+    fireEvent.change(authorInput, { target: { value: "dependabot" } });
+    fireEvent.keyDown(authorInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe(
+        "Author: dependabot[bot]",
+      ),
+    );
+    expect(calls.some((url) => url.includes("authors=dependabot%5Bbot%5D"))).toBe(true);
+
+    // Typing `app/dependabot` matches the existing `dependabot[bot]` suggestion without offering a duplicate:
+    fireEvent.change(authorInput, { target: { value: "app/dependabot" } });
+    expect(screen.getByRole("menuitemcheckbox", { name: /dependabot\[bot\]/ })).toBeDefined();
+    expect(screen.queryByRole("menuitem", { name: /Use/ })).toBeNull();
+
+    // Typing `app/renovate` offers `Use “renovate[bot]”` and selects `renovate[bot]`:
+    fireEvent.change(authorInput, { target: { value: "app/renovate" } });
+    fireEvent.click(screen.getByRole("menuitem", { name: /Use “renovate\[bot\]”/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /^Author:/ }).textContent).toBe(
+        "Author: dependabot[bot], renovate[bot]",
+      ),
+    );
+    expect(
+      calls.some((url) => url.includes("authors=dependabot%5Bbot%5D%2Crenovate%5Bbot%5D")),
+    ).toBe(true);
+  });
+
   it("waits for a new filter's first page to resolve before firing q, skips q if that page is complete, and does not refetch q on window focus", async () => {
     let resolveAssignedPage!: (res: Response) => void;
     let resolveMentionsPage!: (res: Response) => void;

@@ -1882,6 +1882,8 @@ export interface SearchResultPr extends PrRefPayload {
   branch?: string;
   updatedAt?: string;
   author?: string;
+  /** True when GraphQL's `PullRequest.author.__typename` is `"Bot"` (a GitHub App account). */
+  authorIsBot?: boolean;
   isDraft?: boolean;
   source: PrSource;
   /** 0-based index in the GitHub text-search response, when GitHub matched this PR. */

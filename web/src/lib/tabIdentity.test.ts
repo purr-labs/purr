@@ -149,6 +149,14 @@ describe("identityFromBrowseRow", () => {
     expect(identity && "baseRefName" in identity).toBe(false);
   });
 
+  it("preserves authorIsBot when present on a browse row", () => {
+    const identity = identityFromBrowseRow(
+      browseRow({ author: "dependabot", authorIsBot: true }),
+      NOW,
+    );
+    expect(identity?.authorIsBot).toBe(true);
+  });
+
   it("is undefined for a row with no title", () => {
     expect(identityFromBrowseRow(browseRow({ title: "" }), NOW)).toBeUndefined();
   });

@@ -484,6 +484,45 @@ void test("GET /api/prs/browse with authors= and q= composes all qualifiers + li
   );
 });
 
+void test("GET /api/prs/browse tags Bot authors with authorIsBot and translates bot filters to author:app/<slug>", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse(
+      [
+        { ...prNode(10), author: { __typename: "Bot", login: "dependabot" } },
+        { ...prNode(11), author: { __typename: "User", login: "alice" } },
+      ],
+      { issueCount: 2 },
+    ),
+  );
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const response = await fetch(
+    `${base}/api/prs/browse?scope=repo%3Afaux-org%2Fdemo&authors=dependabot%5Bbot%5D,app%2Frenovate`,
+  );
+  assert.equal(response.status, 200);
+  const payload = await json<BrowsePayload>(response);
+  assert.equal(payload.rows[0]?.author, "dependabot");
+  assert.equal(payload.rows[0]?.authorIsBot, true);
+  assert.equal(payload.rows[1]?.author, "alice");
+  assert.equal(payload.rows[1]?.authorIsBot, undefined);
+
+  const searchCalls = getSearchCalls(gh);
+  assert.equal(searchCalls.length, 1);
+  const { q } = graphqlBody(searchCalls[0]?.body);
+  assert.match(q, /\bauthor:app\/dependabot\b/);
+  assert.match(q, /\bauthor:app\/renovate\b/);
+  assert.doesNotMatch(q, /author:dependabot\[bot\]/);
+});
+
 void test("browse: rate-limited reservation preserves resetAt and sets nextAttemptAt", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondAlways(

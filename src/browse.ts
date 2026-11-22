@@ -28,7 +28,7 @@ import {
   type PrInvolvement,
   type RemoteSearchState,
 } from "@purr/api-types";
-import { normalizeGitHubLogins } from "@purr/github-refs";
+import { githubAuthorQualifier, normalizeGitHubLogins } from "@purr/github-refs";
 
 import type { Account } from "./account/account.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
@@ -297,7 +297,10 @@ export const createPrBrowser = ({
     }
     const authors = effectiveAuthors(request);
     const extraList = [
-      ...authors.map((login) => `author:${login}`),
+      ...authors.flatMap((login) => {
+        const qualifier = githubAuthorQualifier(login);
+        return qualifier ? [qualifier] : [];
+      }),
       ...(request.state === "closed" && request.recentlyClosed === true
         ? [`updated:>=${isoDateDaysAgo(RECENTLY_CLOSED_DAYS, now)}`]
         : []),

@@ -56,7 +56,7 @@ import {
   type PrInvolvement,
   type RemoteSearchState,
 } from "@purr/api-types";
-import { isValidGitHubLogin, normalizeGitHubLogins } from "@purr/github-refs";
+import { formatGitHubAuthor, normalizeGitHubLogin, normalizeGitHubLogins } from "@purr/github-refs";
 import {
   ArrowDown,
   ArrowUp,
@@ -2127,20 +2127,23 @@ const Row = ({
         </span>
       </td>
     ),
-    author: (
-      <td key="author" className={mutedNowrapCellClass}>
-        {pr.author ? (
-          <Tooltip content={pr.author}>
-            <span className={authorCellClass}>
-              <Avatar login={pr.author} size={16} className={authorAvatarClass} />
-              <span className={authorLoginClass}>{pr.author}</span>
-            </span>
-          </Tooltip>
-        ) : (
-          ""
-        )}
-      </td>
-    ),
+    author: (() => {
+      const authorLabel = pr.author ? formatGitHubAuthor(pr.author, pr.authorIsBot) : "";
+      return (
+        <td key="author" className={mutedNowrapCellClass}>
+          {authorLabel ? (
+            <Tooltip content={authorLabel}>
+              <span className={authorCellClass}>
+                <Avatar login={authorLabel} size={16} className={authorAvatarClass} />
+                <span className={authorLoginClass}>{authorLabel}</span>
+              </span>
+            </Tooltip>
+          ) : (
+            ""
+          )}
+        </td>
+      );
+    })(),
     role: role ? (
       <Tooltip key="role" content={roleTitle(role)}>
         <td className={mutedNowrapCellClass}>{role}</td>
@@ -2423,10 +2426,11 @@ export const PrBrowser = (): ReactNode => {
     setPrefs((prev) => ({ ...prev, authors: normalized }));
   };
   const toggleAuthor = (login: string): void => {
-    const lower = login.toLowerCase();
+    const canonical = normalizeGitHubLogin(login) ?? login;
+    const lower = canonical.toLowerCase();
     const has = prefs.authors.some((a) => a.toLowerCase() === lower);
     setAuthors(
-      has ? prefs.authors.filter((a) => a.toLowerCase() !== lower) : [...prefs.authors, login],
+      has ? prefs.authors.filter((a) => a.toLowerCase() !== lower) : [...prefs.authors, canonical],
     );
   };
 
@@ -2676,10 +2680,11 @@ export const PrBrowser = (): ReactNode => {
     const counts = new Map<string, { login: string; count: number }>();
     for (const row of suggestionSourceRows) {
       if (!row.author) continue;
-      const key = row.author.toLowerCase();
+      const login = formatGitHubAuthor(row.author, row.authorIsBot);
+      const key = login.toLowerCase();
       const existing = counts.get(key);
       if (existing) existing.count += 1;
-      else counts.set(key, { login: row.author, count: 1 });
+      else counts.set(key, { login, count: 1 });
     }
     for (const selected of activeAuthors) {
       const key = selected.toLowerCase();
@@ -2688,18 +2693,28 @@ export const PrBrowser = (): ReactNode => {
       }
     }
     const filterLower = authorQuery.trim().toLowerCase();
+    const appPrefixQuery = filterLower.startsWith("app/") ? filterLower.slice("app/".length) : null;
     return [...counts.values()]
-      .filter((entry) => !filterLower || entry.login.toLowerCase().includes(filterLower))
+      .filter((entry) => {
+        if (!filterLower) return true;
+        const lower = entry.login.toLowerCase();
+        if (appPrefixQuery !== null) {
+          return (
+            lower.endsWith("[bot]") && lower.slice(0, -"[bot]".length).includes(appPrefixQuery)
+          );
+        }
+        return lower.includes(filterLower);
+      })
       .toSorted((a, b) => b.count - a.count || a.login.localeCompare(b.login));
   }, [suggestionSourceRows, activeAuthors, authorQuery]);
 
-  const trimmedAuthorQuery = authorQuery.trim();
+  const normalizedTypedAuthor = normalizeGitHubLogin(authorQuery);
   const canUseTypedAuthor =
-    isValidGitHubLogin(trimmedAuthorQuery) &&
+    normalizedTypedAuthor !== null &&
     !authorSuggestions.some(
-      (entry) => entry.login.toLowerCase() === trimmedAuthorQuery.toLowerCase(),
+      (entry) => entry.login.toLowerCase() === normalizedTypedAuthor.toLowerCase(),
     ) &&
-    !activeAuthors.some((login) => login.toLowerCase() === trimmedAuthorQuery.toLowerCase());
+    !activeAuthors.some((login) => login.toLowerCase() === normalizedTypedAuthor.toLowerCase());
 
   const textFiltered = useMemo(
     () => rankPrs(searchText, candidateRows, () => 0, { scope }),
@@ -3358,9 +3373,22 @@ export const PrBrowser = (): ReactNode => {
                             onChange={(event) => setAuthorQuery(event.target.value)}
                             onKeyDown={(event) => {
                               event.stopPropagation();
-                              if (event.key === "Enter" && isValidGitHubLogin(trimmedAuthorQuery)) {
+                              if (event.key === "Enter" && normalizedTypedAuthor !== null) {
                                 event.preventDefault();
-                                toggleAuthor(trimmedAuthorQuery);
+                                const typedLower = normalizedTypedAuthor.toLowerCase();
+                                const exactMatch = authorSuggestions.find(
+                                  (entry) => entry.login.toLowerCase() === typedLower,
+                                );
+                                const soleBotMatch =
+                                  !exactMatch && authorSuggestions.length === 1
+                                    ? authorSuggestions.find(
+                                        (entry) =>
+                                          entry.login.toLowerCase() === `${typedLower}[bot]`,
+                                      )
+                                    : undefined;
+                                toggleAuthor(
+                                  exactMatch?.login ?? soleBotMatch?.login ?? normalizedTypedAuthor,
+                                );
                                 setAuthorQuery("");
                               }
                             }}
@@ -3387,14 +3415,14 @@ export const PrBrowser = (): ReactNode => {
                             }
                           />
                         ))}
-                        {canUseTypedAuthor && (
+                        {canUseTypedAuthor && normalizedTypedAuthor !== null && (
                           <Menu.Item
                             closeOnClick={false}
                             onClick={() => {
-                              toggleAuthor(trimmedAuthorQuery);
+                              toggleAuthor(normalizedTypedAuthor);
                               setAuthorQuery("");
                             }}
-                            label={`Use “${trimmedAuthorQuery}”`}
+                            label={`Use “${normalizedTypedAuthor}”`}
                             shortcut="any GitHub user"
                           />
                         )}

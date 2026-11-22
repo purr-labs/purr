@@ -220,6 +220,7 @@ export const identityFromBrowseRow = (row: BrowsePrRow, at: number): PrIdentity 
   return {
     title: row.title,
     ...(row.author === undefined ? {} : { author: row.author }),
+    ...(row.authorIsBot === undefined ? {} : { authorIsBot: row.authorIsBot }),
     state: row.state,
     isDraft: row.isDraft,
     ...(head ? { headRefName: head } : {}),
@@ -239,6 +240,7 @@ export const identityFromSearchHit = (hit: SearchResultPr, at: number): PrIdenti
   return {
     title: hit.title,
     ...(hit.author === undefined ? {} : { author: hit.author }),
+    ...(hit.authorIsBot === undefined ? {} : { authorIsBot: hit.authorIsBot }),
     ...(hit.isDraft === undefined ? {} : { isDraft: hit.isDraft }),
     ...(hit.branch ? { headRefName: hit.branch } : {}),
     ...(hit.updatedAt ? { updatedAt: hit.updatedAt } : {}),

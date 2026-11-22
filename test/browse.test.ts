@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { BrowsePrRow, FinderScope, PrInvolvement } from "@purr/api-types";
+import { formatGitHubAuthor, githubAuthorQualifier } from "@purr/github-refs";
 
 import { createGitHubBudget } from "../src/githubBudget.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
@@ -552,6 +553,59 @@ void test("filter 'author' (Created) ignores authors in both extra qualifiers an
     filter: "author",
   });
   assert.equal(asked.length, 1, "authors are excluded from the cache key under filter 'author'");
+});
+
+void test("bot authors accept [bot] and app/ forms, deduplicate, and emit author:app/<slug> qualifiers", async () => {
+  assert.deepEqual(
+    parseAuthorsParam(
+      [
+        "dependabot[bot]",
+        "app/dependabot", // duplicate of dependabot[bot]
+        "APP/renovate",
+        "github-actions[BOT]",
+        "app/bad[bot]", // both prefix and suffix — invalid
+        "app/", // empty slug — invalid
+        "app/-bad", // invalid slug
+        "other/slash", // non-app/ slash — invalid
+      ].join(","),
+    ),
+    ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"],
+  );
+
+  assert.equal(githubAuthorQualifier("alice"), "author:alice");
+  assert.equal(githubAuthorQualifier("dependabot[bot]"), "author:app/dependabot");
+  assert.equal(githubAuthorQualifier("app/renovate"), "author:app/renovate");
+  assert.equal(githubAuthorQualifier("app/bad[bot]"), null);
+  assert.equal(githubAuthorQualifier("bad input"), null);
+  assert.equal(githubAuthorQualifier("app/"), null);
+
+  assert.equal(formatGitHubAuthor("alice", false), "alice");
+  assert.equal(formatGitHubAuthor("dependabot", true), "dependabot[bot]");
+  assert.equal(formatGitHubAuthor("dependabot[bot]", true), "dependabot[bot]");
+
+  const asked: PrBrowseRemoteRequest[] = [];
+  const browse = makeBrowse({
+    budget: openBudget(),
+    remote: async (request) => {
+      asked.push(request);
+      return { rows: [row()], total: 1 };
+    },
+  });
+
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    authors: ["alice", "dependabot[bot]"],
+  });
+  assert.deepEqual(asked[0]?.extra, ["author:alice", "author:app/dependabot"]);
+
+  // Passing the `app/` spelling hits the exact same cache key:
+  await browse({
+    ...REQUEST_BASE,
+    scope: PURR,
+    authors: ["alice", "app/dependabot"],
+  });
+  assert.equal(asked.length, 1, "app/dependabot and dependabot[bot] share one cache key");
 });
 
 void test("a first page and a q search for the same scope never overlap, and a 403 on the first page refuses the queued q search via the budget gate", async () => {

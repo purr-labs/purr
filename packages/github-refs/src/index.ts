@@ -70,24 +70,69 @@ export const splitRepoName = (nameWithOwner: string): { owner: string; repo: str
 };
 
 const GITHUB_LOGIN_BASE = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
+const BOT_LOGIN_PREFIX = /^app\//i;
+const BOT_LOGIN_SUFFIX = /\[bot\]$/i;
 
 /** Maximum number of `author:` qualifiers accepted on a dashboard browse query. */
 export const MAX_BROWSE_AUTHORS = 10;
 
 /**
- * Validates a GitHub username/login: 1–39 ASCII alphanumerics or single
- * internal hyphens (never leading, trailing, or consecutive), with an optional
- * trailing `[bot]` suffix for GitHub App accounts.
+ * Validates and canonicalizes a single GitHub username/login: 1–39 ASCII
+ * alphanumerics or single internal hyphens (never leading, trailing, or
+ * consecutive), with an optional `app/` prefix or `[bot]` suffix for GitHub
+ * App bot accounts. Both bot spellings canonicalize to `<slug>[bot]`; invalid
+ * inputs return `null`.
  */
-export const isValidGitHubLogin = (login: string): boolean => {
+export const normalizeGitHubLogin = (login: string): string | null => {
   const trimmed = login.trim();
-  const base = trimmed.endsWith("[bot]") ? trimmed.slice(0, -"[bot]".length) : trimmed;
-  return GITHUB_LOGIN_BASE.test(base);
+  const hasPrefix = BOT_LOGIN_PREFIX.test(trimmed);
+  const hasSuffix = BOT_LOGIN_SUFFIX.test(trimmed);
+  if (hasPrefix && hasSuffix) return null;
+  if (hasPrefix) {
+    const base = trimmed.slice("app/".length);
+    return GITHUB_LOGIN_BASE.test(base) ? `${base}[bot]` : null;
+  }
+  if (hasSuffix) {
+    const base = trimmed.slice(0, -"[bot]".length);
+    return GITHUB_LOGIN_BASE.test(base) ? `${base}[bot]` : null;
+  }
+  return GITHUB_LOGIN_BASE.test(trimmed) ? trimmed : null;
 };
 
 /**
- * Validates, trims, deduplicates case-insensitively, and caps a list of GitHub
- * logins at `max` (default `MAX_BROWSE_AUTHORS`). Invalid entries are dropped.
+ * Validates a GitHub username/login (human user, `<slug>[bot]`, or `app/<slug>`).
+ */
+export const isValidGitHubLogin = (login: string): boolean => normalizeGitHubLogin(login) !== null;
+
+/**
+ * Formats a PR/comment author login for display and filtering: GitHub GraphQL
+ * returns bare slugs for `Bot` actors (`"dependabot"`), so bots are rendered
+ * and keyed as `"dependabot[bot]"` without double-suffixing an already-suffixed
+ * login.
+ */
+export const formatGitHubAuthor = (author: string, isBot?: boolean): string => {
+  if (!isBot) return author;
+  return BOT_LOGIN_SUFFIX.test(author) ? author : `${author}[bot]`;
+};
+
+/**
+ * Formats a GitHub login as a GitHub Search `author:` qualifier, or returns
+ * `null` when the login is invalid. GitHub Search matches GitHub App bots via
+ * `author:app/<slug>`, not `author:<slug>` or `author:<slug>[bot]`.
+ */
+export const githubAuthorQualifier = (login: string): string | null => {
+  const normalized = normalizeGitHubLogin(login);
+  if (normalized === null) return null;
+  if (BOT_LOGIN_SUFFIX.test(normalized)) {
+    return `author:app/${normalized.slice(0, -"[bot]".length)}`;
+  }
+  return `author:${normalized}`;
+};
+
+/**
+ * Validates, canonicalizes, deduplicates case-insensitively, and caps a list of
+ * GitHub logins at `max` (default `MAX_BROWSE_AUTHORS`). Invalid entries are
+ * dropped.
  */
 export const normalizeGitHubLogins = (
   raw: readonly string[],
@@ -96,12 +141,12 @@ export const normalizeGitHubLogins = (
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
-    const trimmed = item.trim();
-    if (!isValidGitHubLogin(trimmed)) continue;
-    const key = trimmed.toLowerCase();
+    const normalized = normalizeGitHubLogin(item);
+    if (normalized === null) continue;
+    const key = normalized.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(trimmed);
+    out.push(normalized);
     if (out.length >= max) break;
   }
   return out;
