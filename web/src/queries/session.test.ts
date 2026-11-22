@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
 import { queryClient } from "../queryClient.ts";
 import { makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
-import { rangeViewKey, prKey } from "./keys.ts";
+import { identityPrefix, rangeViewKey, prKey } from "./keys.ts";
 import { createElement, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { useUi } from "../store.ts";
@@ -115,6 +115,29 @@ describe("session query definition and lifecycle adoption", () => {
     await refreshPr(fixtureRef, false, { quiet: true });
     expect(posted).toBe(true);
     expect(elsewhere(fixtureRef)).toBeNull();
+  });
+
+  it("refreshPr invalidates identityPrefix so stack membership updates in the session switcher", async () => {
+    queryClient.setQueryData(
+      sessionQuery(fixtureRef).queryKey,
+      makeSession({ snapshotId: "snap-old" }),
+    );
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ ...makeSession(), snapshotId: "snap-stack-refresh" }),
+      })),
+    );
+    try {
+      await refreshPr(fixtureRef, false, { quiet: true });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: identityPrefix });
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 
   it("C5-aggregate-ranges-gc-after-panel-close: range observer count drops to 0 when scope panel closes, collected after gcTime", async () => {

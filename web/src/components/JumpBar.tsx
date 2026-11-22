@@ -425,6 +425,7 @@ export const JumpBar = (): ReactNode => {
   const activeRef = useUi((state) => state.pr);
 
   const historyButtonRef = useRef<HTMLButtonElement | null>(null);
+  const fileTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -552,6 +553,7 @@ export const JumpBar = (): ReactNode => {
           {/* File segment (the last part of the path to give way) */}
           <Menu.Root open={fileMenuOpen} onOpenChange={setFileMenuOpen}>
             <Menu.Trigger
+              ref={fileTriggerRef}
               className={jbSegBtnRecipe({ kind: "file" })}
               aria-label="File"
               title={
@@ -612,7 +614,9 @@ export const JumpBar = (): ReactNode => {
             </Menu.Portal>
           </Menu.Root>
           {path && <CopyFileMenu file={file} path={path} />}
-          {path && <ChangedSymbolsMenu path={path} file={file} />}
+          {path && (
+            <ChangedSymbolsMenu path={path} file={file} fallbackAnchorRef={fileTriggerRef} />
+          )}
           {dir === null && file?.status === "renamed" && (
             <span className={jbChipClass}>
               <span className={jbChipTextClass}>from {file.oldPath}</span>

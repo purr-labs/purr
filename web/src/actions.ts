@@ -1,4 +1,4 @@
-import { diffPrefix } from "./queries/keys.ts";
+import { diffPrefix, identityPrefix } from "./queries/keys.ts";
 // The imperative flows of the app: every server mutation, plus the selection
 // logic that ties them together. Ported behavior-for-behavior from the
 // pre-React app; server data lives in the react-query cache and UI state in
@@ -5854,6 +5854,7 @@ export const refreshPr = async (
     checksRead,
     mountedReads,
     markRefreshSeen(pr),
+    client.invalidateQueries({ queryKey: identityPrefix }),
     client.resetQueries({
       queryKey: diffPrefix(pr, refreshed.snapshotId ?? "unbound"),
       predicate: (query) => query.state.status === "error",

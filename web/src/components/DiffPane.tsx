@@ -855,6 +855,7 @@ import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { useFenceHighlight } from "../lib/useFenceHighlight.ts";
 import { isPrAuthor } from "../lib/author.ts";
+import { useThreadsWithActiveReply } from "../lib/useThreadsWithActiveReply.ts";
 import { Notice } from "@/ui";
 import {
   hunkLayout,
@@ -1868,9 +1869,11 @@ export const ThreadComment = ({
 const ReplyBox = ({
   threadId,
   textareaOutRef,
+  deleted = false,
 }: {
   threadId: string;
   textareaOutRef?: { current: HTMLTextAreaElement | null };
+  deleted?: boolean;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const draft = useComposerDraft(replyDraftKey(threadId), mention.textareaRef, {
@@ -1892,10 +1895,23 @@ const ReplyBox = ({
     [mentionRef, textareaOutRef],
   );
   const cancel = (): void => {
+    if (deleted) {
+      const raw = mention.textareaRef.current?.value ?? "";
+      if (raw.trim()) {
+        // Persist the live text before discarding so the standard undo toast can restore it.
+        draft.onBlur();
+        discardDraft(replyDraftKey(threadId));
+      } else {
+        draft.discard();
+      }
+      closeReply();
+      return;
+    }
     draft.cancel();
     closeReply();
   };
   const send = async (): Promise<void> => {
+    if (deleted) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -1911,7 +1927,17 @@ const ReplyBox = ({
     if (raw.trim()) copyCommentMarkdown(raw);
   };
   return (
-    <div data-reply-box="" className={replyBoxClass} data-pin="">
+    <div
+      data-reply-box=""
+      data-thread-deleted={deleted ? "true" : undefined}
+      className={replyBoxClass}
+      data-pin=""
+    >
+      {deleted && (
+        <Notice role="status">
+          This comment was deleted — copy your reply or dismiss to close.
+        </Notice>
+      )}
       {hasSavedDraft && (
         <header className={replyBoxHeaderClass}>
           <span>Draft reply</span>
@@ -1954,15 +1980,16 @@ const ReplyBox = ({
         {...attach.handlers}
         attachFiles={attach.attachFiles}
         onSubmit={() => {
-          if (!busy) void send();
+          if (!busy && !deleted) void send();
         }}
         onCancel={cancel}
       />
       <HStack gap="4" justify="end" className={wrapRowClass}>
-        <Button onClick={cancel}>Cancel</Button>
+        {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
+        <Button onClick={cancel}>{deleted ? "Dismiss" : "Cancel"}</Button>
         <Button
           variant="primary"
-          disabled={busy}
+          disabled={busy || deleted}
           aria-busy={busy || undefined}
           onClick={() => void send()}
         >
@@ -1994,9 +2021,11 @@ const cardLocationLabel = (
 const ThreadCard = ({
   thread,
   inUnplacedBlock = false,
+  deleted: deletedProp = false,
 }: {
   thread: ReviewThreadPayload;
   inUnplacedBlock?: boolean;
+  deleted?: boolean;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -2005,10 +2034,14 @@ const ThreadCard = ({
   // below it, is then a change of a block wholly above them.
   const keeper = useContext(PlaceKeeperContext);
   usePlaceBlock(cardRef, { kind: "block", enabled: useContext(PlaceItemsContext) });
-  const collapsed = useUi((state) =>
-    isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
-  );
   const replyTo = useUi((state) => state.replyTo);
+  const deletedThreadId = useContext(DeletedThreadIdContext);
+  const deleted = deletedProp || deletedThreadId === thread.id;
+  const collapsed = useUi(
+    (state) =>
+      !(deleted && state.replyTo === thread.id) &&
+      isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
+  );
   const replyDraft = useUi((state) => state.drafts[replyDraftKey(thread.id)]);
   const hasEditDraft = useUi((state) =>
     thread.comments.some(
@@ -2028,14 +2061,15 @@ const ThreadCard = ({
     }
     useUi.setState({ replyTo: thread.id });
   };
-  const quoteReply = !isLocalThread(thread)
-    ? (quotedBody: string): void => {
-        if (useUi.getState().replyTo !== thread.id) {
-          flushSync(openReply);
+  const quoteReply =
+    !isLocalThread(thread) && !deleted
+      ? (quotedBody: string): void => {
+          if (useUi.getState().replyTo !== thread.id) {
+            flushSync(openReply);
+          }
+          insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
         }
-        insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
-      }
-    : undefined;
+      : undefined;
   const body = (
     <SuggestionAnchorProvider value={anchor}>
       {root && <ThreadComment comment={root} isReply={false} onQuoteReply={quoteReply} />}
@@ -2048,7 +2082,7 @@ const ThreadCard = ({
         </div>
       )}
       {replyTo === thread.id ? (
-        <ReplyBox threadId={thread.id} textareaOutRef={replyTextareaRef} />
+        <ReplyBox threadId={thread.id} textareaOutRef={replyTextareaRef} deleted={deleted} />
       ) : (
         <>
           {replyDraft && (
@@ -3161,9 +3195,10 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   const review = useReview().data;
   const session = useConsumerSession();
   const scope = useUi((state) => state.scope);
+  const replyTo = useUi((state) => state.replyTo);
   // Same scope-aware path match as `useThreadPlacements`: a file-level thread
   // on a later-renamed file belongs to the old-named section of an earlier scope.
-  const threads = useMemo(
+  const liveThreads = useMemo(
     () =>
       (review?.threads ?? []).filter(
         (thread) =>
@@ -3172,6 +3207,7 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
       ),
     [review, path, session, scope],
   );
+  const { threads, deletedThreadId } = useThreadsWithActiveReply(liveThreads, replyTo);
   const panelId = useContext(PanelIdContext);
   const composerOpen = useUi((state) => state.fileComposerPath === path);
   const drafts = useUi((state) => state.drafts);
@@ -3185,7 +3221,7 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
     <div data-file-threads-block="" className={fileThreadsBlockClass}>
       <PlaceItemsContext.Provider value={true}>
         {threads.map((thread) => (
-          <ThreadCard key={thread.id} thread={thread} />
+          <ThreadCard key={thread.id} thread={thread} deleted={thread.id === deletedThreadId} />
         ))}
       </PlaceItemsContext.Provider>
       {composerOpen ? (
@@ -3277,6 +3313,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
   draftPlacements: DraftPlacements;
   shownPresent: ReadonlySet<string>;
   file: F;
+  deletedThreadId: string | null;
 } => {
   const review = useReview().data;
   const consumerSession = useConsumerSession();
@@ -3288,7 +3325,8 @@ export const useThreadPlacements = <F extends PlacementFile>(
   // its HEAD path, and a file renamed in a later commit is on screen under
   // its old name in an earlier scope (see `pathAtScope`) — matching the
   // display path alone made such threads vanish there.
-  const threads = useMemo(
+  const replyTo = useUi((state) => state.replyTo);
+  const liveThreads = useMemo(
     () =>
       (review?.threads ?? []).filter(
         (thread) =>
@@ -3297,6 +3335,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       ),
     [review, path, session, scope],
   );
+  const { threads, deletedThreadId } = useThreadsWithActiveReply(liveThreads, replyTo);
   const sides = useMemo(() => diffSides(revs, file), [revs, file]);
   const requests = useMemo(() => {
     if (!session || !sides) return [];
@@ -3391,7 +3430,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
     if (firstDrafts.hidden.length === 0) return firstDrafts;
     return settleHiddenDrafts(firstDrafts, shownPresent, expansionFate);
   }, [firstDrafts, shownPresent, expansionFate]);
-  return { placements, draftPlacements, shownPresent, file: shown };
+  return { placements, draftPlacements, shownPresent, file: shown, deletedThreadId };
 };
 
 export const useAnnotationPlacements = (
@@ -3433,6 +3472,7 @@ const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLA
 
 /** The active file's placements, for the thread cards' suggestion anchors (see `useThreadAnchor`). */
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
+const DeletedThreadIdContext = createContext<string | null>(null);
 
 /** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
 export const ReaderPlaceContext = createContext<
@@ -3767,6 +3807,7 @@ const PlacementsProvider = <F extends PlacementFile>({
     draftPlacements,
     shownPresent,
     shown,
+    deletedThreadId,
     symbolMeta,
     annotationPlacements,
     expansionMount,
@@ -3794,37 +3835,39 @@ const PlacementsProvider = <F extends PlacementFile>({
 
   return (
     <DraftPlacementsContext.Provider value={draftPlacements}>
-      <PlacementsContext.Provider value={placements}>
-        <AnnotationsContext.Provider value={annotationPlacements}>
-          <DependencyItemsContext.Provider value={dependencyItemsMap}>
-            <SymbolMetaContext.Provider value={symbolMeta}>
-              {expansionMount}
-              {!isCommit && showUnplaced && (
-                <>
-                  <PlaceBlock>
-                    <UnplacedDraftsBlock
-                      path={filePath}
-                      unplaced={draftPlacements.unplaced}
-                      shownPresent={shownPresent}
-                    />
-                  </PlaceBlock>
-                  <PlaceBlock>
-                    <UnplacedThreadsBlock placements={placements} scope={scope} />
-                  </PlaceBlock>
-                  <PlaceBlock>
-                    <UnplacedAnnotationsBlock
-                      placements={annotationPlacements}
-                      scope={scope}
-                      shown={shown}
-                    />
-                  </PlaceBlock>
-                </>
-              )}
-              {typeof children === "function" ? children(shown) : children}
-            </SymbolMetaContext.Provider>
-          </DependencyItemsContext.Provider>
-        </AnnotationsContext.Provider>
-      </PlacementsContext.Provider>
+      <DeletedThreadIdContext.Provider value={deletedThreadId}>
+        <PlacementsContext.Provider value={placements}>
+          <AnnotationsContext.Provider value={annotationPlacements}>
+            <DependencyItemsContext.Provider value={dependencyItemsMap}>
+              <SymbolMetaContext.Provider value={symbolMeta}>
+                {expansionMount}
+                {!isCommit && showUnplaced && (
+                  <>
+                    <PlaceBlock>
+                      <UnplacedDraftsBlock
+                        path={filePath}
+                        unplaced={draftPlacements.unplaced}
+                        shownPresent={shownPresent}
+                      />
+                    </PlaceBlock>
+                    <PlaceBlock>
+                      <UnplacedThreadsBlock placements={placements} scope={scope} />
+                    </PlaceBlock>
+                    <PlaceBlock>
+                      <UnplacedAnnotationsBlock
+                        placements={annotationPlacements}
+                        scope={scope}
+                        shown={shown}
+                      />
+                    </PlaceBlock>
+                  </>
+                )}
+                {typeof children === "function" ? children(shown) : children}
+              </SymbolMetaContext.Provider>
+            </DependencyItemsContext.Provider>
+          </AnnotationsContext.Provider>
+        </PlacementsContext.Provider>
+      </DeletedThreadIdContext.Provider>
     </DraftPlacementsContext.Provider>
   );
 };
@@ -10668,6 +10711,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
   draftPlacements: DraftPlacements;
   shownPresent: ReadonlySet<string>;
   shown: F;
+  deletedThreadId: string | null;
   symbolMeta: SymbolMetaContextValue;
   annotationPlacements: AnnotationPlacements;
   expansionMount: ReactNode;
@@ -10712,6 +10756,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     draftPlacements,
     shownPresent,
     file: threadShown,
+    deletedThreadId,
   } = useThreadPlacements(file, scope, revs, expandThreads, undefined, lineDraftEntries);
   const annotationPlacements = useAnnotationPlacements(threadShown, scope, revs);
 
@@ -10774,6 +10819,7 @@ const usePlacementsWithSymbols = <F extends PlacementFile>(
     draftPlacements,
     shownPresent,
     shown: activeExpansion ? activeExpansion.file : threadShown,
+    deletedThreadId,
     symbolMeta: activeExpansion ? activeExpansion.symbolMeta : unexpandedSymbolMeta,
     annotationPlacements: activeExpansion
       ? activeExpansion.annotationPlacements

@@ -20,7 +20,18 @@ import { cva, cx, sva } from "styled-system/css";
 import { button } from "styled-system/recipes";
 import type { DiffFile, DiffResponse, ReviewThreadPayload } from "@purr/api-types";
 
-import { Badge, Button, EmptyState, HStack, IconButton, Pill, Toggle, Tooltip, Wrap } from "@/ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  HStack,
+  IconButton,
+  Notice,
+  Pill,
+  Toggle,
+  Tooltip,
+  Wrap,
+} from "@/ui";
 import {
   discardDraft,
   jumpToDraft,
@@ -79,6 +90,7 @@ import {
 import { DraftSurfaceEditor } from "./DraftSurfaceEditor.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
+import { useThreadsWithActiveReply } from "../lib/useThreadsWithActiveReply.ts";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
@@ -491,10 +503,12 @@ const InboxReplyBox = ({
   thread,
   onClose,
   textareaOutRef,
+  deleted = false,
 }: {
   thread: ReviewThreadPayload;
   onClose: () => void;
   textareaOutRef?: { current: HTMLTextAreaElement | null };
+  deleted?: boolean;
 }): ReactNode => {
   const mention = useMentionAutocomplete();
   const draft = useComposerDraft(replyDraftKey(thread.id), mention.textareaRef);
@@ -510,10 +524,23 @@ const InboxReplyBox = ({
     [mentionRef, textareaOutRef],
   );
   const cancel = (): void => {
+    if (deleted) {
+      const raw = mention.textareaRef.current?.value ?? "";
+      if (raw.trim()) {
+        // Persist the live text before discarding so the standard undo toast can restore it.
+        draft.onBlur();
+        discardDraft(replyDraftKey(thread.id));
+      } else {
+        draft.discard();
+      }
+      onClose();
+      return;
+    }
     draft.cancel();
     onClose();
   };
   const send = async (resolve: boolean): Promise<void> => {
+    if (deleted) return;
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) {
       draft.discard();
@@ -532,7 +559,16 @@ const InboxReplyBox = ({
     if (raw.trim()) copyCommentMarkdown(raw);
   };
   return (
-    <div data-reply-box="" className={inboxClasses.replyBox}>
+    <div
+      data-reply-box=""
+      data-thread-deleted={deleted ? "true" : undefined}
+      className={inboxClasses.replyBox}
+    >
+      {deleted && (
+        <Notice role="status">
+          This comment was deleted — copy your reply or dismiss to close.
+        </Notice>
+      )}
       {hasSavedDraft && (
         <header className={inboxClasses.replyBoxHeader}>
           <span>Draft reply</span>
@@ -578,23 +614,28 @@ const InboxReplyBox = ({
         {...attach.handlers}
         attachFiles={attach.attachFiles}
         onSubmit={() => {
-          if (!busy) void send(false);
+          if (!busy && !deleted) void send(false);
         }}
         onCancel={() => {
           if (!busy) cancel();
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
         <Button onClick={cancel} disabled={busy}>
-          Cancel
+          {deleted ? "Dismiss" : "Cancel"}
         </Button>
-        <Button disabled={busy} aria-busy={busy || undefined} onClick={() => void send(false)}>
+        <Button
+          disabled={busy || deleted}
+          aria-busy={busy || undefined}
+          onClick={() => void send(false)}
+        >
           <ButtonProgress busy={busy} idleLabel="Reply" busyLabel="Replying…" />
         </Button>
         {!thread.isResolved && thread.viewerCanResolve && (
           <Button
             variant="primary"
-            disabled={busy}
+            disabled={busy || deleted}
             aria-busy={busy || undefined}
             onClick={() => void send(true)}
           >
@@ -607,7 +648,13 @@ const InboxReplyBox = ({
 };
 
 /** The expanded cursor thread: excerpt, comment chain, and the action row. */
-const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
+const ThreadDetail = ({
+  thread,
+  deleted = false,
+}: {
+  thread: ReviewThreadPayload;
+  deleted?: boolean;
+}): ReactNode => {
   const replying = useUi((state) => state.inboxReplyTo === thread.id);
   const replyDraft = useUi((state) => state.drafts[replyDraftKey(thread.id)]);
   const setReplying = (open: boolean): void => setInboxReplyOpen(thread.id, open);
@@ -655,14 +702,15 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
     [file, thread, placement, revs],
   );
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const quoteReply = !local
-    ? (quotedBody: string): void => {
-        if (useUi.getState().inboxReplyTo !== thread.id) {
-          flushSync(() => setReplying(true));
+  const quoteReply =
+    !local && !deleted
+      ? (quotedBody: string): void => {
+          if (useUi.getState().inboxReplyTo !== thread.id) {
+            flushSync(() => setReplying(true));
+          }
+          insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
         }
-        insertMarkdownQuote(replyTextareaRef.current, replyDraftKey(thread.id), quotedBody);
-      }
-    : undefined;
+      : undefined;
   return (
     <SuggestionAnchorProvider value={anchor}>
       <div className={inboxClasses.detail}>
@@ -696,6 +744,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             thread={thread}
             onClose={() => setReplying(false)}
             textareaOutRef={replyTextareaRef}
+            deleted={deleted}
           />
         ) : (
           <>
@@ -741,9 +790,11 @@ const useInboxActiveScroll = (active: boolean) => {
 const InboxItem = ({
   thread,
   active,
+  deleted = false,
 }: {
   thread: ReviewThreadPayload;
   active: boolean;
+  deleted?: boolean;
 }): ReactNode => {
   const cardRef = useInboxActiveScroll(active);
   const root = thread.comments[0];
@@ -795,7 +846,7 @@ const InboxItem = ({
           {commentSnippet(root?.body ?? "")}
         </span>
       </button>
-      {active && <ThreadDetail thread={thread} />}
+      {active && <ThreadDetail thread={thread} deleted={deleted} />}
     </div>
   );
 };
@@ -958,6 +1009,8 @@ const InboxDraftItem = ({
   );
 };
 
+const EMPTY_INBOX_THREADS: readonly ReviewThreadPayload[] = [];
+
 export const InboxPanel = ({
   open: openProp,
   onClose,
@@ -995,6 +1048,13 @@ export const InboxPanel = ({
       setInboxFilter("unresolved");
     }
   }, [filter, query.data, resolvedDrafts.length]);
+
+  const inboxReplyTo = useUi((state) => state.inboxReplyTo);
+  const liveThreads = query.data?.threads ?? EMPTY_INBOX_THREADS;
+  const { threads, deletedThreadId } = useThreadsWithActiveReply(
+    liveThreads,
+    open ? inboxReplyTo : null,
+  );
 
   // The panel takes focus on open so its scoped keys (n/p/o/e) work at once.
   useEffect(() => {
@@ -1036,7 +1096,6 @@ export const InboxPanel = ({
     );
   }
 
-  const threads = query.data.threads;
   const items = inboxItems(threads, filter);
   const shownThreadIds = new Set(items.map((t) => t.id));
   const shownCommentIds = new Set(items.flatMap((t) => t.comments.map((c) => c.id)));
@@ -1211,7 +1270,11 @@ export const InboxPanel = ({
                 {thread.path}
               </div>
             )}
-            <InboxItem thread={thread} active={thread.id === cursor} />
+            <InboxItem
+              thread={thread}
+              active={thread.id === cursor}
+              deleted={thread.id === deletedThreadId}
+            />
           </Fragment>
         ))}
       </div>

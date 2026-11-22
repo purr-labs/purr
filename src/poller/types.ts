@@ -75,7 +75,12 @@ export interface LastAttemptInfo {
 }
 
 export interface IdentityTier {
-  ensure: (refs: readonly PrRef[], reason: "scheduled" | "route" | "activation") => Promise<void>;
+  ensure: (
+    refs: readonly PrRef[],
+    reason: "scheduled" | "route" | "activation" | "refresh",
+  ) => Promise<void>;
+  invalidate: (ref: PrRef) => void;
+  isStale: (ref: PrRef) => boolean;
   nextAttemptAt: (ref: PrRef) => number | null;
   lastAttempt: (ref: PrRef) => LastAttemptInfo | null;
 }

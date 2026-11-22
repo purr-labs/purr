@@ -1195,3 +1195,248 @@ void test("rate-limited attempt reports its response remaining, not pre-dispatch
   assert.equal(gh.github.budget.snapshot("graphql").remaining, 0);
   assert.equal(answer.remote.remaining, 0);
 });
+
+void test("identityTier.invalidate forces GET /api/prs/identity to refetch stack membership within the 5-minute window", async (t) => {
+  let clock = 10_000;
+  let calls = 0;
+  let currentStack: {
+    number: number;
+    size: number;
+    position: number;
+    baseRefName: string;
+    layers: {
+      number: number;
+      position: number;
+      title: string;
+      state: "OPEN";
+      isDraft: boolean;
+      headRefName: string;
+    }[];
+  } | null = null;
+
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
+    fetchIdentitiesDetailed: async (batch) => {
+      calls++;
+      return {
+        byKey: Object.fromEntries(
+          batch.map((r) => [
+            `o/r#${r.number}`,
+            {
+              kind: "ok",
+              identity: {
+                ...probeIdentity(`PR ${r.number}`),
+                stack: currentStack,
+              },
+            },
+          ]),
+        ),
+      };
+    },
+  });
+  t.after(() => p.stop());
+
+  const provider = createPrIdentityProvider({
+    poller: p,
+    account: {},
+    saved: () => null,
+  });
+
+  // Initial fetch: PR is not in a stack
+  const first = await provider([probeRefA]);
+  assert.equal(calls, 1);
+  assert.equal(first.identities["o/r#1"]?.stack, null);
+
+  // PR is added to a stack on GitHub 10s later (well within the 5-minute window)
+  clock += 10_000;
+  currentStack = {
+    number: 42,
+    size: 2,
+    position: 1,
+    baseRefName: "main",
+    layers: [
+      {
+        number: 1,
+        position: 1,
+        title: "PR 1",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "feat-1",
+      },
+      {
+        number: 2,
+        position: 2,
+        title: "PR 2",
+        state: "OPEN",
+        isDraft: false,
+        headRefName: "feat-2",
+      },
+    ],
+  };
+
+  // Explicit refresh invalidates identity for probeRefA
+  p.identityTier.invalidate(probeRefA);
+  const second = await provider([probeRefA]);
+  assert.equal(calls, 2, "invalidated ref must refetch from GitHub immediately");
+  assert.deepEqual(second.identities["o/r#1"]?.stack, currentStack);
+
+  // Subsequent read without another invalidation serves the fresh cache (no extra fetch)
+  clock += 1_000;
+  const third = await provider([probeRefA]);
+  assert.equal(calls, 2);
+  assert.deepEqual(third.identities["o/r#1"]?.stack, currentStack);
+});
+
+void test("GET /api/prs/identity refetches when the status tier observes a newer stack membership", async (t) => {
+  let clock = 10_000;
+  let identityCalls = 0;
+  const newStack = {
+    number: 99,
+    size: 2,
+    position: 2,
+    baseRefName: "main",
+    layers: [
+      {
+        number: 10,
+        position: 1,
+        title: "Base",
+        state: "OPEN" as const,
+        isDraft: false,
+        headRefName: "base",
+      },
+      {
+        number: 1,
+        position: 2,
+        title: "Top",
+        state: "OPEN" as const,
+        isDraft: false,
+        headRefName: "top",
+      },
+    ],
+  };
+  let identityStack: typeof newStack | null = null;
+  let statusStack: {
+    number: number;
+    size: number;
+    position: number;
+    baseRefName: string;
+  } | null = null;
+
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({
+      headOid: "A",
+      updatedAt: "2026-11-22T00:01:00Z",
+      stack: statusStack,
+    }),
+    fetchIdentitiesDetailed: async (batch) => {
+      identityCalls++;
+      return {
+        byKey: Object.fromEntries(
+          batch.map((r) => [
+            `o/r#${r.number}`,
+            {
+              kind: "ok",
+              identity: {
+                ...probeIdentity(`PR ${r.number}`),
+                stack: identityStack,
+              },
+            },
+          ]),
+        ),
+      };
+    },
+  });
+  t.after(() => p.stop());
+
+  const provider = createPrIdentityProvider({
+    poller: p,
+    account: {},
+    saved: () => null,
+  });
+
+  // Initial identity observation: not in a stack
+  const before = await provider([probeRefA]);
+  assert.equal(identityCalls, 1);
+  assert.equal(before.identities["o/r#1"]?.stack, null);
+
+  // Status tier polls and discovers the PR is now in stack #99
+  clock += 30_000;
+  statusStack = { number: 99, size: 2, position: 2, baseRefName: "main" };
+  identityStack = newStack;
+  p.track(probeRefA, { headOid: "A", updatedAt: "2026-11-22T00:00:00Z" });
+  await p.pollNow(probeRefA);
+
+  // Client invalidates identityPrefix on the "stack" activity event and refetches
+  const after = await provider([probeRefA]);
+  assert.equal(identityCalls, 2, "status/identity stack divergence must trigger identity refetch");
+  assert.deepEqual(after.identities["o/r#1"]?.stack, newStack);
+});
+
+void test("identityTier.invalidate arriving during an in-flight fetch is not swallowed by the stale flight", async (t) => {
+  let clock = 10_000;
+  let calls = 0;
+  const firstFlight = Promise.withResolvers<void>();
+  const freshStack = {
+    number: 77,
+    size: 2,
+    position: 1,
+    baseRefName: "main",
+    layers: [
+      {
+        number: 1,
+        position: 1,
+        title: "PR 1",
+        state: "OPEN" as const,
+        isDraft: false,
+        headRefName: "feat-1",
+      },
+    ],
+  };
+
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "2026-11-22T00:00:00Z" }),
+    fetchIdentitiesDetailed: async (batch) => {
+      const callNum = ++calls;
+      if (callNum === 1) {
+        await firstFlight.promise;
+      }
+      return {
+        byKey: Object.fromEntries(
+          batch.map((r) => [
+            `o/r#${r.number}`,
+            {
+              kind: "ok",
+              identity: {
+                ...probeIdentity(`PR ${r.number}`),
+                stack: callNum === 1 ? null : freshStack,
+              },
+            },
+          ]),
+        ),
+      };
+    },
+  });
+  t.after(() => p.stop());
+
+  const provider = createPrIdentityProvider({ poller: p, account: {}, saved: () => null });
+
+  // Flight 1 starts (will return stale stack: null)
+  const initialPromise = provider([probeRefA]);
+  assert.equal(calls, 1);
+
+  // While flight 1 is still in-flight, POST /refresh invalidates probeRefA
+  p.identityTier.invalidate(probeRefA);
+  const refreshPromise = p.identityTier.ensure([probeRefA], "refresh");
+
+  // Flight 1 finishes with stale stack: null; refreshPromise must NOT swallow the invalidation
+  clock += 100;
+  firstFlight.resolve();
+  await Promise.all([initialPromise, refreshPromise]);
+
+  assert.equal(calls, 2, "refresh must re-fetch after the pre-invalidation flight settles");
+  const final = await provider([probeRefA]);
+  assert.deepEqual(final.identities["o/r#1"]?.stack, freshStack);
+});

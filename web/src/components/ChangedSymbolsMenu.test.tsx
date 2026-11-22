@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlobOutline, FileSymbolsPayload, OutlineSymbol, SymbolKind } from "@purr/api-types";
@@ -10,6 +10,7 @@ import { activePanelId, paneKey, registerPane } from "../navRegistry.ts";
 import { ackRequest } from "../navTransaction.ts";
 import { effectiveContext, useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
+import { toggleChangedSymbolsMenu } from "./ChangedSymbolsMenu.tsx";
 import { JumpBar } from "./JumpBar.tsx";
 
 const sym = (
@@ -959,5 +960,47 @@ describe("ChangedSymbolsMenu breadcrumb segment and menu (§2)", () => {
     const filteredOptions = screen.getAllByRole("option");
     expect(filteredOptions).toHaveLength(1);
     expect(filteredOptions[0]?.getAttribute("data-symbol-name")).toBe("ReviewScheduler");
+  });
+
+  it("anchors the popover to the visible File breadcrumb when the changed-symbols trigger is hidden (narrow jumpbar)", async () => {
+    seedSessionAndSymbols();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JumpBar />
+      </QueryClientProvider>,
+    );
+
+    const symTrigger = screen.getByTestId("changed-symbols-trigger");
+    const fileTrigger = screen.getByRole("button", { name: "File" });
+
+    // Simulate `@container jumpbar (max-width: 760px)` hiding the `x changed` button
+    // (0x0 rect, empty client rects) while the File breadcrumb button stays visible.
+    const emptyRect = new DOMRect(0, 0, 0, 0);
+    const fileRect = new DOMRect(120, 40, 160, 24);
+    vi.spyOn(symTrigger, "getClientRects").mockReturnValue(Object.assign([], { item: () => null }));
+    vi.spyOn(symTrigger, "getBoundingClientRect").mockReturnValue(emptyRect);
+    vi.spyOn(fileTrigger, "getClientRects").mockReturnValue(
+      Object.assign([fileRect], { item: (index: number) => (index === 0 ? fileRect : null) }),
+    );
+    vi.spyOn(fileTrigger, "getBoundingClientRect").mockReturnValue(fileRect);
+
+    act(() => {
+      toggleChangedSymbolsMenu();
+    });
+
+    const menu = await screen.findByTestId("changed-symbols-menu");
+    const positioner = menu.parentElement;
+    expect(positioner).not.toBeNull();
+
+    // Base UI Positioner positions via Floating UI using the resolved anchor rect.
+    // Wait a tick for Floating UI's async positioning pass to commit inline styles.
+    await waitFor(() => {
+      const transform = positioner!.style.transform;
+      // Anchored under fileTrigger (left=120, bottom=64 + sideOffset=4 => 68), never (0, 0).
+      expect(transform).not.toBe("");
+      expect(transform).not.toBe("translate3d(0px, 0px, 0px)");
+      expect(transform).not.toBe("translate(0px, 0px)");
+      expect(transform).toContain("120px");
+    });
   });
 });

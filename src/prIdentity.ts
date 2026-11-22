@@ -17,6 +17,7 @@ import type {
 } from "@purr/api-types";
 
 import type { Poller } from "./poller.ts";
+import { stackDiffers, toStackSummary } from "./poller/events.ts";
 import type { AccountState } from "./account/account.ts";
 
 export interface PrIdentityDeps {
@@ -36,6 +37,23 @@ const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {
   const byKey = new Map<string, PrRefPayload>();
   for (const ref of refs) byKey.set(identityKey(ref), ref);
   return [...byKey.values()];
+};
+
+/**
+ * True when the status tier observed a newer stack header than the cached
+ * identity record (e.g. an open PR was added to or removed from a stack, or
+ * its layer position/size changed). Used so `GET /api/prs/identity` fetches a
+ * fresh full `PrStack` (including `layers`) instead of serving the stale record.
+ */
+const statusStackDiverged = (poller: Poller, ref: PrRefPayload): boolean => {
+  const identityRec = poller.identityRecord(ref);
+  if (identityRec === null || "inaccessible" in identityRec.value) return false;
+  const statusRec = poller.statusRecord(ref);
+  if (statusRec === null || statusRec.seq <= identityRec.seq) return false;
+  const statusStack = toStackSummary(statusRec.value.stack);
+  if (statusStack === undefined) return false;
+  const identityStack = toStackSummary(identityRec.value.stack) ?? null;
+  return stackDiffers(identityStack, statusStack);
 };
 
 export const createPrIdentityProvider = ({
@@ -67,11 +85,22 @@ export const createPrIdentityProvider = ({
       };
     }
 
-    // Step 1: synchronously ensure never-observed PRs (respecting backoff and joining in-flight)
-    const unobserved = requested.filter((ref) => poller.identityRecord(ref) === null);
-    if (unobserved.length > 0) {
-      await poller.identityTier.ensure(unobserved, "route");
+    // Step 1: synchronously ensure never-observed PRs (respecting backoff and joining in-flight),
+    // and force-refresh PRs whose identity was explicitly invalidated (e.g. POST /refresh)
+    // or whose status tier observed a newer stack membership than the cached identity record.
+    const unobserved: PrRefPayload[] = [];
+    const stale: PrRefPayload[] = [];
+    for (const ref of requested) {
+      if (poller.identityRecord(ref) === null) {
+        unobserved.push(ref);
+      } else if (poller.identityTier.isStale(ref) || statusStackDiverged(poller, ref)) {
+        stale.push(ref);
+      }
     }
+    await Promise.all([
+      unobserved.length > 0 ? poller.identityTier.ensure(unobserved, "route") : Promise.resolve(),
+      stale.length > 0 ? poller.identityTier.ensure(stale, "refresh") : Promise.resolve(),
+    ]);
 
     // Step 2: projection per requested ref
     const identities: Record<string, PrIdentity> = {};

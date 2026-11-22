@@ -495,19 +495,61 @@ type UnchangedExpansion = "auto" | "expanded" | "collapsed";
 
 const EMPTY_CHANGED_SYMBOLS: readonly ChangedSymbol[] = [];
 
+/**
+ * True when `el` is connected and actually participates in layout (i.e. not
+ * hidden by `display: none`, such as `@container jumpbar (max-width: 760px)`).
+ */
+const hasLayoutBox = (el: HTMLElement | null): boolean => {
+  if (!el || !el.isConnected) return false;
+  if (el.getClientRects().length === 0) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 || rect.height > 0;
+};
+
+/**
+ * Resolves the popover anchor when opening via keyboard (`⇧⌘O`). When the
+ * `x changed` trigger button is visible, returns `undefined` so Base UI anchors
+ * to `<Popover.Trigger>` as usual. When the trigger is hidden by the narrow
+ * jumpbar container query, falls back to `fallback` (the file breadcrumb) or
+ * the nearest visible ancestor so the popover never opens anchorless at (0, 0).
+ */
+const resolvePopoverAnchor = (
+  trigger: HTMLElement | null,
+  fallback: HTMLElement | null,
+): HTMLElement | undefined => {
+  if (hasLayoutBox(trigger)) return undefined;
+  if (fallback && hasLayoutBox(fallback)) return fallback;
+  let cur = trigger?.parentElement ?? null;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    if (hasLayoutBox(cur)) return cur;
+    cur = cur.parentElement;
+  }
+  return undefined;
+};
+
 export interface ChangedSymbolsMenuProps {
   path: string;
   file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
+  /** Visible element to anchor the popover to when the `x changed` trigger is hidden in narrow viewports. */
+  fallbackAnchorRef?: React.RefObject<HTMLElement | null>;
 }
 
-export const ChangedSymbolsMenu = ({ path, file }: ChangedSymbolsMenuProps): ReactNode => {
+export const ChangedSymbolsMenu = ({
+  path,
+  file,
+  fallbackAnchorRef,
+}: ChangedSymbolsMenuProps): ReactNode => {
   if (path === "" || Boolean(file?.generated) || isMarkdownFilename(path) || isSvgFilename(path)) {
     return null;
   }
-  return <ChangedSymbolsMenuActive path={path} file={file} />;
+  return <ChangedSymbolsMenuActive path={path} file={file} fallbackAnchorRef={fallbackAnchorRef} />;
 };
 
-const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): ReactNode => {
+const ChangedSymbolsMenuActive = ({
+  path,
+  file,
+  fallbackAnchorRef,
+}: ChangedSymbolsMenuProps): ReactNode => {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -580,6 +622,7 @@ const ChangedSymbolsMenuActive = ({ path, file }: ChangedSymbolsMenuProps): Reac
             file={file}
             payload={payload}
             triggerRef={triggerRef}
+            fallbackAnchorRef={fallbackAnchorRef}
             onClose={() => setOpen(false)}
           />
         )}
@@ -593,12 +636,14 @@ const ChangedSymbolsOpenPopup = ({
   file,
   payload,
   triggerRef,
+  fallbackAnchorRef,
   onClose,
 }: {
   path: string;
   file: (Pick<FileView, "generated" | "oldPath"> & Partial<Pick<FileView, "reviewed">>) | null;
   payload: FileSymbolsPayload;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  fallbackAnchorRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
@@ -613,6 +658,11 @@ const ChangedSymbolsOpenPopup = ({
   const [filter, setFilter] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [unchangedExpansion, setUnchangedExpansion] = useState<UnchangedExpansion>("auto");
+  const [anchor, setAnchor] = useState<HTMLElement | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    setAnchor(resolvePopoverAnchor(triggerRef.current, fallbackAnchorRef?.current ?? null));
+  }, [triggerRef, fallbackAnchorRef]);
 
   const changed = payload.changed;
   const { data: marks } = useMarks(scope, { enabled: true, session });
@@ -808,7 +858,13 @@ const ChangedSymbolsOpenPopup = ({
 
   return (
     <Popover.Portal>
-      <Popover.Positioner side="bottom" align="start" sideOffset={4} className={popoverLayerClass}>
+      <Popover.Positioner
+        anchor={anchor}
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className={popoverLayerClass}
+      >
         <Popover.Popup
           role="dialog"
           aria-label={`Changed symbols in ${path}`}

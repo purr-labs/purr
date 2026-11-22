@@ -64,6 +64,11 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
   const tierAttempts = new Map<string, TierAttemptRecord>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier attempts and in-flight batches
   const identityFlights = new Map<string, Flight<void>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier flight start sequences
+  const flightInvalidationSeqs = new WeakMap<Promise<void>, number>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller identity tier refresh invalidations
+  const invalidatedAt = new Map<string, number>();
+  let invalidationSeq = 0;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller scheduled dispatch timers
   const scheduledTimers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -176,25 +181,39 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
 
   const ensure = async (
     refs: readonly PrRef[],
-    reason: "scheduled" | "route" | "activation",
+    reason: "scheduled" | "route" | "activation" | "refresh",
   ): Promise<void> => {
     const current = now();
     const joinedPromises: Promise<void>[] = [];
+    const staleJoinedPromises: Promise<void>[] = [];
+    const recheckAfterJoin: PrRef[] = [];
     const dueRefs: PrRef[] = [];
 
     for (const ref of refs) {
       const key = refKey(ref);
       const inFlight = identityFlights.get(key);
       if (inFlight) {
-        joinedPromises.push(inFlight.promise);
+        const refInvalidatedSeq = invalidatedAt.get(key) ?? 0;
+        const flightSeq = flightInvalidationSeqs.get(inFlight.promise) ?? 0;
+        if (reason === "refresh" && refInvalidatedSeq > flightSeq) {
+          // A refresh invalidation arrived after this flight started; wait for it to
+          // settle, then re-fetch so the pre-invalidation response cannot swallow it.
+          staleJoinedPromises.push(inFlight.promise);
+          recheckAfterJoin.push(ref);
+        } else {
+          joinedPromises.push(inFlight.promise);
+        }
         continue;
       }
 
       const attempt = tierAttempts.get(key);
+      const isOkCooldown =
+        attempt?.lastAttempt?.kind === "ok" || attempt?.lastAttempt?.kind === "not-found";
       if (
         attempt?.nextAttemptAt !== null &&
         attempt?.nextAttemptAt !== undefined &&
-        current < attempt.nextAttemptAt
+        current < attempt.nextAttemptAt &&
+        !(reason === "refresh" && isOkCooldown)
       ) {
         continue;
       }
@@ -242,7 +261,10 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     }
 
     if (!deps.fetchIdentitiesDetailed || dueRefs.length === 0) {
-      await Promise.all(joinedPromises);
+      await Promise.all([...joinedPromises, ...staleJoinedPromises]);
+      if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+        await ensure(recheckAfterJoin, "refresh");
+      }
       return;
     }
 
@@ -257,6 +279,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
           ? Math.floor((i * identityIntervalMs) / batchCount)
           : 0;
 
+      const flightInvalidationSeq = invalidationSeq;
       const batchKey = batch.map(refKey).join(",");
       const batchPromise = startFlight(
         identityFlights,
@@ -400,6 +423,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                     flightIsCurrent: () => flightCurrency.check(),
                   },
                 );
+                if ((invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
+                  invalidatedAt.delete(key);
+                }
                 ingestAttempt(handle, {
                   kind: "not-found",
                   remaining: postCallRemaining,
@@ -446,6 +472,9 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
                   heldTransitions,
                   ownMergeDropped,
                 });
+                if ((invalidatedAt.get(key) ?? 0) <= flightInvalidationSeq) {
+                  invalidatedAt.delete(key);
+                }
                 ingestAttempt(handle, {
                   kind: "ok",
                   remaining: postCallRemaining,
@@ -466,6 +495,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
         },
       );
 
+      flightInvalidationSeqs.set(batchPromise, flightInvalidationSeq);
       // Store flight per individual ref so concurrent ensure([ref]) joins it
       for (const ref of batch) {
         const existing = identityFlights.get(refKey(ref));
@@ -490,13 +520,20 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
       batchPromises.push(batchPromise);
     }
 
-    await Promise.all([...joinedPromises, ...batchPromises]);
+    await Promise.all([...joinedPromises, ...staleJoinedPromises, ...batchPromises]);
+    if (recheckAfterJoin.length > 0 && !deps.pollerController.isDisposed?.()) {
+      await ensure(recheckAfterJoin, "refresh");
+    }
     rearmSchedule();
   };
 
   const identityTier: IdentityTier = {
     nextAttemptAt: (ref) => tierAttempts.get(refKey(ref))?.nextAttemptAt ?? null,
     lastAttempt: (ref) => tierAttempts.get(refKey(ref))?.lastAttempt ?? null,
+    invalidate: (ref) => {
+      invalidatedAt.set(refKey(ref), ++invalidationSeq);
+    },
+    isStale: (ref) => invalidatedAt.has(refKey(ref)),
     ensure,
   };
 
@@ -505,6 +542,7 @@ export const createIdentityTier = (deps: IdentityTierDeps): IdentityTierManager 
     rearmSchedule,
     clearAccountState: (err: Error) => {
       tierAttempts.clear();
+      invalidatedAt.clear();
       for (const flight of identityFlights.values()) flight.cancel(err);
       identityFlights.clear();
       if (identityScheduleTimer !== null) {

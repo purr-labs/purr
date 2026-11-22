@@ -7395,8 +7395,11 @@ export const startServer = async ({
       moveService.clearCache(refreshed.session.dir);
       // Rebuilding the session is the explicit "I've seen the changes" signal
       // — reset the poller's baseline to it so the badge clears immediately,
-      // not on whatever the next 30s status poll happens to see.
+      // not on whatever the next 30s status poll happens to see. Also mark the
+      // identity record stale so the follow-up `GET /api/prs/identity` fetches
+      // fresh stack membership (e.g. a PR newly added to a Stack).
       poller.track(ref, statusBaseline(refreshed.session));
+      poller.identityTier.invalidate(ref);
       // If a Viewed batch was stale-dropped (the PR moved past the old
       // session's head before its verdicts could be pushed), the rebuild is
       // the moment GitHub can converge: one full reconciliation against the
