@@ -4611,7 +4611,7 @@ describe("reverted file banner", () => {
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-    client.setQueryData(movesKey(fixtureRef, "unbound", "commit1"), {
+    client.setQueryData(movesKey(fixtureRef, "unbound", "commit1", "hidden"), {
       // Detected between the commit's own sides, as the server resolves them.
       base: baseCommit.left,
       head: "commit1",

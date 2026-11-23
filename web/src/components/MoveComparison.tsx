@@ -753,6 +753,8 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
 
   const scope = useUi((s) => s.scope ?? "head");
   const pr = useUi((s) => s.pr);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const openedHideWhitespaceRef = useRef(hideWhitespace);
   const { data: session } = useSession();
   const { data: marks } = useMarks(scope);
 
@@ -774,18 +776,21 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   );
   const query = isSinceReview ? sinceReviewQuery : standardQuery;
 
-  // A 404 from the compare endpoint closes the dialog and refetches
+  // A 404 from the compare endpoint closes the dialog (for since-review when the
+  // witness was superseded, and for standard moves when another window flipped
+  // whitespace mode and this move no longer exists in the active mode).
   useEffect(() => {
-    if (isSinceReview && query.isError) {
-      const err = query.error;
-      const is404 =
-        typeof err === "object" && err !== null && "status" in err && err.status === 404;
-      if (is404) {
-        if (pr) invalidateMovedSinceReview(pr, session?.snapshotId);
-        onClose();
-      }
+    if (!query.isError) return;
+    const err = query.error;
+    const is404 = typeof err === "object" && err !== null && "status" in err && err.status === 404;
+    if (!is404) return;
+    if (isSinceReview) {
+      if (pr) invalidateMovedSinceReview(pr, session?.snapshotId);
+      onClose();
+    } else if (openedHideWhitespaceRef.current !== hideWhitespace) {
+      onClose();
     }
-  }, [isSinceReview, query.isError, query.error, pr, onClose]);
+  }, [isSinceReview, query.isError, query.error, pr, session?.snapshotId, hideWhitespace, onClose]);
 
   const fallbackMove: CodeMove = useMemo(
     () => ({
@@ -991,8 +996,6 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       : [];
     return buildTrailingContextRows(srcLines, tgtLines);
   }, [contextLines, endpoints.sourceTrailing, endpoints.targetTrailing, linesFor]);
-
-  const hideWhitespace = useUi((state) => state.hideWhitespace);
 
   const movedRows = useMemo(() => {
     if (!query.data) return [];

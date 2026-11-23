@@ -1554,7 +1554,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head", "hidden"), {
       base: session.base,
       head: session.head,
       moves: [],
@@ -1699,7 +1699,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     queryClient.setQueryData(testMarksKey("head"), emptyMarks);
     queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
-    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head", "hidden"), {
       base: session.base,
       head: session.head,
       moves: [],

@@ -1896,3 +1896,318 @@ void test("notify: false callers publish nothing, including for progress checkpo
 
   assert.equal(publishedCount, 0, "No events should be published when notify is false");
 });
+
+void test("whitespaceMode: hidden detects blocks hoisted across re-indented wrappers and isolates caches from shown", async (t) => {
+  isolateMoveCache(t);
+  const root = tmpDir(t, "purr-ws-moves-repo-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir, { recursive: true });
+  const prevStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    if (prevStateDir === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prevStateDir;
+  });
+
+  const originDir = join(root, "github.com", "octo", "movesmoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const repoDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, repoDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  shell(repoDir, "git checkout -qB main && git config user.email t@t && git config user.name t");
+  const commit = (message: string) => shell(repoDir, `git add -A && git commit -qm '${message}'`);
+  const oid = () => shell(repoDir, "git rev-parse HEAD").trim();
+
+  // Synthetic TS file: two larger conditional blocks separated by shorter declarations,
+  // plus a Python file where indentation is syntax.
+  writeFileSync(
+    join(repoDir, "runner.ts"),
+    `export async function runPipeline(mode: string, client: Client, opts: Opts) {
+  if (mode === "migrate") {
+    await migrateLegacyRecords({
+      client,
+      endpoint: opts.primaryEndpoint,
+      fallbackEndpoint: opts.secondaryEndpoint,
+      batchSize: opts.migrationBatchSize,
+      signal: opts.signal,
+    });
+  }
+
+  const shouldResetCursor = opts.previousState?.resetCursor;
+
+  const windowStart = opts.schedule.window.start;
+  const windowEnd = opts.schedule.window.end;
+
+  if (mode === "bootstrap" || mode === "migrate") {
+    await seedInitialSnapshots({
+      client,
+      endpoint: opts.primaryEndpoint,
+      fallbackEndpoint: opts.secondaryEndpoint,
+      windowStart,
+      signal: opts.signal,
+    });
+  }
+
+  const resumeToken = shouldResetCursor
+    ? undefined
+    : opts.previousState?.cursorToken;
+  return { windowEnd, resumeToken };
+}
+`,
+  );
+  writeFileSync(
+    join(repoDir, "script.py"),
+    `def compute(ready, items):
+    if ready == "alpha":
+        step_a = items[0]
+        step_b = items[1]
+        step_c = items[2]
+    middle_1 = len(items)
+    middle_2 = middle_1 * 2
+    middle_3 = middle_2 + 1
+    middle_4 = middle_3 + 1
+    if ready == "beta":
+        step_d = items[3]
+        step_e = items[4]
+        step_f = items[5]
+    tail_1 = middle_4 - 1
+    tail_2 = tail_1 * 3
+    tail_3 = tail_2 + 2
+    return tail_3
+`,
+  );
+  commit("base");
+  const baseOid = oid();
+
+  // Hoist the two declaration blocks above a new try/catch that indents the two larger if-blocks,
+  // and dedent lines in script.py (indentation is syntax in Python, so -w must NOT hide it).
+  writeFileSync(
+    join(repoDir, "runner.ts"),
+    `export async function runPipeline(mode: string, client: Client, opts: Opts) {
+  const shouldResetCursor = opts.previousState?.resetCursor;
+
+  const windowStart = opts.schedule.window.start;
+  const windowEnd = opts.schedule.window.end;
+
+  const resumeToken = shouldResetCursor
+    ? undefined
+    : opts.previousState?.cursorToken;
+
+  try {
+    if (mode === "migrate") {
+      await migrateLegacyRecords({
+        client,
+        endpoint: opts.primaryEndpoint,
+        fallbackEndpoint: opts.secondaryEndpoint,
+        batchSize: opts.migrationBatchSize,
+        signal: opts.signal,
+      });
+    }
+
+    if (mode === "bootstrap" || mode === "migrate") {
+      await seedInitialSnapshots({
+        client,
+        endpoint: opts.primaryEndpoint,
+        fallbackEndpoint: opts.secondaryEndpoint,
+        windowStart,
+        signal: opts.signal,
+      });
+    }
+  } catch (err) {
+    await opts.onFailure(err, resumeToken ?? null);
+    throw err;
+  }
+
+  return { windowEnd, resumeToken };
+}
+`,
+  );
+  writeFileSync(
+    join(repoDir, "script.py"),
+    `def compute(ready, items):
+    middle_1 = len(items)
+    middle_2 = middle_1 * 2
+    middle_3 = middle_2 + 1
+    middle_4 = middle_3 + 1
+    tail_1 = middle_4 - 1
+    tail_2 = tail_1 * 3
+    tail_3 = tail_2 + 2
+    if items:
+        if ready == "alpha":
+            step_a = items[0]
+            step_b = items[1]
+            step_c = items[2]
+        if ready == "beta":
+            step_d = items[3]
+            step_e = items[4]
+            step_f = items[5]
+    return tail_3
+`,
+  );
+  commit("wrap and hoist");
+  const headOid = oid();
+  shell(repoDir, `git push -q origin ${baseOid}:refs/heads/main`);
+  shell(repoDir, `git push -q origin ${headOid}:refs/pull/1/head`);
+
+  const publishedEvents: MoveIndexUpdatedEvent[] = [];
+  const service = new MoveService({
+    publish: (ev) => {
+      publishedEvents.push(ev);
+    },
+    progressNotificationDelayMs: 0,
+  });
+  t.after(() => service.terminate());
+
+  // 1. Shown mode: git diff keeps unindented declarations as context and marks wrapped if-blocks as edited moves
+  let shownRes = await service.getMoves({
+    repoDir,
+    baseRev: baseOid,
+    headRev: headOid,
+    whitespaceMode: "shown",
+    prRef: testPrRef,
+  });
+  for (let i = 0; i < 50 && !shownRes.complete; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    shownRes = await service.getMoves({
+      repoDir,
+      baseRev: baseOid,
+      headRev: headOid,
+      whitespaceMode: "shown",
+      prRef: testPrRef,
+    });
+  }
+  assert.equal(shownRes.complete, true);
+  const shownRunnerMoves = shownRes.moves.filter((m) => m.source.path === "runner.ts");
+  assert.equal(shownRunnerMoves.length, 2);
+  assert.ok(shownRunnerMoves.every((m) => m.kind === "edited"));
+  assert.equal(shownRunnerMoves[0]!.source.startLine, 2);
+
+  // 2. Hidden mode: git diff -w keeps the wrapped if-blocks as context and detects the hoisted declarations as exact moves!
+  let hiddenRes = await service.getMoves({
+    repoDir,
+    baseRev: baseOid,
+    headRev: headOid,
+    whitespaceMode: "hidden",
+    prRef: testPrRef,
+  });
+  for (let i = 0; i < 50 && !hiddenRes.complete; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    hiddenRes = await service.getMoves({
+      repoDir,
+      baseRev: baseOid,
+      headRev: headOid,
+      whitespaceMode: "hidden",
+      prRef: testPrRef,
+    });
+  }
+  assert.equal(hiddenRes.complete, true);
+  const hiddenRunnerMoves = hiddenRes.moves.filter((m) => m.source.path === "runner.ts");
+  assert.equal(hiddenRunnerMoves.length, 2);
+  assert.deepEqual(
+    hiddenRunnerMoves.map((m) => ({
+      kind: m.kind,
+      source: [m.source.startLine, m.source.endLine],
+      target: [m.target.startLine, m.target.endLine],
+    })),
+    [
+      { kind: "exact", source: [12, 16], target: [2, 6] },
+      { kind: "exact", source: [27, 29], target: [7, 9] },
+    ],
+  );
+
+  const hiddenPyMoves = hiddenRes.moves.filter((m) => m.source.path === "script.py");
+  assert.equal(
+    hiddenPyMoves.length,
+    1,
+    "Indentation-significant Python file must use --ignore-space-at-eol rather than -w",
+  );
+  assert.equal(hiddenPyMoves[0]!.kind, "edited");
+  assert.deepEqual([hiddenPyMoves[0]!.source.startLine, hiddenPyMoves[0]!.source.endLine], [2, 5]);
+  assert.deepEqual(
+    [hiddenPyMoves[0]!.target.startLine, hiddenPyMoves[0]!.target.endLine],
+    [10, 13],
+  );
+
+  // Events for hidden mode carry mode: "hidden"; shown mode omits mode
+  assert.ok(publishedEvents.some((ev) => ev.mode === undefined));
+  assert.ok(publishedEvents.some((ev) => ev.mode === "hidden"));
+
+  // Disk cache paths are distinct and both populated
+  const diskCache = new MoveCache({ skipStartupSweep: true });
+  const diskShown = diskCache.read("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, "shown");
+  const diskHidden = diskCache.read("octo/movesmoke", baseOid, headOid, DETECTOR_VERSION, "hidden");
+  assert.ok(diskShown?.complete);
+  assert.ok(diskHidden?.complete);
+  assert.notDeepEqual(diskShown.moves, diskHidden.moves);
+
+  // HTTP route wiring (?ws=hide on /moves and /moves/compare)
+  writeStateFile(stateDir, "octo/movesmoke", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: repoDir,
+  });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    moveService: service,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const prUrl = `http://127.0.0.1:${address.port}/api/pr/octo/movesmoke/1`;
+
+  gh.respond(
+    rawPrResponse({
+      id: "PR_movesmoke_ws",
+      number: 1,
+      title: "Whitespace move test",
+      body: "",
+      url: "https://github.com/octo/movesmoke/pull/1",
+      author: { login: "smoke" },
+      baseRefName: "main",
+      baseRefOid: baseOid,
+      headRefName: "feature",
+      headRefOid: headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: 10,
+      deletions: 10,
+      changedFiles: 2,
+      commits: [
+        {
+          oid: headOid,
+          messageHeadline: "wrap and hoist",
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "smoke" }],
+        },
+      ],
+    }),
+  );
+  const sessRes = await fetch(`${prUrl}/session`);
+  assert.equal(sessRes.status, 200);
+
+  const httpHiddenMoves = await json<MovesResponse>(await fetch(`${prUrl}/moves?ws=hide`));
+  const httpRunnerMoves = httpHiddenMoves.moves.filter((m) => m.source.path === "runner.ts");
+  assert.equal(httpRunnerMoves.length, 2);
+  const firstHiddenMove = httpRunnerMoves[0]!;
+  assert.equal(firstHiddenMove.source.startLine, 12);
+  assert.equal(firstHiddenMove.target.startLine, 2);
+
+  const httpCompareRes = await fetch(
+    `${prUrl}/moves/compare?ws=hide&id=${firstHiddenMove.id}&base=${baseOid}&head=${headOid}`,
+  );
+  assert.equal(httpCompareRes.status, 200);
+  const httpCompare = await json<MoveComparisonResponse>(httpCompareRes);
+  assert.equal(httpCompare.move.id, firstHiddenMove.id);
+  assert.deepEqual(httpCompare.sourceLines, httpCompare.targetLines);
+});

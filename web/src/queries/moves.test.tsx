@@ -74,6 +74,62 @@ describe("moves family query definitions and scope comparison", () => {
     expect(compareUrl?.searchParams.has("scope")).toBe(false);
   });
 
+  it("movesQuery and moveComparisonQuery send ws=hide and isolate keys when whitespace is hidden", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        urls.push(input);
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    const listShown = movesQuery(fixtureRef, "snap-1", "head", "shown");
+    const listHidden = movesQuery(fixtureRef, "snap-1", "head", "hidden");
+    const compareHidden = moveComparisonQuery(
+      fixtureRef,
+      "snap-1",
+      "m1",
+      "head",
+      "base1",
+      "head1",
+      "hidden",
+    );
+    expect(listShown.queryKey).not.toEqual(listHidden.queryKey);
+    expect(listHidden.queryKey).toEqual(movesKey(fixtureRef, "snap-1", "head", "hidden"));
+    expect(compareHidden.queryKey).toEqual(
+      moveComparisonKey(fixtureRef, "snap-1", "m1", "head", "base1", "head1", "hidden"),
+    );
+
+    await queryClient.fetchQuery(listShown).catch(() => undefined);
+    await queryClient.fetchQuery(listHidden).catch(() => undefined);
+    await queryClient.fetchQuery(compareHidden).catch(() => undefined);
+
+    const [shownUrl, hiddenUrl, compareUrl] = urls.map((u) => new URL(u, "http://x"));
+    expect(shownUrl?.searchParams.has("ws")).toBe(false);
+    expect(hiddenUrl?.searchParams.get("ws")).toBe("hide");
+    expect(compareUrl?.searchParams.get("ws")).toBe("hide");
+  });
+
+  it("useMoves switches observed query key when hideWhitespace toggles", () => {
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "A" }));
+    resetUi({ pr: fixtureRef, scope: "head", booted: true, hideWhitespace: false });
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const shownData = { moves: [{ id: "m-shown" }], complete: true } as any;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const hiddenData = { moves: [{ id: "m-hidden" }], complete: true } as any;
+    queryClient.setQueryData(movesKey(fixtureRef, "A", "head", "shown"), shownData);
+    queryClient.setQueryData(movesKey(fixtureRef, "A", "head", "hidden"), hiddenData);
+
+    const h = renderHook(() => useMoves({ enabled: false }), { wrapper });
+    expect(h.result.current.data).toEqual(shownData);
+
+    act(() => {
+      resetUi({ pr: fixtureRef, scope: "head", booted: true, hideWhitespace: true });
+    });
+    h.rerender();
+    expect(h.result.current.data).toEqual(hiddenData);
+  });
+
   it("movedSinceReviewQuery defines a resolution-bound query with required snapshotId", () => {
     const def = movedSinceReviewQuery(fixtureRef, "snap-1");
     expect(def.meta.class).toBe("resolution");

@@ -410,17 +410,21 @@ export const keySnapshotId = (queryKey: readonly unknown[]): string | null => {
   return typeof candidate === "string" && candidate !== "none" ? candidate : null;
 };
 
-/** Extracts whitespace mode ("shown" | "hidden") from a range/marks query key, or null. */
+/** Extracts whitespace mode ("shown" | "hidden") from a whitespace-scoped query key, or null. */
 export const keyWhitespace = (queryKey: readonly unknown[]): "shown" | "hidden" | null => {
   if (!queryKey || queryKey.length < 5) return null;
   if (queryKey[0] !== "pr" || queryKey[1] === "none") return null;
   const area = keyArea(queryKey);
-  if (area === "range" || area === "marks") {
+  if (area === "range" || area === "marks" || area === "moves") {
     const candidate = queryKey[5];
     return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
   }
   if (area === "symbols") {
     const candidate = queryKey[6];
+    return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
+  }
+  if (area === "move-compare") {
+    const candidate = queryKey[8];
     return candidate === "hidden" ? "hidden" : candidate === "shown" ? "shown" : null;
   }
   return null;
@@ -476,13 +480,18 @@ export const decodeKeyIdentity = (queryKey: readonly unknown[]): DecodedKeyIdent
         const ws = queryKey[6];
         result.context = typeof c === "number" ? c : undefined;
         result.hideWhitespace = typeof ws === "boolean" ? ws : undefined;
+      } else if (area === "moves") {
+        const ws = queryKey[5];
+        result.hideWhitespace = ws === "hidden" ? true : ws === "shown" ? false : undefined;
       } else if (area === "move-compare") {
         const id = queryKey[4];
         const b = queryKey[6];
         const h = queryKey[7];
+        const ws = queryKey[8];
         result.id = typeof id === "string" ? id : undefined;
         result.base = typeof b === "string" ? b : undefined;
         result.head = typeof h === "string" ? h : undefined;
+        result.hideWhitespace = ws === "hidden" ? true : ws === "shown" ? false : undefined;
       } else if (area === "comment-anchor") {
         const h = queryKey[5];
         const b = queryKey[6];
@@ -753,17 +762,28 @@ export const identityPrefix = ["global", "identity"] as const;
 export const connectivityKey = ["global", "connectivity"] as const;
 export const connectivityPrefix = ["global", "connectivity"] as const;
 
-export const movesKey = (ref: PrRefPayload | string, snapshotId: string, scope: string) =>
+export const movesKey = (
+  ref: PrRefPayload | string,
+  snapshotId: string,
+  scope: string,
+  ws: WhitespaceMode = "shown",
+): readonly ["pr", string, "moves", string, string, WhitespaceMode] =>
   [
     "pr",
     typeof ref === "string" ? ref : prKey(ref),
     "moves",
     snapshotId,
     canonicalScope(scope),
+    ws ?? "shown",
   ] as const;
 
-export const repoMovesKey = (owner: string, repo: string, oid: string, parent = "first") =>
-  ["repo", owner, repo, "moves", oid, parent] as const;
+export const repoMovesKey = (
+  owner: string,
+  repo: string,
+  oid: string,
+  parent = "first",
+  ws: WhitespaceMode = "shown",
+) => ["repo", owner, repo, "moves", oid, parent, ws ?? "shown"] as const;
 export const repoMovesPrefix = (owner: string, repo: string, oid?: string) =>
   oid !== undefined
     ? (["repo", owner, repo, "moves", oid] as const)
@@ -781,7 +801,18 @@ export const moveComparisonKey = (
   scope: string,
   base: string,
   head: string,
-) =>
+  ws: WhitespaceMode = "shown",
+): readonly [
+  "pr",
+  string,
+  "move-compare",
+  string,
+  string,
+  string,
+  string,
+  string,
+  WhitespaceMode,
+] =>
   [
     "pr",
     typeof ref === "string" ? ref : prKey(ref),
@@ -791,6 +822,7 @@ export const moveComparisonKey = (
     scope,
     base,
     head,
+    ws ?? "shown",
   ] as const;
 
 export const repoMoveComparisonKey = (
@@ -801,7 +833,8 @@ export const repoMoveComparisonKey = (
   base: string,
   head: string,
   parent = "first",
-) => ["repo", owner, repo, "move-compare", oid, id, base, head, parent] as const;
+  ws: WhitespaceMode = "shown",
+) => ["repo", owner, repo, "move-compare", oid, id, base, head, parent, ws ?? "shown"] as const;
 export const moveComparisonPrefix = (ref: PrRefPayload | string, snapshotId?: string) =>
   snapshotId !== undefined
     ? (["pr", typeof ref === "string" ? ref : prKey(ref), "move-compare", snapshotId] as const)
@@ -1620,9 +1653,13 @@ export const diffDisabledKey = (
   hideWhitespace !== undefined
     ? (["pr", "none", "diff", snapshotId, scope, path, context, hideWhitespace] as const)
     : (["pr", "none", "diff"] as const);
-export const movesDisabledKey = (snapshotId?: string, scope?: string) =>
+export const movesDisabledKey = (
+  snapshotId?: string,
+  scope?: string,
+  ws: WhitespaceMode = "shown",
+) =>
   snapshotId !== undefined && scope !== undefined
-    ? (["pr", "none", "moves", snapshotId, scope] as const)
+    ? (["pr", "none", "moves", snapshotId, scope, ws ?? "shown"] as const)
     : (["pr", "none", "moves"] as const);
 export const moveComparisonDisabledKey = () => ["pr", "none", "move-compare"] as const;
 export const movedSinceReviewDisabledKey = () => ["pr", "none", "moves-since-review"] as const;

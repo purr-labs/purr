@@ -11,7 +11,13 @@ import {
   type FileOutlinePair,
   type MoveOutlinesMap,
 } from "./symbolMoves.ts";
-import type { BlobOutline, CodeMove, DiffFile } from "@purr/api-types";
+import type { BlobOutline, CodeMove, DiffFile, WhitespaceMode } from "@purr/api-types";
+import {
+  byDiffPath,
+  crossingRenames,
+  hiddenWhitespacePlan,
+  whitespaceSignificant,
+} from "./whitespace.ts";
 
 export {
   DETECTOR_VERSION,
@@ -29,6 +35,7 @@ export interface MoveWorkerDetectRequest {
   repoDir: string;
   baseRev: string;
   headRev: string;
+  whitespaceMode?: WhitespaceMode;
   options?: MoveDetectionOptions & {
     maxFiles?: number;
     cpuBurnMs?: number;
@@ -255,34 +262,88 @@ export const loadCandidateBlobLines = async (
  * Uses checked execFile collection with canonical flags (--no-ext-diff, --no-textconv)
  * and bounded buffer/timeout so Git failures throw rather than silently producing zero moves.
  */
+const BASE_DIFF_OPTIONS = [
+  "diff",
+  "--unified=3",
+  "-M",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+] as const;
+
+const collectDiffFiles = async (
+  req: MoveWorkerDetectRequest,
+  timeoutMs: number,
+): Promise<DiffFile[]> => {
+  const execOpts = {
+    maxBuffer: MAX_BUFFER,
+    timeout: timeoutMs,
+    env: git.gitEnv(),
+    encoding: "utf8" as const,
+  };
+
+  const runDiff = async (
+    extraFlags: readonly string[],
+    paths?: readonly string[],
+    pathspecs?: readonly string[],
+  ): Promise<DiffFile[]> => {
+    const argv = git.gitArgv({
+      options: [...BASE_DIFF_OPTIONS, ...extraFlags],
+      revs: [req.baseRev, req.headRev],
+      paths,
+      pathspecs,
+    });
+    const { stdout } = await git.execGit(["-C", req.repoDir, ...argv], execOpts);
+    return git.parseDiff(stdout);
+  };
+
+  if (req.whitespaceMode !== "hidden") {
+    return runDiff([]);
+  }
+
+  const nameArgv = git.gitArgv({
+    options: ["diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv"],
+    revs: [req.baseRev, req.headRev],
+  });
+  const { stdout: nameStdout } = await git.execGit(["-C", req.repoDir, ...nameArgv], execOpts);
+  const changed = git.parseNameStatus(nameStdout);
+  if (changed.length === 0) {
+    return [];
+  }
+
+  let hasSignificant = false;
+  let hasOther = false;
+  for (const file of changed) {
+    const isSig =
+      whitespaceSignificant(file.path) ||
+      Boolean(file.oldPath && whitespaceSignificant(file.oldPath));
+    if (isSig) hasSignificant = true;
+    else hasOther = true;
+  }
+
+  if (!hasSignificant) {
+    return runDiff(["-w"]);
+  }
+  if (!hasOther) {
+    return runDiff(["--ignore-space-at-eol"]);
+  }
+
+  const plan = hiddenWhitespacePlan(crossingRenames(changed));
+  const [hidden, kept] = await Promise.all([
+    runDiff(["-w"], undefined, plan.hiddenPathspecs),
+    runDiff(["--ignore-space-at-eol"], plan.keptPaths, plan.keptPathspecs),
+  ]);
+  return [...hidden, ...kept].toSorted(byDiffPath);
+};
+
 const handleDetect = async (req: MoveWorkerDetectRequest): Promise<void> => {
   if (!req || req.type !== "detect") return;
 
   try {
     const timeoutMs = Math.max(req.options?.maxTimeMs ?? PHASE_B_OPTIONS.maxTimeMs, 15_000);
-    const args = [
-      "-C",
-      req.repoDir,
-      "diff",
-      "--unified=3",
-      "-M",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      req.baseRev,
-      req.headRev,
-    ];
 
     // 1. Checked Git diff collection in worker thread with timeout & bounded buffer
-    const { stdout } = await git.execGit(args, {
-      maxBuffer: MAX_BUFFER,
-      timeout: timeoutMs,
-      env: git.gitEnv(),
-      encoding: "utf8",
-    });
-
-    // 2. Parse diff
-    let files = git.parseDiff(stdout);
+    let files = await collectDiffFiles(req, timeoutMs);
 
     // 3. Enforce bounded input limits, submodule skips, generated skips, and binary skips
     let skippedFiles = 0;

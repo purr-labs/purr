@@ -4419,6 +4419,7 @@ export const startServer = async ({
       rightRev,
       diffFile,
       path,
+      whitespaceMode = "shown",
       knownRevs,
       onFormattingComplete,
     }: {
@@ -4437,6 +4438,7 @@ export const startServer = async ({
           }
         | undefined;
       path: string;
+      whitespaceMode?: WhitespaceMode;
       knownRevs?: ReturnType<typeof knownHighlightRevs>;
       onFormattingComplete?: (runs: LineRun[]) => void;
     },
@@ -4488,6 +4490,7 @@ export const startServer = async ({
               repoDir: dir,
               baseRev: leftRev,
               headRev: rightRev,
+              whitespaceMode,
             },
             { allowIncomplete: true },
           )
@@ -6349,11 +6352,13 @@ export const startServer = async ({
     },
 
     "GET moves": async ({ session }, ref, url, body, scopes): Promise<MovesResponse> => {
+      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
       const { left: base, right: head } = scopeFor(session, scopes, "query.commit");
       return await moveService.getMoves({
         repoDir: session.dir,
         baseRev: base,
         headRev: head,
+        whitespaceMode,
         // The service cannot infer this: it sees a directory, not a pull request. Without
         // it the published event carries number 0, which no client will ever match.
         prRef: { owner: ref.owner, repo: ref.repo, number: ref.number },
@@ -6375,6 +6380,7 @@ export const startServer = async ({
       if (!id || !base || !head) {
         throw new BadRequest("id, base, and head query parameters are required");
       }
+      const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws")) ? "hidden" : "shown";
       const { left: baseRev, right: headRev } = scopeFor(session, scopes, "query.commit");
       return await moveService.getMoveComparison({
         repoDir: session.dir,
@@ -6383,6 +6389,7 @@ export const startServer = async ({
         id,
         expectedBase: base,
         expectedHead: head,
+        whitespaceMode,
       });
     },
 
@@ -6595,6 +6602,7 @@ export const startServer = async ({
         rightRev: resolved.right,
         diffFile,
         path,
+        whitespaceMode,
         knownRevs: knownHighlightRevs(entry.session),
         onFormattingComplete: (formattingRuns) => {
           if (formattingRuns.length === 0) return;
@@ -9116,6 +9124,9 @@ export const startServer = async ({
             resolved,
             url.searchParams.get("parent"),
           );
+          const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws"))
+            ? "hidden"
+            : "shown";
           const baseRev = parent ?? git.EMPTY_TREE_SHA;
           const payload = await moveService.getMoveComparison({
             repoDir: dir,
@@ -9124,6 +9135,7 @@ export const startServer = async ({
             id,
             expectedBase: base,
             expectedHead: head,
+            whitespaceMode,
             prRef: { owner, repo, number: 0 },
           });
           return sendJson(res, 200, payload);
@@ -9141,6 +9153,9 @@ export const startServer = async ({
             resolved,
             url.searchParams.get("parent"),
           );
+          const whitespaceMode = isWhitespaceHidden(url.searchParams.get("ws"))
+            ? "hidden"
+            : "shown";
           const baseRev = parent ?? git.EMPTY_TREE_SHA;
           if (baseRev === git.EMPTY_TREE_SHA) {
             return sendJson(res, 200, {
@@ -9157,6 +9172,7 @@ export const startServer = async ({
             repoDir: dir,
             baseRev,
             headRev: resolved,
+            whitespaceMode,
             prRef: { owner, repo, number: 0 },
             scopeParam: `commit:${resolved}`,
           });
@@ -9187,6 +9203,7 @@ export const startServer = async ({
             rightRev: diff.revs.right,
             diffFile,
             path,
+            whitespaceMode: ignoreWhitespace ? "hidden" : "shown",
             onFormattingComplete: () => {
               publishFormattingUpdated({
                 owner,

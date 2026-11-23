@@ -363,6 +363,15 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "moves",
       "snap-1",
       "head",
+      "shown",
+    ]);
+    expect(movesKey(pr, "snap-1", "head", "hidden")).toEqual([
+      "pr",
+      "owner/repo#42",
+      "moves",
+      "snap-1",
+      "head",
+      "hidden",
     ]);
     expect(movesPrefix(pr)).toEqual(["pr", "owner/repo#42", "moves"]);
     expect(movesPrefix(pr, "snap-1")).toEqual(["pr", "owner/repo#42", "moves", "snap-1"]);
@@ -375,6 +384,18 @@ describe("Contract 1 hierarchical query key shapes", () => {
       "head",
       "base1",
       "head1",
+      "shown",
+    ]);
+    expect(moveComparisonKey(pr, "snap-1", "m1", "head", "base1", "head1", "hidden")).toEqual([
+      "pr",
+      "owner/repo#42",
+      "move-compare",
+      "snap-1",
+      "m1",
+      "head",
+      "base1",
+      "head1",
+      "hidden",
     ]);
     expect(movedSinceReviewKey(pr, "snap-1")).toEqual([
       "pr",
@@ -835,6 +856,16 @@ describe("key matchers", () => {
     expect(keyArea(identityQueryKey("owner/repo#42"))).toBe("identity");
     expect(keyArea(diffKey(pr, "snap-1", "head", "p.ts", 3, true))).toBe("diff");
     expect(keyArea(movesKey(pr, "snap-1", "head"))).toBe("moves");
+    expect(keyWhitespace(movesKey(pr, "snap-1", "head", "hidden"))).toBe("hidden");
+    expect(
+      keyWhitespace(moveComparisonKey(pr, "snap-1", "m1", "head", "base1", "head1", "hidden")),
+    ).toBe("hidden");
+    expect(decodeKeyIdentity(movesKey(pr, "snap-1", "head", "hidden")).hideWhitespace).toBe(true);
+    expect(decodeKeyIdentity(movesKey(pr, "snap-1", "head", "shown")).hideWhitespace).toBe(false);
+    expect(
+      decodeKeyIdentity(moveComparisonKey(pr, "snap-1", "m1", "head", "base1", "head1", "hidden"))
+        .hideWhitespace,
+    ).toBe(true);
     expect(keyArea(shapeKey(pr, "snap-1", "head", "h", false))).toBe("shape");
     expect(keyArea(bulkDiffKey(pr, "snap-1", "head", 3, false))).toBe("diff-bulk");
     expect(keyArea(bootKey())).toBe("boot");
@@ -2409,7 +2440,24 @@ describe("every decoder round-trips every accessor output", () => {
     {
       name: "movesKey",
       key: movesKey(pr, "snap-1", "head"),
-      expected: { family: "moves", prKey: "owner/repo#42", scope: "head", snapshotId: "snap-1" },
+      expected: {
+        family: "moves",
+        prKey: "owner/repo#42",
+        scope: "head",
+        snapshotId: "snap-1",
+        whitespace: "shown",
+      },
+    },
+    {
+      name: "movesKey(hidden)",
+      key: movesKey(pr, "snap-1", "head", "hidden"),
+      expected: {
+        family: "moves",
+        prKey: "owner/repo#42",
+        scope: "head",
+        snapshotId: "snap-1",
+        whitespace: "hidden",
+      },
     },
     {
       name: "moveComparisonKey",
@@ -2419,6 +2467,18 @@ describe("every decoder round-trips every accessor output", () => {
         prKey: "owner/repo#42",
         scope: "head",
         snapshotId: "snap-1",
+        whitespace: "shown",
+      },
+    },
+    {
+      name: "moveComparisonKey(hidden)",
+      key: moveComparisonKey(pr, "snap-1", "m1", "head", "b", "h", "hidden"),
+      expected: {
+        family: "move-compare",
+        prKey: "owner/repo#42",
+        scope: "head",
+        snapshotId: "snap-1",
+        whitespace: "hidden",
       },
     },
     {

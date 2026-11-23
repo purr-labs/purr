@@ -233,6 +233,54 @@ describe("usePurrEvents EventSource client", () => {
         exact: true,
       });
     });
+
+    // 4. Matching hidden-whitespace event invalidates the hidden variant
+    invalidateSpy.mockClear();
+    instance.emit("move-index-updated", {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      number: fixtureRef.number,
+      scope: "head",
+      base: "base-1111",
+      head: "head-2222",
+      mode: "hidden",
+    });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: movesKey(fixtureRef, "unbound", "head", "hidden"),
+        exact: true,
+      });
+    });
+
+    // 5. Concurrent hidden + shown events within the same coalesce window invalidate BOTH (neither clobbers the other)
+    invalidateSpy.mockClear();
+    instance.emit("move-index-updated", {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      number: fixtureRef.number,
+      scope: "head",
+      base: "base-1111",
+      head: "head-2222",
+      mode: "hidden",
+    });
+    instance.emit("move-index-updated", {
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      number: fixtureRef.number,
+      scope: "head",
+      base: "base-1111",
+      head: "head-2222",
+    });
+    await waitFor(() => {
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: movesKey(fixtureRef, "unbound", "head", "hidden"),
+        exact: true,
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: movesKey(fixtureRef, "unbound", "head", "shown"),
+        exact: true,
+      });
+    });
   });
 
   it("three checkpoint events in rapid succession produce ONE application, not three", async () => {

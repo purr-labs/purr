@@ -2185,7 +2185,7 @@ const STATUS_NAMES: Record<string, FileStatus> = {
  * `--name-status -z` emits `CODE\0path\0` per entry, and `R100\0old\0new\0` for
  * renames, so the token stream has to be walked with a cursor rather than mapped.
  */
-const parseNameStatus = (raw: string): FileChange[] => {
+export const parseNameStatus = (raw: string): FileChange[] => {
   const tokens = raw.split("\0").filter((token) => token !== "");
   const files: FileChange[] = [];
   let index = 0;

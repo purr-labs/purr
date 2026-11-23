@@ -101,6 +101,8 @@ matches remain ordinary diffs. Copies whose source is retained are not moves.
 Whole-file rename-only changes use Git's normal rename display. Purr does not
 infer semantic equivalence or track a block's historical provenance.
 
-Analysis runs outside the server's main request loop and is cached by repository
-and immutable revision pair. Large or binary inputs can be skipped; partial
+Analysis follows the active whitespace mode (`shown` vs. `hidden`, preserving
+significant indentation in languages such as Python and YAML), runs outside the
+server's main request loop, and is cached by repository, immutable revision
+pair, and whitespace mode. Large or binary inputs can be skipped; partial
 analysis and failures are shown explicitly. The ordinary diff remains available.

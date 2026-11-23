@@ -1282,6 +1282,150 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const firstAddRow = document.querySelector('tr[data-right-key="RIGHT:5"]');
     expect(moveBanners[0]?.nextElementSibling).toBe(firstAddRow);
   });
+
+  it("switches rendered move banners when hideWhitespace flips the hunk backbone between wrapped blocks and hoisted declarations", async () => {
+    const wrappedMoveShown: CodeMove = {
+      id: "m-wrapped-shown",
+      kind: "edited",
+      source: { path: "src/widget.ts", startLine: 2, endLine: 4 },
+      target: { path: "src/widget.ts", startLine: 9, endLine: 11 },
+    };
+    const hoistedMoveHidden: CodeMove = {
+      id: "m-hoisted-hidden",
+      kind: "exact",
+      source: { path: "src/widget.ts", startLine: 5, endLine: 7 },
+      target: { path: "src/widget.ts", startLine: 2, endLine: 4 },
+    };
+
+    const session = makeSession();
+    const client = renderDiffPaneWithMoves([wrappedMoveShown], "unified", session);
+
+    // Override shown diff (hideWhitespace: false) where lines 5..7 == 2..4 are context and 2..4 -> 9..11 changed
+    const shownDiffFile: DiffFile = {
+      path: "src/widget.ts",
+      oldPath: null,
+      oldBlob: "old-blob",
+      newBlob: "new-blob",
+      displayPath: "src/widget.ts",
+      status: "modified",
+      binary: false,
+      additions: 5,
+      deletions: 3,
+      hunks: [
+        {
+          header: "@@ -1,7 +1,12 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "function run() {" },
+            { type: "del", oldNumber: 2, newNumber: null, text: "  if (ready) {" },
+            { type: "del", oldNumber: 3, newNumber: null, text: "    work();" },
+            { type: "del", oldNumber: 4, newNumber: null, text: "  }" },
+            { type: "context", oldNumber: 5, newNumber: 2, text: "  const a = 1;" },
+            { type: "context", oldNumber: 6, newNumber: 3, text: "  const b = 2;" },
+            { type: "context", oldNumber: 7, newNumber: 4, text: "  const c = 3;" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "  try {" },
+            { type: "add", oldNumber: null, newNumber: 9, text: "    if (ready) {" },
+            { type: "add", oldNumber: null, newNumber: 10, text: "      work();" },
+            { type: "add", oldNumber: null, newNumber: 11, text: "    }" },
+            { type: "add", oldNumber: null, newNumber: 12, text: "  } catch {}" },
+          ],
+        },
+      ],
+    };
+
+    // Hidden diff (hideWhitespace: true) flips backbone: 2..4 == 9..11 become context and 5..7 -> 2..4 become del/add
+    const hiddenDiffFile: DiffFile = {
+      ...shownDiffFile,
+      whitespace: "hidden",
+      additions: 5,
+      deletions: 3,
+      hunks: [
+        {
+          header: "@@ -1,7 +1,12 @@",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "function run() {" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "  const a = 1;" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "  const b = 2;" },
+            { type: "add", oldNumber: null, newNumber: 4, text: "  const c = 3;" },
+            { type: "add", oldNumber: null, newNumber: 8, text: "  try {" },
+            { type: "context", oldNumber: 2, newNumber: 9, text: "    if (ready) {" },
+            { type: "context", oldNumber: 3, newNumber: 10, text: "      work();" },
+            { type: "context", oldNumber: 4, newNumber: 11, text: "    }" },
+            { type: "del", oldNumber: 5, newNumber: null, text: "  const a = 1;" },
+            { type: "del", oldNumber: 6, newNumber: null, text: "  const b = 2;" },
+            { type: "del", oldNumber: 7, newNumber: null, text: "  const c = 3;" },
+            { type: "add", oldNumber: null, newNumber: 12, text: "  } catch {}" },
+          ],
+        },
+      ],
+    };
+
+    act(() => {
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
+        diffAt(client, "head", {
+          files: [shownDiffFile],
+          revs: { left: session.base, right: session.head },
+          whitespaceOnly: false,
+        }),
+      );
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+        diffAt(client, "head", {
+          files: [hiddenDiffFile],
+          revs: { left: session.base, right: session.head },
+          whitespaceOnly: false,
+        }),
+      );
+      client.setQueryData(
+        movesKey(fixtureRef, "unbound", "head", "hidden"),
+        tagMovesResponse(
+          {
+            base: session.base,
+            head: session.head,
+            moves: [hoistedMoveHidden],
+            limited: false,
+            complete: true,
+            skippedFiles: 0,
+            skippedPaths: [],
+          },
+          2,
+        ),
+      );
+      client.setQueryData(
+        marksKey(fixtureRef, "unbound", "head", "hidden"),
+        makeMarks({}, { base: session.base, head: session.head }),
+      );
+    });
+
+    // 1. With hideWhitespace: false, wrapped blocks show as "Moved with changes"
+    await waitFor(() => {
+      expect(
+        document.querySelectorAll('tr[data-move-marker-row][data-move-id="m-wrapped-shown"]')
+          .length,
+      ).toBe(2);
+    });
+    expect(screen.getAllByText("Moved with changes").length).toBe(2);
+
+    // 2. Toggle hideWhitespace: true -> hoisted const block shows as "Moved unchanged"
+    act(() => {
+      useUi.setState({ hideWhitespace: true });
+    });
+
+    await waitFor(() => {
+      expect(
+        document.querySelectorAll('tr[data-move-marker-row][data-move-id="m-hoisted-hidden"]')
+          .length,
+      ).toBe(2);
+    });
+    expect(
+      document.querySelectorAll('tr[data-move-marker-row][data-move-id="m-wrapped-shown"]').length,
+    ).toBe(0);
+    expect(screen.getAllByText("Moved unchanged").length).toBe(2);
+  });
 });
 
 // Transient query failures settle after the native quick retries.

@@ -24,6 +24,7 @@ import {
   type PrRefPayload,
   type RangeViewPayload,
   type SessionPayload,
+  type WhitespaceMode,
 } from "@purr/api-types";
 import { sameScope } from "@purr/scope";
 import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../actions.ts";
@@ -107,7 +108,7 @@ export const COALESCE_WINDOW_MS = 50;
 
 interface CoalescingState {
   coalesceTimer: ReturnType<typeof setTimeout> | null;
-  pendingInvalidation: (() => void) | null;
+  pendingMoveActions: Map<string, () => void>;
   annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null;
   pendingAnnotationPrs: Map<string, PrRefPayload>;
   recordsCoalesceTimer: ReturnType<typeof setTimeout> | null;
@@ -117,7 +118,7 @@ interface CoalescingState {
 
 const coalescing: CoalescingState = {
   coalesceTimer: null,
-  pendingInvalidation: null,
+  pendingMoveActions: new Map(),
   annotationsCoalesceTimer: null,
   pendingAnnotationPrs: new Map(),
   recordsCoalesceTimer: null,
@@ -133,7 +134,7 @@ export const resetEventsCoalescingForTests = (): void => {
     clearTimeout(s.coalesceTimer);
     s.coalesceTimer = null;
   }
-  s.pendingInvalidation = null;
+  s.pendingMoveActions.clear();
   if (s.annotationsCoalesceTimer !== null) {
     clearTimeout(s.annotationsCoalesceTimer);
     s.annotationsCoalesceTimer = null;
@@ -165,6 +166,16 @@ const parseEvent = <T>(schema: { parse: (input: unknown) => T }, data: string): 
  * Validates payload against the shared zod schema, verifies scope match via sameScope,
  * coalesces rapid bursts and invalidates the moves query so it refetches.
  */
+const scheduleMoveCoalesceFlush = (s: CoalescingState): void => {
+  if (s.coalesceTimer !== null) clearTimeout(s.coalesceTimer);
+  s.coalesceTimer = setTimeout(() => {
+    s.coalesceTimer = null;
+    const actions = Array.from(s.pendingMoveActions.values());
+    s.pendingMoveActions.clear();
+    for (const run of actions) run();
+  }, COALESCE_WINDOW_MS);
+};
+
 export const handleMoveIndexUpdated = (data: string): boolean => {
   const payload = parseEvent(moveIndexUpdatedEventSchema, data);
   if (!payload) return false;
@@ -180,7 +191,7 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
     if (!commitMatches) return false;
     const { owner, repo, oid } = activeCommit;
     const s = getCoalescingState();
-    s.pendingInvalidation = () => {
+    s.pendingMoveActions.set(`repo:${owner}/${repo}@${oid}`, () => {
       void queryClient.invalidateQueries({ queryKey: repoMovesPrefix(owner, repo, oid) });
       if (
         queryClient
@@ -189,14 +200,8 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
       ) {
         void queryClient.invalidateQueries({ queryKey: repoSymbolsPrefix(owner, repo, oid) });
       }
-    };
-    if (s.coalesceTimer !== null) clearTimeout(s.coalesceTimer);
-    s.coalesceTimer = setTimeout(() => {
-      s.coalesceTimer = null;
-      const inv = s.pendingInvalidation;
-      s.pendingInvalidation = null;
-      inv?.();
-    }, COALESCE_WINDOW_MS);
+    });
+    scheduleMoveCoalesceFlush(s);
     return true;
   }
   if (!pr) return false;
@@ -214,45 +219,46 @@ export const handleMoveIndexUpdated = (data: string): boolean => {
   }
 
   const snapshotId = session?.snapshotId ?? "unbound";
+  const eventWs: WhitespaceMode = payload.mode ?? "shown";
+  const prId = `${pr.owner}/${pr.repo}#${pr.number}`;
   const s = getCoalescingState();
-  s.pendingInvalidation = () => {
-    if (scopeMatches) {
+
+  if (scopeMatches) {
+    const targetPr = pr;
+    const targetScope = scope;
+    s.pendingMoveActions.set(`pr:${prId}:${snapshotId}:${targetScope}:${eventWs}`, () => {
       void queryClient.invalidateQueries({
-        queryKey: movesQuery(pr, snapshotId, scope).queryKey,
+        queryKey: movesQuery(targetPr, snapshotId, targetScope, eventWs).queryKey,
         exact: true,
       });
       if (
         queryClient
           .getQueryCache()
-          .find({ queryKey: symbolsPrefix(pr, snapshotId, scope), exact: false }) !== undefined
+          .find({ queryKey: symbolsPrefix(targetPr, snapshotId, targetScope), exact: false }) !==
+        undefined
       ) {
         void queryClient.invalidateQueries({
-          queryKey: symbolsPrefix(pr, snapshotId, scope),
+          queryKey: symbolsPrefix(targetPr, snapshotId, targetScope),
         });
       }
-    }
-    if (
-      isHeadScope &&
-      queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined
-    ) {
-      void queryClient.invalidateQueries({
-        queryKey: movedSinceReviewQuery(pr, snapshotId).queryKey,
-        exact: true,
-      });
-    }
-  };
-
-  if (s.coalesceTimer !== null) {
-    clearTimeout(s.coalesceTimer);
+    });
   }
 
-  s.coalesceTimer = setTimeout(() => {
-    s.coalesceTimer = null;
-    const inv = s.pendingInvalidation;
-    s.pendingInvalidation = null;
-    inv?.();
-  }, COALESCE_WINDOW_MS);
+  if (isHeadScope) {
+    const targetPr = pr;
+    s.pendingMoveActions.set(`since:${prId}:${snapshotId}`, () => {
+      if (
+        queryClient.getQueryData(movedSinceReviewQuery(targetPr, snapshotId).queryKey) !== undefined
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: movedSinceReviewQuery(targetPr, snapshotId).queryKey,
+          exact: true,
+        });
+      }
+    });
+  }
 
+  scheduleMoveCoalesceFlush(s);
   return true;
 };
 
@@ -720,7 +726,7 @@ export const handleEventsOpen = (reconnect = true): void => {
       predicate: (query) => isArea(query.queryKey, "dependency-changes"),
     });
   }
-  const { activeCommit, pr, scope, tabs } = useUi.getState();
+  const { activeCommit, hideWhitespace, pr, scope, tabs } = useUi.getState();
   if (activeCommit) {
     void queryClient.invalidateQueries({
       queryKey: repoMovesPrefix(activeCommit.owner, activeCommit.repo, activeCommit.oid),
@@ -746,8 +752,9 @@ export const handleEventsOpen = (reconnect = true): void => {
     const session = getSessionData(pr);
     if (!session) return;
     const snapshotId = session.snapshotId ?? "unbound";
+    const ws: WhitespaceMode = hideWhitespace ? "hidden" : "shown";
     void queryClient.invalidateQueries({
-      queryKey: movesQuery(pr, snapshotId, scope).queryKey,
+      queryKey: movesQuery(pr, snapshotId, scope, ws).queryKey,
       exact: true,
     });
     if (queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined) {

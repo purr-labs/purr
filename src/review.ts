@@ -42,7 +42,12 @@ import type {
 } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
-import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
+import {
+  byDiffPath,
+  crossingRenames,
+  hiddenWhitespacePlan,
+  whitespaceSignificant,
+} from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
@@ -2538,27 +2543,6 @@ export const resolveDiffPaths = async (
   return [path];
 };
 
-/** Git's own file order: by path, a deleted file by its old path. */
-const byPath = (a: DiffFile, b: DiffFile): number => {
-  const left = a.path ?? a.oldPath ?? "";
-  const right = b.path ?? b.oldPath ?? "";
-  return left < right ? -1 : left > right ? 1 : 0;
-};
-
-/** Renames whose two names fall on different sides of whitespace.ts's rule, as [oldPath, path]. */
-const crossingRenames = (files: Iterable<RenameEntry>): string[][] => {
-  const seen = new Set<string>();
-  const crossing: string[][] = [];
-  for (const file of files) {
-    if (!file.oldPath || file.oldPath === file.path || seen.has(file.path)) continue;
-    seen.add(file.path);
-    if (whitespaceSignificant(file.oldPath) !== whitespaceSignificant(file.path)) {
-      crossing.push([file.oldPath, file.path]);
-    }
-  }
-  return crossing;
-};
-
 /** The scope's renames between the two whitespace sides; only asked for while hiding whitespace. */
 const crossingIn = async (
   session: Session,
@@ -2610,18 +2594,15 @@ const diffFiles = async (
   if (hide !== true) return run(groups?.flat(), false);
   const significant = groups?.filter((names) => names.some(whitespaceSignificant));
   const other = groups?.filter((names) => !names.some(whitespaceSignificant));
-  const moved = crossing.flat();
+  const plan = hiddenWhitespacePlan(crossing);
   const [hidden, kept] = await Promise.all([
     other === undefined
-      ? run(undefined, true, [
-          ...OTHER_PATHSPECS,
-          ...moved.map((name) => `:(exclude,literal)${name}`),
-        ])
+      ? run(undefined, true, plan.hiddenPathspecs)
       : other.length > 0
         ? run(other.flat(), true)
         : [],
     significant === undefined
-      ? run(moved, "eol", SIGNIFICANT_PATHSPECS)
+      ? run(plan.keptPaths, "eol", plan.keptPathspecs)
       : significant.length > 0
         ? run(significant.flat(), "eol")
         : [],
@@ -2630,7 +2611,7 @@ const diffFiles = async (
     ...hidden.map((file): DiffFile => ({ ...file, whitespace: "hidden" })),
     ...kept.map((file): DiffFile => ({ ...file, whitespace: "indentation" })),
   ];
-  return tagged.toSorted(byPath);
+  return tagged.toSorted(byDiffPath);
 };
 
 /**

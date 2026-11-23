@@ -134,7 +134,8 @@ const renderPane = (
   client.setQueryData(sessionKey(fixtureRef), payload);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
-  client.setQueryData(movesKey(fixtureRef, "unbound", scope), {
+  const ws = useUi.getState().hideWhitespace ? "hidden" : "shown";
+  client.setQueryData(movesKey(fixtureRef, "unbound", scope, ws), {
     base: payload.base,
     head: payload.head,
     moves: [],
@@ -719,7 +720,8 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
     const blocks = straddling("unified");
     const revs = makeSession();
     act(() => {
-      lastClient!.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
+      const ws = useUi.getState().hideWhitespace ? "hidden" : "shown";
+      lastClient!.setQueryData(movesKey(fixtureRef, "unbound", "head", ws), {
         base: revs.base,
         head: revs.head,
         moves: [

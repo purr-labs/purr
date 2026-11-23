@@ -86,14 +86,15 @@ const renderComparison = (
     }
   }
 
+  const ws = useUi.getState().hideWhitespace ? "hidden" : "shown";
   if (comparisonData) {
     client.setQueryData(
-      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead),
+      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead, ws),
       comparisonData,
     );
   } else if (isError) {
     client.setQueryDefaults(
-      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead),
+      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead, ws),
       {
         queryFn: () => Promise.reject(new Error("Stale revisions")),
         retry: false,
@@ -2968,6 +2969,47 @@ describe("MoveComparison", () => {
       ].map((el) => el.textContent);
       expect(leftMarks294).toEqual(["shown"]);
       expect(rightMarks294).toEqual(["files"]);
+    });
+
+    it("closes cleanly when another window flips whitespace mode and the open move returns 404 in the new mode", async () => {
+      const move: CodeMove = {
+        id: "m-shown-only",
+        kind: "edited",
+        source: { path: "src/runner.ts", startLine: 2, endLine: 4 },
+        target: { path: "src/runner.ts", startLine: 12, endLine: 14 },
+      };
+      const comparison: MoveComparisonResponse = {
+        base: "base1",
+        head: "head1",
+        move,
+        sourceLines: ["  if (ready) {", "    stepA();", "  }"],
+        targetLines: ["    if (ready) {", "      stepA();", "    }"],
+      };
+
+      resetUi({ scope: "head", path: "src/runner.ts", hideWhitespace: false, booted: true });
+      const { onClose } = renderComparison(move, comparison);
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Stub fetch so `/moves/compare?ws=hide` returns HTTP 404 (move does not exist under -w)
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(JSON.stringify({ error: "move not found: m-shown-only" }), {
+              status: 404,
+              headers: { "Content-Type": "application/json" },
+            }),
+        ),
+      );
+
+      // Simulate another window broadcasting whitespace-mode: "hidden"
+      act(() => {
+        useUi.setState({ hideWhitespace: true });
+      });
+
+      await waitFor(() => {
+        expect(onClose).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

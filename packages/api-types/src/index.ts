@@ -3844,6 +3844,8 @@ export interface MoveIndexUpdatedEvent {
   base: string;
   /** Resolved head oid of the scope whose index changed. Diagnostic, not for matching. */
   head: string;
+  /** Whitespace mode of the updated move index; omitted when `"shown"`. */
+  mode?: WhitespaceMode;
 }
 
 /**
@@ -4011,6 +4013,7 @@ export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.o
   scope: z.string(),
   base: z.string(),
   head: z.string(),
+  mode: z.enum(["shown", "hidden"]).optional(),
 });
 
 export const MoveIndexUpdatedEventSchema = moveIndexUpdatedEventSchema;

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { MovesResponse } from "@purr/api-types";
+import type { MovesResponse, WhitespaceMode } from "@purr/api-types";
 import {
   defaultDiskCacheDeps,
   sweepCacheDir,
@@ -37,7 +37,7 @@ export const normalizeRepoKey = (repo: string): string => {
 
 /**
  * Resolves the cache file path:
- * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>].json
+ * PURR_CACHE_DIR/moves/<repo>/<base>-<head>-<detectorVersion>[-<outlineVersion>][-ws-hidden].json
  */
 export const getMoveCacheFilePath = (
   repo: string,
@@ -46,14 +46,16 @@ export const getMoveCacheFilePath = (
   detectorVersion: string = DETECTOR_VERSION,
   deps: MoveCacheDeps = defaultMoveCacheDeps,
   outlineVersion?: string,
+  whitespaceMode: WhitespaceMode = "shown",
 ): string => {
   const repoSegments = normalizeRepoKey(repo).split(/[/\\]+/);
   const versionKey = outlineVersion ? `${detectorVersion}-${outlineVersion}` : detectorVersion;
+  const modeSuffix = whitespaceMode === "hidden" ? "-ws-hidden" : "";
   return join(
     deps.cacheDir(),
     "moves",
     ...repoSegments,
-    `${baseRev}-${headRev}-${versionKey}.json`,
+    `${baseRev}-${headRev}-${versionKey}${modeSuffix}.json`,
   );
 };
 
@@ -107,6 +109,7 @@ export class MoveCache {
     baseRev: string,
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
+    whitespaceMode: WhitespaceMode = "shown",
   ): MovesResponse | null {
     try {
       const filePath = getMoveCacheFilePath(
@@ -116,6 +119,7 @@ export class MoveCache {
         detectorVersion,
         this.deps,
         this.outlineVersion,
+        whitespaceMode,
       );
       if (!this.deps.existsSync(filePath)) {
         return null;
@@ -152,6 +156,7 @@ export class MoveCache {
     headRev: string,
     detectorVersion: string = DETECTOR_VERSION,
     entry: MovesResponse & { seq?: number },
+    whitespaceMode: WhitespaceMode = "shown",
   ): boolean {
     try {
       const filePath = getMoveCacheFilePath(
@@ -161,6 +166,7 @@ export class MoveCache {
         detectorVersion,
         this.deps,
         this.outlineVersion,
+        whitespaceMode,
       );
 
       // Monotonic sequence check against existing on-disk entry

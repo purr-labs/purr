@@ -13,6 +13,7 @@ import type {
   MoveComparisonResponse,
   MoveIndexUpdatedEvent,
   MovesResponse,
+  WhitespaceMode,
 } from "@purr/api-types";
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
 import { MoveCache } from "./moveCache.ts";
@@ -94,6 +95,7 @@ export interface DetectMovesScopeOptions {
   repoDir: string;
   baseRev: string;
   headRev: string;
+  whitespaceMode?: WhitespaceMode;
   prRef?: { owner: string; repo: string; number: number };
   repo?: string;
   options?: MoveDetectionOptions & {
@@ -120,6 +122,7 @@ export interface CompareMoveOptions {
   id: string;
   expectedBase: string;
   expectedHead: string;
+  whitespaceMode?: WhitespaceMode;
   prRef?: { owner: string; repo: string; number: number };
   notify?: boolean;
 }
@@ -335,12 +338,14 @@ export class MoveService {
     baseRev: string,
     headRev: string,
     options?: MoveDetectionOptions & { maxFiles?: number },
+    whitespaceMode: WhitespaceMode = "shown",
   ): string {
     const optionsKey = options ? JSON.stringify(options, Object.keys(options).toSorted()) : "";
     const versionKey = this.outlineVersion
       ? `${DETECTOR_VERSION}-${this.outlineVersion}`
       : DETECTOR_VERSION;
-    return `${repoDir}::${baseRev}::${headRev}::${versionKey}::${optionsKey}`;
+    const modeKey = whitespaceMode === "hidden" ? "::ws-hidden" : "";
+    return `${repoDir}::${baseRev}::${headRev}::${versionKey}${modeKey}::${optionsKey}`;
   }
 
   private async resolveRepoName(
@@ -480,6 +485,7 @@ export class MoveService {
             repoDir: task.options.repoDir,
             baseRev: task.options.baseRev,
             headRev: task.options.headRev,
+            ...(task.options.whitespaceMode === "hidden" ? { whitespaceMode: "hidden" } : {}),
             options: task.detectOptions,
           };
           // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
@@ -552,6 +558,7 @@ export class MoveService {
           repoDir: options.repoDir,
           baseRev: options.baseRev,
           headRev: options.headRev,
+          ...(options.whitespaceMode === "hidden" ? { whitespaceMode: "hidden" } : {}),
           options: detectOptions,
         };
         // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
@@ -851,6 +858,7 @@ export class MoveService {
             repoDir: options.repoDir,
             baseRev: options.baseRev,
             headRev: options.headRev,
+            ...(options.whitespaceMode === "hidden" ? { whitespaceMode: "hidden" } : {}),
             options: detectOptions,
             ...(outlines ? { outlines } : {}),
           };
@@ -966,10 +974,17 @@ export class MoveService {
 
     // 2. Persist to on-disk cache (tagged complete: false, enforcing sequence monotonicity)
     if (!this.hasCustomOptions(options.options)) {
-      this.moveCache.write(repo, options.baseRev, options.headRev, DETECTOR_VERSION, {
-        ...partialResponse,
-        seq,
-      });
+      this.moveCache.write(
+        repo,
+        options.baseRev,
+        options.headRev,
+        DETECTOR_VERSION,
+        {
+          ...partialResponse,
+          seq,
+        },
+        options.whitespaceMode ?? "shown",
+      );
     }
 
     // 3. Publish move-index-updated event with burst coalescing (respecting notify: false)
@@ -990,6 +1005,7 @@ export class MoveService {
       scope: options.scopeParam ?? "head",
       base: options.baseRev,
       head: options.headRev,
+      ...(options.whitespaceMode === "hidden" ? { mode: "hidden" } : {}),
     };
 
     this.pendingProgressEvent = {
@@ -1119,7 +1135,13 @@ export class MoveService {
 
     // Check if on-disk cache already has complete result (only for canonical options)
     if (!isCustom) {
-      const disk = this.moveCache.read(repo, options.baseRev, options.headRev, DETECTOR_VERSION);
+      const disk = this.moveCache.read(
+        repo,
+        options.baseRev,
+        options.headRev,
+        DETECTOR_VERSION,
+        options.whitespaceMode ?? "shown",
+      );
       if (disk?.complete) {
         this.setMemoryCache(cacheKey, disk);
         return;
@@ -1187,10 +1209,17 @@ export class MoveService {
 
       // 2. Update on-disk cache with complete: true (only for canonical options)
       if (!this.hasCustomOptions(options.options)) {
-        this.moveCache.write(repo, options.baseRev, options.headRev, DETECTOR_VERSION, {
-          ...finalResponse,
-          seq,
-        });
+        this.moveCache.write(
+          repo,
+          options.baseRev,
+          options.headRev,
+          DETECTOR_VERSION,
+          {
+            ...finalResponse,
+            seq,
+          },
+          options.whitespaceMode ?? "shown",
+        );
       }
 
       // 3. Cancel any pending progress notification and publish final event if notify !== false
@@ -1210,6 +1239,7 @@ export class MoveService {
           scope: options.scopeParam ?? "head",
           base: options.baseRev,
           head: options.headRev,
+          ...(options.whitespaceMode === "hidden" ? { mode: "hidden" } : {}),
         };
 
         this.emitEvent(event, options.publish);
@@ -1244,12 +1274,14 @@ export class MoveService {
       throw new Error("MoveService terminated");
     }
 
+    const whitespaceMode = options.whitespaceMode ?? "shown";
     const repo = await this.resolveRepoName(options.repoDir, options.repo, options.prRef);
     const key = this.getCacheKey(
       options.repoDir,
       options.baseRev,
       options.headRev,
       options.options,
+      whitespaceMode,
     );
 
     // 1. Check in-memory bounded cache
@@ -1270,6 +1302,7 @@ export class MoveService {
         options.baseRev,
         options.headRev,
         DETECTOR_VERSION,
+        whitespaceMode,
       );
       if (diskEntry) {
         const diskSeq =
@@ -1326,10 +1359,17 @@ export class MoveService {
 
         // Persist tagged incomplete result to disk (only for canonical options)
         if (!isCustom) {
-          this.moveCache.write(repo, options.baseRev, options.headRev, DETECTOR_VERSION, {
-            ...phaseAResponse,
-            seq,
-          });
+          this.moveCache.write(
+            repo,
+            options.baseRev,
+            options.headRev,
+            DETECTOR_VERSION,
+            {
+              ...phaseAResponse,
+              seq,
+            },
+            whitespaceMode,
+          );
         }
 
         // Schedule Phase B on dedicated background worker
@@ -1367,6 +1407,7 @@ export class MoveService {
       repoDir: options.repoDir,
       baseRev: options.baseRev,
       headRev: options.headRev,
+      ...(options.whitespaceMode ? { whitespaceMode: options.whitespaceMode } : {}),
       ...(options.prRef ? { prRef: options.prRef } : {}),
       ...(options.notify !== undefined ? { notify: options.notify } : {}),
     });
@@ -1449,17 +1490,31 @@ export class MoveService {
       repoDir: string;
       baseRev: string;
       headRev: string;
+      whitespaceMode?: WhitespaceMode;
     },
     options?: { allowIncomplete?: boolean },
   ): Promise<MovesResponse | null> {
     const allowIncomplete = options?.allowIncomplete === true;
-    const key = this.getCacheKey(pair.repoDir, pair.baseRev, pair.headRev);
+    const whitespaceMode = pair.whitespaceMode ?? "shown";
+    const key = this.getCacheKey(
+      pair.repoDir,
+      pair.baseRev,
+      pair.headRev,
+      undefined,
+      whitespaceMode,
+    );
     const mem = this.cache.peek(key)?.value;
     if (mem && (allowIncomplete || mem.complete)) {
       return mem;
     }
     const repo = await this.resolveRepoName(pair.repoDir);
-    const disk = this.moveCache.read(repo, pair.baseRev, pair.headRev, DETECTOR_VERSION);
+    const disk = this.moveCache.read(
+      repo,
+      pair.baseRev,
+      pair.headRev,
+      DETECTOR_VERSION,
+      whitespaceMode,
+    );
     if (disk && (allowIncomplete || disk.complete)) {
       const diskSeq = "seq" in disk && typeof disk.seq === "number" ? disk.seq : undefined;
       this.setMemoryCache(key, disk, diskSeq);

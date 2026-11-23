@@ -322,7 +322,7 @@ describe("query keys (movesKey)", () => {
     // Stable and canonicalized across renders
     expect(headKey1).toEqual(headKey2);
     expect(headKey1).toEqual(headKey3);
-    expect(headKey1).toEqual(["pr", "octo/purr#7", "moves", "snap-1", "head"]);
+    expect(headKey1).toEqual(["pr", "octo/purr#7", "moves", "snap-1", "head", "shown"]);
 
     // Distinct per scope
     const commitScope = "c".repeat(40);
@@ -333,9 +333,9 @@ describe("query keys (movesKey)", () => {
     const rangeKey = movesKey(ref, "snap-1", rangeScope);
     const sinceKey = movesKey(ref, "snap-1", sinceScope);
 
-    expect(commitKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", commitScope]);
-    expect(rangeKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", rangeScope]);
-    expect(sinceKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", sinceScope]);
+    expect(commitKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", commitScope, "shown"]);
+    expect(rangeKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", rangeScope, "shown"]);
+    expect(sinceKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", sinceScope, "shown"]);
 
     const allKeys = [headKey1, commitKey, rangeKey, sinceKey].map((k) => k.join("/"));
     const distinctKeys = new Set(allKeys);

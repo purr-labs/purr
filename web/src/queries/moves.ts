@@ -6,6 +6,7 @@ import type {
   MovedSinceReviewPayload,
   MovesResponse,
   PrRefPayload,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { api, DiscardedResponseError, isOwnerChanged } from "../api.ts";
 import { DiffSurfaceContext } from "../lib/diffSurface.ts";
@@ -52,21 +53,24 @@ export const movesQuery = (
   ref: PrRefPayload,
   snapshotId: string,
   scope: string,
+  ws: WhitespaceMode = "shown",
 ): QueryDef<MovesResponse, DefaultError, ReturnType<typeof movesKey>> => {
   const scopeKey = canonicalScope(scope);
+  const mode: WhitespaceMode = ws ?? "shown";
   return defineQuery({
     class: "resolution",
     account: "local",
     route: "GET moves",
     snapshotId,
-    queryKey: movesKey(ref, snapshotId, scopeKey),
+    queryKey: movesKey(ref, snapshotId, scopeKey, mode),
     retry: movesRetry,
     terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
     queryFn: async (): Promise<MovesResponse> => {
       const params = new URLSearchParams();
       setCommitScope(params, scope);
+      if (mode === "hidden") params.set("ws", "hide");
       const query = params.toString();
-      const seq = nextMovesRequestSeq(scopeKey);
+      const seq = nextMovesRequestSeq(`${scopeKey}\0${mode}`);
       const res = await snapshotApi<MovesResponse>(
         ref,
         `${prPath(ref)}/moves${query ? `?${query}` : ""}`,
@@ -84,19 +88,22 @@ export const moveComparisonQuery = (
   scope: string,
   base: string,
   head: string,
-): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof moveComparisonKey>> =>
-  defineQuery({
+  ws: WhitespaceMode = "shown",
+): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof moveComparisonKey>> => {
+  const mode: WhitespaceMode = ws ?? "shown";
+  return defineQuery({
     class: "resolution",
     account: "local",
     route: "GET moves/compare",
     snapshotId,
-    queryKey: moveComparisonKey(ref, snapshotId, id, scope, base, head),
+    queryKey: moveComparisonKey(ref, snapshotId, id, scope, base, head, mode),
     retry: false,
     queryFn: (): Promise<MoveComparisonResponse> => {
       const params = new URLSearchParams({ id });
       if (base) params.set("base", base);
       if (head) params.set("head", head);
       setCommitScope(params, scope);
+      if (mode === "hidden") params.set("ws", "hide");
       return snapshotApi<MoveComparisonResponse>(
         ref,
         `${prPath(ref)}/moves/compare?${params}`,
@@ -104,6 +111,7 @@ export const moveComparisonQuery = (
       );
     },
   });
+};
 
 export const movedSinceReviewQuery = (
   ref: PrRefPayload,
@@ -160,11 +168,13 @@ export const repoMovesQuery = (
   repo: string,
   oid: string,
   parent = "first",
-): QueryDef<MovesResponse, DefaultError, ReturnType<typeof repoMovesKey>> =>
-  defineQuery({
+  ws: WhitespaceMode = "shown",
+): QueryDef<MovesResponse, DefaultError, ReturnType<typeof repoMovesKey>> => {
+  const mode: WhitespaceMode = ws ?? "shown";
+  return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMovesKey(owner, repo, oid, parent),
+    queryKey: repoMovesKey(owner, repo, oid, parent, mode),
     staleTime: 5 * 60_000,
     // Phase A returns `complete: false` while Phase B finishes in the background worker;
     // SSE `move-index-updated` pushes completion immediately, and this short interval
@@ -175,8 +185,9 @@ export const repoMovesQuery = (
     queryFn: async (): Promise<MovesResponse> => {
       const params = new URLSearchParams();
       if (parent && parent !== "first") params.set("parent", parent);
+      if (mode === "hidden") params.set("ws", "hide");
       const qs = params.toString();
-      const scopeKey = `commit:${owner}/${repo}@${oid}^${parent}`;
+      const scopeKey = `commit:${owner}/${repo}@${oid}^${parent}\0${mode}`;
       const seq = nextMovesRequestSeq(scopeKey);
       const res = await api<MovesResponse>(
         `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves${qs ? `?${qs}` : ""}`,
@@ -184,6 +195,7 @@ export const repoMovesQuery = (
       return tagMovesResponse(res, seq);
     },
   });
+};
 
 export const repoMoveComparisonQuery = (
   owner: string,
@@ -193,21 +205,25 @@ export const repoMoveComparisonQuery = (
   base: string,
   head: string,
   parent = "first",
-): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof repoMoveComparisonKey>> =>
-  defineQuery({
+  ws: WhitespaceMode = "shown",
+): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof repoMoveComparisonKey>> => {
+  const mode: WhitespaceMode = ws ?? "shown";
+  return defineQuery({
     class: "resolution",
     account: "local",
-    queryKey: repoMoveComparisonKey(owner, repo, oid, id, base, head, parent),
+    queryKey: repoMoveComparisonKey(owner, repo, oid, id, base, head, parent, mode),
     staleTime: 5 * 60_000,
     retry: false,
     queryFn: (): Promise<MoveComparisonResponse> => {
       const params = new URLSearchParams({ id, base, head });
       if (parent && parent !== "first") params.set("parent", parent);
+      if (mode === "hidden") params.set("ws", "hide");
       return api<MoveComparisonResponse>(
         `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(oid)}/moves/compare?${params}`,
       );
     },
   });
+};
 
 export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<MovesResponse> => {
   const surface = useContext(DiffSurfaceContext);
@@ -216,6 +232,8 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const booted = useUi((state) => state.booted);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const ws: WhitespaceMode = hideWhitespace ? "hidden" : "shown";
   const isEnabled = options.enabled ?? true;
   const snapshotOptions = useMemo(
     () => ({ enabled: isEnabled && commitTarget === null }),
@@ -238,18 +256,18 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
   const optionsResult = useMemo(() => {
     if (hasCommitIdentity) {
       return {
-        ...repoMovesQuery(commitOwner, commitRepo, commitOid, commitParent),
+        ...repoMovesQuery(commitOwner, commitRepo, commitOid, commitParent, ws),
         enabled: isEnabled,
       };
     }
     if (hasPrIdentity && pr !== null && snapshotId !== undefined) {
       return {
-        ...movesQuery(pr, snapshotId, scope),
+        ...movesQuery(pr, snapshotId, scope, ws),
         enabled: isEnabled,
       };
     }
     return {
-      queryKey: movesDisabledKey(snapshotId, scope),
+      queryKey: movesDisabledKey(snapshotId, scope, ws),
       queryFn: (): Promise<MovesResponse> => Promise.reject(new Error("no moves query")),
       enabled: false,
     };
@@ -265,6 +283,7 @@ export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<Mo
     pr?.number,
     snapshotId,
     scope,
+    ws,
     isEnabled,
   ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -282,6 +301,8 @@ export const useMoveComparison = (
   const pr = useUi((state) => state.pr);
   const scope = useUi((state) => state.scope);
   const booted = useUi((state) => state.booted);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const ws: WhitespaceMode = hideWhitespace ? "hidden" : "shown";
   const base = expectedBase && expectedBase.length > 0 ? expectedBase : undefined;
   const head = expectedHead && expectedHead.length > 0 ? expectedHead : undefined;
   const snapshotOptions = useMemo(() => ({ enabled: commitTarget === null }), [commitTarget]);
@@ -316,13 +337,14 @@ export const useMoveComparison = (
           base,
           head,
           commitParent,
+          ws,
         ),
         enabled: true,
       };
     }
     if (isPrEnabled && pr !== null && snapshotId !== undefined && id && base && head) {
       return {
-        ...moveComparisonQuery(pr, snapshotId, id, scope, base, head),
+        ...moveComparisonQuery(pr, snapshotId, id, scope, base, head, ws),
         enabled: true,
       };
     }
@@ -346,6 +368,7 @@ export const useMoveComparison = (
     scope,
     base,
     head,
+    ws,
   ]);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return useQuery(optionsResult as any);
