@@ -16,7 +16,7 @@ use tauri::menu::{
     PredefinedMenuItem, Submenu,
 };
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
-use tauri_plugin_opener::open_path;
+use tauri_plugin_opener::{open_path, OpenerExt};
 
 /// A custom menu item: the id its event arrives under, its label, and its
 /// accelerator. All accelerators live here.
@@ -80,9 +80,24 @@ const CHECK_UPDATES: Item = Item {
     label: "Check for Updates\u{2026}",
     accelerator: None,
 };
+const LICENSE_AGREEMENT: Item = Item {
+    id: "license-agreement",
+    label: "License Agreement",
+    accelerator: None,
+};
+const PRIVACY_NOTICE: Item = Item {
+    id: "privacy-notice",
+    label: "Privacy Notice",
+    accelerator: None,
+};
+const THIRD_PARTY_NOTICES: Item = Item {
+    id: "third-party-notices",
+    label: "Third-Party Notices",
+    accelerator: None,
+};
 
 #[cfg(test)]
-const ALL: [&Item; 10] = [
+const ALL: [&Item; 13] = [
     &QUIT,
     &RELOAD,
     &ACTUAL_SIZE,
@@ -93,6 +108,9 @@ const ALL: [&Item; 10] = [
     &MAXIMIZE,
     &SHOW_LOGS,
     &CHECK_UPDATES,
+    &LICENSE_AGREEMENT,
+    &PRIVACY_NOTICE,
+    &THIRD_PARTY_NOTICES,
 ];
 
 // The chords the page handles; see the header.
@@ -166,9 +184,13 @@ fn submenu<R: Runtime>(
 
 fn about<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PredefinedMenuItem<R>> {
     let info = app.package_info();
+    let config = app.config();
     let metadata = AboutMetadataBuilder::new()
         .name(Some(info.name.clone()))
         .version(Some(info.version.to_string()))
+        .copyright(config.bundle.copyright.clone())
+        // `website` is shown on Windows and Linux only; muda ignores it on macOS.
+        .website(config.bundle.homepage.clone())
         .build();
     PredefinedMenuItem::about(app, Some("About purr"), Some(metadata))
 }
@@ -185,6 +207,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let maximize = custom(app, &MAXIMIZE)?;
     let show_logs = custom(app, &SHOW_LOGS)?;
     let check_updates = custom(app, &CHECK_UPDATES)?;
+    let license_agreement = custom(app, &LICENSE_AGREEMENT)?;
+    let privacy_notice = custom(app, &PRIVACY_NOTICE)?;
+    let third_party_notices = custom(app, &THIRD_PARTY_NOTICES)?;
     let view = submenu(
         app,
         "View",
@@ -240,7 +265,17 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
                 &PredefinedMenuItem::bring_all_to_front(app, None)?,
             ],
         )?;
-        let help = submenu(app, "Help", &[&show_logs])?;
+        let help = submenu(
+            app,
+            "Help",
+            &[
+                &show_logs,
+                &separator(app)?,
+                &license_agreement,
+                &privacy_notice,
+                &third_party_notices,
+            ],
+        )?;
         Menu::with_items(app, &[&app_menu, &edit, &view, &window, &help])?
     } else {
         // No Edit menu here: on GTK muda's cut, copy, paste and select-all
@@ -252,7 +287,16 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         let help = submenu(
             app,
             "Help",
-            &[&show_logs, &check_updates, &separator(app)?, &about],
+            &[
+                &show_logs,
+                &check_updates,
+                &separator(app)?,
+                &license_agreement,
+                &privacy_notice,
+                &third_party_notices,
+                &separator(app)?,
+                &about,
+            ],
         )?;
         Menu::with_items(app, &[&file, &view, &window, &help])?
     };
@@ -271,10 +315,54 @@ fn on_event(app: &AppHandle, event: MenuEvent) {
         show_logs(app);
     } else if id == CHECK_UPDATES.id {
         crate::update::check_now(app);
+    } else if let Some(name) = legal_file(id) {
+        open_legal(app, name);
     } else if let Some(window) = app.get_webview_window("main") {
         if let Err(error) = on_window_item(app, &window, id) {
             log::warn!("menu item {id} failed: {error}");
         }
+    }
+}
+
+fn legal_file(id: &str) -> Option<&'static str> {
+    if id == LICENSE_AGREEMENT.id {
+        Some("EULA.md")
+    } else if id == PRIVACY_NOTICE.id {
+        Some("PRIVACY.md")
+    } else if id == THIRD_PARTY_NOTICES.id {
+        Some("THIRD_PARTY_NOTICES.md")
+    } else {
+        None
+    }
+}
+
+fn legal_url(port: u16, name: &str) -> Option<String> {
+    (port != 0).then(|| format!("http://127.0.0.1:{port}/legal/{name}"))
+}
+
+fn open_legal(app: &AppHandle, name: &str) {
+    let port = app.state::<crate::sidecar::Server>().port();
+    let Some(url) = legal_url(port, name) else {
+        log::warn!("could not open legal link: server is still starting");
+        // purr's own alert, on its own thread: menu events arrive on the main
+        // thread, where the alert would block the event loop.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            crate::alert::show(
+                &app,
+                &crate::alert::Alert {
+                    heading: "purr is still starting",
+                    detail: "Try again in a moment.",
+                    kind: crate::alert::Kind::Info,
+                    icon: crate::alert::Icon::App,
+                    buttons: &[],
+                },
+            );
+        });
+        return;
+    };
+    if let Err(error) = app.opener().open_url(&url, None::<&str>) {
+        log::warn!("could not open legal link {url}: {error}");
     }
 }
 
@@ -363,5 +451,21 @@ mod tests {
         assert_eq!(step_zoom(2.9, Zoom::In), ZOOM_MAX);
         assert_eq!(step_zoom(0.51, Zoom::Out), ZOOM_MIN);
         assert_eq!(step_zoom(2.0, Zoom::Reset), 1.0);
+    }
+
+    #[test]
+    fn legal_menu_items_map_to_expected_server_urls() {
+        assert_eq!(legal_file(LICENSE_AGREEMENT.id), Some("EULA.md"));
+        assert_eq!(legal_file(PRIVACY_NOTICE.id), Some("PRIVACY.md"));
+        assert_eq!(
+            legal_file(THIRD_PARTY_NOTICES.id),
+            Some("THIRD_PARTY_NOTICES.md")
+        );
+        assert_eq!(legal_file(QUIT.id), None);
+        assert_eq!(legal_url(0, "EULA.md"), None);
+        assert_eq!(
+            legal_url(4321, "PRIVACY.md").as_deref(),
+            Some("http://127.0.0.1:4321/legal/PRIVACY.md")
+        );
     }
 }

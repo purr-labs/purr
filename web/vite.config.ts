@@ -127,7 +127,10 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: { "/api": process.env.PURR_API ?? "http://127.0.0.1:7777" },
+    proxy: {
+      "/api": process.env.PURR_API ?? "http://127.0.0.1:7777",
+      "/legal": process.env.PURR_API ?? "http://127.0.0.1:7777",
+    },
   },
   test: {
     // The stock jsdom environment minus the Proxy JavaScriptCore refuses in a

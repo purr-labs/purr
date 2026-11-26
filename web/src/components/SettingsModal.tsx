@@ -30,6 +30,7 @@ import {
   setShowKeybar,
   useUi,
 } from "../store.ts";
+import { SettingsAbout } from "./SettingsAbout.tsx";
 import { SettingsAccount } from "./SettingsAccount.tsx";
 import { SettingsPrivacy } from "./SettingsPrivacy.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
@@ -61,13 +62,6 @@ const sectionTitleClass = css({
   fontSize: "caption",
   fontWeight: "semibold",
   color: "text.muted",
-});
-
-const versionFooterClass = css({
-  paddingTop: "4",
-  borderTopWidth: "1px",
-  borderTopStyle: "solid",
-  borderTopColor: "hairline",
 });
 
 const segmentedGroupRecipe = sva({
@@ -485,13 +479,7 @@ export const SettingsModal = (): ReactNode => {
         </Stack>
         <SettingsStorage />
         <SettingsPrivacy />
-        {typeof __PURR_VERSION__ !== "undefined" && (
-          <div className={versionFooterClass} data-settings-version="">
-            <Text as="div" size="caption" tone="muted" mono>
-              purr v{__PURR_VERSION__}
-            </Text>
-          </div>
-        )}
+        <SettingsAbout />
       </Stack>
     </Sheet>
   );

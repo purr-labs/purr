@@ -29,6 +29,8 @@
   "bundle": {
     "active": true,
     "publisher": "PURR-LABS LTD",
+    "copyright": "Copyright (c) 2026 PURR-LABS LTD",
+    "homepage": "https://github.com/purr-labs/purr",
     "targets": ["app", "deb", "nsis"],
     "category": "DeveloperTool",
     "icon": [

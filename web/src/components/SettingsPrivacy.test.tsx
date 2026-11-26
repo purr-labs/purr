@@ -92,4 +92,11 @@ describe("SettingsPrivacy", () => {
     // the notice ever having been displayed.
     expect(fetchMock.mock.calls.find(([url]) => url === "/api/usage/notice")).toBeUndefined();
   });
+
+  it("links What this means to the local /legal/PRIVACY.md route", async () => {
+    mount(payload());
+    const link = await screen.findByRole("link", { name: "What this means" });
+    expect(link.getAttribute("href")).toBe("/legal/PRIVACY.md");
+    expect(link.getAttribute("target")).toBe("_blank");
+  });
 });

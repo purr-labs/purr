@@ -156,15 +156,15 @@ describe("SettingsModal", () => {
     // focusable elements (below) actually includes its policy buttons and
     // "Clean up now" — not just Theme/Color vision, which render synchronously.
     await screen.findByText("Clean up now");
-    const focusables = [...dialog.querySelectorAll("button")];
-    expect(focusables.length).toBeGreaterThan(1);
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
-    // Under the five-section order, Repository history sits after Automatic cleanup:
-    expect(last.textContent).toBe("Never automatically");
-    expect(focusables.some((button) => button.textContent === "Clean up now")).toBe(true);
+    const buttons = [...dialog.querySelectorAll("button")];
+    expect(buttons.length).toBeGreaterThan(1);
+    expect(buttons[buttons.length - 1]!.textContent).toBe("Never automatically");
+    expect(buttons.some((button) => button.textContent === "Clean up now")).toBe(true);
     // …and the new policy row IS part of the walk.
-    expect(focusables.some((button) => button.textContent === "After opening")).toBe(true);
+    expect(buttons.some((button) => button.textContent === "After opening")).toBe(true);
+
+    const first = within(dialog).getByRole("button", { name: "Close settings" });
+    const last = within(dialog).getByRole("link", { name: "Third-party notices" });
 
     first.focus();
     fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });

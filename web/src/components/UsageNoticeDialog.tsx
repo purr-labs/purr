@@ -93,9 +93,16 @@ export const UsageNoticeDialog = (): ReactNode => {
               purr telemetry off
             </Text>
             .{" "}
-            <a href={data?.privacyUrl} target="_blank" rel="noreferrer" className={linkClass}>
+            <a href="/legal/PRIVACY.md" target="_blank" rel="noreferrer" className={linkClass}>
               Details
             </a>
+          </Text>
+          <Text as="div" size="caption" tone="muted">
+            By using purr you agree to its{" "}
+            <a href="/legal/EULA.md" target="_blank" rel="noreferrer" className={linkClass}>
+              license agreement
+            </a>
+            .
           </Text>
         </Stack>
         <Flex align="center" justify="flex-end" wrap="wrap" css={{ gap: "4" }}>

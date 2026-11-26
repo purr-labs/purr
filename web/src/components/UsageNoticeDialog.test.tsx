@@ -115,4 +115,16 @@ describe("UsageNoticeDialog", () => {
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
     expect(put).toBeUndefined();
   });
+
+  it("renders the EULA agreement line linking to /legal/EULA.md and Details linking to /legal/PRIVACY.md", async () => {
+    mount(payload());
+    const link = await screen.findByRole("link", { name: "license agreement" });
+    expect(link.getAttribute("href")).toBe("/legal/EULA.md");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(screen.getByText(/By using purr you agree to its/)).toBeTruthy();
+
+    const details = screen.getByRole("link", { name: "Details" });
+    expect(details.getAttribute("href")).toBe("/legal/PRIVACY.md");
+    expect(details.getAttribute("target")).toBe("_blank");
+  });
 });

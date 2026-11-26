@@ -103,7 +103,7 @@ export const SettingsPrivacy = (): ReactNode => {
         {data.endpoint === ""
           ? "No usage endpoint is configured, so nothing is being sent."
           : "Sent once a day, and when you sign in or switch accounts. Never repo names, PR contents, diffs or file paths."}{" "}
-        <a href={data.privacyUrl} target="_blank" rel="noreferrer" className={linkClass}>
+        <a href="/legal/PRIVACY.md" target="_blank" rel="noreferrer" className={linkClass}>
           What this means
         </a>
       </Text>
