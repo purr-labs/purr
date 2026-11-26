@@ -2,10 +2,13 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "purr",
   "version": "../package.json",
-  "identifier": "to.acme.purr",
+  "identifier": "com.purr-labs.purr",
   "build": {
     "frontendDist": "splash",
-    "beforeDevCommand": { "script": "bun run build:desktop:server", "cwd": ".." },
+    "beforeDevCommand": {
+      "script": "bun run build:desktop:server",
+      "cwd": ".."
+    },
     "beforeBuildCommand": {
       "script": "bun run build:web && bun run build:desktop:server",
       "cwd": ".."
@@ -25,6 +28,7 @@
   },
   "bundle": {
     "active": true,
+    "publisher": "PURR-LABS LTD",
     "targets": ["app", "deb", "nsis"],
     "category": "DeveloperTool",
     "icon": [
@@ -37,7 +41,10 @@
     "externalBin": ["../dist/desktop/sidecar/purr-helper"],
     "resources": {
       "../dist/desktop/server/": "server/",
-      "../web/dist/": "web/dist/"
+      "../web/dist/": "web/dist/",
+      "../EULA.md": "legal/EULA.md",
+      "../PRIVACY.md": "legal/PRIVACY.md",
+      "../dist/notices/THIRD_PARTY_NOTICES.md": "legal/THIRD_PARTY_NOTICES.md"
     },
     "windows": {
       "nsis": { "installMode": "currentUser" }

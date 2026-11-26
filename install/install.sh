@@ -40,7 +40,7 @@ ALLOWED_SIGNERS='purr-release namespaces="purr-release" ssh-ed25519 AAAAC3NzaC1l
 # ----------------------------------------------------------------------------
 
 MARKER="purr CLI launcher, written by purr's install.sh"
-BUNDLE_ID=to.acme.purr
+BUNDLE_ID=com.purr-labs.purr
 # Identity of the AppImage file, as `stat -c` prints it: size, mtime, inode.
 # Replacing the file (as the app's self-updater does) changes at least the
 # inode and mtime; hashing a ~100 MB file on every `purr` run would not be cheap.
@@ -255,7 +255,13 @@ quit_running() {
     Darwin)
       mac_running || return 0
       say "quitting the running purr"
-      osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
+      quit_id=$BUNDLE_ID
+      installed_id=$(defaults read "$APP/Contents/Info" CFBundleIdentifier 2>/dev/null || true)
+      case "$installed_id" in
+        ""|*[!A-Za-z0-9.-]*) ;;
+        *) quit_id=$installed_id ;;
+      esac
+      osascript -e "tell application id \"$quit_id\" to quit" >/dev/null 2>&1 || true
       if ! wait_gone 10 mac_running; then
         pkill -TERM -f "^$APP/Contents/MacOS/purr\$" >/dev/null 2>&1 || true
         wait_gone 5 mac_running || warn "purr is still running; replacing it anyway"
@@ -518,6 +524,7 @@ install() {
   write_launcher
 
   say "installed purr $VER"
+  say "purr is licensed under its EULA: $PURR_DOWNLOAD_BASE/$TAG/EULA.md"
   case "$OS" in
     Darwin)
       say "  app:     $APP"

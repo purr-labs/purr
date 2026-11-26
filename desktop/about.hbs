@@ -1,0 +1,15 @@
+{{!-- cargo-about renders this as markdown, so its indentation is the output's: kept out of oxfmt (.oxfmtrc.json). --}}
+{{#each licenses}}
+### {{{name}}}
+
+Used by:
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}} (https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}})
+{{/each}}
+
+```
+{{{text}}}
+```
+
+{{/each}}

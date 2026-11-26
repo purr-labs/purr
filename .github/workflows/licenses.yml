@@ -1,0 +1,37 @@
+# License gate: builds the web UI and the desktop server bundle, which
+# assembles the third-party notices and fails on a JavaScript or Rust license
+# purr does not accept (see CONTRIBUTING.md). CI is set on runners, so a
+# missing cargo-about fails here instead of being skipped as in local builds.
+#
+# Not yet a pull request gate: uncomment `pull_request` below to make it one.
+# Until then it runs only by hand (Actions > Licenses > Run workflow).
+name: Licenses
+
+on:
+  # pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-about@0.9.3
+      - run: bun install --frozen-lockfile --ignore-scripts
+        env:
+          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
+      - run: bun run codegen
+      - run: bun grammars/build.ts --out grammars/dist
+      - run: bun run build:web
+      - run: bun run build:desktop:server

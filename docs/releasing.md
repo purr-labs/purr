@@ -74,7 +74,7 @@ locally (by default, Windows only).
      ```sh
      bun run release:pull-ci
      ```
-   - **macOS arm64 (locally on a Mac):**
+   - **macOS arm64 (locally on a Mac):** needs cargo-about, which lists the Rust crates in the third-party notices (`cargo install --locked --features cli cargo-about@0.9.3`); the build fails without it.
      ```sh
      bun run release:macos
      ```

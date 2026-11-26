@@ -15,6 +15,14 @@
 //   the target, in the version package.json's `packageManager` names, checked
 //   against the release's SHASUMS256.txt. Tauri's `externalBin` wants the
 //   triple suffix and strips it when bundling.
+// - dist/notices/THIRD_PARTY_NOTICES.md: the licenses of everything above and
+//   of the web UI (Vite's web/dist/.vite/license.json, so `build:web` runs
+//   first), the tree-sitter syntax grammars, the desktop shell's Rust crates
+//   (cargo-about, desktop/about.toml) and the Bun runtime. Fails on a JavaScript
+//   or syntax grammar license not in the accepted sets, a missing license file,
+//   or a grammar license checksum mismatch. Without cargo-about, a release
+//   build (`PURR_RELEASE` set) or CI fails; any other build leaves the Rust
+//   crates out.
 //
 // A plain Bun running the bundle rather than `bun build --compile`: the same
 // size (a compiled binary IS the Bun binary plus the bundle), but compiled code
@@ -26,20 +34,152 @@
 // --target …` sets for its beforeBuildCommand (so a cross build fetches the
 // right Bun), else this machine's.
 //
-// Importing this file only gives `bundle` and `SERVER_ENTRYPOINTS`; the build
-// runs when it is the entry point.
+// Importing this file runs nothing; the build runs when it is the entry point.
 
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { chmod, copyFile, cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
 import pkg from "../package.json" with { type: "json" };
 import { GRAMMAR_IDS } from "../src/highlight/policy.ts";
 import { resolveGrammarsDir, resolveRuntimeWasm } from "../src/highlightWorker.ts";
+
+export interface LicenseEntry {
+  name: string;
+  version: string;
+  identifier?: string;
+  text?: string;
+}
+
+/** Renders `text` inside a markdown code fence longer than any backtick sequence in `text` (min 3). */
+export const fenceText = (text: string): string => {
+  const runs = text.match(/`+/g);
+  const maxLen = runs ? Math.max(...runs.map((r) => r.length)) : 0;
+  const fence = "`".repeat(Math.max(3, maxLen + 1));
+  return `${fence}\n${text.trim()}\n${fence}`;
+};
+
+interface GrammarSourceEntry {
+  id: string;
+  repo: string;
+  commit: string;
+  license: string;
+  licenseFile?: string;
+  bundledLicensePath: string;
+  licenseSha256?: string;
+}
+
+// Exact license strings of components purr bundles today. Policy: permissive
+// licenses can be accepted, MPL/LGPL only for unmodified third-party components,
+// GPL/AGPL never. A new string fails the build until someone decides and adds it
+// here.
+const PERMISSIVE_LICENSES = ["BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT"] as const;
+
+const ACCEPTED_JS_LICENSES = new Set<string>([...PERMISSIVE_LICENSES, "(MPL-2.0 OR Apache-2.0)"]);
+
+// Grammar sources are permissive-only (MIT, Apache-2.0, BSD, ISC).
+const ACCEPTED_GRAMMAR_LICENSES = new Set<string>([...PERMISSIVE_LICENSES, "Apache-2.0"]);
+
+export function checkJsLicenses(entries: LicenseEntry[]): void {
+  for (const entry of entries) {
+    if (!entry.identifier || !ACCEPTED_JS_LICENSES.has(entry.identifier)) {
+      throw new Error(
+        `Package ${entry.name}@${entry.version} has unaccepted license: ${entry.identifier ?? "(none)"}`,
+      );
+    }
+    if (!entry.text?.trim()) {
+      throw new Error(`Package ${entry.name}@${entry.version} has no license text`);
+    }
+  }
+}
+
+const checkGrammarLicenses = async (
+  sources: GrammarSourceEntry[],
+  grammarsDir: string,
+): Promise<Map<string, string>> => {
+  const texts = new Map<string, string>();
+  for (const source of sources) {
+    if (!source.license || !ACCEPTED_GRAMMAR_LICENSES.has(source.license)) {
+      throw new Error(
+        `Grammar source ${source.id} has unaccepted license: ${source.license ?? "(none)"}`,
+      );
+    }
+    if (!source.bundledLicensePath) {
+      throw new Error(`Grammar source ${source.id} has no bundledLicensePath`);
+    }
+    const licensePath = join(grammarsDir, source.bundledLicensePath);
+    if (!existsSync(licensePath)) {
+      throw new Error(
+        `Grammar source ${source.id} license file not found: ${source.bundledLicensePath}`,
+      );
+    }
+    const buf = await readFile(licensePath);
+    const text = buf.toString("utf8");
+    if (!text.trim()) {
+      throw new Error(`Grammar source ${source.id} has no license text`);
+    }
+    const actualSha = createHash("sha256").update(buf).digest("hex");
+    if (!source.licenseSha256 || actualSha !== source.licenseSha256) {
+      throw new Error(
+        `Grammar source ${source.id} license sha256 mismatch: expected ${source.licenseSha256 ?? "(none)"}, got ${actualSha}`,
+      );
+    }
+    texts.set(source.id, text);
+  }
+  return texts;
+};
+
+interface GrammarManifestEntry {
+  repo?: string;
+  highlights?: Array<{ repo?: string }>;
+  injections?: Array<{ repo?: string }>;
+}
+
+export const buildGrammarSection = async (grammarsDir: string): Promise<string> => {
+  const manifestPath = join(grammarsDir, "manifest.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`manifest.json not found in ${grammarsDir}`);
+  }
+  const manifest: {
+    sources?: GrammarSourceEntry[];
+    grammars?: Record<string, GrammarManifestEntry>;
+  } = JSON.parse(await readFile(manifestPath, "utf8"));
+  if (!Array.isArray(manifest.sources) || manifest.sources.length === 0) {
+    throw new Error(`Invalid manifest in ${grammarsDir}: missing or empty sources array`);
+  }
+
+  if (manifest.grammars && typeof manifest.grammars === "object") {
+    const sourceRepos = new Set(manifest.sources.map((s) => s.repo));
+    for (const [id, grammar] of Object.entries(manifest.grammars)) {
+      const repos = [
+        grammar.repo,
+        ...(grammar.highlights ?? []).map((q) => q.repo),
+        ...(grammar.injections ?? []).map((q) => q.repo),
+      ];
+      for (const repo of repos) {
+        if (repo && !sourceRepos.has(repo)) {
+          throw new Error(
+            `Grammar "${id}" references repo ${repo} which is missing from manifest.sources`,
+          );
+        }
+      }
+    }
+  }
+
+  const sortedSources = manifest.sources.toSorted((a, b) => a.id.localeCompare(b.id));
+  const licenseTexts = await checkGrammarLicenses(sortedSources, grammarsDir);
+
+  const entries = sortedSources.map((source) => {
+    const text = licenseTexts.get(source.id) ?? "";
+    return `### ${source.id}\n\nRepo: ${source.repo}\nCommit: ${source.commit}\nLicense: ${source.license}\n\n${fenceText(text.trim())}\n`;
+  });
+
+  return ["## Syntax grammars\n", ...entries].join("\n");
+};
 
 // The Bun the app ships is the release `packageManager` in package.json names,
 // the same Bun CI builds and tests on; moving to a new Bun is that one line.
@@ -109,6 +249,144 @@ const workerUrlsPlugin = (rewritten: string[]): Bun.BunPlugin => ({
   },
 });
 
+/** Packages imported via CSS `@import` in `web/src/` rather than JS dependencies. */
+export const CSS_IMPORTED_PACKAGES = ["dockview"] as const;
+
+export const readCssImportedLicenses = (
+  packages: readonly string[] = CSS_IMPORTED_PACKAGES,
+): LicenseEntry[] => {
+  const entries: LicenseEntry[] = [];
+  for (const pkgName of packages) {
+    const dir = resolve("node_modules", pkgName);
+    const entry = readPackageLicense(dir);
+    if (!entry) {
+      throw new Error(`could not read license for CSS-imported package: ${pkgName}`);
+    }
+    entries.push(entry);
+  }
+  return entries;
+};
+
+const LICENSE_FILES = [/^licen[sc]e/i, /^copying/i];
+
+const isRegularFileOrFileSymlink = (
+  dir: string,
+  entry: { name: string; isFile: () => boolean; isSymbolicLink: () => boolean },
+): boolean => {
+  if (entry.isFile()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(join(dir, entry.name)).isFile();
+  } catch {
+    return false;
+  }
+};
+
+export const readPackageLicense = (dir: string): LicenseEntry | null => {
+  const pkgJsonPath = join(dir, "package.json");
+  if (!existsSync(pkgJsonPath)) return null;
+  const parsed: unknown = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const name = "name" in parsed && typeof parsed.name === "string" ? parsed.name : null;
+  const version = "version" in parsed && typeof parsed.version === "string" ? parsed.version : null;
+  if (!name || !version) return null;
+  const entry: LicenseEntry = { name, version };
+  if ("license" in parsed && typeof parsed.license === "string" && parsed.license.trim()) {
+    entry.identifier = parsed.license.trim();
+  }
+  const matched = readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (e) => isRegularFileOrFileSymlink(dir, e) && LICENSE_FILES.some((re) => re.test(e.name)),
+    )
+    .toSorted((a, b) => a.name.localeCompare(b.name));
+  if (matched.length > 0) {
+    const texts = matched
+      .map((e) => readFileSync(join(dir, e.name), "utf8").trim())
+      .filter((t) => t.length > 0);
+    if (texts.length > 0) {
+      entry.text = texts.join("\n\n");
+    }
+  }
+  return entry;
+};
+
+/**
+ * Vite's `build.license` reads only a single license file per package, so for
+ * dual-licensed packages such as `dompurify` (`(MPL-2.0 OR Apache-2.0)`) it can
+ * capture only `LICENSE-MPL` and omit `LICENSE` (Apache-2.0). When an entry has
+ * a compound `OR` license expression, enrich it from `node_modules` via
+ * `readPackageLicense` so every bundled license file is included.
+ */
+export const enrichDualLicenses = (
+  entries: LicenseEntry[],
+  nodeModulesDir: string = resolve("node_modules"),
+): LicenseEntry[] =>
+  entries.map((entry) => {
+    if (!entry.identifier?.includes(" OR ")) return entry;
+    const fromDisk = readPackageLicense(join(nodeModulesDir, entry.name));
+    if (
+      fromDisk &&
+      fromDisk.version === entry.version &&
+      fromDisk.text &&
+      fromDisk.text.length > (entry.text?.length ?? 0)
+    ) {
+      return { ...entry, text: fromDisk.text };
+    }
+    return entry;
+  });
+
+export const dedupeAndSortJsLicenses = (entries: Iterable<LicenseEntry>): LicenseEntry[] => {
+  const map = new Map<string, LicenseEntry>();
+  for (const entry of entries) {
+    const key = `${entry.name}@${entry.version}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, entry);
+    } else if (!existing.text?.trim() && entry.text?.trim()) {
+      map.set(key, entry);
+    }
+  }
+  return [...map.values()].toSorted(
+    (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version),
+  );
+};
+
+/**
+ * Maps metafile inputs from node_modules up to their nearest package.json
+ * and extracts { name, version, identifier, text } in Vite's license output shape,
+ * deduped by name@version and sorted.
+ */
+export function collectServerLicenses(inputs: Iterable<string>): LicenseEntry[] {
+  const entries: LicenseEntry[] = [];
+  const dirCache = new Map<string, LicenseEntry | null>();
+
+  for (const input of inputs) {
+    if (!input.includes("node_modules")) continue;
+    let dir = dirname(resolve(input));
+    let entry: LicenseEntry | null = null;
+    while (dir.includes("node_modules")) {
+      if (dirCache.has(dir)) {
+        entry = dirCache.get(dir)!;
+        break;
+      }
+      entry = readPackageLicense(dir);
+      if (entry) {
+        dirCache.set(dir, entry);
+        break;
+      }
+      dirCache.set(dir, null);
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (entry) {
+      entries.push(entry);
+    }
+  }
+
+  return dedupeAndSortJsLicenses(entries);
+}
+
 /**
  * Bundles `entrypoints` into `outdir` (as `<name>.mjs` by default), pointing
  * worker URLs at the bundled workers. Fails loudly unless that happened exactly
@@ -127,7 +405,7 @@ export const bundle = async (
     /** The workers whose URLs the bundle must rewrite: by default its own worker entrypoints. */
     workers?: string[];
   } = {},
-): Promise<void> => {
+): Promise<Bun.BuildOutput> => {
   const rewritten: string[] = [];
   const result = await Bun.build({
     entrypoints,
@@ -136,6 +414,7 @@ export const bundle = async (
     target: "bun",
     format: "esm",
     minify: true,
+    metafile: true,
     plugins: [workerUrlsPlugin(rewritten)],
   });
   if (!result.success) throw new AggregateError(result.logs, "server bundle failed");
@@ -149,6 +428,7 @@ export const bundle = async (
   if (entrypoints.some((entry) => entry.endsWith("highlightWorker.ts"))) {
     await copyGrammars(outdir);
   }
+  return result;
 };
 
 /**
@@ -156,7 +436,7 @@ export const bundle = async (
  * (`GRAMMAR_IDS`) into `${outdir}/grammars/`, using the same resolution order
  * as `src/highlightWorker.ts` (§8).
  */
-export const copyGrammars = async (outdir: string): Promise<void> => {
+const copyGrammars = async (outdir: string): Promise<void> => {
   const sourceGrammarsDir = resolveGrammarsDir();
   const runtimeWasmPath = resolveRuntimeWasm();
   const targetGrammarsDir = join(outdir, "grammars");
@@ -180,10 +460,11 @@ export const copyGrammars = async (outdir: string): Promise<void> => {
   ]);
 };
 
-const bundleServer = async (): Promise<void> => {
+const bundleServer = async (): Promise<LicenseEntry[]> => {
   await rm(join(OUT, "server"), { recursive: true, force: true });
+  await mkdir(OUT, { recursive: true });
   const outdir = join(OUT, "server");
-  await Promise.all([
+  const [serverBuild, cliBuild] = await Promise.all([
     bundle(SERVER_ENTRYPOINTS, outdir),
     // A build of its own: `naming` applies to every entry, and the launchers
     // run `cli.mjs`, not `purr.mjs`. It loads the server's workers, which the
@@ -193,10 +474,18 @@ const bundleServer = async (): Promise<void> => {
       workers: workerNames(SERVER_ENTRYPOINTS),
     }),
   ]);
+  if (!serverBuild.metafile || !cliBuild.metafile) {
+    throw new Error("expected metafile from Bun.build");
+  }
+  const inputs = new Set<string>([
+    ...Object.keys(serverBuild.metafile.inputs),
+    ...Object.keys(cliBuild.metafile.inputs),
+  ]);
   await writeFile(
     join(OUT, "server", "bunfig.toml"),
     "# Intentionally empty: `purr-helper --config=<this file>` keeps Bun from loading the bunfig.toml\n# (and its preload scripts) of whatever repo the CLI runs in.\n",
   );
+  return collectServerLicenses(inputs);
 };
 
 const sha256 = async (path: string): Promise<string> =>
@@ -235,6 +524,26 @@ const fetchBun = async (triple: string): Promise<void> => {
       throw new Error(`${asset}: sha256 ${actual}, but the release lists ${published}`);
   }
 
+  const licenseUrl = `https://raw.githubusercontent.com/oven-sh/bun/${BUN_TAG}/LICENSE.md`;
+  const cachedLicense = join(cache, "LICENSE.md");
+  let licenseNeedsFetch = !existsSync(cachedLicense);
+  if (!licenseNeedsFetch) {
+    const content = await readFile(cachedLicense, "utf8");
+    if (!content.trim()) {
+      licenseNeedsFetch = true;
+    }
+  }
+  if (licenseNeedsFetch) {
+    const res = await get(licenseUrl);
+    const text = await res.text();
+    if (!text.trim()) {
+      throw new Error(`empty response fetching Bun license from ${licenseUrl}`);
+    }
+    const tmpLicense = join(cache, `LICENSE.md.tmp.${process.pid}.${Date.now()}`);
+    await writeFile(tmpLicense, text);
+    await rename(tmpLicense, cachedLicense);
+  }
+
   const member = `${name}/${windows ? "bun.exe" : "bun"}`;
   // Windows' own tar (bsdtar) reads zip; elsewhere `unzip` is the dependable tool.
   if (process.platform === "win32") await run("tar", ["-xf", archive, "-C", cache, member]);
@@ -245,6 +554,153 @@ const fetchBun = async (triple: string): Promise<void> => {
   await chmod(out, 0o755);
 };
 
+/** THIRD_PARTY_NOTICES.md from its parts; the grammars section comes from the grammars package. */
+export const renderNotices = ({
+  jsLicenses,
+  grammarNotices,
+  syntaxQueryLicense,
+  rustNotices,
+  bunLicense,
+  bunTag = BUN_TAG,
+}: {
+  jsLicenses: LicenseEntry[];
+  grammarNotices: string;
+  syntaxQueryLicense: string;
+  rustNotices: string;
+  bunLicense: string;
+  bunTag?: string;
+}): string => {
+  const header = `# Third-party notices
+
+purr ships with the following open source JavaScript packages, syntax grammars,
+the desktop application's Rust crates, and the Bun runtime. Each is used under
+its own license, reproduced below. These licenses apply only to the component
+they cover; purr itself is licensed under LICENSE.md (source) and EULA.md
+(official distributions).`;
+
+  const jsSection = [
+    "## JavaScript packages\n",
+    ...jsLicenses.map(
+      (entry) =>
+        `### ${entry.name} ${entry.version}\n\nLicense: ${entry.identifier}\nSource: https://www.npmjs.com/package/${entry.name}/v/${entry.version}\n\n${fenceText(entry.text?.trim() ?? "")}\n`,
+    ),
+  ].join("\n");
+
+  const bunSection = [
+    "## Bun runtime",
+    `Source: https://github.com/oven-sh/bun/tree/${bunTag}`,
+    "Bun is shipped as an unmodified standalone executable (purr-helper). Bun is " +
+      "MIT-licensed and statically links LGPL-2 (JavaScriptCore/WebKit) and LGPL-2.1 " +
+      "(tinycc) components; see the upstream source links and relinking instructions " +
+      "below. For three years from your receipt of this distribution, PURR-LABS LTD " +
+      "will also provide the corresponding source code for these LGPL-covered " +
+      "components upon written request to support@purr-labs.com.",
+    fenceText(bunLicense.trim()),
+  ].join("\n\n");
+
+  return (
+    [
+      header.trim(),
+      jsSection.trim(),
+      grammarNotices.trim(),
+      `## Syntax queries\n\n${fenceText(syntaxQueryLicense.trim())}`,
+      `## Rust crates\n\n${rustNotices.trim()}`,
+      bunSection,
+    ].join("\n\n") + "\n"
+  );
+};
+
+export const loadWebLicenses = async (
+  webPath = "web/dist/.vite/license.json",
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<LicenseEntry[]> => {
+  if (!existsSync(webPath)) {
+    if (env.PURR_RELEASE || env.CI) {
+      throw new Error(`missing ${webPath}; run "bun run build:web" first`);
+    }
+    console.warn(
+      `notices: ${webPath} is missing, so this local build lists no web packages ` +
+        '(run "bun run build:web" to include them)',
+    );
+    return [];
+  }
+  return JSON.parse(await readFile(webPath, "utf8"));
+};
+
+const assembleNotices = async (serverLicenses: LicenseEntry[]): Promise<void> => {
+  const webLicenses = await loadWebLicenses("web/dist/.vite/license.json");
+  const cssLicenses = readCssImportedLicenses();
+
+  const jsLicenses = enrichDualLicenses(
+    dedupeAndSortJsLicenses([...webLicenses, ...serverLicenses, ...cssLicenses]),
+  );
+
+  checkJsLicenses(jsLicenses);
+
+  const grammarNotices = await buildGrammarSection(resolveGrammarsDir());
+
+  const syntaxLicensePath = "src/symbols/queries/locals/LICENSE";
+  if (!existsSync(syntaxLicensePath)) {
+    throw new Error(`missing ${syntaxLicensePath}`);
+  }
+  const syntaxQueryLicense = await readFile(syntaxLicensePath, "utf8");
+  if (!syntaxQueryLicense.trim()) {
+    throw new Error(`missing or empty ${syntaxLicensePath}`);
+  }
+
+  let rustNotices: string;
+  try {
+    rustNotices = execFileSync(
+      "cargo-about",
+      [
+        "generate",
+        "desktop/about.hbs",
+        "-c",
+        "desktop/about.toml",
+        "-m",
+        "desktop/Cargo.toml",
+        "--fail",
+      ],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "inherit"],
+        maxBuffer: 64 * 1024 * 1024,
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    // A release build (PURR_RELEASE: scripts/release.ts and the release
+    // workflow) and CI must list the Rust crates and run their license check.
+    // Any other build without cargo-about still works, without them.
+    if (process.env.PURR_RELEASE || process.env.CI) {
+      throw new Error(
+        "cargo-about is not installed; run: cargo install --locked --features cli cargo-about@0.9.3",
+        { cause: error },
+      );
+    }
+    console.warn(
+      "notices: cargo-about is not installed, so this local build lists no Rust crates " +
+        "(install it with: cargo install --locked --features cli cargo-about@0.9.3)",
+    );
+    rustNotices = "Rust crate licenses are listed in release builds.";
+  }
+
+  const bunLicense = await readFile(join(OUT, "cache", BUN_TAG, "LICENSE.md"), "utf8");
+  const content = renderNotices({
+    jsLicenses,
+    grammarNotices,
+    syntaxQueryLicense,
+    rustNotices,
+    bunLicense,
+  });
+
+  const noticesPath = "dist/notices/THIRD_PARTY_NOTICES.md";
+  await mkdir(dirname(noticesPath), { recursive: true });
+  await writeFile(noticesPath, content);
+
+  console.log(`notices: wrote ${noticesPath} (${jsLicenses.length} JavaScript packages)`);
+};
+
 if (import.meta.main) {
   const { values } = parseArgs({ options: { target: { type: "string" } } });
   const triple =
@@ -253,5 +709,6 @@ if (import.meta.main) {
     HOST_TRIPLES[`${process.platform}-${process.arch}`];
   if (triple === undefined)
     throw new Error(`no target triple for ${process.platform}-${process.arch}`);
-  await Promise.all([bundleServer(), fetchBun(triple)]);
+  const [serverLicenses] = await Promise.all([bundleServer(), fetchBun(triple)]);
+  await assembleNotices(serverLicenses);
 }

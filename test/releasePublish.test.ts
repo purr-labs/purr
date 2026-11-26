@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { RELEASES_BASE_URL } from "@purr/constants";
 import { UPDATER_PLATFORMS } from "../scripts/latestJson.ts";
 import {
+  contentTypeForReleaseFile,
   prepareReleaseDir,
   publishReleaseToR2,
+  releaseFileLists,
   sha256Hex,
   signR2Request,
   verifyGitReleasePreconditions,
@@ -42,6 +44,7 @@ const makeTestCheckout = (root: string, version: string, allowedSigners: string)
     `#!/bin/sh\nALLOWED_SIGNERS='${allowedSigners}'\n`,
   );
   writeFileSync(join(root, "install", "install.ps1"), `$AllowedSigners = '${allowedSigners}'\n`);
+  writeFileSync(join(root, "EULA.md"), "# Test EULA\n");
 };
 
 const generateThrowawaySshKey = (
@@ -101,6 +104,7 @@ void test("prepareReleaseDir writes latest.json, latest.txt, and a verified SHA2
   const sums = readFileSync(join(releaseDir, "SHA256SUMS"), "utf8");
   assert.match(sums, /purr-0\.9\.0-darwin-arm64\.app\.tar\.gz\n/);
   assert.match(sums, /install\.sh\n/);
+  assert.match(sums, /EULA\.md\n/);
   assert.doesNotMatch(sums, /SHA256SUMS/);
   assert.doesNotMatch(sums, /latest\.txt/);
 });
@@ -453,4 +457,13 @@ void test("publishReleaseToR2 rejects a URL passed as R2_ACCOUNT_ID", async (t) 
       }),
     /R2_ACCOUNT_ID must be a Cloudflare account identifier/,
   );
+});
+
+void test("releaseFileLists includes EULA.md in versionFiles", () => {
+  const { versionFiles } = releaseFileLists("1.2.3");
+  assert.ok(versionFiles.includes("EULA.md"), "versionFiles must include EULA.md");
+});
+
+void test("contentTypeForReleaseFile serves EULA.md as UTF-8 plain text, not octet-stream", () => {
+  assert.equal(contentTypeForReleaseFile("EULA.md"), "text/plain; charset=utf-8");
 });

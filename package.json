@@ -3,6 +3,7 @@
   "version": "0.2.1",
   "private": true,
   "description": "Commit-by-commit GitHub PR review with blob-keyed reviewed state",
+  "license": "SEE LICENSE IN LICENSE.md",
   "bin": {
     "purr": "./bin/purr.ts"
   },

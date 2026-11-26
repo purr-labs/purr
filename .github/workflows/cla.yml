@@ -1,0 +1,238 @@
+# Contributor License Agreement check.
+#
+# Every pull request's description carries a CLA.md checkbox. When ticked by
+# the pull request's author, this check posts a comment recording the agreement
+# keyed on the author's immutable user id, which the contributor cannot edit or
+# delete; the pull request then passes, even if the box is unticked later.
+# Edits by other users do not record agreement. The repository's owner,
+# organisation members, and an explicit allowlist of bots are exempt.
+#
+# Each recorded agreement is also emailed to support@purr-labs.com, the copy
+# kept outside GitHub that CLA.md promises. It is sent through the purr-labs.com
+# mailbox's own SMTP server (Zoho, which purr-labs.com's SPF record authorises;
+# override the host with the CLA_SMTP_HOST repository variable if needed),
+# with credentials passed to curl via stdin (--config -) so they never appear
+# in argv or on disk. If emailing fails or the SMTP secrets are missing, the
+# job fails; upon re-running, existing records missing the
+# <!-- purr-cla-emailed --> marker are retried, and on success the bot comment
+# is updated with that marker.
+#
+# pull_request_target, so the token can comment on pull requests from forks.
+# The job never checks out or runs the pull request's code: it reads only the
+# event payload and the pull request's comments, and the email carries only
+# values GitHub controls (account, numbers, links), never pull request text.
+name: CLA
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+
+# Two quick edits must not both see "not recorded yet" and comment twice.
+concurrency:
+  group: cla-${{ github.event.pull_request.number }}
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    steps:
+      - id: cla
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            // Bump together with the version line in CLA.md and the pull
+            // request template.
+            const CLA_VERSION = "1.0";
+            const targetAgreement =
+              `i have read and agree to the purr contributor license agreement, version ${CLA_VERSION}`.toLowerCase();
+
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const login = pr.user.login;
+            const userId = String(pr.user.id);
+            const exemptBots = ["dependabot[bot]", "renovate[bot]", "github-actions[bot]"];
+            const exempt = ["OWNER", "MEMBER"].includes(pr.author_association) || exemptBots.includes(login);
+            if (exempt) return;
+
+            const recordMarker = `<!-- purr-cla id:${userId} v${CLA_VERSION} -->`;
+            const emailMarker = "<!-- purr-cla-emailed -->";
+            const claUrl = `https://github.com/${owner}/${repo}/blob/${context.sha}/CLA.md`;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: pr.number,
+            });
+            const recordComment = comments.find(
+              (c) => c.user?.login === "github-actions[bot]" && c.body?.includes(recordMarker),
+            );
+
+            if (recordComment) {
+              if (recordComment.body?.includes(emailMarker)) {
+                return;
+              }
+              // Agreement was recorded, but email delivery has not been confirmed.
+              // Reuse the CLA URL captured in the comment so a delayed retry
+              // cites the exact revision the contributor agreed to.
+              const recordedClaUrl =
+                /\[purr Contributor License Agreement\]\((https:\/\/[^)]+)\)/.exec(
+                  recordComment.body ?? "",
+                )?.[1] ?? claUrl;
+              core.setOutput("recorded", "true");
+              core.setOutput("login", login);
+              core.setOutput("user_id", userId);
+              core.setOutput("version", CLA_VERSION);
+              core.setOutput("cla_url", recordedClaUrl);
+              core.setOutput("pr_number", String(pr.number));
+              core.setOutput("pr_url", pr.html_url);
+              core.setOutput("comment_id", String(recordComment.id));
+              core.setOutput("comment_url", recordComment.html_url);
+              core.setOutput("time", recordComment.created_at);
+              return;
+            }
+
+            const bodyLines = (pr.body ?? "").split(/\r?\n/);
+            const hasAgreementLine = bodyLines.some((raw) => {
+              const line = raw.trim().toLowerCase();
+              const prefix = line.startsWith("- [x] ")
+                ? "- [x] "
+                : line.startsWith("* [x] ")
+                  ? "* [x] "
+                  : null;
+              if (!prefix) return false;
+              const rest = line.slice(prefix.length);
+              return rest === targetAgreement || rest === `${targetAgreement}.`;
+            });
+
+            if (hasAgreementLine) {
+              // Only the author opening the PR or editing its description can
+              // record new agreement: a collaborator's edit, a title-only edit,
+              // a reopen, or a subsequent `git push` (`synchronize`) must not
+              // silently bind the author to a box someone else ticked.
+              const action = context.payload.action;
+              const authorSubmittedBody =
+                context.payload.sender?.id === pr.user.id &&
+                (action === "opened" ||
+                  (action === "edited" && context.payload.changes?.body !== undefined));
+              if (!authorSubmittedBody) {
+                core.setFailed(
+                  `The CLA box is ticked, but this run (${action} by ` +
+                    `@${context.payload.sender?.login ?? "unknown"}) was not a description ` +
+                    `submission by the author @${login}. Only the author can agree: ` +
+                    `@${login}, please tick the box (or re-save the description) yourself.`,
+                );
+                return;
+              }
+
+              const now = new Date().toISOString();
+              const { data: comment } = await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pr.number,
+                body:
+                  `${recordMarker}\n` +
+                  `@${login} (id ${userId}) agreed to the [purr Contributor License Agreement](${claUrl}), ` +
+                  `version ${CLA_VERSION}, by ticking the box in this pull request's ` +
+                  `description on ${now.slice(0, 10)} (UTC).`,
+              });
+
+              // For the email step below.
+              core.setOutput("recorded", "true");
+              core.setOutput("login", login);
+              core.setOutput("user_id", userId);
+              core.setOutput("version", CLA_VERSION);
+              core.setOutput("cla_url", claUrl);
+              core.setOutput("pr_number", String(pr.number));
+              core.setOutput("pr_url", pr.html_url);
+              core.setOutput("comment_id", String(comment.id));
+              core.setOutput("comment_url", comment.html_url);
+              core.setOutput("time", now);
+              return;
+            }
+
+            core.setFailed(
+              `@${login} has not agreed to the Contributor License Agreement (v${CLA_VERSION}) ` +
+                "for this pull request. Read CLA.md and tick the box in the description.",
+            );
+
+      - name: Email the agreement record
+        if: steps.cla.outputs.recorded == 'true'
+        env:
+          SMTP_HOST: ${{ vars.CLA_SMTP_HOST }}
+          SMTP_USER: ${{ secrets.CLA_SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.CLA_SMTP_PASSWORD }}
+          RECORD_LOGIN: ${{ steps.cla.outputs.login }}
+          RECORD_USER_ID: ${{ steps.cla.outputs.user_id }}
+          RECORD_VERSION: ${{ steps.cla.outputs.version }}
+          RECORD_CLA_URL: ${{ steps.cla.outputs.cla_url }}
+          RECORD_PR_NUMBER: ${{ steps.cla.outputs.pr_number }}
+          RECORD_PR_URL: ${{ steps.cla.outputs.pr_url }}
+          RECORD_COMMENT_URL: ${{ steps.cla.outputs.comment_url }}
+          RECORD_TIME: ${{ steps.cla.outputs.time }}
+          RECORD_REPO: ${{ github.repository }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          if [ -z "$SMTP_USER" ] || [ -z "$SMTP_PASSWORD" ]; then
+            echo "::error::CLA_SMTP_USER / CLA_SMTP_PASSWORD are not set; failed to email the CLA agreement record."
+            exit 1
+          fi
+          host="${SMTP_HOST:-smtp.zoho.com}"
+          to="support@purr-labs.com"
+          mail="$RUNNER_TEMP/cla-record.eml"
+          epoch="$(date +%s)"
+          msg_id="<purr-cla-${RECORD_USER_ID}-${RECORD_PR_NUMBER}-${epoch}@purr-labs.com>"
+
+          {
+            printf 'From: %s\r\n' "$SMTP_USER"
+            printf 'To: %s\r\n' "$to"
+            printf 'Date: %s\r\n' "$(date -R)"
+            printf 'Message-ID: %s\r\n' "$msg_id"
+            printf 'Subject: CLA agreement: @%s, v%s, %s#%s\r\n' "$RECORD_LOGIN" "$RECORD_VERSION" "$RECORD_REPO" "$RECORD_PR_NUMBER"
+            printf 'Content-Type: text/plain; charset=utf-8\r\n'
+            printf '\r\n'
+            printf 'A contributor agreed to the purr Contributor License Agreement.\r\n\r\n'
+            printf 'GitHub account: @%s (user id %s)\r\n' "$RECORD_LOGIN" "$RECORD_USER_ID"
+            printf 'CLA version:    %s\r\n' "$RECORD_VERSION"
+            printf 'CLA text:       %s\r\n' "$RECORD_CLA_URL"
+            printf 'Pull request:   %s\r\n' "$RECORD_PR_URL"
+            printf 'Record comment: %s\r\n' "$RECORD_COMMENT_URL"
+            printf 'Recorded at:    %s (UTC)\r\n' "$RECORD_TIME"
+          } > "$mail"
+
+          esc_curl() {
+            printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+          }
+          if ! printf 'user = "%s:%s"\n' "$(esc_curl "$SMTP_USER")" "$(esc_curl "$SMTP_PASSWORD")" | \
+            curl --silent --show-error --ssl-reqd --config - \
+              --url "smtps://${host}:465" \
+              --mail-from "$SMTP_USER" --mail-rcpt "$to" \
+              --upload-file "$mail"; then
+            echo "::error::Failed to email the CLA agreement record to $to via ${host}:465."
+            exit 1
+          fi
+
+      - name: Mark agreement as emailed
+        if: steps.cla.outputs.recorded == 'true'
+        env:
+          COMMENT_ID: ${{ steps.cla.outputs.comment_id }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const comment_id = parseInt(process.env.COMMENT_ID, 10);
+            const { owner, repo } = context.repo;
+            const { data: comment } = await github.rest.issues.getComment({
+              owner,
+              repo,
+              comment_id,
+            });
+            const marker = "<!-- purr-cla-emailed -->";
+            if (!comment.body.includes(marker)) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id,
+                body: `${comment.body}\n${marker}`,
+              });
+            }

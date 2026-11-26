@@ -344,6 +344,7 @@ function Install-Purr {
   if ($shimOk) { $pathChanged = Set-UserPath (Join-Path $dir 'bin') $true }
 
   Say "installed purr $ver"
+  Say "purr is licensed under its EULA: $($Ctx.Base)/$tag/EULA.md"
   Say "  app:     $(Join-Path $dir 'purr.exe')"
   Say '  start:   from the Start menu or desktop (purr), or run the app above'
   if ($shimOk) {

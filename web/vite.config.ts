@@ -110,6 +110,10 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // The third-party notices' web section (scripts/build-desktop-sidecar.ts). It
+    // lists packages in the JS module graph only: import a package's CSS from a
+    // .ts(x) file, never through a CSS @import or public/.
+    license: { fileName: ".vite/license.json" },
     rollupOptions: {
       output: {
         // dockview is the largest dep and changes far less often than app code;

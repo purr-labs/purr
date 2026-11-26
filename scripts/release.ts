@@ -201,7 +201,8 @@ const buildNativeTarget = async (
     ],
     {
       cwd: join(root, "desktop"),
-      env: { ...process.env, ...signingEnv },
+      // A release build must list the Rust crates' licenses (cargo-about).
+      env: { ...process.env, ...signingEnv, PURR_RELEASE: "1" },
     },
   );
   await packageBuild(root, target, "dist", outDir, true);
@@ -264,6 +265,9 @@ const buildLinuxDocker = async (root: string, outDir: string): Promise<void> => 
       "--rm",
       "--platform",
       "linux/amd64",
+      // A release build must list the Rust crates' licenses (cargo-about).
+      "-e",
+      "PURR_RELEASE=1",
       // Pass signing env by name only so values never appear in argv / ps.
       "-e",
       "TAURI_SIGNING_PRIVATE_KEY",

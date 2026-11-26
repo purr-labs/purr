@@ -41,6 +41,11 @@ RUN curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
   && rustc --version \
   && cargo --version
 
+# cargo-about lists the Rust crates' licenses in the third-party notices; a
+# release build (PURR_RELEASE) fails without it. Its binary needs `cli`.
+RUN cargo install --locked --features cli cargo-about@0.9.3 \
+  && cargo-about --version
+
 # Official Bun baseline Linux x64 binary (baseline avoids AVX2 faults under
 # Rosetta 2 on Apple silicon Macs as well as older x86_64 CPUs), verified against
 # the release's SHASUMS256.txt.

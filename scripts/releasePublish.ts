@@ -60,6 +60,7 @@ export const contentTypeForReleaseFile = (name: string): string => {
   if (name.endsWith(".sh")) return "text/x-shellscript; charset=utf-8";
   if (
     name.endsWith(".txt") ||
+    name.endsWith(".md") ||
     name.endsWith(".ps1") ||
     name.endsWith(".sig") ||
     name === "SHA256SUMS"
@@ -103,6 +104,7 @@ export const releaseFileLists = (
       ...platformNames.flatMap((name) => [name, `${name}.sig`]),
       "install.sh",
       "install.ps1",
+      "EULA.md",
       "SHA256SUMS",
       "SHA256SUMS.sig",
       "latest.json",
@@ -434,6 +436,7 @@ export const prepareReleaseDir = async (input: {
 
   await copyFile(join(root, "install", "install.sh"), join(dir, "install.sh"));
   await copyFile(join(root, "install", "install.ps1"), join(dir, "install.ps1"));
+  await copyFile(join(root, "EULA.md"), join(dir, "EULA.md"));
 
   await writeLatestJson(root, dir, baseUrl);
   await writeSums(root, dir);

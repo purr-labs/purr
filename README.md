@@ -167,6 +167,11 @@ for a release build). Prerequisites on the build
 machine: everything above, plus a Rust toolchain (`rustup`, stable) and the
 [Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) (Xcode
 command-line tools on macOS; `libwebkit2gtk-4.1-dev` and friends on Linux).
+Release builds also need cargo-about, which lists the Rust crates in the
+third-party notices: the release workflow and the Linux Docker image install
+it, and `bun run release:macos` needs it on the Mac
+(`cargo install --locked --features cli cargo-about@0.9.3`). Other builds work
+without it; their notices leave out the Rust crates.
 The build bundles the server with `Bun.build` into `dist/desktop/server/` and
 downloads the official Bun binary (checked against the release's
 `SHASUMS256.txt`) into `dist/desktop/sidecar/`
@@ -175,9 +180,10 @@ downloads the official Bun binary (checked against the release's
 to a new Bun, change that line (and `@types/bun` with
 `bun add -d @types/bun@<version>`). The deps workflow, run by hand, opens
 that PR when a newer Bun is out.
-`cargo clippy` and `cargo test` in `desktop/` need that sidecar binary to
-exist (tauri-build validates `externalBin`), so on a fresh clone run
-`bun run build:desktop:server` once first.
+`cargo clippy` and `cargo test` in `desktop/` need that sidecar binary and
+the generated third-party notices to exist (tauri-build validates
+`externalBin` and the bundled resources), so on a fresh clone run
+`bun run build:web && bun run build:desktop:server` once first.
 
 On the machine that RUNS it: an authenticated `gh` (`brew install gh && gh auth
 login`); the app imports your login shell's `PATH` to find it and shows a
@@ -1000,3 +1006,16 @@ nothing until you run `purr telemetry on`. To stop it: `purr telemetry off`,
 Settings → Privacy, `PURR_TELEMETRY=0`, `DO_NOT_TRACK=1`, or
 `--no-telemetry` at install time. See [PRIVACY.md](PRIVACY.md) for
 the full detail, including how to have your data erased.
+
+## License
+
+purr is **source-available, not open source**. The code in this repository is
+published so it can be read, audited, and contributed to, under the PolyForm
+Strict License plus a contribution permission ([LICENSE.md](./LICENSE.md)).
+Official distributions (the desktop app and the `purr` command it installs)
+are licensed under the [EULA](./EULA.md), which permits use for any purpose,
+including at work, at no charge in the current version. Contributors agree to
+the [CLA](./CLA.md) in each pull request; see [CONTRIBUTING.md](./CONTRIBUTING.md).
+Third-party components are listed in `THIRD_PARTY_NOTICES.md`, which ships
+with the app; `bun run build:web && bun run build:desktop:server` generates it
+from a clone.

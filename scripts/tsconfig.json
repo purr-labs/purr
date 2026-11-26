@@ -6,6 +6,11 @@
   // checked here rather than in the root project.
   "extends": "../tsconfig.json",
   "compilerOptions": { "types": ["node", "bun"] },
-  "include": ["./*.ts", "../test/compileInclude.test.ts", "../test/desktopBundle.test.ts"],
+  "include": [
+    "./*.ts",
+    "../test/compileInclude.test.ts",
+    "../test/desktopBundle.test.ts",
+    "../test/thirdPartyNotices.test.ts"
+  ],
   "exclude": []
 }

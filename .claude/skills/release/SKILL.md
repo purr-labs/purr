@@ -15,6 +15,7 @@ Authoritative reference: `docs/releasing.md`. Release CLI: `scripts/release.ts` 
   ```sh
   TAURI_CONFIG='{"bundle":{"externalBin":null,"resources":null}}' cargo test --manifest-path desktop/Cargo.toml
   ```
+- Note: native release builds (`release:macos`, `build-linux`) need cargo-about on the machine (`cargo install --locked --features cli cargo-about@0.9.3`); they set `PURR_RELEASE`, so the notices step fails without it. The Docker image and the release workflow install it themselves.
 - Note: Tree-sitter grammars must exist in `grammars/dist` (via `bun run build:grammars`, which uses Docker) or `PURR_GRAMMARS_DIR` before bundling the sidecar (`bun run build:desktop:server`).
 
 ## Cutting & Publishing a Signed Release (`https://releases.purr-labs.com`)
