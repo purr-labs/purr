@@ -463,6 +463,26 @@ void test("searchPrs maps commentsCount from the comments connection's totalCoun
   assert.equal(row?.commentsCount, 4);
 });
 
+void test("searchPrs selects and maps diff size scalars (additions, deletions, changedFiles)", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen(
+    "search(query:$q",
+    searchResponse([prNode({ additions: 240, deletions: 35, changedFiles: 6 })]),
+  );
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
+  assert.equal(row?.additions, 240);
+  assert.equal(row?.deletions, 35);
+  assert.equal(row?.changedFiles, 6);
+  const req = gh.requests().at(-1);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what searchPrs wrote
+  const body = (typeof req?.body === "string" ? JSON.parse(req.body) : req?.body) as {
+    query: string;
+  };
+  assert.match(body.query, /\badditions\b/);
+  assert.match(body.query, /\bdeletions\b/);
+  assert.match(body.query, /\bchangedFiles\b/);
+});
+
 void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(

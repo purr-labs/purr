@@ -265,7 +265,8 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
         <span className={lineRecipe()}>
           <span className={addClass}>+{model.size.additions}</span>{" "}
           <span className={delClass}>−{model.size.deletions}</span>
-          {` · ${model.size.files} file${model.size.files === 1 ? "" : "s"}`}
+          {model.size.files !== undefined &&
+            ` · ${model.size.files} file${model.size.files === 1 ? "" : "s"}`}
           {progressText && (
             <span>
               {" · "}

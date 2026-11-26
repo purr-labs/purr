@@ -679,6 +679,9 @@ interface WireSearchNode {
   reviewThreads?: { nodes?: ({ isResolved?: boolean } | null)[] };
   stackEntry?: { position?: number } | null;
   stack?: { number?: number; size?: number; baseRefName?: string } | null;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
 }
 
 /**
@@ -852,7 +855,7 @@ interface WireActor {
 }
 
 const PR_IDENTITY_FRAGMENT =
-  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefOid headRefName baseRefName reviewDecision mergeStateStatus mergeable mergeQueueEntry{id} autoMergeRequest{enabledAt} author{login __typename} latestReviews(first:10){nodes{state}} commits(last:1){nodes{commit{statusCheckRollup{state}}}} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}} }";
+  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefOid headRefName baseRefName additions deletions changedFiles reviewDecision mergeStateStatus mergeable mergeQueueEntry{id} autoMergeRequest{enabledAt} author{login __typename} latestReviews(first:10){nodes{state}} commits(last:1){nodes{commit{statusCheckRollup{state}}}} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}}}}} }";
 
 /**
  * The exact document one identity call sends. Exported so the route test can
@@ -949,6 +952,9 @@ interface WireIdentityNode {
   headRefOid?: string;
   headRefName?: string;
   baseRefName?: string;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
   reviewDecision?: string | null;
   mergeStateStatus?: string | null;
   mergeable?: string | null;
@@ -2483,7 +2489,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     nodes{
       __typename
       ... on PullRequest {
-        number title isDraft createdAt updatedAt headRefName reviewDecision mergeable mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}
+        number title isDraft createdAt updatedAt headRefName additions deletions changedFiles reviewDecision mergeable mergeStateStatus mergeQueueEntry{id} autoMergeRequest{enabledAt}
         state closedAt mergedAt mergedBy{login} baseRefName
         author{__typename login avatarUrl}
         repository{nameWithOwner}
@@ -2633,6 +2639,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
             }
           : {}),
         ...(stack === undefined ? {} : { stack }),
+        ...(typeof node.additions === "number" ? { additions: node.additions } : {}),
+        ...(typeof node.deletions === "number" ? { deletions: node.deletions } : {}),
+        ...(typeof node.changedFiles === "number" ? { changedFiles: node.changedFiles } : {}),
       };
       return { row, singleReady };
     };
@@ -3059,6 +3068,9 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         ...(typeof node.updatedAt === "string" ? { updatedAt: node.updatedAt } : {}),
         ...(typeof node.headRefName === "string" ? { headRefName: node.headRefName } : {}),
         ...(typeof node.baseRefName === "string" ? { baseRefName: node.baseRefName } : {}),
+        ...(typeof node.additions === "number" ? { additions: node.additions } : {}),
+        ...(typeof node.deletions === "number" ? { deletions: node.deletions } : {}),
+        ...(typeof node.changedFiles === "number" ? { changedFiles: node.changedFiles } : {}),
         ...(stack === undefined ? {} : { stack }),
         ...(stackLayers === undefined ? {} : { stackLayers }),
         ...(selfReady ? { selfReady: true } : {}),

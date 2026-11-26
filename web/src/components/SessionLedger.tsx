@@ -54,6 +54,7 @@ import {
   useGroupStatusSessions,
   type GroupStatusCounts,
 } from "../lib/groupStatus.ts";
+import { sumDiffSizes, summarizeDiffSize } from "../lib/diffSize.ts";
 import { samePrRef } from "../lib/hash.ts";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 import {
@@ -92,6 +93,7 @@ import {
   useUi,
   type CommitTab,
 } from "../store.ts";
+import { DiffSizeStat } from "./DiffSizeStat.tsx";
 import {
   CustomGroupMenuItems,
   SessionRowMenuItems,
@@ -788,6 +790,12 @@ const rowTipClass = css({
   fontSize: "small",
 });
 
+const rowTipSizeClass = css({
+  color: "text.muted",
+  fontFamily: "mono",
+  fontVariantNumeric: "tabular-nums",
+});
+
 const rowActionBtnRecipe = cva({
   base: {
     width: "iconXs",
@@ -1365,24 +1373,38 @@ const SessionRowTip = ({
   refText,
   title,
   act,
+  identity,
 }: {
   refText: string;
   title: string | undefined;
   act: ReturnType<typeof tabActivity>;
-}): ReactNode => (
-  <div className={rowTipClass}>
-    <strong>{refText}</strong>
-    {title && <span>{title}</span>}
-    {act.tooltipLines.map((line, index) => (
-      // Unseen events, newest first, rebuilt on every render: position is identity.
-      // oxlint-disable-next-line no-array-index-key -- see above
-      <span key={index}>
-        <StatusLineView line={line} />
-      </span>
-    ))}
-    {act.tooltipMore > 0 && <span>+{act.tooltipMore} more</span>}
-  </div>
-);
+  identity: PrIdentity | undefined;
+}): ReactNode => {
+  const size = identity ? summarizeDiffSize(identity) : null;
+  return (
+    <div className={rowTipClass}>
+      <strong>{refText}</strong>
+      {title && <span>{title}</span>}
+      {size && (
+        <span className={rowTipSizeClass}>
+          +{size.exactAdditions} −{size.exactDeletions}
+          {size.changedFiles !== undefined
+            ? ` · ${size.changedFiles} ${size.changedFiles === 1 ? "file" : "files"}`
+            : ""}
+          {` · ${size.tierName}`}
+        </span>
+      )}
+      {act.tooltipLines.map((line, index) => (
+        // Unseen events, newest first, rebuilt on every render: position is identity.
+        // oxlint-disable-next-line no-array-index-key -- see above
+        <span key={index}>
+          <StatusLineView line={line} />
+        </span>
+      ))}
+      {act.tooltipMore > 0 && <span>+{act.tooltipMore} more</span>}
+    </div>
+  );
+};
 
 /* ----------------------------------------------------- shared group editor */
 
@@ -1557,7 +1579,7 @@ const SessionLedgerRow = memo(
     const tabTitle = (isTrackedActivity(payload) ? payload?.title : undefined) ?? identity?.title;
     const state = sessionRowState(identity, payload, tabChecks);
     const fullRef = sessionTitle(tab);
-    const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state);
+    const ariaLabel = sessionAriaLabel(tab, tabTitle, act, state, identity);
 
     const mainButton = (
       <button
@@ -1596,6 +1618,12 @@ const SessionLedgerRow = memo(
           <SessionStateBadge state={state} />
         </span>
         <SessionSinceView since={since} />
+        <DiffSizeStat
+          additions={identity?.additions}
+          deletions={identity?.deletions}
+          changedFiles={identity?.changedFiles}
+          showFiles={variant === "band"}
+        />
         <SessionChecksIcon state={checks} />
         {showUpdatedAge && (
           <span className={updatedClass}>
@@ -1684,7 +1712,11 @@ const SessionLedgerRow = memo(
             {mainButton}
           </Tooltip>
         ) : (
-          <Tooltip content={<SessionRowTip refText={fullRef} title={tabTitle} act={act} />}>
+          <Tooltip
+            content={
+              <SessionRowTip refText={fullRef} title={tabTitle} act={act} identity={identity} />
+            }
+          >
             {mainButton}
           </Tooltip>
         )}
@@ -2297,6 +2329,14 @@ export const SessionLedger = ({
                   </span>
                   {groupUnseen > 0 && <span className={groupNewsClass}>{groupUnseen} new</span>}
                   <GroupStatusPills counts={counts} />
+                  {(() => {
+                    const stackSize = sumDiffSizes(
+                      group.tabs.map((tab) => identities[prTabKey(tab)] ?? {}),
+                    );
+                    return stackSize ? (
+                      <DiffSizeStat {...stackSize} showFiles={variant === "band"} />
+                    ) : null;
+                  })()}
                 </div>
                 <SessionSubmenu
                   triggerClassName={rowActionBtnRecipe({ role: "groupMenu" })}

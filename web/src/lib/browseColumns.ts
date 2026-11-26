@@ -35,6 +35,7 @@ export type BrowseColumnId =
   | "number"
   | "title"
   | "author"
+  | "size"
   | "role"
   | "rev"
   | "checks"
@@ -53,6 +54,7 @@ const COLUMNS: readonly BrowseColumn[] = [
   { id: "number" },
   { id: "title" },
   { id: "author" },
+  { id: "size" },
   { id: "role" },
   { id: "rev" },
   { id: "checks" },

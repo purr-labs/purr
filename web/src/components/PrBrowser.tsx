@@ -143,6 +143,7 @@ import {
   type StaleDays,
 } from "../lib/prFilters.ts";
 import { DEFAULT_INVOLVEMENT, INVOLVEMENT_BUTTONS } from "../lib/prInvolvement.ts";
+import { sumDiffSizes } from "../lib/diffSize.ts";
 import { prRefKey } from "../lib/prRef.ts";
 import { isSortField, sortRows, type SortField } from "../lib/prSort.ts";
 import { browseRowState, sessionSince } from "../lib/sessionRow.ts";
@@ -175,6 +176,7 @@ import {
   useUi,
 } from "../store.ts";
 import { AddToGroupItems, SessionRowMenuItems } from "./SessionMenuItems.tsx";
+import { DiffSizeStat } from "./DiffSizeStat.tsx";
 import { NO_AUTOCORRECT } from "../lib/noAutocorrect.ts";
 
 const rootClass = css({
@@ -599,7 +601,7 @@ export const tableClass = css({
   borderSpacing: "[0]",
   fontSize: "body",
   tableLayout: "fixed",
-  minWidth: "[848px]",
+  minWidth: "[980px]",
   "& :where(th, td)": {
     paddingInline: "4",
     borderBottomWidth: "1px",
@@ -626,6 +628,9 @@ const theadRowClass = css({
     "& svg": {
       verticalAlign: "[-2px]",
     },
+    "&[data-align='right']": {
+      textAlign: "right",
+    },
   },
 });
 
@@ -637,6 +642,7 @@ export const colWidthRecipe = cva({
       number: { width: "[72px]" },
       title: {},
       author: { width: "[132px]" },
+      size: { width: "[132px]" },
       role: { width: "[40px]" },
       rev: { width: "[40px]" },
       checks: { width: "[40px]" },
@@ -646,6 +652,11 @@ export const colWidthRecipe = cva({
       actions: { width: "[92px]" },
     },
   },
+});
+
+const sizeCellClass = css({
+  whiteSpace: "nowrap",
+  textAlign: "right",
 });
 
 const thTitleInnerClass = css({
@@ -1537,12 +1548,16 @@ const roleTitle = (role: string): string =>
  * reading "●" or "y" would be noise for a sighted reader and nonsense for a
  * screen reader.
  */
-const COLUMN_HEADERS: Record<BrowseColumnId, { children?: ReactNode; "aria-label"?: string }> = {
+const COLUMN_HEADERS: Record<
+  BrowseColumnId,
+  { children?: ReactNode; "aria-label"?: string; "data-align"?: "right" }
+> = {
   court: { "aria-label": "Court" },
   repo: { children: "Repo" },
   number: { children: "#" },
   title: { children: "Title" },
   author: { children: "Author" },
+  size: { children: "Size", "data-align": "right" },
   role: { children: "You", "aria-label": "Your role" },
   rev: { children: "Rev", "aria-label": "Review" },
   checks: { children: "CI", "aria-label": "Checks" },
@@ -2144,6 +2159,17 @@ const Row = ({
         </td>
       );
     })(),
+    size: (
+      <td key="size" className={sizeCellClass}>
+        <DiffSizeStat
+          additions={pr.additions}
+          deletions={pr.deletions}
+          changedFiles={pr.changedFiles}
+          withTooltip
+          align="end"
+        />
+      </td>
+    ),
     role: role ? (
       <Tooltip key="role" content={roleTitle(role)}>
         <td className={mutedNowrapCellClass}>{role}</td>
@@ -2276,6 +2302,7 @@ const SORT_FIELD_LABELS: Record<SortField, string> = {
   created: "Created",
   court: "Court",
   checks: "Checks",
+  size: "Size",
 };
 
 /** Persisted browse prefs, read once at mount — later changes go through
@@ -2772,17 +2799,13 @@ export const PrBrowser = (): ReactNode => {
       prefs.groupByRepoOn && scope.kind !== "repo"
         ? groupByRepo(sorted).map(([repoKey, groupRows]) => ({ repoKey, rows: groupRows }))
         : [{ repoKey: null, rows: sorted }];
-    // A stack shown as a card lists its TOP layer first, so the layers read
-    // down to the base branch in its footer. Reversed here, not at render, so
-    // keyboard order (`displayRows` below) and paint order stay one list.
+    // Preserve the active sort order inside each stack card so sorting by
+    // Size, Updated, Court, etc. orders layers within a stack as well as
+    // anchoring where the stack sits in the table.
     return buckets.map((bucket) => ({
       repoKey: bucket.repoKey,
       allRows: bucket.rows,
-      stackGroups: groupByStack(bucket.rows, rowStackKeyOf).map((group) =>
-        group.stack && group.items.length > 1
-          ? { ...group, items: group.items.toReversed() }
-          : group,
-      ),
+      stackGroups: groupByStack(bucket.rows, rowStackKeyOf, { preserveOrder: true }),
     }));
   }, [sorted, prefs.groupByRepoOn, scope.kind]);
 
@@ -3163,6 +3186,10 @@ export const PrBrowser = (): ReactNode => {
                             </span>
                           </button>
                           {stackCounts && <GroupStatusPills counts={stackCounts} />}
+                          {(() => {
+                            const stackSize = sumDiffSizes(group.items);
+                            return stackSize ? <DiffSizeStat {...stackSize} withTooltip /> : null;
+                          })()}
                           <button
                             type="button"
                             data-browse-part="open-all-group-btn"

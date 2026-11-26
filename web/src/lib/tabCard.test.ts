@@ -688,6 +688,35 @@ describe("buildTabCard — T1: a snapshot and nothing else", () => {
     expect(model.title).toBe("Add widgets to the settings modal");
     expect(model.loadError).toBe("couldn't load — open to retry");
   });
+
+  it("shows diff size from identity when no session is cached, and lets a fresher identity beat a stale session", () => {
+    const unloaded = buildTabCard(
+      baseInputs({
+        identity: snapshot({ additions: 120, deletions: 45, changedFiles: 4 }),
+      }),
+    );
+    expect(unloaded.size).toEqual({ additions: 120, deletions: 45, files: 4 });
+
+    const staleSession = makeSession({
+      pr: { ...makeSession().pr, additions: 10, deletions: 2 },
+    });
+    const fresherIdentity = snapshot({
+      additions: 510,
+      deletions: 18,
+      changedFiles: 8,
+      asOf: new Date(NOW - 10_000).toISOString(),
+    });
+    const refreshed = buildTabCard(
+      baseInputs({
+        identity: fresherIdentity,
+        session: staleSession,
+        sessionAt: NOW - 600_000,
+      }),
+    );
+    expect(refreshed.size?.additions).toBe(510);
+    expect(refreshed.size?.deletions).toBe(18);
+    expect(refreshed.size?.files).toBe(8);
+  });
 });
 
 describe("buildTabCard — T2: a snapshot plus live activity", () => {

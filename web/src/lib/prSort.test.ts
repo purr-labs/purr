@@ -132,6 +132,26 @@ describe("sortRows", () => {
     expect(sortRows(rows, "court", "asc", "nobody").map((r) => r.number)).toEqual([1, 2]);
     expect(sortRows(rows, "court", "desc", "nobody").map((r) => r.number)).toEqual([2, 1]);
   });
+  it("size sorts largest-first under desc, smallest-first under asc, and keeps unknown last in both", () => {
+    const rows = [
+      row({ number: 1, additions: 50, deletions: 10, changedFiles: 3 }),
+      row({ number: 2 }), // unknown size
+      row({ number: 3, additions: 400, deletions: 200, changedFiles: 12 }),
+      row({ number: 4, additions: 4, deletions: 1, changedFiles: 1 }),
+    ];
+    expect(sortRows(rows, "size", "desc", null).map((r) => r.number)).toEqual([3, 1, 4, 2]);
+    expect(sortRows(rows, "size", "asc", null).map((r) => r.number)).toEqual([4, 1, 3, 2]);
+  });
+
+  it("size ties break by changedFiles in the active direction, keeping unknown changedFiles last in both", () => {
+    const rows = [
+      row({ number: 1, additions: 10, deletions: 10, changedFiles: 2 }),
+      row({ number: 2, additions: 15, deletions: 5, changedFiles: 5 }),
+      row({ number: 3, additions: 20, deletions: 0 }), // unknown changedFiles
+    ];
+    expect(sortRows(rows, "size", "desc", null).map((r) => r.number)).toEqual([2, 1, 3]);
+    expect(sortRows(rows, "size", "asc", null).map((r) => r.number)).toEqual([1, 2, 3]);
+  });
 });
 
 describe("param guards", () => {
@@ -140,6 +160,7 @@ describe("param guards", () => {
     expect(isSortField("created")).toBe(true);
     expect(isSortField("court")).toBe(true);
     expect(isSortField("checks")).toBe(true);
+    expect(isSortField("size")).toBe(true);
     expect(isSortField("bogus")).toBe(false);
   });
 

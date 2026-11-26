@@ -24,14 +24,19 @@ import type { BrowsePrRow } from "@purr/api-types";
 
 import { deriveCourtForRow } from "./browseCourt.ts";
 import type { CourtVerdict } from "./court.ts";
+import { diffTotal } from "./diffSize.ts";
 // `SortDirection` ("asc" | "desc") is generic enough to share with the file
 // pane's own sort toggle — one spelling of "which way", not two.
 import type { SortDirection } from "./files.ts";
 
-export type SortField = "updated" | "created" | "court" | "checks";
+export type SortField = "updated" | "created" | "court" | "checks" | "size";
 
 export const isSortField = (value: string): value is SortField =>
-  value === "updated" || value === "created" || value === "court" || value === "checks";
+  value === "updated" ||
+  value === "created" ||
+  value === "court" ||
+  value === "checks" ||
+  value === "size";
 
 type Comparator = (a: BrowsePrRow, b: BrowsePrRow) => number;
 
@@ -132,12 +137,38 @@ const checksComparator =
   };
 
 /**
+ * Diff size (`additions + deletions`), direction-aware: largest-first under
+ * `desc`, smallest-first under `asc`. Rows without size data sort after every
+ * row with known size in BOTH directions, matching `checksComparator`'s
+ * unknown-always-last invariant. Ties break by `changedFiles` in the same
+ * direction, then by PR number.
+ */
+const sizeComparator =
+  (direction: SortDirection): Comparator =>
+  (a, b) => {
+    const totalA = diffTotal(a);
+    const totalB = diffTotal(b);
+    if (totalA === null && totalB === null) return byNumber(a, b);
+    if (totalA === null) return 1;
+    if (totalB === null) return -1;
+    const diff = direction === "desc" ? totalB - totalA : totalA - totalB;
+    if (diff !== 0) return diff;
+    const filesA = a.changedFiles;
+    const filesB = b.changedFiles;
+    if (filesA === undefined && filesB === undefined) return byNumber(a, b);
+    if (filesA === undefined) return 1;
+    if (filesB === undefined) return -1;
+    const filesDiff = direction === "desc" ? filesB - filesA : filesA - filesB;
+    return filesDiff !== 0 ? filesDiff : byNumber(a, b);
+  };
+
+/**
  * Sorts a copy of `rows` (never mutates the input — React state holds the
  * fetched array). `updated`/`created` keep the simple "ascending comparator,
  * reversed for desc" shape (their ascending order has no urgency baked in,
- * so reversing it is honest); `court`/`checks` compute the direction-aware
- * final order directly (see their comparators' docs, F3) and are NOT
- * reversed again here.
+ * so reversing it is honest); `court`/`checks`/`size` compute the
+ * direction-aware final order directly (see their comparators' docs, F3) and
+ * are NOT reversed again here.
  */
 export const sortRows = (
   rows: readonly BrowsePrRow[],
@@ -147,6 +178,7 @@ export const sortRows = (
 ): BrowsePrRow[] => {
   if (field === "court") return rows.toSorted(courtComparator(direction, viewer));
   if (field === "checks") return rows.toSorted(checksComparator(direction));
+  if (field === "size") return rows.toSorted(sizeComparator(direction));
   const sorted = rows.toSorted(field === "created" ? byCreated : byUpdated);
   return direction === "desc" ? sorted.toReversed() : sorted;
 };

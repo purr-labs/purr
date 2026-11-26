@@ -75,6 +75,9 @@ const asPrStack = (value: unknown): PrStack | null | undefined => {
  * every other guarded field in `lib/uiState.ts` follows, so one bad `state`
  * costs a chip and not a title.
  */
+const isNonNegativeNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
 export const asPrIdentity = (value: unknown): PrIdentity | undefined => {
   if (!isRecord(value)) return undefined;
   const { title, asOf } = value;
@@ -94,6 +97,9 @@ export const asPrIdentity = (value: unknown): PrIdentity | undefined => {
     ...(typeof value.headRefName === "string" ? { headRefName: value.headRefName } : {}),
     ...(typeof value.baseRefName === "string" ? { baseRefName: value.baseRefName } : {}),
     ...(typeof value.updatedAt === "string" ? { updatedAt: value.updatedAt } : {}),
+    ...(isNonNegativeNumber(value.additions) ? { additions: value.additions } : {}),
+    ...(isNonNegativeNumber(value.deletions) ? { deletions: value.deletions } : {}),
+    ...(isNonNegativeNumber(value.changedFiles) ? { changedFiles: value.changedFiles } : {}),
     ...(stack === undefined ? {} : { stack }),
   };
 };
@@ -109,6 +115,9 @@ const MERGED_FIELDS = [
   "headRefName",
   "baseRefName",
   "updatedAt",
+  "additions",
+  "deletions",
+  "changedFiles",
   "stack",
 ] as const satisfies readonly (keyof PrIdentity)[];
 
@@ -183,6 +192,9 @@ export const identityFromSession = (
   isDraft: session.pr.isDraft,
   headRefName: session.pr.headRefName,
   baseRefName: session.pr.baseRefName,
+  additions: session.pr.additions,
+  deletions: session.pr.deletions,
+  changedFiles: session.headFiles.length,
   asOf: new Date(dataUpdatedAt).toISOString(),
 });
 
@@ -226,6 +238,9 @@ export const identityFromBrowseRow = (row: BrowsePrRow, at: number): PrIdentity 
     ...(head ? { headRefName: head } : {}),
     ...(row.baseRefName ? { baseRefName: row.baseRefName } : {}),
     ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
+    ...(row.additions === undefined ? {} : { additions: row.additions }),
+    ...(row.deletions === undefined ? {} : { deletions: row.deletions }),
+    ...(row.changedFiles === undefined ? {} : { changedFiles: row.changedFiles }),
     asOf: new Date(at).toISOString(),
   };
 };

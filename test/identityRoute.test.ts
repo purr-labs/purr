@@ -135,7 +135,11 @@ void test("one gh call answers two refs, with the exact aliased document", async
   gh.respondWhen(
     "PrIdentityFields",
     identityResponse({
-      p0: identityNode("Add widgets to the settings modal"),
+      p0: identityNode("Add widgets to the settings modal", {
+        additions: 120,
+        deletions: 45,
+        changedFiles: 4,
+      }),
       p1: identityNode("Rework the gadget rail", {
         state: "MERGED",
         isDraft: true,
@@ -170,6 +174,9 @@ void test("one gh call answers two refs, with the exact aliased document", async
     query.includes("fragment PrIdentityFields on PullRequest {"),
     "the shared fragment must be sent once",
   );
+  assert.match(query, /\badditions\b/);
+  assert.match(query, /\bdeletions\b/);
+  assert.match(query, /\bchangedFiles\b/);
 
   assert.equal(payload.remote.status, "ok");
   const first = payload.identities["octo/purr#7"];
@@ -181,6 +188,9 @@ void test("one gh call answers two refs, with the exact aliased document", async
   assert.equal(first?.headRefName, "feat/widgets");
   assert.equal(first?.baseRefName, "main");
   assert.equal(first?.updatedAt, "2026-09-02T10:00:00Z");
+  assert.equal(first?.additions, 120);
+  assert.equal(first?.deletions, 45);
+  assert.equal(first?.changedFiles, 4);
   assert.equal(second?.title, "Rework the gadget rail");
   assert.equal(second?.state, "MERGED");
   assert.equal(second?.isDraft, true);

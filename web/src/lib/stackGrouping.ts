@@ -48,12 +48,15 @@ interface Positioned<T> {
  * `items[]` itself. Groups emit in ANCHOR order — the first `items[]` index
  * of any member — so the array's own manual/sorted order decides where a
  * group sits among other items. Within a group, members sort by `position`
- * ascending; a member with no position keeps `items[]` order, after every
- * positioned member.
+ * ascending by default (a member with no position keeps `items[]` order,
+ * after every positioned member); pass `{ preserveOrder: true }` to keep
+ * `items[]`'s own order inside each group (e.g. when a user-selected table
+ * sort should order layers inside a stack too).
  */
 export const groupByStack = <T>(
   items: readonly T[],
   keyOf: (item: T, index: number) => StackGroupKey | null,
+  options?: { preserveOrder?: boolean },
 ): StackGroup<T>[] => {
   const groups = new Map<string, StackGroup<T>>();
   const members = new Map<string, Positioned<T>[]>();
@@ -74,14 +77,16 @@ export const groupByStack = <T>(
 
   for (const key of anchorOrder) {
     const entries = members.get(key)!;
-    entries.sort((a, b) => {
-      if (a.position === undefined && b.position === undefined)
+    if (!options?.preserveOrder) {
+      entries.sort((a, b) => {
+        if (a.position === undefined && b.position === undefined)
+          return a.anchorIndex - b.anchorIndex;
+        if (a.position === undefined) return 1;
+        if (b.position === undefined) return -1;
+        if (a.position !== b.position) return a.position - b.position;
         return a.anchorIndex - b.anchorIndex;
-      if (a.position === undefined) return 1;
-      if (b.position === undefined) return -1;
-      if (a.position !== b.position) return a.position - b.position;
-      return a.anchorIndex - b.anchorIndex;
-    });
+      });
+    }
     groups.get(key)!.items = entries.map((entry) => entry.item);
   }
 

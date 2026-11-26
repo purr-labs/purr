@@ -105,7 +105,7 @@ export interface TabCardIdentity {
 export interface TabCardSize {
   additions: number;
   deletions: number;
-  files: number;
+  files?: number;
   summary?: ReviewSummary;
 }
 
@@ -361,6 +361,9 @@ interface IdentityFacts {
   headRefName?: string;
   baseRefName?: string;
   updatedAt?: string;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
 }
 
 const factsOfIdentity = (identity: PrIdentity | undefined): IdentityFacts | undefined =>
@@ -372,6 +375,9 @@ const factsOfIdentity = (identity: PrIdentity | undefined): IdentityFacts | unde
     ...(identity.headRefName === undefined ? {} : { headRefName: identity.headRefName }),
     ...(identity.baseRefName === undefined ? {} : { baseRefName: identity.baseRefName }),
     ...(identity.updatedAt === undefined ? {} : { updatedAt: identity.updatedAt }),
+    ...(identity.additions === undefined ? {} : { additions: identity.additions }),
+    ...(identity.deletions === undefined ? {} : { deletions: identity.deletions }),
+    ...(identity.changedFiles === undefined ? {} : { changedFiles: identity.changedFiles }),
   };
 
 const factsOfSession = (session: SessionPayload | undefined): IdentityFacts | undefined =>
@@ -382,6 +388,9 @@ const factsOfSession = (session: SessionPayload | undefined): IdentityFacts | un
     isDraft: session.pr.isDraft,
     headRefName: session.pr.headRefName,
     baseRefName: session.pr.baseRefName,
+    additions: session.pr.additions,
+    deletions: session.pr.deletions,
+    changedFiles: session.headFiles.length,
     // Deliberately no `updatedAt`: a session's `pr` has none, and the fetch
     // time is not GitHub's own timestamp.
   };
@@ -439,14 +448,18 @@ export const buildTabCard = (inputs: TabCardInputs): TabCardModel => {
   const reviewSource = pickReviewSource(checks, checksAt, session, sessionAt);
   const rollup = pickChecksRollup(checks, checksAt, session, sessionAt);
 
-  const size: TabCardSize | undefined = session
-    ? {
-        additions: session.pr.additions,
-        deletions: session.pr.deletions,
-        files: session.headFiles.length,
-        summary: session.summary,
-      }
-    : undefined;
+  const pickedAdditions = pick("additions");
+  const pickedDeletions = pick("deletions");
+  const pickedFiles = pick("changedFiles");
+  const size: TabCardSize | undefined =
+    pickedAdditions !== undefined || pickedDeletions !== undefined
+      ? {
+          additions: pickedAdditions ?? 0,
+          deletions: pickedDeletions ?? 0,
+          ...(pickedFiles === undefined ? {} : { files: pickedFiles }),
+          ...(session ? { summary: session.summary } : {}),
+        }
+      : undefined;
 
   // The footer dates the newest NON-LIVE source the card used — the identity
   // snapshot counts (its `asOf` is exactly "when this was last confirmed"),

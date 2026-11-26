@@ -16,6 +16,7 @@ import {
   type LastSeenMark,
   type TabActivity,
 } from "./activity.ts";
+import { summarizeDiffSize, type DiffSizeStats } from "./diffSize.ts";
 import { isTrackedActivity } from "./tabCard.ts";
 
 export const sessionLabel = ({ repo, number }: PrRefPayload): string => `${repo}#${number}`;
@@ -35,14 +36,17 @@ export const sessionAriaLabel = (
   title: string | undefined,
   activity: Pick<TabActivity, "showDot" | "unseenCount">,
   state?: SessionRowState | null,
+  size?: DiffSizeStats,
 ): string => {
   const named = title ? `${sessionTitle(ref)} — ${title}` : sessionTitle(ref);
   const stateLabel = state ? STATE_ARIA_SUFFIX[state] : undefined;
   const withState = stateLabel ? `${named} · ${stateLabel}` : named;
-  if (!activity.showDot) return withState;
+  const sizeSummary = size ? summarizeDiffSize(size) : null;
+  const withSize = sizeSummary ? `${withState} · ${sizeSummary.ariaLabel}` : withState;
+  if (!activity.showDot) return withSize;
   return activity.unseenCount > 0
-    ? `${withState} · ${activity.unseenCount} new`
-    : `${withState} · new`;
+    ? `${withSize} · ${activity.unseenCount} new`
+    : `${withSize} · new`;
 };
 
 export const unseenSessionCount = (

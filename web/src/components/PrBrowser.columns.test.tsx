@@ -253,6 +253,7 @@ describe("browseColumns", () => {
       "number",
       "title",
       "author",
+      "size",
       "role",
       "rev",
       "checks",
@@ -328,6 +329,17 @@ describe("PrBrowser column model", () => {
     expect(screen.queryByRole("columnheader", { name: "Created" })).toBeNull();
     // Non-vacuous: the columns that survive are still there.
     expect(screen.getByRole("columnheader", { name: "Updated" })).toBeDefined();
+    expect(screen.getByRole("columnheader", { name: "Size" })).toBeDefined();
+  });
+
+  it("renders the Size column with additions, deletions, file count, and size tier", async () => {
+    renderBrowser([row({ additions: 240, deletions: 35, changedFiles: 6 })]);
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    const size = screen.getByLabelText("240 additions, 35 deletions, 6 files, Medium diff");
+    expect(size.getAttribute("data-diff-size-tier")).toBe("M");
+    expect(size.textContent).toContain("+240");
+    expect(size.textContent).toContain("−35");
+    expect(size.textContent).toContain("6f");
   });
 
   it("the colgroup's classes are in the same order as the headers", async () => {

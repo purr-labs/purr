@@ -83,6 +83,9 @@ describe("identityFromSession", () => {
       isDraft: true,
       headRefName: "feat/widgets",
       baseRefName: "main",
+      additions: 12,
+      deletions: 4,
+      changedFiles: 2,
       asOf: new Date(NOW - 60_000).toISOString(),
     });
   });

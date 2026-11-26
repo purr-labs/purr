@@ -352,9 +352,9 @@ describe("PrBrowser", () => {
     expect(["octo/one", "octo/two"]).toContain(
       headerCell?.querySelector('[data-browse-part="repo-group-name"]')?.textContent,
     );
-    // The real header row: Court, Repo, #, Title, Author, role, Rev, CI,
-    // 💬, Created, Updated, Actions — 12 in this (non-repo) scope.
-    expect(headerCell).toHaveProperty("colSpan", 12);
+    // The real header row: Court, Repo, #, Title, Author, Size, role, Rev, CI,
+    // 💬, Created, Updated, Actions — 13 in this (non-repo) scope.
+    expect(headerCell).toHaveProperty("colSpan", 13);
   });
 
   it("an empty result from the SEARCH TEXT names the search, not refinements, and 'clear' actually clears it (F12)", async () => {
@@ -1024,7 +1024,7 @@ describe("PrBrowser toolbar refresh icon", () => {
       expect(headerCells).toHaveLength(2);
       expect(headerCells[0]?.textContent).toBe("");
       expect(headerCells[1]?.textContent).toBe("Stack #1312 layersOpen all as group");
-      expect(headerCells[1]).toHaveProperty("colSpan", 11);
+      expect(headerCells[1]).toHaveProperty("colSpan", 12);
       // The header sits right before its group's top layer (Row B).
       expect(header?.nextElementSibling?.textContent).toContain("Row B");
 
@@ -1052,6 +1052,52 @@ describe("PrBrowser toolbar refresh icon", () => {
       const rowXTitleInner = screen.getByText("Row X").closest('[data-browse-part="title-inner"]');
       expect(rowXTitleInner?.closest("tr")?.hasAttribute("data-stack-member")).toBe(false);
       expect(rowXTitleInner?.textContent?.startsWith("Row X")).toBe(true);
+    });
+
+    it("shows combined diff size on the stack header and sorts layers inside stacks by the active sort", async () => {
+      const smallLayer = row({
+        number: 1,
+        title: "Small layer",
+        updatedAt: "2026-08-10T00:00:00Z",
+        additions: 20,
+        deletions: 5,
+        changedFiles: 2,
+        stack: { number: 131, size: 2, position: 2, baseRefName: "main" },
+      });
+      const bigLayer = row({
+        number: 2,
+        title: "Big layer",
+        updatedAt: "2026-08-30T00:00:00Z",
+        additions: 300,
+        deletions: 50,
+        changedFiles: 8,
+        stack: { number: 131, size: 2, position: 1, baseRefName: "main" },
+      });
+      stubBrowseFetch(() => okPayload([smallLayer, bigLayer]));
+      const { container } = renderBrowser();
+      await waitFor(() => expect(screen.getByText("Big layer")).toBeDefined());
+
+      // Default sort is Updated desc: Big layer (Aug 30) sorts ahead of Small layer (Aug 10)
+      // even though Big layer is position 1 and Small layer is position 2.
+      const titlesDesc = [...container.querySelectorAll('[data-browse-part="title-text"]')].map(
+        (el) => el.textContent,
+      );
+      expect(titlesDesc).toEqual(["Big layer", "Small layer"]);
+
+      // Stack header displays the combined diff size (+320 −55, 10f, M).
+      const header = container.querySelector('[data-browse-part="stack-header"]');
+      const headerSize = header?.querySelector("[data-diff-size]");
+      expect(headerSize?.getAttribute("aria-label")).toBe(
+        "320 additions, 55 deletions, 10 files, Medium diff",
+      );
+
+      // Flipping direction to asc reverses the order INSIDE the stack too.
+      fireEvent.click(screen.getByRole("button", { name: /Sort: Updated/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: "Ascending" }));
+      const titlesAsc = [...container.querySelectorAll('[data-browse-part="title-text"]')].map(
+        (el) => el.textContent,
+      );
+      expect(titlesAsc).toEqual(["Small layer", "Big layer"]);
     });
 
     it("Open all as group opens all stack group rows and creates a tab group", async () => {

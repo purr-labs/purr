@@ -2126,6 +2126,10 @@ export interface PrIdentity {
   stack?: PrStack | null;
   /** GitHub's own `updatedAt` for the PR. */
   updatedAt?: string;
+  /** Diff size scalars from GitHub's `PullRequest` node (`additions`, `deletions`, `changedFiles`). */
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
   /**
    * ISO 8601 — when this record was CONFIRMED true: the fetch time of the
    * source it came from (a session query's `dataUpdatedAt`, the batched
@@ -2227,6 +2231,10 @@ export interface BrowsePrRow extends SearchResultPr {
    * `PrStackSummary`) — a search page's rows never fetch `stack{entries}`.
    */
   stack?: PrStackSummary | null;
+  /** Diff size scalars from GitHub's `PullRequest` node. */
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
 }
 
 export type DeviceFlowState = "pending" | "denied" | "expired" | "done" | "failed";
