@@ -4,8 +4,6 @@
 // blame popover's host. One predicate, read from the DOM that already has to
 // render these things, instead of a store-derived list every new feature
 // has to remember to join.
-// See docs/superpowers/specs/2026-09-26-diff-place-keeping-design.md
-// §"Pins derived from the DOM".
 
 import { cssEscape } from "./cssEscape.ts";
 import { keyInRanges, type ChunkRanges } from "./largeDiff.ts";

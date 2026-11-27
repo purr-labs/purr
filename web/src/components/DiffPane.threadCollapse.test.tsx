@@ -1,4 +1,4 @@
-// Collapsible thread cards (docs/superpowers/specs/2026-09-24-collapsible-threads-design.md):
+// Collapsible thread cards:
 // a thread collapses to a one-line summary and back; the tab's `commentsMode`
 // collapses or expands them all; a single toggle keeps the card where it was.
 

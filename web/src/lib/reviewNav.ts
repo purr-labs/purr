@@ -1,7 +1,6 @@
 // Where the next / previous unreviewed change is: a pure walk over the view's
 // files in sidebar order. No DOM, store or queries — the controller in
 // actions.ts supplies each file's facts and data and lands on the answer.
-// See docs/superpowers/specs/2026-10-05-review-navigation-design.md §2.2–§2.5.
 
 /** One file of the view, as the server and the client's own queued writes describe it. */
 export interface NavFile {

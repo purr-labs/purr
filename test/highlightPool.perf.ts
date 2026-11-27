@@ -1,7 +1,6 @@
 // Fixed corpus performance test for HighlightService worker pool.
 // Measures total wall time and process RSS across deterministic
 // TS, TSX, JS, Markdown, and JSON files of various sizes.
-// See docs/superpowers/specs/2026-11-03-tree-sitter-highlighting-design.md §9.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

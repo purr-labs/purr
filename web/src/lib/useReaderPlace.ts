@@ -1,6 +1,6 @@
 // Holds the reader's place in the diff pane. `lib/readerPlace.ts` decides what
 // each event means; this hook turns DOM events into those events and carries
-// out the commands. See docs/superpowers/specs/2026-09-24-reader-place-design.md.
+// out the commands.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 

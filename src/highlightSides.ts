@@ -6,7 +6,6 @@
 // attributes already computed for session shapes and diffs. The blob is read
 // only when the highlight cache (keyed by blob oid) misses: a cache hit costs
 // no git at all.
-// See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §3.
 import type { DiffResponse, HighlightPayload, LineRun } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 import { isOid } from "@purr/scope";

@@ -1,8 +1,7 @@
 // The review inbox (`i` / header button): the author-side queue of review
 // threads — filterable, stepped one by one, each with a compact diff excerpt
 // and the full comment chain, with reply / resolve / jump inline. Resolving
-// auto-advances to the next unresolved thread. Design:
-// docs/superpowers/specs/2026-09-01-review-inbox-design.md.
+// auto-advances to the next unresolved thread.
 
 import {
   Fragment,

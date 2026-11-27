@@ -91,7 +91,7 @@ const blobsFor = async (
 /**
  * Finds code previously reviewed at earlier PR revisions that has since moved.
  *
- * Implements docs/superpowers/specs/2026-10-01-moved-since-review-design.md §3:
+ * Algorithm:
  * - Identifies anchors: review revisions R with marks whose newRange intervals are lost.
  * - Loss is determined against the head tree (including files All changes does not list).
  * - Up to four newest anchors are analyzed; excess anchors set incomplete: true.

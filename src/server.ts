@@ -9882,7 +9882,6 @@ export const startServer = async ({
 
     /**
      * Server-Sent Events stream for push notifications (e.g. progressive move detection).
-     * Spec: docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md
      */
     "GET /api/events": (url, _body, _signal, req, res): void => {
       // A window names itself, so its stream holds the leases on the PRs it

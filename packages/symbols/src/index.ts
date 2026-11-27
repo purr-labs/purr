@@ -1,6 +1,6 @@
 /**
  * Symbol outline correspondence and hunk label derivation, shared by server and
- * client (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §1.4).
+ * client.
  */
 
 import type {
@@ -767,7 +767,7 @@ const coversWholeLineRange = (loc: MoveLocation, firstLine: number, lastLine: nu
 
 /**
  * Computes `ChangedSymbol[]` for a file from its old and new outlines, diff
- * rows, and optional move index (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §2).
+ * rows, and optional move index.
  *
  * Sets status `added | removed | modified`, plus `movedAway | movedHere` when
  * one `CodeMove` from the current move index covers every changed line of the

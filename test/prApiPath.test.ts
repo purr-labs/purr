@@ -17,8 +17,8 @@ void test("prApiPath and parsePrApiPath round-trip", () => {
   });
   // The parser keeps the spelling it was given: validating and lowercasing are the reader's.
   assert.deepEqual(parsePrApiPath("/api/pr/Faux-Org/Demo/1/acting")?.ref, {
-    owner: "OctoCat",
-    repo: "Purr",
+    owner: "Faux-Org",
+    repo: "Demo",
     number: 1,
   });
 });
@@ -34,7 +34,7 @@ void test("parsePrApiPath rejects a non-PR path", () => {
 void test("canonicalPrRef validates and lowercases, for the server's routing and the client's scoping", () => {
   assert.deepEqual(canonicalPrRef({ owner: "Faux-Org", repo: "Demo.js", number: 3 }), {
     owner: "faux-org",
-    repo: "purr.js",
+    repo: "demo.js",
     number: 3,
   });
   assert.equal(canonicalPrRef({ owner: "..", repo: "r", number: 1 }), null);

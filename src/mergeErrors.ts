@@ -7,8 +7,6 @@
 // generic "merge failed". GitHub's wording is not an API contract, so the table
 // degrading gracefully is the point: a reworded message loses its tailored
 // recovery hint, never the user's ability to see what GitHub actually said.
-//
-// See §4.3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 
 import type { MergeErrorCode } from "@purr/api-types";
 

@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -1308,16 +1305,41 @@ describe("buildMarkdownDiff", () => {
       "tableLines continuation",
     ).toBe(true);
 
-    // 6. Real plan file fixture: every fence (including lines 77-84 and 305-319 indented under "- ") is registered and split per line
-    const planPath = resolve(
-      dirname(fileURLToPath(import.meta.url)),
-      "../../../docs/superpowers/plans/2026-11-07-markdown-preview.md",
-    );
-    const planText = readFileSync(planPath, "utf8");
+    // 6. Multi-fence document fixture: every fence (including fences indented under "- ") is registered and split per line
     const planBase = "# Rendered Markdown in the Diff Pane Implementation Plan\n";
+    const planText = [
+      "# Rendered Markdown in the Diff Pane Implementation Plan",
+      "",
+      "## Step 1",
+      "",
+      "- Add pipeline options:",
+      "  ```typescript",
+      "  export interface GithubPipelineOptions {",
+      "    repo?: { owner: string; repo: string };",
+      "  }",
+      "  ```",
+      "",
+      "```bash",
+      "bun run test",
+      "```",
+      "",
+      "## Step 2",
+      "",
+      "- Wire the renderer:",
+      "  ```tsx",
+      "  export function Preview() {",
+      "    return <div />;",
+      "  }",
+      "  ```",
+      "",
+      "```json",
+      '{ "ok": true }',
+      "```",
+      "",
+    ].join("\n");
     const planFile = makeDiffFile(planBase, planText, {
-      oldPath: "docs/superpowers/plans/2026-11-07-markdown-preview.md",
-      path: "docs/superpowers/plans/2026-11-07-markdown-preview.md",
+      oldPath: "docs/markdown-preview.md",
+      path: "docs/markdown-preview.md",
     });
     const planModel = buildMarkdownDiff({
       file: planFile,
@@ -1325,23 +1347,23 @@ describe("buildMarkdownDiff", () => {
       headText: planText,
     });
     const headPlanFences = planModel.fences.filter((f) => f.fenceId.startsWith("R-fence-"));
-    // All 36 fences in the plan file are registered
-    expect(headPlanFences.length).toBeGreaterThanOrEqual(36);
-    // Specifically check the list-nested fence at lines 77-84 (GithubPipelineOptions) and lines 305-319
-    const line78Row = planModel.lines.find(
-      (l) => l.rightOwnRange != null && l.rightOwnRange[0] <= 78 && l.rightOwnRange[1] >= 78,
+    // All 4 fences (2 list-nested + 2 top-level) are registered
+    expect(headPlanFences).toHaveLength(4);
+    // Specifically check the list-nested fences at lines 7 (GithubPipelineOptions) and 20 (Preview)
+    const line7Row = planModel.lines.find(
+      (l) => l.rightOwnRange != null && l.rightOwnRange[0] <= 7 && l.rightOwnRange[1] >= 7,
     );
-    expect(line78Row?.fenceMeta?.language).toBe("typescript");
-    expect(line78Row?.fenceMeta?.codeText).toContain("export interface GithubPipelineOptions");
-    expect(line78Row?.listMeta?.isContinuation).toBe(true);
+    expect(line7Row?.fenceMeta?.language).toBe("typescript");
+    expect(line7Row?.fenceMeta?.codeText).toContain("export interface GithubPipelineOptions");
+    expect(line7Row?.listMeta?.isContinuation).toBe(true);
 
-    const line308Row = planModel.lines.find(
-      (l) => l.rightOwnRange != null && l.rightOwnRange[0] <= 308 && l.rightOwnRange[1] >= 308,
+    const line20Row = planModel.lines.find(
+      (l) => l.rightOwnRange != null && l.rightOwnRange[0] <= 20 && l.rightOwnRange[1] >= 20,
     );
-    expect(line308Row?.fenceMeta).toBeDefined();
-    expect(line308Row?.listMeta?.isContinuation).toBe(true);
+    expect(line20Row?.fenceMeta?.language).toBe("tsx");
+    expect(line20Row?.listMeta?.isContinuation).toBe(true);
 
-    // No non-fence row in the entire plan model has an unsplit <pre><code> block
+    // No non-fence row in the entire model has an unsplit <pre><code> block
     const unsplitPreRows = planModel.lines.filter(
       (l) => !l.fenceMeta && l.unifiedHtml.includes("<pre><code"),
     );

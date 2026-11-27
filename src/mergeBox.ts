@@ -11,8 +11,6 @@
 // against two different observations, is the whole point of §3.7: GitHub's API
 // bypasses branch protection silently for admins, so the refusal has to live
 // here, server-side, not in a disabled button.
-//
-// See §1.3/§4.1 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 
 import { createHash } from "node:crypto";
 

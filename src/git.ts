@@ -783,7 +783,6 @@ export const remoteRepoOf = async (dir: string, host = githubHost()): Promise<st
 
 /* ------------------------------------------------------- shallow primitives
  *
- * See docs/superpowers/specs/2026-09-03-shallow-clone-deepen-design.md.
  * `git rev-parse --is-shallow-repository` is the SINGLE source of truth for
  * "this clone is depth-limited" — no marker file is written anywhere, so
  * there is nothing to migrate and nothing that can drift (§3.7).

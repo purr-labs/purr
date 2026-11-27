@@ -47,8 +47,7 @@ describe("isPinned", () => {
     expect(isPinned(el("<span>hello</span>"))).toBe(false);
   });
 
-  // One test per `data-pin` source (docs/superpowers/specs/2026-09-26-diff-
-  // place-keeping-design.md, "Pins derived from the DOM"). These fixtures
+  // One test per `data-pin` source ("Pins derived from the DOM"). These fixtures
   // mirror exactly what DiffPane.tsx renders for each source.
   it("pins the composer (a comment-card draft carrying data-pin)", () => {
     expect(

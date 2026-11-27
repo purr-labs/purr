@@ -1,5 +1,4 @@
 // Server-sent events broker and channel for live notifications.
-// See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md §Transport.
 //
 // The stream is general, with typed event names. Moves detection is the first consumer.
 // Events notify; they never carry state. A client receiving an event refetches through

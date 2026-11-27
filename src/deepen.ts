@@ -1,7 +1,6 @@
 // The background deepen job: a per-clone sequence of `git fetch --deepen=<k>`
 // steps that turns purr's depth-limited cache clone into a complete one, so
-// blame and file history stop being annotated. See
-// docs/superpowers/specs/2026-09-03-shallow-clone-deepen-design.md §3.4.
+// blame and file history stop being annotated.
 //
 // Why STEPPED `--deepen` rather than one `--unshallow`: each step's pack is
 // committed when that step ends, so the clone is always a valid shallow clone

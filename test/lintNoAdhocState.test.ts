@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const EXPECTED_MESSAGE =
-  "Long-lived maps of derived data go through createCache (src/cache.ts); see docs/superpowers/specs/2026-10-20-cache-discipline-design.md §4.3. If this is not a cache, disable inline with a category: constant:, registry:, controller: or index:.";
+  "Long-lived maps of derived data go through createCache (src/cache.ts). If this is not a cache, disable inline with a category: constant:, registry:, controller: or index:.";
 
 const scanDir = (dir: string): string[] => {
   const files: string[] = [];

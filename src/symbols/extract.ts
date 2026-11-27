@@ -18,7 +18,7 @@ import {
 } from "./queries.ts";
 
 /**
- * Version identifier for symbol outline extraction (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §1.3).
+ * Version identifier for symbol outline extraction.
  *
  * Bumped whenever a query file (`src/symbols/queries/*.scm`) or extraction rule
  * in `src/symbols/{extract,identifiers,queries,scm.d}.ts` changes. Guarded by `test/outlineVersion.test.ts`.
@@ -30,7 +30,7 @@ export const OUTLINE_VERSION = "v21";
  * `src/symbols/queries/*.scm` (excluding this constant's own declaration line).
  */
 export const OUTLINE_SOURCE_HASH =
-  "393720e6a7fece32c5de3b178483cb39ac377aa4490201cef48290ff5a90145c";
+  "d00dad404680167adfe24686c48ca03f8b2789523e2789691d000f75accd6254";
 
 export const MAX_OUTLINE_DEPTH = 8;
 export const MAX_OUTLINE_SYMBOLS = 5_000;

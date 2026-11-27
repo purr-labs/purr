@@ -271,7 +271,7 @@ void test("searchPrs maps every field the two surfaces need from one response", 
   assert.deepEqual(rows, [
     {
       owner: "faux-org",
-      repo: "purr",
+      repo: "demo",
       number: 42,
       title: "Theme switcher",
       // The gap REST search left open: a remote hit now knows its branch.
@@ -439,7 +439,7 @@ void test("searchPrs with selection 'finder' sends a slim query without statusCh
   assert.deepEqual(finderRes.rows, [
     {
       owner: "faux-org",
-      repo: "purr",
+      repo: "demo",
       number: 42,
       title: "Theme switcher",
       branch: "theme-switch",

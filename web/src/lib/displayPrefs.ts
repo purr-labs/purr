@@ -3,7 +3,6 @@
 // the reader's place across a change to any of them and keys its scroll
 // memory by them, all from this one list. A new preference that moves rows
 // belongs here, and nowhere else.
-// See docs/superpowers/specs/2026-09-24-reader-place-design.md.
 
 import { useShallow } from "zustand/react/shallow";
 

@@ -23,8 +23,6 @@
  *
  * The rule is about IDENTITY, not syntax: never use a separately resolved
  * revision as something to compare or transmit.
- *
- * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
  */
 
 /** The whole pull request: its base through its head. */

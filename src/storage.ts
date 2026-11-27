@@ -1,6 +1,5 @@
 // Storage lifecycle: what to reclaim from the bare auto-clone cache, and
-// what never to touch. See
-// docs/superpowers/specs/2026-09-02-storage-lifecycle-design.md.
+// what never to touch.
 //
 // Pure by construction — every fs/clock access is behind a `deps` object
 // defaulting to the real filesystem, so tests build a fake cache out of

@@ -4,7 +4,7 @@ import { rankPrs, scorePr, scorePrScoped, type FuzzyPr } from "./fuzzy.ts";
 
 const pr = (overrides: Partial<FuzzyPr> = {}): FuzzyPr => ({
   owner: "faux-org",
-  repo: "purr",
+  repo: "demo",
   number: 42,
   title: "Theme switcher with system mode",
   branch: "theme-switch",
@@ -36,7 +36,7 @@ describe("scorePr", () => {
   });
 
   it("matches owner/repo as one token", () => {
-    expect(scorePr("faux-org/demo", pr())).toBeGreaterThan(scorePr("purr", pr()));
+    expect(scorePr("faux-org/demo", pr())).toBeGreaterThan(scorePr("demo", pr()));
     expect(scorePr("someone/else", pr())).toBe(0);
   });
 
@@ -47,12 +47,12 @@ describe("scorePr", () => {
   });
 
   it("requires every token to match somewhere (AND)", () => {
-    expect(scorePr("purr theme", pr())).toBeGreaterThan(0);
-    expect(scorePr("purr zebra", pr())).toBe(0);
+    expect(scorePr("demo theme", pr())).toBeGreaterThan(0);
+    expect(scorePr("demo zebra", pr())).toBe(0);
   });
 
   it("weights repo+title above title-only above branch-only", () => {
-    const repoAndTitle = scorePr("purr theme", pr());
+    const repoAndTitle = scorePr("demo theme", pr());
     const titleOnly = scorePr("theme", pr({ repo: "other", branch: undefined }));
     const branchOnly = scorePr("theme", pr({ repo: "other", title: "Unrelated words" }));
     expect(repoAndTitle).toBeGreaterThan(titleOnly);
@@ -81,7 +81,7 @@ describe("scorePr", () => {
 
   it("scores prs without title or branch on the remaining fields", () => {
     const bare = pr({ title: undefined, branch: undefined });
-    expect(scorePr("purr", bare)).toBeGreaterThan(0);
+    expect(scorePr("demo", bare)).toBeGreaterThan(0);
     expect(scorePr("theme", bare)).toBe(0);
   });
 
@@ -149,14 +149,14 @@ describe("scorePrScoped", () => {
 
   // The approved table: repo fragment before the slash, content after.
   const cases: [query: string, target: FuzzyPr, hits: boolean][] = [
-    ["purr/whitespa tog", whitespace, true], // repo-name/title
+    ["demo/whitespa tog", whitespace, true], // repo-name/title
     ["faux-org/whitespa", whitespace, true], // owner/title
-    ["purr/48", whitespace, true], // repo/number
-    ["purr/ws-tog", whitespace, true], // repo/branch
-    ["purr/", whitespace, true], // repo scope alone matches everything in it
-    ["purr/nope", whitespace, false], // scoped rest must match
+    ["demo/48", whitespace, true], // repo/number
+    ["demo/ws-tog", whitespace, true], // repo/branch
+    ["demo/", whitespace, true], // repo scope alone matches everything in it
+    ["demo/nope", whitespace, false], // scoped rest must match
     ["nosuch/whitespa", whitespace, false], // scoped repo must match
-    ["purr whitespa", whitespace, false], // no slash → no scoped parse (plain covers it)
+    ["demo whitespa", whitespace, false], // no slash → no scoped parse (plain covers it)
     ["/whitespa", whitespace, false], // empty repo fragment is not a scope
   ];
 
@@ -168,7 +168,7 @@ describe("scorePrScoped", () => {
   }
 
   it("scopes the rest to content fields — a repo name after the slash does not match repo", () => {
-    // `faux-org/demo` scoped would need "purr" in title/branch/number.
+    // `faux-org/demo` scoped would need "demo" in title/branch/number.
     expect(scorePrScoped("faux-org/demo", pr({ title: "Nothing", branch: "main" }))).toBe(0);
   });
 });
@@ -183,38 +183,38 @@ describe("rankPrs with slash queries (try both, scoped wins)", () => {
     branch: "feat/foo",
   });
 
-  it("finds a scoped match: purr/whitespa tog", () => {
-    expect(rankPrs("purr/whitespa tog", [branchHit, scopedHit])).toEqual([scopedHit]);
+  it("finds a scoped match: demo/whitespa tog", () => {
+    expect(rankPrs("demo/whitespa tog", [branchHit, scopedHit])).toEqual([scopedHit]);
   });
 
   it("still finds a branch containing the slash via the plain parse: feat/foo", () => {
     expect(rankPrs("feat/foo", [scopedHit, branchHit])).toEqual([branchHit]);
   });
 
-  it("space form works like today: purr whitespa", () => {
-    expect(rankPrs("purr whitespa", [branchHit, scopedHit])).toEqual([scopedHit]);
+  it("space form works like today: demo whitespa", () => {
+    expect(rankPrs("demo whitespa", [branchHit, scopedHit])).toEqual([scopedHit]);
   });
 
   it("owner/repo with no second fragment scopes to all of that repo's results", () => {
     const other = pr({ owner: "other", repo: "tools", number: 9, title: "Add foo" });
     const a = pr({ number: 1, title: "First" });
     const b = pr({ number: 2, title: "Second" });
-    // Plain parse: the single token matches repoFull; both purr PRs match.
+    // Plain parse: the single token matches repoFull; both demo PRs match.
     expect(rankPrs("faux-org/demo", [other, a, b])).toEqual([a, b]);
   });
 
   it("ranks a scoped match above a plain-only match when both hit", () => {
-    // "purr/theme": scoped hits `scoped` (repo purr + title theme); plain hits
-    // `plainOnly` via its branch literally containing "purr/theme".
+    // "demo/theme": scoped hits `scoped` (repo demo + title theme); plain hits
+    // `plainOnly` via its branch literally containing "demo/theme".
     const scoped = pr({ number: 1, title: "Theme switcher" });
     const plainOnly = pr({
       owner: "other",
       repo: "tools",
       number: 2,
       title: "Misc",
-      branch: "purr/theme-port",
+      branch: "demo/theme-port",
     });
-    expect(rankPrs("purr/theme", [plainOnly, scoped])).toEqual([scoped, plainOnly]);
+    expect(rankPrs("demo/theme", [plainOnly, scoped])).toEqual([scoped, plainOnly]);
   });
 
   it("dedupes by identity: one PR matched both ways ranks once", () => {
@@ -341,7 +341,7 @@ describe("rankPrs under a scope chip", () => {
   it("scope is a HARD filter — out-of-scope candidates are gone, not demoted", () => {
     const mine = pr({ number: 1 });
     const sibling = pr({ repo: "other", number: 2 });
-    const stranger = pr({ owner: "someone", repo: "purr", number: 3 });
+    const stranger = pr({ owner: "someone", repo: "demo", number: 3 });
     const all = [mine, sibling, stranger];
 
     expect(rankPrs("", all, undefined, { scope: REPO })).toEqual([mine]);
@@ -360,14 +360,14 @@ describe("rankPrs under a scope chip", () => {
   });
 
   it("inside a repo the repo fields score NOTHING, so a repo-name query matches nothing", () => {
-    // "purr" IS the repo: under the chip it carries no information, so it must
+    // "demo" IS the repo: under the chip it carries no information, so it must
     // not match every row equally — it must match only rows whose title or
     // branch contains it.
     const plain = pr({ number: 1, title: "Theme switcher", branch: "theme" });
-    const titled = pr({ number: 2, title: "purr internals", branch: "x" });
-    expect(rankPrs("purr", [plain, titled], undefined, { scope: REPO })).toEqual([titled]);
-    // Globally, "purr" matches both — via the repo name.
-    expect(rankPrs("purr", [plain, titled], undefined, { scope: { kind: "global" } })).toHaveLength(
+    const titled = pr({ number: 2, title: "demo internals", branch: "x" });
+    expect(rankPrs("demo", [plain, titled], undefined, { scope: REPO })).toEqual([titled]);
+    // Globally, "demo" matches both — via the repo name.
+    expect(rankPrs("demo", [plain, titled], undefined, { scope: { kind: "global" } })).toHaveLength(
       2,
     );
   });
@@ -383,13 +383,13 @@ describe("rankPrs under a scope chip", () => {
   });
 
   it("folds a redundant repo fragment into the query — muscle memory still works", () => {
-    // `purr/whitespace` meant "repo purr, text whitespace" before the chip
+    // `demo/whitespace` meant "repo demo, text whitespace" before the chip
     // existed, and the help screen taught it. Under the chip the repo half is
     // redundant, but it must not make the query match NOTHING — a returning
     // user typing what they always typed would get an empty list.
     const themed = pr({ number: 3, title: "Theme switcher", branch: "b" });
     const other = pr({ number: 4, title: "Unrelated", branch: "x" });
-    expect(rankPrs("purr/theme", [themed, other], undefined, { scope: REPO })).toEqual([themed]);
+    expect(rankPrs("demo/theme", [themed, other], undefined, { scope: REPO })).toEqual([themed]);
     // The owner half, and the full pair, are folded the same way.
     expect(rankPrs("faux-org/demo theme", [themed, other], undefined, { scope: REPO })).toEqual([
       themed,
@@ -400,18 +400,18 @@ describe("rankPrs under a scope chip", () => {
       other,
     ]);
     // Untouched where the repo half still carries information.
-    expect(rankPrs("purr/theme", [themed], undefined, { scope: { kind: "global" } })).toEqual([
+    expect(rankPrs("demo/theme", [themed], undefined, { scope: { kind: "global" } })).toEqual([
       themed,
     ]);
   });
 
   it("inside an owner the repo NAME still discriminates but the owner does not", () => {
-    const purr = pr({ number: 1, title: "Nothing", branch: "b" });
+    const demo = pr({ number: 1, title: "Nothing", branch: "b" });
     const tools = pr({ repo: "tools", number: 2, title: "Nothing", branch: "b" });
     // The repo name is the only thing left that separates these two.
-    expect(rankPrs("purr", [purr, tools], undefined, { scope: OWNER })).toEqual([purr]);
+    expect(rankPrs("demo", [demo, tools], undefined, { scope: OWNER })).toEqual([demo]);
     // The owner is constant across the scope, so querying it matches nothing.
-    expect(rankPrs("faux-org", [purr, tools], undefined, { scope: OWNER })).toEqual([]);
+    expect(rankPrs("faux-org", [demo, tools], undefined, { scope: OWNER })).toEqual([]);
   });
 
   it("keeps the number/title/branch signal it always had inside a repo", () => {

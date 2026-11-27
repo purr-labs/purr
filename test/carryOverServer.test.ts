@@ -1,4 +1,4 @@
-// The server's side of the rebase carry-over (docs/superpowers/specs/2026-09-28-rebase-carry-over-design.md §2):
+// The server's side of the rebase carry-over:
 // a session built over stranded records schedules a carry-over off the
 // request path, writes it, and announces it on the event stream.
 

@@ -50,7 +50,7 @@ export const diffLineCount = (file: Pick<DiffFile, "hunks">): number =>
 
 // Every diff renders WINDOWED: rows are grouped into fixed-size <tbody> chunks, and only chunks near the viewport (or pinned by a focus/flash/composer/note-form/editor target inside them) render real rows — the rest are placeholder rows sized by their measured height, or an estimate before they first render.
 
-/** Rows per chunk. Small enough that one chunk mounting stays within a frame's budget; tuned by the benchmark (perf/; the table is in docs/superpowers/perf/2026-09-25-diff-row-recycling.md). */
+/** Rows per chunk. Small enough that one chunk mounting stays within a frame's budget; tuned by the benchmark (`perf/`). */
 export const CHUNK_ROWS = 50;
 
 /** One row's comment anchors: its LEFT (old) and/or RIGHT (new) line number. */

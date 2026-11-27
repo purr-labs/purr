@@ -3,8 +3,6 @@
 // and on disk. A blob's content never changes, so neither does its output.
 // Both caches are bounded: memory by entries and bytes, disk by bytes (written
 // atomically and swept least-recently-used first, see src/diskCache.ts).
-// See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §3 and
-// docs/superpowers/specs/2026-11-03-tree-sitter-highlighting-design.md §4.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";

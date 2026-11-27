@@ -47,7 +47,7 @@ Two claims carry equal weight:
 - PR header status row: state chip, CI rollup, review pill, whose-court chip, assignees. The only PR mutations are reviewer and assignee changes, re-requests, and merge.
 - Merge is the one irreversible, public action. It is gated: two steps with Confirm placed away from the first button, pinned to the head commit, stricter than GitHub's admin bypass, never offline, and fully disabled by `--no-merge` / `PURR_NO_MERGE`. Auto-merge and GitHub stack merges are supported. Merge queues and "Update branch" are detected but out of scope.
 - Every state-changing action is single-flight, and the button says what it is doing. Resolve and unresolve are optimistic with rollback.
-- Engineering constraints that shape UI: never commit React state during continuous gestures; no forced reflows; 0px scroll drift across view, scope, wrap and resize changes (7 invariants in `docs/superpowers/specs/2026-09-16-diff-rendering-scroll-reconciliation-and-resize-performance.md`); decisions live on the server only.
+- Engineering constraints that shape UI: never commit React state during continuous gestures; no forced reflows; 0px scroll drift across view, scope, wrap and resize changes (7 invariants in `AGENTS.md` §3.1); decisions live on the server only.
 - Daily usage report of five fields (`installId`, `version`, `os`, `arch`, `identities`), described fully in `PRIVACY.md`. Settings → Privacy shows what is sent, and `purr telemetry` shows what would be sent for recorded accounts.
 
 ## Brand Commitments
@@ -60,7 +60,6 @@ Two claims carry equal weight:
 ## Evidence on Hand
 
 - README feature list and the reviewed-state rule (`README.md`), `PRIVACY.md`, `docs/moved-code.md`.
-- Design mock-ups and specs under `docs/superpowers/` (mockups, specs, spikes).
 - No customers, testimonials, benchmarks for public claims, or pricing exist. The product is not in production and has no users yet. Do not fabricate any of these.
 
 ## Product Principles

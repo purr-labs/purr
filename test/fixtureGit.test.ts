@@ -1,6 +1,5 @@
 // Verification tests for hermetic fixture builder environment, commitFile launch counts,
 // and initRepo clone configuration.
-// See docs/superpowers/specs/2026-10-12-git-fixture-templates-design.md.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

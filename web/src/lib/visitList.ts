@@ -1,6 +1,5 @@
 // Back/Forward history of navigation jumps: pure rules over a per-tab list,
 // modelled on the blame pane's visits (components/BlobPane.tsx).
-// See docs/superpowers/specs/2026-10-05-review-navigation-design.md §2.7.
 
 import type { CapturedContext } from "./panels.ts";
 

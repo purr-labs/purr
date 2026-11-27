@@ -1100,9 +1100,8 @@ export interface DetailedIdentitiesResult {
  * makes raising the client's `MAX_RESTORED_TABS` past a MEASURED document
  * fail loudly instead of silently.
  *
- * Re-measured 2026-09-15 after the fragment grew `stackEntry`/`stack`
- * (design `2026-09-15-stacked-prs-design.md` §2.1): a 25-alias document
- * against `faux-org/demo`'s real Stack #131 (PRs #105-#120 and #122-#130 —
+ * Re-measured 2026-09-15 after the fragment grew `stackEntry`/`stack`:
+ * a 25-alias document against `faux-org/demo`'s real Stack #131 (PRs #105-#120 and #122-#130 —
  * #121 is a numbering gap; the probe's `state` field read back `MERGED` for
  * all 25, 25 layers) reported `rateLimit.cost: 1`.
  *
@@ -3055,8 +3054,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * below (measured), reports its own `rateLimit { remaining resetAt }` in the
      * same response, and returns strictly MORE per row — `reviewDecision`, the
      * checks rollup, comment counts, review requests, latest reviews, and
-     * `headRefName`, which REST search does not expose at all. See
-     * docs/superpowers/specs/2026-09-02-pr-browse-design.md §1.4.
+     * `headRefName`, which REST search does not expose at all.
      */
 
     /**
@@ -3615,7 +3613,6 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      *
      * ONE `gh api graphql` call answers the WHOLE restored tab strip: an alias per
      * PR over a shared fragment, plus the usual in-band `rateLimit`. See
-     * docs/superpowers/specs/2026-09-03-tab-identity-design.md §3.2 and
      * `src/prIdentity.ts` (the budget gate, classification and single-flight cache
      * that wrap this).
      *
@@ -5997,8 +5994,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * spare purr from reimplementing GitHub's commit-message matrix:
      * `viewerMergeHeadlineText(mergeType:)` / `viewerMergeBodyText(mergeType:)`,
      * which GitHub computes server-side per method, honoring the repo's
-     * title/message settings (verified live on cli/cli#1). See §4.1 of
-     * `docs/superpowers/specs/2026-09-02-merge-design.md`.
+     * title/message settings (verified live on cli/cli#1).
      */
 
     /** The raw shape of `MERGE_BOX_QUERY`'s response — the `gh` trust boundary. */

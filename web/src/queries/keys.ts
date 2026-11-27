@@ -1,8 +1,6 @@
 import { getAccountRevision, revisionOfPr } from "../api.ts";
 // Key accessors and matchers for TanStack Query keys.
 // Hierarchical shapes: ["pr", prKey, area, ...], ["repo", owner, repo, area, ...], ["global", area, ...]
-// See docs/superpowers/specs/2026-10-20-cache-discipline-design.md §6.6
-// and docs/superpowers/specs/2026-10-22-cache-discipline-client-inventory.md §5.1 & §6.1 Contract 1.
 
 import type {
   DependencyChangeItem,

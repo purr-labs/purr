@@ -20,8 +20,6 @@
 // latest height (after a thread collapsed or a note arrived out of the
 // band), and it corrects the scroll for a chunk above the reader changing
 // height. This module only decides when a chunk unmounts.
-// See docs/superpowers/specs/2026-09-25-diff-row-recycling-design.md §2 and
-// docs/superpowers/specs/2026-09-26-diff-place-keeping-design.md.
 
 import type { BlockHeights } from "./blockHeights.ts";
 import type { ChunkRanges } from "./largeDiff.ts";

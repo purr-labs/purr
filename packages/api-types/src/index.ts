@@ -658,8 +658,7 @@ export interface AnnotationEvidencePayload {
 /**
  * The GET /api/pr/:owner/:repo/:number/annotations?scope=<scope> response: the
  * CI annotations that are evidence for one view, already selected by the
- * server's rule ("Which run is the evidence" in
- * docs/superpowers/specs/2026-09-23-check-annotations-design.md). The client
+ * server's evidence-selection rule. The client
  * sends the scope string it is showing; the server resolves it, picks the
  * evidence, and owns every freshness decision (it publishes
  * `check-annotations-updated` when any of it may have changed).
@@ -2371,9 +2370,8 @@ export interface BrowsePrRow extends SearchResultPr {
    * shows a `+` suffix when it hits the cap). OPT-IN: `reviewThreads` is a
    * second nested connection the dashboard's `Created` filter alone asks
    * for (`?unresolved=1`), because its per-row cost was never measured
-   * against a live budget during this implementation (the design's own
-   * fallback for that case — see docs/superpowers/specs/2026-09-02-pr-browse-design.md
-   * §3.5). Absent when not requested.
+   * against a live budget during this implementation (the fallback for that
+   * case). Absent when not requested.
    */
   unresolvedThreads?: number;
   /**
@@ -3169,8 +3167,7 @@ export interface SearchResponse {
 
 /* ---------------------------------------------------------- storage lifecycle
  *
- * See docs/superpowers/specs/2026-09-02-storage-lifecycle-design.md. purr
- * never deletes review state, the outbox, or ui-state — only the bare
+ * purr never deletes review state, the outbox, or ui-state — only the bare
  * auto-clone cache, and only a clone that is idle past `idleDays` or that
  * the cache's total size exceeds `maxBytes` for (LRU), never one with a
  * live/opening session and never one used in the last 24h.
@@ -3349,8 +3346,7 @@ export interface GcResult {
 /* ------------------------------------------------------------- the merge box
  *
  * GitHub's Conversation-tab merge box, as purr's Conversation pane footer.
- * See `docs/superpowers/specs/2026-09-02-merge-design.md`: merging is the one
- * irreversible, publicly visible mutation purr performs, so the wire shape
+ * Merging is the one irreversible, publicly visible mutation purr performs, so the wire shape
  * below carries FACTS and COPY KEYS (never rendered prose) — the strings live
  * in one client file (`web/src/lib/mergeCopy.ts`) so a GitHub wording drift is
  * a one-line fix, and the server's own gate never depends on a string.
@@ -3856,7 +3852,6 @@ export interface DeleteBranchResultPayload {
  *
  * Detected code moves across a review scope (base..head, parent..commit,
  * from^..to, or since..head). Line ranges are 1-based and inclusive.
- * See docs/superpowers/specs/2026-09-15-moved-code-design.md.
  */
 
 /** One side of a code move with 1-based inclusive line numbers. */
@@ -3895,21 +3890,20 @@ export interface CodeMove {
   kind: "exact" | "edited";
   /**
    * Present when this move matched a whole symbol definition between source and
-   * target (see docs/superpowers/specs/2026-11-10-symbol-outline-design.md §5).
+   * target.
    */
   symbol?: CodeMoveSymbol;
   /**
    * Shared by every pair originating from one source block. Present only when a
    * source has more than one destination — a duplication rather than a move.
    * The pair stays the unit of comparison and navigation; this groups them.
-   * See docs/superpowers/specs/2026-09-18-duplicated-code-detection-design.md.
    */
 }
 
 /* ------------------------------------------------------------- symbol outline
  *
  * Tree-sitter symbol outlines, hunk labels, changed symbols, and definition
- * candidates. See docs/superpowers/specs/2026-11-10-symbol-outline-design.md.
+ * candidates.
  */
 
 export type SymbolKind =
@@ -4226,7 +4220,6 @@ export interface RabbitHolePayload {
  * Server-sent event names on `GET /api/events`. The stream notifies; it never
  * carries state. A client receiving an event refetches through the ordinary
  * endpoint, which keeps one read path and makes events idempotent.
- * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
  */
 export type PurrEventName =
   | "merge-operation"
@@ -5004,10 +4997,7 @@ export const SNAPSHOT_BINDING_ROUTES: ReadonlySet<string> = new Set([
   ...SNAPSHOT_SPECIAL_ROUTES,
 ]);
 
-/* ---------------------------------------------------------- usage telemetry
-
- * See docs/superpowers/specs/2026-09-21-usage-telemetry-design.md.
- */
+/* ---------------------------------------------------------- usage telemetry */
 
 /** The fields purr reports to the telemetry endpoint, as shown before the first send. */
 export type UsageProspectivePayload = Omit<UsageReport, "installId" | "os" | "arch"> & {

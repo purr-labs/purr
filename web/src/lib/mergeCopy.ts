@@ -5,9 +5,7 @@
 // therefore sends purr facts and copy KEYS (`MergeGate`, `MergeBlockedReason`),
 // never rendered prose, and everything below is a pure function of those keys.
 // Nothing here decides anything: the gate decisions live in `src/mergeBox.ts` and
-// are re-evaluated server-side before any merge (§3.7).
-//
-// See §1.1/§1.3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+// are re-evaluated server-side before any merge.
 
 import type {
   MergeBlockedReason,

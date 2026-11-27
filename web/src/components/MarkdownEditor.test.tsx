@@ -299,7 +299,7 @@ describe("MarkdownEditor", () => {
     resetUi();
     renderWithData(<Harness />, { mentionable: CANDIDATES });
     const textarea = getTextarea();
-    textarea.value = "hi @om";
+    textarea.value = "hi @oc";
     textarea.selectionStart = 6;
     textarea.selectionEnd = 6;
     fireEvent.input(textarea);
@@ -312,7 +312,7 @@ describe("MarkdownEditor", () => {
     resetUi();
     renderWithData(<Harness />, { mentionable: CANDIDATES });
     const textarea = getTextarea();
-    textarea.value = "hi @om";
+    textarea.value = "hi @oc";
     textarea.selectionStart = 6;
     textarea.selectionEnd = 6;
     fireEvent.input(textarea);

@@ -9,9 +9,6 @@
 // presents, and folds in the reasons only the CLIENT knows about — being offline,
 // a request already in flight, the head having moved under the open editor, a
 // merge operation still running — into a disabled state with a stated reason.
-//
-// See §1/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md` and §4 of
-// `docs/superpowers/specs/2026-10-05-async-merge-design.md`.
 
 import type {
   EnableAutoMergeRequestBody,

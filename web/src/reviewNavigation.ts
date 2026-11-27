@@ -3,7 +3,6 @@ import { queryClient } from "./queryClient.ts";
 // change, across files) and the hunk's "N left" button, as transactions
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
-// See docs/superpowers/specs/2026-10-05-review-navigation-design.md §2–§3.
 
 import type { DiffHunk, FileView, Side } from "@purr/api-types";
 

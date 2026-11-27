@@ -14,7 +14,7 @@ import { PrSelector } from "./PrSelector.tsx";
 const recents: RecentPr[] = [
   {
     owner: "faux-org",
-    repo: "purr",
+    repo: "demo",
     number: 42,
     title: "Theme switcher",
     branch: "theme-switch",
@@ -319,7 +319,7 @@ describe("PrSelector", () => {
       // The old design fired a SPECULATIVE `repo:` search for exactly this
       // input and ate a 422 for it. The chip needs no guess.
       renderSelector({ global: true });
-      type("purr/whitespa");
+      type("demo/whitespa");
       expect(screen.queryByText(/Search in/)).toBeNull();
     });
 
@@ -542,31 +542,31 @@ describe("PrSelector", () => {
       renderSelector({
         global: true,
         searchPayloads: {
-          "all purr": {
+          "all demo": {
             prs: [
               {
                 owner: "faux-org",
-                repo: "purr",
+                repo: "demo",
                 number: 42,
                 title: "Theme switcher",
                 source: "open",
               },
               {
                 owner: "cli",
-                repo: "purrfect",
+                repo: "demokit",
                 number: 9,
-                title: "New purr thing",
+                title: "New demo thing",
                 source: "search",
               },
             ],
           },
         },
       });
-      type("purr");
+      type("demo");
       settle();
       const options = screen.getAllByRole("option");
       expect(options.length).toBe(2); // #42 deduped between recents and search
-      expect(options.map((option) => option.textContent).join(" ")).toContain("purrfect");
+      expect(options.map((option) => option.textContent).join(" ")).toContain("demokit");
     });
 
     it("shows a rate-limit countdown that ticks, with local rows still openable", () => {
@@ -765,19 +765,19 @@ describe("PrSelector", () => {
       renderSelector({
         global: true,
         searchPayloads: {
-          "all purr": {
+          "all demo": {
             prs: [
-              // Equal match score on "purr" (repoName exact = 25), in each remote tier.
-              { owner: "me", repo: "purr", number: 8, title: "purr", source: "yours" },
-              { owner: "org", repo: "purr", number: 6, title: "purr", source: "scope" },
-              { owner: "cli", repo: "purr", number: 7, title: "purr", source: "search" },
+              // Equal match score on "demo" (repoName exact = 25), in each remote tier.
+              { owner: "me", repo: "demo", number: 8, title: "demo", source: "yours" },
+              { owner: "org", repo: "demo", number: 6, title: "demo", source: "scope" },
+              { owner: "cli", repo: "demo", number: 7, title: "demo", source: "search" },
             ],
           },
         },
       });
       vi.useFakeTimers();
       try {
-        type("purr");
+        type("demo");
         settle();
         const texts = rowTexts();
         expect(texts[0]).toContain("#99"); // tier 0: the open tab
@@ -849,7 +849,7 @@ describe("PrSelector", () => {
                 // neither matches "cache" locally, but GitHub text search matched both.
                 {
                   owner: "faux-org",
-                  repo: "purr",
+                  repo: "demo",
                   number: 77,
                   title: "Worker pool",
                   source: "scope",

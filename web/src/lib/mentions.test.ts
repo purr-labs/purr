@@ -14,12 +14,12 @@ describe("findMentionTrigger", () => {
   });
 
   it("finds a typed fragment", () => {
-    expect(findMentionTrigger("hi @om", 6)).toEqual({ start: 3, end: 6, query: "om" });
+    expect(findMentionTrigger("hi @oc", 6)).toEqual({ start: 3, end: 6, query: "oc" });
   });
 
   it("finds the fragment under the caret, not at the end of the string", () => {
-    // Caret sits right after "@om", even though more text follows.
-    expect(findMentionTrigger("hi @octo and more", 6)).toEqual({ start: 3, end: 6, query: "om" });
+    // Caret sits right after "@oc", even though more text follows.
+    expect(findMentionTrigger("hi @octo and more", 6)).toEqual({ start: 3, end: 6, query: "oc" });
   });
 
   it("is null with no @ at all", () => {
@@ -27,7 +27,7 @@ describe("findMentionTrigger", () => {
   });
 
   it("is null once whitespace closes the mention out", () => {
-    expect(findMentionTrigger("hi @om ", 7)).toBeNull();
+    expect(findMentionTrigger("hi @oc ", 7)).toBeNull();
   });
 
   it("is null for an email-like mid-word @ (a word character precedes it)", () => {
@@ -36,40 +36,40 @@ describe("findMentionTrigger", () => {
   });
 
   it("is null for a fragment with non-username characters", () => {
-    expect(findMentionTrigger("hi @om.octocat", 14)).toBeNull();
-    expect(findMentionTrigger("hi @om octocat", 14)).toBeNull();
+    expect(findMentionTrigger("hi @oc.octocat", 14)).toBeNull();
+    expect(findMentionTrigger("hi @oc octocat", 14)).toBeNull();
   });
 
   it("triggers right after punctuation or at the start of the text", () => {
-    expect(findMentionTrigger("@om", 3)).toEqual({ start: 0, end: 3, query: "om" });
-    expect(findMentionTrigger("(@om", 4)).toEqual({ start: 1, end: 4, query: "om" });
-    expect(findMentionTrigger("\n@om", 4)).toEqual({ start: 1, end: 4, query: "om" });
+    expect(findMentionTrigger("@oc", 3)).toEqual({ start: 0, end: 3, query: "oc" });
+    expect(findMentionTrigger("(@oc", 4)).toEqual({ start: 1, end: 4, query: "oc" });
+    expect(findMentionTrigger("\n@oc", 4)).toEqual({ start: 1, end: 4, query: "oc" });
   });
 
   it("is fine to trigger inside a code span — only rendering needs code-fence awareness", () => {
-    expect(findMentionTrigger("see `@om`", 8)).toEqual({ start: 5, end: 8, query: "om" });
+    expect(findMentionTrigger("see `@oc`", 8)).toEqual({ start: 5, end: 8, query: "oc" });
   });
 
   it("rejects an out-of-range caret", () => {
-    expect(findMentionTrigger("hi @om", -1)).toBeNull();
-    expect(findMentionTrigger("hi @om", 99)).toBeNull();
+    expect(findMentionTrigger("hi @oc", -1)).toBeNull();
+    expect(findMentionTrigger("hi @oc", 99)).toBeNull();
   });
 });
 
 describe("insertMention", () => {
   it("replaces the fragment with the login and a trailing space", () => {
-    const trigger = findMentionTrigger("hi @om", 6)!;
-    expect(insertMention("hi @om", trigger, "octocat")).toEqual({
+    const trigger = findMentionTrigger("hi @oc", 6)!;
+    expect(insertMention("hi @oc", trigger, "octocat")).toEqual({
       value: "hi @octocat ",
-      caret: 13,
+      caret: 12,
     });
   });
 
   it("preserves text after the fragment", () => {
-    const trigger = findMentionTrigger("hi @om there", 6)!;
-    expect(insertMention("hi @om there", trigger, "octocat")).toEqual({
+    const trigger = findMentionTrigger("hi @oc there", 6)!;
+    expect(insertMention("hi @oc there", trigger, "octocat")).toEqual({
       value: "hi @octocat  there",
-      caret: 13,
+      caret: 12,
     });
   });
 
@@ -77,7 +77,7 @@ describe("insertMention", () => {
     const trigger = findMentionTrigger("hi @", 4)!;
     expect(insertMention("hi @", trigger, "octocat")).toEqual({
       value: "hi @octocat ",
-      caret: 13,
+      caret: 12,
     });
   });
 });
@@ -85,21 +85,21 @@ describe("insertMention", () => {
 describe("filterMentionCandidates", () => {
   const users: MentionableUser[] = [
     { login: "octocat", name: "Mona Octocat" },
-    { login: "someone", name: "Om Prakash" },
-    { login: "other", name: "Someone Else" },
+    { login: "someone", name: "Oc Torres" },
+    { login: "other", name: "Doctor Who" },
     { login: "yetanother" },
   ];
 
   it("ranks login prefix above name prefix above substring matches", () => {
-    expect(filterMentionCandidates(users, "om").map((u) => u.login)).toEqual([
+    expect(filterMentionCandidates(users, "oc").map((u) => u.login)).toEqual([
       "octocat", // login prefix
-      "someone", // name prefix ("Om Prakash")
-      "other", // name substring ("Someone Else")
+      "someone", // name prefix ("Oc Torres")
+      "other", // name substring ("Doctor Who")
     ]);
   });
 
   it("matches case-insensitively", () => {
-    expect(filterMentionCandidates(users, "OM").map((u) => u.login)).toContain("octocat");
+    expect(filterMentionCandidates(users, "OC").map((u) => u.login)).toContain("octocat");
   });
 
   it("excludes candidates that don't match at all", () => {
@@ -116,8 +116,8 @@ describe("filterMentionCandidates", () => {
   });
 
   it("caps results even with many matches", () => {
-    const many: MentionableUser[] = Array.from({ length: 20 }, (_, i) => ({ login: `om${i}` }));
-    expect(filterMentionCandidates(many, "om").length).toBe(8);
+    const many: MentionableUser[] = Array.from({ length: 20 }, (_, i) => ({ login: `oc${i}` }));
+    expect(filterMentionCandidates(many, "oc").length).toBe(8);
   });
 
   it("matches a bot candidate case-insensitively, same as any other login", () => {

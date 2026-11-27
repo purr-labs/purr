@@ -3,7 +3,6 @@
 // token. A newer command cancels the older; everything a transaction leaves
 // behind (its reveal and restore requests, its queued press, its one open
 // request) is cleared by that transaction's token and no other's.
-// See docs/superpowers/specs/2026-10-05-review-navigation-design.md.
 
 import type { Place } from "./lib/visitList.ts";
 import { useUi } from "./store.ts";

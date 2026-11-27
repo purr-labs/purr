@@ -1,4 +1,4 @@
-// Rebase carry-over (docs/superpowers/specs/2026-09-28-rebase-carry-over-design.md):
+// Rebase carry-over:
 // pairing old commits with their rewrites, re-anchoring view contexts,
 // following paths, projecting lines, the synchronous write, and when a
 // carry-over runs at all.

@@ -1,5 +1,4 @@
 // Allowlisted builder environment and runner for scratch fixtures.
-// See docs/superpowers/specs/2026-10-12-git-fixture-templates-design.md §2.0
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";

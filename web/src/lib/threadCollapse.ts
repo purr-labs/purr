@@ -1,6 +1,5 @@
 // Whether a review thread renders collapsed to its one-line summary. The one
 // rule for it: the thread card, the toolbar toggle and the tests all ask here.
-// See docs/superpowers/specs/2026-09-24-collapsible-threads-design.md.
 
 import type { ReviewThreadPayload } from "@purr/api-types";
 

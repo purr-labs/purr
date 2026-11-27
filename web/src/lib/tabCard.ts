@@ -1,6 +1,4 @@
-// The PR tab tooltip's at-a-glance card (docs/superpowers/specs/
-// 2026-09-02-tab-tooltip-design.md, extended by
-// 2026-09-03-tab-identity-design.md §7). Pure model builder: `buildTabCard`
+// The PR tab tooltip's at-a-glance card. Pure model builder: `buildTabCard`
 // turns whatever a tab's identity snapshot, cached queries and live activity
 // hold into a fixed, ordered set of line slots — a slot with no data is
 // DROPPED, never rendered as "—". `components/TabCard.tsx` is the only

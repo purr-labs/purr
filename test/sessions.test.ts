@@ -96,7 +96,7 @@ void test("parsePrRef reads owner/repo#N, URLs, and bare numbers", () => {
   assert.deepEqual(parsePrRef("faux-org/demo#7"), { owner: "faux-org", repo: "demo", number: 7 });
   assert.deepEqual(parsePrRef("https://github.com/faux-org/demo/pull/7"), {
     owner: "faux-org",
-    repo: "purr",
+    repo: "demo",
     number: 7,
   });
   assert.deepEqual(parsePrRef("https://github.com/o/r/pull/12/files#diff-x"), {
@@ -106,7 +106,7 @@ void test("parsePrRef reads owner/repo#N, URLs, and bare numbers", () => {
   });
   assert.deepEqual(parsePrRef(" 42 ", "faux-org/demo"), {
     owner: "faux-org",
-    repo: "purr",
+    repo: "demo",
     number: 42,
   });
   assert.deepEqual(parsePrRef("#42", "o/r"), { owner: "o", repo: "r", number: 42 });
@@ -136,12 +136,12 @@ void test("refs canonicalize case: GitHub names are case-insensitive", () => {
   assert.deepEqual(parsePrRef("Faux-Org/Demo#1"), { owner: "faux-org", repo: "demo", number: 1 });
   assert.deepEqual(parsePrRef("https://github.com/Faux-Org/Demo/pull/2"), {
     owner: "faux-org",
-    repo: "purr",
+    repo: "demo",
     number: 2,
   });
   assert.deepEqual(parsePrRef("3", "Faux-Org/Demo"), {
     owner: "faux-org",
-    repo: "purr",
+    repo: "demo",
     number: 3,
   });
   assert.equal(refKey({ owner: "Faux-Org", repo: "Demo", number: 1 }), "faux-org/demo#1");

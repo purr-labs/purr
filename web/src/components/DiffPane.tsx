@@ -4,8 +4,7 @@ import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
  *
  * NOTE FOR FUTURE AGENTS:
  * Scroll preservation, line focus alignment, and drag resize performance in this
- * component are governed by strict invariants documented in:
- * `docs/superpowers/specs/2026-09-16-diff-rendering-scroll-reconciliation-and-resize-performance.md`
+ * component are governed by strict invariants (see `AGENTS.md` §3.1).
  *
  * Key invariants that must never be broken:
  * 1. Intent-gated corrections: Never run scroll reconciliation without an active `correctionRef` session.

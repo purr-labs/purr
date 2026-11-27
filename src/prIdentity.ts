@@ -1,5 +1,4 @@
-// The `GET /api/prs/identity` view over the poller's identity records and identity tier
-// (docs/superpowers/specs/2026-10-20-cache-discipline-design.md §5.3).
+// The `GET /api/prs/identity` view over the poller's identity records and identity tier.
 //
 // Answers from atomic identity records kept by the poller, asking the identity tier
 // for never-observed open PRs that have none (batched up to 50 refs per call).

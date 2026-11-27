@@ -1,5 +1,4 @@
-// Parser for the GitHub URLs purr can service in-app. See
-// `docs/superpowers/specs/2026-09-22-in-purr-link-navigation-design.md` §4.1.
+// Parser for the GitHub URLs purr can service in-app.
 //
 // These URLs come out of comment bodies, which are attacker-controlled, so the
 // parser's contract is deny-by-default: anything not matching a known shape
@@ -18,7 +17,7 @@ describe("parseGithubLink", () => {
       expect(parseGithubLink("https://github.com/faux-org/demo/pull/194")).toEqual({
         kind: "pull",
         owner: "faux-org",
-        repo: "purr",
+        repo: "demo",
         number: 194,
       });
     });
@@ -37,7 +36,7 @@ describe("parseGithubLink", () => {
       // ref that compares unequal would defeat the same-repository gate.
       expect(parseGithubLink("https://github.com/Faux-Org/Demo/pull/1")).toMatchObject({
         owner: "faux-org",
-        repo: "purr",
+        repo: "demo",
       });
     });
   });

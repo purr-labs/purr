@@ -1,6 +1,5 @@
 // Evaluates GitHub URLs encountered in comment bodies to decide whether purr
 // can resolve and navigate to the target locally within the active PR session.
-// See `docs/superpowers/specs/2026-09-22-in-purr-link-navigation-design.md` §2/§3.
 //
 // Kept strictly pure: no React hooks, no DOM manipulation, and no store or query
 // subscriptions. Comment bodies are untrusted author input; every gate here acts

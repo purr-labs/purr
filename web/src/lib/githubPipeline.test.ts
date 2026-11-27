@@ -1,5 +1,4 @@
-// Unit 2 of the rendering pipeline (see
-// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+// Unit 2 of the rendering pipeline.
 //
 // GitHub's rendered output is cmark-gfm PLUS an HTML post-processing pipeline.
 // This module is purr's equivalent of that second stage: the decorations no

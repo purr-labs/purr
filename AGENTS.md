@@ -57,7 +57,7 @@ Purr routinely handles PRs with 200+ files and 30,000+ lines (e.g. PR #153). Cod
 
 ### 2.6 Cache Discipline: Derived Data and Account Scope
 
-Derived data kept across requests goes through `createCache` (`src/cache.ts`). Viewer-relative data uses `{ on: "generation" }`: the account resets it, and it never stores an answer from an older account generation. PR and repo content, which does not depend on who is looking, uses `{ on: "shared" }`: it survives account changes, and `get` never stores a loaded answer whose load crossed a generation change. `put` stores unconditionally, so a caller puts only data that settled in the current generation. A shared cache whose loader fetches through another identity's account passes that account to `get` (`{ account }`); the publication gate uses it. Controllers holding viewer state register with `registerAccountScoped`. See `docs/superpowers/specs/2026-10-20-cache-discipline-design.md` and `docs/superpowers/specs/2026-11-07-multi-provider-identities-design.md` §5.1.
+Derived data kept across requests goes through `createCache` (`src/cache.ts`). Viewer-relative data uses `{ on: "generation" }`: the account resets it, and it never stores an answer from an older account generation. PR and repo content, which does not depend on who is looking, uses `{ on: "shared" }`: it survives account changes, and `get` never stores a loaded answer whose load crossed a generation change. `put` stores unconditionally, so a caller puts only data that settled in the current generation. A shared cache whose loader fetches through another identity's account passes that account to `get` (`{ account }`); the publication gate uses it. Controllers holding viewer state register with `registerAccountScoped`.
 
 ### 2.7 Client Cache Discipline: Canonical Query Definitions
 
@@ -69,7 +69,7 @@ Every web query is defined once with `defineQuery()` in `web/src/queries/` (its 
 - **Colocated Panda styles, zero `*.module.css`:** Style component-specific chrome with `css`, `cva`, and `sva` from `"styled-system/css"` using tokens from `panda.config.ts` (backed by `web/src/styles/tokens.css` & `families.css`; run `bun run codegen` after editing `panda.config.ts`). If a scale value is genuinely reused, register a token in `panda.config.ts` rather than adding `@pandacss/prefer-token` suppressions or `calc()` workarounds.
 - **Variants, never `cx(base, override)` or cross-file `cva`:** All Panda `css()`/`cva()` utilities share `@layer utilities` specificity `(0,1,0)`, so `cx(baseClass, overrideClass)` does **not** let the caller override the base—whichever rule sorts later in CSS wins. Express visual variations as `cva`/`sva` variants inside the owning module. Keep `cva`/`sva` module-local (`Scratch.test.tsx` & `styleDiscipline.test.ts`); shared multi-file recipes belong in `panda.config.ts` (`defineRecipe`) or share a plain `SystemStyleObject` base.
 - **Virtualized diff canvas boundary & semantic DOM queries:** Keep high-volume diff row/cell styles (`<tr>`/`<td>` across 30k-line diffs) in `web/src/styles/diff-canvas.css`, GFM prose in `prose.css`, and syntax roles in `syntax.css` (`@layer reset, base, tokens, recipes, utilities;` in `panda.css`). Never query DOM elements by CSS class in JS or tests—use `role`, `aria-*`, or `data-*` attributes.
-- **Rebasing older WIP branches:** Delete any `*.module.css` files and legacy global classes (`.btn*`, `.chip*`, `.empty`, …), compose `@/ui` primitives + module-local `css`/`cva`/`sva`, and update `.class` test/DOM selectors to `role` / `aria-*` / `data-*`. See `docs/superpowers/specs/2026-11-15-panda-design-system-design.md`.
+- **Rebasing older WIP branches:** Delete any `*.module.css` files and legacy global classes (`.btn*`, `.chip*`, `.empty`, …), compose `@/ui` primitives + module-local `css`/`cva`/`sva`, and update `.class` test/DOM selectors to `role` / `aria-*` / `data-*`.
 
 ### 2.9 Feature Discovery & Shortcut Discipline
 
@@ -82,9 +82,6 @@ Every web query is defined once with `defineQuery()` in `web/src/queries/` (its 
 ## 3. Scroll Preservation & Viewport Invariants
 
 Scroll position and line focus must hold steady at **0px visual drift** across context expansions (3 $\rightarrow$ 12 $\rightarrow$ Full), view switches (Split $\leftrightarrow$ Unified), wrap toggles, whitespace toggles, and sidebar/pane resizing.
-
-See the authoritative spec for complete architectural details:
-`docs/superpowers/specs/2026-09-16-diff-rendering-scroll-reconciliation-and-resize-performance.md`
 
 ### 3.1 The 7 Core Invariants
 

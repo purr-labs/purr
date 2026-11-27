@@ -1,5 +1,4 @@
-// Carries review records across a rewrite of the PR's commits (spec
-// docs/superpowers/specs/2026-09-28-rebase-carry-over-design.md). A record
+// Carries review records across a rewrite of the PR's commits. A record
 // made at a revision the chain no longer resolves is stranded: it still
 // counts where its own blobs match, but its view context and incarnation name
 // commits that are gone. Planning pairs each old commit with its rewrite,

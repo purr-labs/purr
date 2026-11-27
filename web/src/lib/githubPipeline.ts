@@ -1,5 +1,4 @@
-// Unit 2 of the rendering pipeline (see
-// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+// Unit 2 of the rendering pipeline.
 //
 // GitHub Flavored Markdown rendering consists of two distinct stages:
 //   1. A CommonMark+GFM parser (`markdown-it`) that converts markdown text into HTML.

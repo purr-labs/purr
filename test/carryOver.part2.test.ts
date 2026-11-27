@@ -1,4 +1,4 @@
-// Rebase carry-over (docs/superpowers/specs/2026-09-28-rebase-carry-over-design.md):
+// Rebase carry-over:
 // pairing old commits with their rewrites, re-anchoring view contexts,
 // following paths, projecting lines, the synchronous write, and when a
 // carry-over runs at all.
@@ -506,7 +506,7 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
 
   gits.heal();
   const nextAfterHeal = sessionFor(root, [base, c_squash], state);
-  // docs/superpowers/specs/2026-10-01-renamed-since-review-design.md §2: a stranded observation alone does not trigger carry-over.
+  // A stranded observation alone does not trigger carry-over.
   assert.equal(await needsCarryOver(nextAfterHeal, ONLINE), null);
 });
 

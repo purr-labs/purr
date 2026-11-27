@@ -1,5 +1,5 @@
 // The merge box: GitHub's Conversation-tab merge box, as this pane's sticky
-// footer. See §2/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+// footer.
 //
 // Merge is the one irreversible, publicly visible action purr takes, so this
 // component's job is as much about what it makes HARD as what it makes possible:

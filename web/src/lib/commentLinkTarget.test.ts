@@ -1,6 +1,5 @@
 // Decides what, if anything, a GitHub link in a comment body should do inside
-// purr. See
-// `docs/superpowers/specs/2026-09-22-in-purr-link-navigation-design.md` §2/§3.
+// purr.
 //
 // Kept pure and separate from the click handler on purpose: the interesting
 // part is the GATES (same repository, revision within this PR, file present in
@@ -9,7 +8,6 @@
 // then does nothing, and the browser follows the real github.com link.
 
 import { describe, expect, it } from "vitest";
-import { PURR_REPO_URL } from "@purr/constants";
 
 import { markdown } from "../markdown.ts";
 import { resolveCommentLink, type CommentLinkContext } from "./commentLinkTarget.ts";
@@ -24,7 +22,8 @@ const ctx = (overrides: Partial<CommentLinkContext> = {}): CommentLinkContext =>
 });
 
 const url = {
-  blob: (rev: string, path: string, anchor = "") => `${PURR_REPO_URL}/blob/${rev}/${path}${anchor}`,
+  blob: (rev: string, path: string, anchor = "") =>
+    `https://github.com/faux-org/demo/blob/${rev}/${path}${anchor}`,
   pull: (n: number, owner = "faux-org", repo = "demo") =>
     `https://github.com/${owner}/${repo}/pull/${String(n)}`,
 };

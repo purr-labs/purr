@@ -40,7 +40,6 @@
 // Every observed block with an identity also writes its latest height to the
 // pane's height registry (`lib/blockHeights.ts`), at the pane's width, which
 // is where chunk and section placeholders take their heights from.
-// See docs/superpowers/specs/2026-09-26-diff-place-keeping-design.md.
 
 import {
   createContext,

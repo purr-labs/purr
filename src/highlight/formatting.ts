@@ -3,9 +3,7 @@ import type { LineRun } from "@purr/api-types";
 import { grammarForLanguage, MAX_HIGHLIGHT_LINE, type GrammarId } from "./policy.ts";
 
 /**
- * Version identifier for formatting-only block classification
- * (`docs/superpowers/specs/2026-11-10-symbol-outline-design.md` §6,
- * `docs/superpowers/specs/2026-11-11-symbol-scopes-moves-formatting-design.md` §2).
+ * Version identifier for formatting-only block classification.
  *
  * Bumped whenever a classification rule in `src/highlight/formatting.ts` changes.
  * Guarded by `test/formattingVersion.test.ts`.
@@ -16,7 +14,7 @@ export const FORMATTING_VERSION = "v10";
  * Expected SHA-256 hash of `src/highlight/formatting.ts` (excluding this constant's own declaration line).
  */
 export const FORMATTING_SOURCE_HASH =
-  "9028f139dad878b848309a0b2bd03a48182b1f5d3e357bbc8810d5f3ba1b70f6";
+  "9e722dcf927ff39c872512f3ed80d935340a4b5521eb150485b5a69350e5f25e";
 
 export type FormattingGrammarId =
   | "typescript"

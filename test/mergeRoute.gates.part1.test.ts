@@ -10,8 +10,6 @@
 // ever reach the fake. Tests that must NOT merge assert the negative out loud
 // (`noMergeMutation`) rather than inferring it from a 4xx.
 //
-// See §4.5 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
-//
 // This file: the read half and the poll's merge fields. The shared
 // fixture is in test/helpers/mergeRouteFixture.ts.
 

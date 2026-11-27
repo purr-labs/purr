@@ -1,5 +1,4 @@
-// Unit 3 of the rendering pipeline (see
-// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+// Unit 3 of the rendering pipeline.
 //
 // This module replaces the retired escape-everything approach in `markdown.ts`.
 // Because it sits LAST in the rendering sequence (markdown source -> parser ->

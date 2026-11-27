@@ -1,6 +1,5 @@
 // A tab's IDENTITY snapshot — title, author, state, branches — and the rules
-// for learning it from whichever source is cheapest (design
-// docs/superpowers/specs/2026-09-03-tab-identity-design.md §2, §5).
+// for learning it from whichever source is cheapest.
 //
 // Pure. Nothing here fetches: every function below adapts something the client
 // ALREADY has (a landed session, an activity poll, a dashboard row, a finder

@@ -1,7 +1,7 @@
 // Pure fuzzy ranking for the PR selector and dashboard text filter. The server
 // gathers candidates (recents + yours + scope prefetch + text search); this
 // scorer ranks the union client-side against number, title, branch, author, and
-// repo, so queries like "purr theme", "faux-org/demo 42", or "1358" all land
+// repo, so queries like "demo theme", "faux-org/demo 42", or "1358" all land
 // the right PR on top.
 //
 // Candidates are ranked in three quality bands rather than hard source tiers:
@@ -80,7 +80,7 @@ const matchQuality: QualityFn = (token: string, field: string | undefined): numb
 
 /**
  * Field weights: an exact PR number dominates everything; repo beats title
- * beats branch beats author, so "faux-org/demo 42" and "purr theme" (repo +
+ * beats branch beats author, so "faux-org/demo 42" and "demo theme" (repo +
  * title) outrank title-only, branch-only, or author-only hits.
  */
 const WEIGHTS = {
@@ -197,7 +197,7 @@ export const scorePr = (
  * The scoped parse: the text before the query's FIRST slash fuzzy-matches the
  * repo (owner and/or name), and everything after it — whitespace-tokenized —
  * matches title, branch, author, or number, so `purr/whitespa tog` finds
- * "Whitespace toggle" in faux-org/demo. An empty rest (`purr/`) scopes to the
+ * "Whitespace toggle" in faux-org/demo. An empty rest (`demo/`) scopes to the
  * repo alone. 0 when the query has no slash, no repo fragment, or either half
  * misses.
  */

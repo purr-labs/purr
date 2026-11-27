@@ -1,5 +1,4 @@
-// Unit 4 of the rendering pipeline (see
-// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+// Unit 4 of the rendering pipeline.
 //
 // Two distinct problems live here.
 //

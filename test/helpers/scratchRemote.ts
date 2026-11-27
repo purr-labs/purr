@@ -4,8 +4,7 @@
 // Why a path remote and not `git daemon` or the network: git supports every
 // flag these layers use (`--depth`, `--deepen`, `--unshallow`, a fetch of a
 // bare sha) against a plain filesystem remote with no server configuration
-// at all (verified — see §2 of
-// docs/superpowers/specs/2026-09-03-shallow-clone-deepen-design.md), so the
+// at all, so the
 // whole feature can be exercised offline, with no `gh` involved in any
 // fetch and nothing created on GitHub.
 //

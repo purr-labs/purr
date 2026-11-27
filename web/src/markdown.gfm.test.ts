@@ -1,5 +1,4 @@
-// Unit 1 of the rendering pipeline (see
-// `docs/superpowers/specs/2026-09-22-github-flavored-markdown-rendering-design.md`).
+// Unit 1 of the rendering pipeline.
 //
 // Every construct asserted here renders as LITERAL SOURCE TEXT in the renderer
 // this replaces — tables, block quotes, ordered and nested lists, task lists,

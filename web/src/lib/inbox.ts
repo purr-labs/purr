@@ -1,7 +1,7 @@
 // Pure logic for the review inbox: which threads are in the queue (filter +
 // ordering), the progress header's math, cursor stepping (n/p), the
 // resolve-auto-advance rule, and the diff-excerpt slice shown with each
-// thread. See docs/superpowers/specs/2026-09-01-review-inbox-design.md.
+// thread.
 
 import type { DiffFile, DiffLine, ReviewThreadPayload, Side } from "@purr/api-types";
 

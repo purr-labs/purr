@@ -549,9 +549,8 @@ export const createAnnotationsCache = (deps: AnnotationsCacheDeps): AnnotationsC
   new AnnotationsCache(deps);
 
 /**
- * Which check run is the evidence for a view whose right side is revision `r`
- * (design: docs/superpowers/specs/2026-09-23-check-annotations-design.md, "Which
- * run is the evidence"). A check run is evidence about the code it ran on:
+ * Which check run is the evidence for a view whose right side is revision `r`.
+ * A check run is evidence about the code it ran on:
  *  - `r` is the head: the head's annotations, unlabelled (provenance null);
  *  - `r` is a PR commit: for each check key present in `r`'s own runs, use `r`'s
  *    annotations (provenance "commit", sourceRev r) — a clean own pass suppresses

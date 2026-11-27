@@ -153,7 +153,7 @@ describe("useMentionAutocomplete", () => {
   it("filters candidates as the fragment narrows", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });
-    typeAt(getTextarea(), "hi @om", 6);
+    typeAt(getTextarea(), "hi @oc", 6);
     expect(optionLogins()).toEqual(["octocat"]);
   });
 
@@ -184,10 +184,10 @@ describe("useMentionAutocomplete", () => {
     const onEnter = vi.fn();
     renderWithData(<Harness onEnter={onEnter} />, { mentionable: CANDIDATES });
     const textarea = getTextarea();
-    typeAt(textarea, "hi @om there", 6);
+    typeAt(textarea, "hi @oc there", 6);
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(textarea.value).toBe("hi @octocat  there");
-    expect(textarea.selectionStart).toBe(13);
+    expect(textarea.selectionStart).toBe(12);
     expect(screen.queryByRole("listbox")).toBeNull();
     // The popup owned this Enter — the harness's own Enter handler never saw it.
     expect(onEnter).not.toHaveBeenCalled();
@@ -197,7 +197,7 @@ describe("useMentionAutocomplete", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });
     const textarea = getTextarea();
-    typeAt(textarea, "@om", 3);
+    typeAt(textarea, "@oc", 3);
     fireEvent.keyDown(textarea, { key: "Tab" });
     expect(textarea.value).toBe("@octocat ");
     expect(screen.queryByRole("listbox")).toBeNull();
@@ -207,10 +207,10 @@ describe("useMentionAutocomplete", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });
     const textarea = getTextarea();
-    typeAt(textarea, "hi @om", 6);
+    typeAt(textarea, "hi @oc", 6);
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
-    expect(textarea.value).toBe("hi @om");
+    expect(textarea.value).toBe("hi @oc");
   });
 
   it("a mouse pick accepts the clicked candidate", () => {
@@ -279,7 +279,7 @@ describe("useMentionAutocomplete", () => {
     expect(document.querySelector("textarea")).toBeNull();
     rerender(<GatedHarness open={true} />);
     const textarea = getTextarea();
-    typeAt(textarea, "hi @om", 6);
+    typeAt(textarea, "hi @oc", 6);
     expect(optionLogins()).toEqual(["octocat"]);
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(textarea.value).toBe("hi @octocat ");

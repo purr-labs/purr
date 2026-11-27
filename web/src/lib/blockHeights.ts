@@ -8,7 +8,6 @@
 // split ratio, so toggling any of those could hand back a stale height. This
 // registry is the one place that builds a layout key, and the one place both
 // callers store and read a measured height.
-// See docs/superpowers/specs/2026-09-26-diff-place-keeping-design.md §"One height registry".
 
 import type { CommentsMode } from "./threadCollapse.ts";
 import type { ViewMode } from "./hash.ts";

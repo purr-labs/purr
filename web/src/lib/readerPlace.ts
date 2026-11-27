@@ -1,7 +1,6 @@
 // The reader's place: which anchor the diff pane holds across a layout change,
 // and when it may be re-captured. Pure rules over events; `useReaderPlace`
 // feeds it DOM events and carries out its commands.
-// See docs/superpowers/specs/2026-09-24-reader-place-design.md.
 
 import { isTypingTarget, type KeyTarget } from "./keyTarget.ts";
 
