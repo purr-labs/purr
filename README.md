@@ -112,14 +112,9 @@ pre-commit hooks and builds the browser UI (a React + Vite app; `vite build`
 emits the static bundle into `web/dist/`, which the local server serves).
 There is no separate build or transpile step for the CLI — Bun runs the
 TypeScript directly. Syntax highlighting from source needs the tree-sitter
-grammars: either the published `@purr-labs/purr-grammars` package from GitHub
-Packages once it exists (`bun install` reads it with a token that has
-`read:packages`, from `GITHUB_PACKAGES_TOKEN` — for example
-`gh auth refresh -s read:packages`, then
-`export GITHUB_PACKAGES_TOKEN="$(gh auth token)"`), a local build in
-`grammars/dist` via `bun run build:grammars` (Docker; on Apple Silicon it runs
-the x86-64 toolchain under emulation, so allow several minutes), or `PURR_GRAMMARS_DIR`
-pointing at a grammars build directory.
+grammars: either a local build in `grammars/dist` via `bun run build:grammars`
+(Docker; on Apple Silicon it runs the x86-64 toolchain under emulation, so allow
+several minutes) or `PURR_GRAMMARS_DIR` pointing at a grammars build directory.
 
 After the initial clone, `git pull` triggers a web rebuild automatically via
 the post-merge hook; if hooks aren't set up yet (the hook path is wired up by

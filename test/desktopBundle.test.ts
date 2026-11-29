@@ -241,9 +241,9 @@ void test(
 
     const env: NodeJS.ProcessEnv = { ...process.env };
     if (hasDefaultGrammarsDir) {
-      // When a default grammars directory (@purr-labs/purr-grammars or
-      // grammars/dist) is present, remove the PURR_GRAMMARS_DIR override so the
-      // source worker resolves grammars through its default lookup.
+      // When a default grammars directory (grammars/dist) is present, remove
+      // the PURR_GRAMMARS_DIR override so the source worker resolves grammars
+      // through its default lookup.
       delete env.PURR_GRAMMARS_DIR;
     } else {
       env.PURR_GRAMMARS_DIR = testGrammarsDir();
@@ -252,10 +252,10 @@ void test(
     const results = await runWorkerSmoke(sourceWorkerPath, unrelatedCwd, env);
     assertSmokeResults(results);
 
-    // Also verify the package-backed checkout path (PURR_GRAMMARS_DIR unset,
-    // @purr-labs/purr-grammars resolved from node_modules via import.meta.resolve).
-    const pkgCheckout = tmpDir(t, "purr-source-hl-pkg-checkout-");
-    const srcCopy = join(pkgCheckout, "src");
+    // Also verify the checkout path (PURR_GRAMMARS_DIR unset, grammars resolved
+    // from ../grammars/dist relative to src/highlightWorker.ts).
+    const checkout = tmpDir(t, "purr-source-hl-dist-checkout-");
+    const srcCopy = join(checkout, "src");
     mkdirSync(srcCopy, { recursive: true });
     cpSync(
       fileURLToPath(new URL("../src/highlightWorker.ts", import.meta.url)),
@@ -271,20 +271,14 @@ void test(
     cpSync(fileURLToPath(new URL("../src/symbols", import.meta.url)), join(srcCopy, "symbols"), {
       recursive: true,
     });
-    const nmScope = join(pkgCheckout, "node_modules", "@purr-labs");
-    const nmPurr = join(pkgCheckout, "node_modules", "@purr");
-    mkdirSync(nmScope, { recursive: true });
-    mkdirSync(nmPurr, { recursive: true });
     const grammarsSource = testGrammarsDir();
-    const fakeGrammarsPkg = join(nmScope, "purr-grammars");
-    mkdirSync(fakeGrammarsPkg, { recursive: true });
-    writeFileSync(
-      join(fakeGrammarsPkg, "package.json"),
-      JSON.stringify({ name: "@purr-labs/purr-grammars", version: "0.1.0", type: "module" }),
-    );
+    const distGrammars = join(checkout, "grammars", "dist");
+    mkdirSync(distGrammars, { recursive: true });
     for (const id of GRAMMAR_IDS) {
-      symlinkSync(join(grammarsSource, id), join(fakeGrammarsPkg, id), "dir");
+      symlinkSync(join(grammarsSource, id), join(distGrammars, id), "dir");
     }
+    const nmPurr = join(checkout, "node_modules", "@purr");
+    mkdirSync(nmPurr, { recursive: true });
     symlinkSync(
       fileURLToPath(new URL("../packages/highlight", import.meta.url)),
       join(nmPurr, "highlight"),
@@ -292,18 +286,18 @@ void test(
     );
     symlinkSync(
       dirname(fileURLToPath(import.meta.resolve("web-tree-sitter/package.json"))),
-      join(pkgCheckout, "node_modules", "web-tree-sitter"),
+      join(checkout, "node_modules", "web-tree-sitter"),
       "dir",
     );
 
     const noOverrideEnv: NodeJS.ProcessEnv = { ...process.env };
     delete noOverrideEnv.PURR_GRAMMARS_DIR;
-    const pkgResults = await runWorkerSmoke(
+    const distResults = await runWorkerSmoke(
       join(srcCopy, "highlightWorker.ts"),
       unrelatedCwd,
       noOverrideEnv,
     );
-    assertSmokeResults(pkgResults);
+    assertSmokeResults(distResults);
   },
 );
 

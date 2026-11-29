@@ -41,7 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     defaults:
@@ -74,8 +73,6 @@ jobs:
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
 
       - run: bun grammars/build.ts --out grammars/dist
 
@@ -94,7 +91,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-      packages: read
     strategy:
       fail-fast: true
       matrix: ${{ fromJson(needs.grammars.outputs.matrix) }}
@@ -124,8 +120,6 @@ jobs:
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf unzip
 
       - run: bun install --frozen-lockfile --ignore-scripts
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
 
       - run: bun run codegen
 

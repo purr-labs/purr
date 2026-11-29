@@ -163,11 +163,9 @@ const loadR2Config = (): R2Config => {
   };
 };
 
-const ensureGrammarsBuilt = async (root: string, forceDist = false): Promise<void> => {
+const ensureGrammarsBuilt = async (root: string): Promise<void> => {
   const distDir = join(root, "grammars", "dist");
-  const installedPkg = join(root, "node_modules", "@purr-labs", "purr-grammars", "manifest.json");
   if (existsSync(join(distDir, "manifest.json"))) return;
-  if (!forceDist && existsSync(installedPkg)) return;
   console.log("purr release: building tree-sitter grammars into grammars/dist...");
   await runStreaming(process.execPath, ["grammars/build.ts", "--out", distDir], { cwd: root });
 };
@@ -213,7 +211,7 @@ const buildLinuxDocker = async (root: string, outDir: string): Promise<void> => 
   await checkUpdaterPubkeyConfigured(root);
   const signingEnv = await loadUpdaterSigningEnv();
   // Build grammars on the host first so the Linux container needs no nested Docker.
-  await ensureGrammarsBuilt(root, true);
+  await ensureGrammarsBuilt(root);
 
   const bunVersion = await readBunVersion(root);
   const absOut = resolve(root, outDir);

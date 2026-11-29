@@ -3286,7 +3286,7 @@
     {
       "path": "src/highlightWorker.ts",
       "grammar": "typescript",
-      "source": "// One highlight job at a time per worker, off the server's event loop, backed\n// by tree-sitter WebAssembly grammars. See src/highlightService.ts and\n// src/highlight/engine.ts.\nimport { existsSync } from \"node:fs\";\nimport { dirname } from \"node:path\";\nimport { fileURLToPath } from \"node:url\";\nimport { parentPort, workerData } from \"node:worker_threads\";\n\nimport { createEngine, type HighlightEngine } from \"./highlight/engine.ts\";\nimport type { GrammarId } from \"./highlight/policy.ts\";\nimport type { OutlineExport, OutlineImport, ServerOutlineSymbol } from \"./symbols/extract.ts\";\nimport type { ScopeResolveQuery, ScopeResolveResult } from \"./symbols/scopes.ts\";\n\n/**\n * WebAssembly linear memory grows to a file's peak and never shrinks (§4.5).\n * A worker that has just highlighted a file larger than this threshold marks\n * its result `retire: true` so the pool replaces it after resolving the job.\n */\nexport const WORKER_RETIRE_THRESHOLD_CHARS = 512 * 1024;\n\nexport interface HighlightWorkerData {\n  retireThresholdChars?: number;\n}\n\nexport interface HighlightLinesJob {\n  id: number;\n  kind: \"highlight\";\n  text: string;\n  language: string;\n  skipOutline?: boolean;\n}\n\nexport interface HighlightSnippetJob {\n  id: number;\n  kind: \"snippet\";\n  text: string;\n  language: string;\n}\n\nexport interface HighlightOutlineJob {\n  id: number;\n  kind: \"outline\";\n  text: string;\n  language: string;\n}\n\nexport interface HighlightResolveJob {\n  id: number;\n  kind: \"resolve\";\n  text: string;\n  language: string;\n  line: number;\n  column: number;\n  query?: ScopeResolveQuery;\n}\n\nexport type HighlightJob =\n  | HighlightLinesJob\n  | HighlightSnippetJob\n  | HighlightOutlineJob\n  | HighlightResolveJob;\n\nexport interface HighlightWarmMessage {\n  type: \"warm\";\n  grammars: GrammarId[];\n}\n\nexport type HighlightWorkerMessage = HighlightJob | HighlightWarmMessage;\n\n/** Sent when a warm-up has finished (or failed): the worker is ready for jobs. */\nexport interface HighlightWarmedMessage {\n  type: \"warmed\";\n}\n\nexport interface HighlightResult {\n  id: number;\n  lines?: string[] | null;\n  outline?: ServerOutlineSymbol[] | null;\n  imports?: OutlineImport[];\n  exports?: OutlineExport[];\n  outlinePending?: boolean;\n  resolved?: ScopeResolveResult | null;\n  error?: string;\n  retire?: boolean;\n  loadedGrammars?: GrammarId[];\n}\n\nexport type HighlightWorkerReply = HighlightResult | HighlightWarmedMessage;\n\n/**\n * Resolves the tree-sitter grammars directory in precedence order (§8):\n * 1. `PURR_GRAMMARS_DIR` environment variable;\n * 2. `./grammars` next to the worker module (desktop sidecar bundle);\n * 3. `@purr-labs/purr-grammars` resolved via `import.meta.resolve`;\n * 4. `../grammars/dist` relative to the worker module (`bun grammars/build.ts` output).\n */\nexport const resolveGrammarsDir = (\n  moduleUrl: string = import.meta.url,\n  resolvePackage: (specifier: string) => string = (specifier) => import.meta.resolve(specifier),\n): string => {\n  const envDir = process.env.PURR_GRAMMARS_DIR?.trim();\n  if (envDir) {\n    if (!existsSync(envDir)) {\n      throw new Error(\n        `Tree-sitter grammars directory from PURR_GRAMMARS_DIR does not exist: ${envDir}`,\n      );\n    }\n    return envDir;\n  }\n\n  const bundledDir = fileURLToPath(new URL(\"./grammars\", moduleUrl));\n  if (existsSync(bundledDir)) {\n    return bundledDir;\n  }\n\n  for (const specifier of [\n    \"@purr-labs/purr-grammars/package.json\",\n    \"@purr-labs/purr-grammars/manifest.json\",\n    \"@purr-labs/purr-grammars\",\n  ]) {\n    try {\n      const resolved = fileURLToPath(resolvePackage(specifier));\n      const dir = specifier.endsWith(\".json\") ? dirname(resolved) : resolved;\n      if (existsSync(dir)) return dir;\n    } catch {\n      // Try next candidate.\n    }\n  }\n\n  const repoDistDir = fileURLToPath(new URL(\"../grammars/dist\", moduleUrl));\n  if (existsSync(repoDistDir)) {\n    return repoDistDir;\n  }\n\n  throw new Error(\n    \"Unable to locate tree-sitter grammars: install @purr-labs/purr-grammars, run `bun grammars/build.ts`, or set PURR_GRAMMARS_DIR\",\n  );\n};\n\n/**\n * Resolves the `web-tree-sitter.wasm` runtime binary (§8):\n * 1. `./grammars/web-tree-sitter.wasm` next to the worker module (desktop bundle);\n * 2. `web-tree-sitter/web-tree-sitter.wasm` via `import.meta.resolve`.\n */\nexport const resolveRuntimeWasm = (\n  moduleUrl: string = import.meta.url,\n  resolvePackage: (specifier: string) => string = (specifier) => import.meta.resolve(specifier),\n): string => {\n  const bundledWasm = fileURLToPath(new URL(\"./grammars/web-tree-sitter.wasm\", moduleUrl));\n  if (existsSync(bundledWasm)) {\n    return bundledWasm;\n  }\n  try {\n    const resolved = fileURLToPath(resolvePackage(\"web-tree-sitter/web-tree-sitter.wasm\"));\n    if (existsSync(resolved)) return resolved;\n  } catch {\n    // Fall through to descriptive error.\n  }\n  throw new Error(\n    \"Unable to locate web-tree-sitter.wasm: bundle ./grammars/web-tree-sitter.wasm next to highlightWorker or install web-tree-sitter\",\n  );\n};\n\nlet engine: HighlightEngine | null = null;\nlet engineGrammarsDir: string | null = null;\n\nconst getEngine = (): HighlightEngine => {\n  const grammarsDir = resolveGrammarsDir();\n  if (!engine || engineGrammarsDir !== grammarsDir) {\n    const runtimeWasm = resolveRuntimeWasm();\n    engine = createEngine({ grammarsDir, runtimeWasm });\n    engineGrammarsDir = grammarsDir;\n  }\n  return engine;\n};\n\nconst isWarmMessage = (msg: HighlightWorkerMessage): msg is HighlightWarmMessage =>\n  \"type\" in msg && msg.type === \"warm\";\n\nconst defaultPostReply = (reply: HighlightWorkerReply): void => {\n  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin\n  parentPort?.postMessage(reply);\n};\n\nconst handleWarm = async (msg: HighlightWarmMessage): Promise<void> => {\n  try {\n    await getEngine().warmGrammars(msg.grammars);\n  } catch (err) {\n    const message = err instanceof Error ? err.message : String(err);\n    console.warn(`purr: highlight worker warm-up failed: ${message}`);\n  }\n  const warmed: HighlightWarmedMessage = { type: \"warmed\" };\n  defaultPostReply(warmed);\n};\n\nconst readRetireThresholdChars = (data: unknown): number => {\n  if (\n    typeof data === \"object\" &&\n    data !== null &&\n    \"retireThresholdChars\" in data &&\n    typeof data.retireThresholdChars === \"number\"\n  ) {\n    return data.retireThresholdChars;\n  }\n  return WORKER_RETIRE_THRESHOLD_CHARS;\n};\n\nconst retireThresholdChars = readRetireThresholdChars(workerData);\n\nexport const handleJob = async (\n  job: HighlightJob,\n  injectedEngine?: HighlightEngine,\n  postReply: (reply: HighlightWorkerReply) => void = defaultPostReply,\n): Promise<void> => {\n  let linesPosted = false;\n  try {\n    const eng = injectedEngine ?? getEngine();\n    if (job.kind === \"resolve\") {\n      const resolved = await eng.resolve(job.text, job.language, job.line, job.column, job.query);\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        resolved !== null && job.text.length > retireThresholdChars\n          ? { id: job.id, resolved, retire: true, loadedGrammars }\n          : { id: job.id, resolved, loadedGrammars };\n      postReply(result);\n      return;\n    }\n\n    if (job.kind === \"outline\") {\n      const outline = await eng.extractOutline(job.text, job.language);\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        outline !== null && job.text.length > retireThresholdChars\n          ? {\n              id: job.id,\n              outline,\n              ...(outline.imports !== undefined ? { imports: outline.imports } : {}),\n              ...(outline.exports !== undefined ? { exports: outline.exports } : {}),\n              retire: true,\n              loadedGrammars,\n            }\n          : {\n              id: job.id,\n              outline,\n              ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),\n              ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),\n              loadedGrammars,\n            };\n      postReply(result);\n      return;\n    }\n\n    if (job.kind === \"highlight\" && !job.skipOutline) {\n      const outline = await eng.highlightAndOutline(job.text, job.language, async (lines) => {\n        const loadedGrammars = eng.loadedGrammars();\n        const firstResult: HighlightResult =\n          lines !== null && job.text.length > retireThresholdChars\n            ? { id: job.id, lines, outlinePending: true, retire: true, loadedGrammars }\n            : { id: job.id, lines, outlinePending: true, loadedGrammars };\n        linesPosted = true;\n        postReply(firstResult);\n        await new Promise<void>((resolve) => setImmediate(resolve));\n      });\n      postReply({\n        id: job.id,\n        outline,\n        ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),\n        ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),\n      });\n      return;\n    }\n\n    const lines = await eng.highlightLines(job.text, job.language);\n    const loadedGrammars = eng.loadedGrammars();\n    const result: HighlightResult =\n      lines !== null && job.text.length > retireThresholdChars\n        ? { id: job.id, lines, retire: true, loadedGrammars }\n        : { id: job.id, lines, loadedGrammars };\n    postReply(result);\n  } catch (err) {\n    if (linesPosted) {\n      postReply({ id: job.id, outline: null });\n      return;\n    }\n    const message = err instanceof Error ? err.message : String(err);\n    const loadedGrammars = engine?.loadedGrammars() ?? [];\n    const result: HighlightResult =\n      job.text.length > retireThresholdChars\n        ? { id: job.id, error: message, retire: true, loadedGrammars }\n        : { id: job.id, error: message, loadedGrammars };\n    postReply(result);\n  }\n};\n\nlet jobChain = Promise.resolve();\n\nparentPort?.on(\"message\", (msg: HighlightWorkerMessage) => {\n  jobChain = jobChain.then(() => (isWarmMessage(msg) ? handleWarm(msg) : handleJob(msg)));\n});\n",
+      "source": "// One highlight job at a time per worker, off the server's event loop, backed\n// by tree-sitter WebAssembly grammars. See src/highlightService.ts and\n// src/highlight/engine.ts.\nimport { existsSync } from \"node:fs\";\nimport { fileURLToPath } from \"node:url\";\nimport { parentPort, workerData } from \"node:worker_threads\";\n\nimport type { LineRun } from \"@purr/api-types\";\nimport {\n  createEngine,\n  type HighlightEngine,\n  type HighlightFlowEngineQuery,\n  type HighlightFlowEngineResult,\n} from \"./highlight/engine.ts\";\nimport type { GrammarId } from \"./highlight/policy.ts\";\nimport type { OutlineExport, OutlineImport, ServerOutlineSymbol } from \"./symbols/extract.ts\";\nimport type { ScopeResolveQuery, ScopeResolveResult } from \"./symbols/scopes.ts\";\n\n/**\n * WebAssembly linear memory grows to a file's peak and never shrinks (§4.5).\n * A worker that has just highlighted a file larger than this threshold marks\n * its result `retire: true` so the pool replaces it after resolving the job.\n */\nexport const WORKER_RETIRE_THRESHOLD_CHARS = 512 * 1024;\n\nexport interface HighlightWorkerData {\n  retireThresholdChars?: number;\n}\n\nexport interface HighlightLinesJob {\n  id: number;\n  kind: \"highlight\";\n  text: string;\n  language: string;\n  skipOutline?: boolean;\n}\n\nexport interface HighlightSnippetJob {\n  id: number;\n  kind: \"snippet\";\n  text: string;\n  language: string;\n}\n\nexport interface HighlightOutlineJob {\n  id: number;\n  kind: \"outline\";\n  text: string;\n  language: string;\n}\n\nexport interface HighlightResolveJob {\n  id: number;\n  kind: \"resolve\";\n  text: string;\n  language: string;\n  line: number;\n  column: number;\n  query?: ScopeResolveQuery;\n}\n\nexport interface HighlightFlowJob {\n  id: number;\n  kind: \"flow\";\n  text: string;\n  language: string;\n  query: HighlightFlowEngineQuery;\n}\n\nexport interface HighlightFormattingJob {\n  id: number;\n  kind: \"formatting\";\n  text: string;\n  newText: string;\n  language: string;\n  runs: LineRun[];\n}\n\nexport type HighlightJob =\n  | HighlightLinesJob\n  | HighlightSnippetJob\n  | HighlightOutlineJob\n  | HighlightResolveJob\n  | HighlightFlowJob\n  | HighlightFormattingJob;\n\nexport interface HighlightWarmMessage {\n  type: \"warm\";\n  grammars: GrammarId[];\n}\n\nexport type HighlightWorkerMessage = HighlightJob | HighlightWarmMessage;\n\n/** Sent when a warm-up has finished (or failed): the worker is ready for jobs. */\nexport interface HighlightWarmedMessage {\n  type: \"warmed\";\n}\n\nexport interface HighlightResult {\n  id: number;\n  lines?: string[] | null;\n  outline?: ServerOutlineSymbol[] | null;\n  imports?: OutlineImport[];\n  exports?: OutlineExport[];\n  outlinePending?: boolean;\n  resolved?: ScopeResolveResult | null;\n  flowResult?: HighlightFlowEngineResult | null;\n  formattingOnlyRuns?: LineRun[] | null;\n  error?: string;\n  retire?: boolean;\n  loadedGrammars?: GrammarId[];\n}\n\nexport type HighlightWorkerReply = HighlightResult | HighlightWarmedMessage;\n\n/**\n * Resolves the tree-sitter grammars directory in precedence order (§8):\n * 1. `PURR_GRAMMARS_DIR` environment variable;\n * 2. `./grammars` next to the worker module (desktop sidecar bundle);\n * 3. `../grammars/dist` relative to the worker module (`bun run build:grammars` output).\n */\nexport const resolveGrammarsDir = (moduleUrl: string = import.meta.url): string => {\n  const envDir = process.env.PURR_GRAMMARS_DIR?.trim();\n  if (envDir) {\n    if (!existsSync(envDir)) {\n      throw new Error(\n        `Tree-sitter grammars directory from PURR_GRAMMARS_DIR does not exist: ${envDir}`,\n      );\n    }\n    return envDir;\n  }\n\n  const bundledDir = fileURLToPath(new URL(\"./grammars\", moduleUrl));\n  if (existsSync(bundledDir)) {\n    return bundledDir;\n  }\n\n  const repoDistDir = fileURLToPath(new URL(\"../grammars/dist\", moduleUrl));\n  if (existsSync(repoDistDir)) {\n    return repoDistDir;\n  }\n\n  throw new Error(\n    \"Unable to locate tree-sitter grammars: run `bun run build:grammars` or set PURR_GRAMMARS_DIR\",\n  );\n};\n\n/**\n * Resolves the `web-tree-sitter.wasm` runtime binary (§8):\n * 1. `./grammars/web-tree-sitter.wasm` next to the worker module (desktop bundle);\n * 2. `web-tree-sitter/web-tree-sitter.wasm` via `import.meta.resolve`.\n */\nexport const resolveRuntimeWasm = (\n  moduleUrl: string = import.meta.url,\n  resolvePackage: (specifier: string) => string = (specifier) => import.meta.resolve(specifier),\n): string => {\n  const bundledWasm = fileURLToPath(new URL(\"./grammars/web-tree-sitter.wasm\", moduleUrl));\n  if (existsSync(bundledWasm)) {\n    return bundledWasm;\n  }\n  try {\n    const resolved = fileURLToPath(resolvePackage(\"web-tree-sitter/web-tree-sitter.wasm\"));\n    if (existsSync(resolved)) return resolved;\n  } catch {\n    // Fall through to descriptive error.\n  }\n  throw new Error(\n    \"Unable to locate web-tree-sitter.wasm: bundle ./grammars/web-tree-sitter.wasm next to highlightWorker or install web-tree-sitter\",\n  );\n};\n\nlet engine: HighlightEngine | null = null;\nlet engineGrammarsDir: string | null = null;\n\nconst getEngine = (): HighlightEngine => {\n  const grammarsDir = resolveGrammarsDir();\n  if (!engine || engineGrammarsDir !== grammarsDir) {\n    const runtimeWasm = resolveRuntimeWasm();\n    engine = createEngine({ grammarsDir, runtimeWasm });\n    engineGrammarsDir = grammarsDir;\n  }\n  return engine;\n};\n\nconst isWarmMessage = (msg: HighlightWorkerMessage): msg is HighlightWarmMessage =>\n  \"type\" in msg && msg.type === \"warm\";\n\nconst defaultPostReply = (reply: HighlightWorkerReply): void => {\n  // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin\n  parentPort?.postMessage(reply);\n};\n\nconst handleWarm = async (msg: HighlightWarmMessage): Promise<void> => {\n  try {\n    await getEngine().warmGrammars(msg.grammars);\n  } catch (err) {\n    const message = err instanceof Error ? err.message : String(err);\n    console.warn(`purr: highlight worker warm-up failed: ${message}`);\n  }\n  const warmed: HighlightWarmedMessage = { type: \"warmed\" };\n  defaultPostReply(warmed);\n};\n\nconst readRetireThresholdChars = (data: unknown): number => {\n  if (\n    typeof data === \"object\" &&\n    data !== null &&\n    \"retireThresholdChars\" in data &&\n    typeof data.retireThresholdChars === \"number\"\n  ) {\n    return data.retireThresholdChars;\n  }\n  return WORKER_RETIRE_THRESHOLD_CHARS;\n};\n\nconst retireThresholdChars = readRetireThresholdChars(workerData);\n\nexport const handleJob = async (\n  job: HighlightJob,\n  injectedEngine?: HighlightEngine,\n  postReply: (reply: HighlightWorkerReply) => void = defaultPostReply,\n): Promise<void> => {\n  let linesPosted = false;\n  const jobChars =\n    job.kind === \"formatting\" ? Math.max(job.text.length, job.newText.length) : job.text.length;\n  try {\n    const eng = injectedEngine ?? getEngine();\n    if (job.kind === \"resolve\") {\n      const resolved = await eng.resolve(job.text, job.language, job.line, job.column, job.query);\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        resolved !== null && job.text.length > retireThresholdChars\n          ? { id: job.id, resolved, retire: true, loadedGrammars }\n          : { id: job.id, resolved, loadedGrammars };\n      postReply(result);\n      return;\n    }\n\n    if (job.kind === \"flow\") {\n      const flowResult = eng.flow ? await eng.flow(job.text, job.language, job.query) : null;\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        flowResult !== null && job.text.length > retireThresholdChars\n          ? { id: job.id, flowResult, retire: true, loadedGrammars }\n          : { id: job.id, flowResult, loadedGrammars };\n      postReply(result);\n      return;\n    }\n\n    if (job.kind === \"formatting\") {\n      const formattingOnlyRuns = eng.classifyFormatting\n        ? await eng.classifyFormatting(job.text, job.newText, job.language, job.runs)\n        : null;\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        formattingOnlyRuns !== null && jobChars > retireThresholdChars\n          ? { id: job.id, formattingOnlyRuns, retire: true, loadedGrammars }\n          : { id: job.id, formattingOnlyRuns, loadedGrammars };\n      postReply(result);\n      return;\n    }\n    if (job.kind === \"outline\") {\n      const outline = await eng.extractOutline(job.text, job.language);\n      const loadedGrammars = eng.loadedGrammars();\n      const result: HighlightResult =\n        outline !== null && jobChars > retireThresholdChars\n          ? {\n              id: job.id,\n              outline,\n              ...(outline.imports !== undefined ? { imports: outline.imports } : {}),\n              ...(outline.exports !== undefined ? { exports: outline.exports } : {}),\n              retire: true,\n              loadedGrammars,\n            }\n          : {\n              id: job.id,\n              outline,\n              ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),\n              ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),\n              loadedGrammars,\n            };\n      postReply(result);\n      return;\n    }\n\n    if (job.kind === \"highlight\" && !job.skipOutline) {\n      const outline = await eng.highlightAndOutline(job.text, job.language, async (lines) => {\n        const loadedGrammars = eng.loadedGrammars();\n        const firstResult: HighlightResult =\n          lines !== null && jobChars > retireThresholdChars\n            ? { id: job.id, lines, outlinePending: true, retire: true, loadedGrammars }\n            : { id: job.id, lines, outlinePending: true, loadedGrammars };\n        linesPosted = true;\n        postReply(firstResult);\n        await new Promise<void>((resolve) => setImmediate(resolve));\n      });\n      postReply({\n        id: job.id,\n        outline,\n        ...(outline?.imports !== undefined ? { imports: outline.imports } : {}),\n        ...(outline?.exports !== undefined ? { exports: outline.exports } : {}),\n      });\n      return;\n    }\n\n    const lines = await eng.highlightLines(job.text, job.language);\n    const loadedGrammars = eng.loadedGrammars();\n    const result: HighlightResult =\n      lines !== null && jobChars > retireThresholdChars\n        ? { id: job.id, lines, retire: true, loadedGrammars }\n        : { id: job.id, lines, loadedGrammars };\n    postReply(result);\n  } catch (err) {\n    if (linesPosted) {\n      postReply({ id: job.id, outline: null });\n      return;\n    }\n    const message = err instanceof Error ? err.message : String(err);\n    const loadedGrammars = engine?.loadedGrammars() ?? [];\n    const result: HighlightResult =\n      jobChars > retireThresholdChars\n        ? { id: job.id, error: message, retire: true, loadedGrammars }\n        : { id: job.id, error: message, loadedGrammars };\n    postReply(result);\n  }\n};\n\nlet jobChain = Promise.resolve();\n\nparentPort?.on(\"message\", (msg: HighlightWorkerMessage) => {\n  jobChain = jobChain.then(() => (isWarmMessage(msg) ? handleWarm(msg) : handleJob(msg)));\n});\n",
       "samples": [
         {
           "line": 4,
@@ -3315,11 +3315,11 @@
           }
         },
         {
-          "line": 27,
+          "line": 33,
           "column": 2,
           "expected": {
-            "identifier": "kind",
-            "chain": ["kind"],
+            "identifier": "text",
+            "chain": ["text"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -3327,55 +3327,67 @@
           }
         },
         {
-          "line": 51,
-          "column": 2,
+          "line": 62,
+          "column": 17,
           "expected": {
-            "identifier": "language",
-            "chain": ["language"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 72,
-          "column": 2,
-          "expected": {
-            "identifier": "type",
-            "chain": ["type"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 88,
-          "column": 35,
-          "expected": {
-            "identifier": "HighlightResult",
-            "chain": ["HighlightResult"],
+            "identifier": "HighlightFlowJob",
+            "chain": ["HighlightFlowJob"],
             "position": "type",
             "binding": {
               "kind": "module",
               "ranges": [
                 {
-                  "startLine": 75,
+                  "startLine": 62,
                   "startColumn": 17,
-                  "endLine": 75,
-                  "endColumn": 32,
-                  "startIndex": 2021,
-                  "endIndex": 2036,
+                  "endLine": 62,
+                  "endColumn": 33,
+                  "startIndex": 1676,
+                  "endIndex": 1692,
                   "kind": "variable"
                 }
               ],
-              "outerStartLines": [75]
+              "outerStartLines": [62]
             }
           }
         },
         {
-          "line": 104,
+          "line": 85,
+          "column": 4,
+          "expected": {
+            "identifier": "HighlightFormattingJob",
+            "chain": ["HighlightFormattingJob"],
+            "position": "type",
+            "binding": {
+              "kind": "module",
+              "ranges": [
+                {
+                  "startLine": 70,
+                  "startColumn": 17,
+                  "endLine": 70,
+                  "endColumn": 39,
+                  "startIndex": 1816,
+                  "endIndex": 1838,
+                  "kind": "variable"
+                }
+              ],
+              "outerStartLines": [70]
+            }
+          }
+        },
+        {
+          "line": 107,
+          "column": 2,
+          "expected": {
+            "identifier": "flowResult",
+            "chain": ["flowResult"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 126,
           "column": 16,
           "expected": {
             "identifier": "Error",
@@ -3387,132 +3399,22 @@
           }
         },
         {
-          "line": 123,
-          "column": 48,
+          "line": 155,
+          "column": 2,
           "expected": {
-            "identifier": "dirname",
-            "chain": ["dirname"],
-            "position": "value",
-            "binding": {
-              "kind": "import",
-              "imported": "dirname",
-              "source": "node:path",
-              "typeOnly": false,
-              "ranges": [
-                {
-                  "startLine": 5,
-                  "startColumn": 9,
-                  "endLine": 5,
-                  "endColumn": 16,
-                  "startIndex": 226,
-                  "endIndex": 233,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 147,
-          "column": 19,
-          "expected": {
-            "identifier": "specifier",
-            "chain": ["specifier"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 164,
-          "column": 4,
-          "expected": {
-            "identifier": "engine",
-            "chain": ["engine"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 174,
-          "column": 9,
-          "expected": {
-            "identifier": "engine",
-            "chain": ["engine"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 185,
-          "column": 54,
-          "expected": {
-            "identifier": "Promise",
-            "chain": ["Promise"],
-            "position": "type",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 192,
-          "column": 43,
-          "expected": {
-            "identifier": "type",
-            "chain": ["type"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 211,
-          "column": 7,
-          "expected": {
-            "identifier": "HighlightJob",
-            "chain": ["HighlightJob"],
-            "position": "type",
-            "binding": {
-              "kind": "module",
-              "ranges": [
-                {
-                  "startLine": 57,
-                  "startColumn": 12,
-                  "endLine": 57,
-                  "endColumn": 24,
-                  "startIndex": 1588,
-                  "endIndex": 1600,
-                  "kind": "variable"
-                }
-              ],
-              "outerStartLines": [57]
-            }
-          }
-        },
-        {
-          "line": 219,
-          "column": 45,
-          "expected": {
-            "identifier": "text",
-            "chain": ["job", "text"],
+            "identifier": "resolvePackage",
+            "chain": ["resolvePackage"],
             "position": "value",
             "binding": {
               "kind": "local",
               "ranges": [
                 {
-                  "startLine": 211,
+                  "startLine": 155,
                   "startColumn": 2,
-                  "endLine": 211,
-                  "endColumn": 5,
-                  "startIndex": 6519,
-                  "endIndex": 6522,
+                  "endLine": 155,
+                  "endColumn": 16,
+                  "startIndex": 4244,
+                  "endIndex": 4258,
                   "kind": "parameter"
                 }
               ]
@@ -3520,46 +3422,152 @@
           }
         },
         {
-          "line": 222,
-          "column": 47,
+          "line": 175,
+          "column": 6,
           "expected": {
-            "identifier": "retireThresholdChars",
-            "chain": ["retireThresholdChars"],
+            "identifier": "getEngine",
+            "chain": ["getEngine"],
             "position": "value",
             "binding": {
               "kind": "module",
               "ranges": [
                 {
-                  "startLine": 208,
+                  "startLine": 175,
                   "startColumn": 6,
-                  "endLine": 208,
-                  "endColumn": 26,
-                  "startIndex": 6422,
-                  "endIndex": 6442,
+                  "endLine": 175,
+                  "endColumn": 15,
+                  "startIndex": 4971,
+                  "endIndex": 4980,
                   "kind": "variable"
                 }
               ],
-              "outerStartLines": [208]
+              "outerStartLines": [175]
             }
           }
         },
         {
-          "line": 230,
-          "column": 32,
+          "line": 186,
+          "column": 19,
           "expected": {
-            "identifier": "extractOutline",
-            "chain": ["eng", "extractOutline"],
+            "identifier": "msg",
+            "chain": ["msg"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 197,
+          "column": 47,
+          "expected": {
+            "identifier": "message",
+            "chain": ["err", "message"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 216,
+          "column": 29,
+          "expected": {
+            "identifier": "readRetireThresholdChars",
+            "chain": ["readRetireThresholdChars"],
+            "position": "value",
+            "binding": {
+              "kind": "module",
+              "ranges": [
+                {
+                  "startLine": 204,
+                  "startColumn": 6,
+                  "endLine": 204,
+                  "endColumn": 30,
+                  "startIndex": 6028,
+                  "endIndex": 6052,
+                  "kind": "variable"
+                }
+              ],
+              "outerStartLines": [204]
+            }
+          }
+        },
+        {
+          "line": 225,
+          "column": 62,
+          "expected": {
+            "identifier": "newText",
+            "chain": ["job", "newText"],
             "position": "value",
             "binding": {
               "kind": "local",
               "ranges": [
                 {
-                  "startLine": 217,
-                  "startColumn": 10,
-                  "endLine": 217,
-                  "endColumn": 13,
-                  "startIndex": 6712,
-                  "endIndex": 6715,
+                  "startLine": 219,
+                  "startColumn": 2,
+                  "endLine": 219,
+                  "endColumn": 5,
+                  "startIndex": 6427,
+                  "endIndex": 6430,
+                  "kind": "parameter"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 229,
+          "column": 87,
+          "expected": {
+            "identifier": "job",
+            "chain": ["job"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 219,
+                  "startColumn": 2,
+                  "endLine": 219,
+                  "endColumn": 5,
+                  "startIndex": 6427,
+                  "endIndex": 6430,
+                  "kind": "parameter"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 234,
+          "column": 36,
+          "expected": {
+            "identifier": "loadedGrammars",
+            "chain": ["loadedGrammars"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 243,
+          "column": 8,
+          "expected": {
+            "identifier": "flowResult",
+            "chain": ["flowResult"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 240,
+                  "startColumn": 12,
+                  "endLine": 240,
+                  "endColumn": 22,
+                  "startIndex": 7273,
+                  "endIndex": 7283,
                   "kind": "variable"
                 }
               ]
@@ -3567,8 +3575,124 @@
           }
         },
         {
-          "line": 236,
+          "line": 251,
+          "column": 37,
+          "expected": {
+            "identifier": "classifyFormatting",
+            "chain": ["eng", "classifyFormatting"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 227,
+                  "startColumn": 10,
+                  "endLine": 227,
+                  "endColumn": 13,
+                  "startIndex": 6736,
+                  "endIndex": 6739,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 257,
+          "column": 26,
+          "expected": {
+            "identifier": "formattingOnlyRuns",
+            "chain": ["formattingOnlyRuns"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 251,
+                  "startColumn": 12,
+                  "endLine": 251,
+                  "endColumn": 30,
+                  "startIndex": 7734,
+                  "endIndex": 7752,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 264,
+          "column": 33,
+          "expected": {
+            "identifier": "loadedGrammars",
+            "chain": ["eng", "loadedGrammars"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 227,
+                  "startColumn": 10,
+                  "endLine": 227,
+                  "endColumn": 13,
+                  "startIndex": 6736,
+                  "endIndex": 6739,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 276,
           "column": 14,
+          "expected": {
+            "identifier": "id",
+            "chain": ["id"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 287,
+          "column": 28,
+          "expected": {
+            "identifier": "eng",
+            "chain": ["eng"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 227,
+                  "startColumn": 10,
+                  "endLine": 227,
+                  "endColumn": 13,
+                  "startIndex": 6736,
+                  "endIndex": 6739,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 291,
+          "column": 71,
+          "expected": {
+            "identifier": "loadedGrammars",
+            "chain": ["loadedGrammars"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 300,
+          "column": 56,
           "expected": {
             "identifier": "outline",
             "chain": ["outline"],
@@ -3579,11 +3703,11 @@
           }
         },
         {
-          "line": 245,
-          "column": 27,
+          "line": 310,
+          "column": 12,
           "expected": {
-            "identifier": "imports",
-            "chain": ["outline", "imports"],
+            "identifier": "id",
+            "chain": ["id"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -3591,31 +3715,20 @@
           }
         },
         {
-          "line": 254,
-          "column": 32,
+          "line": 318,
+          "column": 20,
           "expected": {
-            "identifier": "highlightAndOutline",
-            "chain": ["eng", "highlightAndOutline"],
+            "identifier": "err",
+            "chain": ["err"],
             "position": "value",
             "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 217,
-                  "startColumn": 10,
-                  "endLine": 217,
-                  "endColumn": 13,
-                  "startIndex": 6712,
-                  "endIndex": 6715,
-                  "kind": "variable"
-                }
-              ]
+              "kind": "unresolved"
             }
           }
         },
         {
-          "line": 258,
-          "column": 24,
+          "line": 323,
+          "column": 20,
           "expected": {
             "identifier": "id",
             "chain": ["job", "id"],
@@ -3624,97 +3737,15 @@
               "kind": "local",
               "ranges": [
                 {
-                  "startLine": 211,
+                  "startLine": 219,
                   "startColumn": 2,
-                  "endLine": 211,
+                  "endLine": 219,
                   "endColumn": 5,
-                  "startIndex": 6519,
-                  "endIndex": 6522,
+                  "startIndex": 6427,
+                  "endIndex": 6430,
                   "kind": "parameter"
                 }
               ]
-            }
-          }
-        },
-        {
-          "line": 264,
-          "column": 6,
-          "expected": {
-            "identifier": "postReply",
-            "chain": ["postReply"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 213,
-                  "startColumn": 2,
-                  "endLine": 213,
-                  "endColumn": 11,
-                  "startIndex": 6576,
-                  "endIndex": 6585,
-                  "kind": "parameter"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 273,
-          "column": 43,
-          "expected": {
-            "identifier": "job",
-            "chain": ["job"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 211,
-                  "startColumn": 2,
-                  "endLine": 211,
-                  "endColumn": 5,
-                  "startIndex": 6519,
-                  "endIndex": 6522,
-                  "kind": "parameter"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 277,
-          "column": 31,
-          "expected": {
-            "identifier": "retire",
-            "chain": ["retire"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 285,
-          "column": 35,
-          "expected": {
-            "identifier": "Error",
-            "chain": ["Error"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 289,
-          "column": 31,
-          "expected": {
-            "identifier": "message",
-            "chain": ["message"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
             }
           }
         }
@@ -8112,146 +8143,28 @@
     {
       "path": "grammars/verify.ts",
       "grammar": "typescript",
-      "source": "// Verification and sanity capture runner for built @purr-labs/purr-grammars outputs.\n// Usage: bun grammars/verify.ts [outDir]\nimport { spawnSync } from \"node:child_process\";\nimport { createHash } from \"node:crypto\";\nimport { existsSync, readdirSync, readFileSync } from \"node:fs\";\nimport { join, resolve } from \"node:path\";\nimport {\n  LANGUAGE_VERSION,\n  Language,\n  MIN_COMPATIBLE_VERSION,\n  type Node as SyntaxNode,\n  Parser,\n  Query,\n  type Range,\n} from \"web-tree-sitter\";\n\nconst HERE = import.meta.dirname;\nconst SOURCE_MANIFEST_PATH = join(HERE, \"manifest.json\");\nconst DEFAULT_OUT_DIR = join(HERE, \"dist\");\n\nexport interface QueryReplacement {\n  from: string;\n  to: string;\n  reason: string;\n}\n\nexport interface QueryRef {\n  source: string;\n  repo: string;\n  commit: string;\n  refDescription: string;\n  path: string;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  replacements?: QueryReplacement[];\n}\n\nexport interface OutputFileMeta {\n  path: string;\n  sha256: string;\n  bytes: number;\n}\n\nexport interface GrammarOutputs {\n  wasm: OutputFileMeta;\n  highlights: OutputFileMeta;\n  injections: OutputFileMeta | null;\n}\n\nexport interface GrammarEntry {\n  id: string;\n  purrNames: string[];\n  repo: string;\n  commit: string;\n  pinnedRef: string;\n  subdir: string | null;\n  generate: boolean;\n  abiVersion: number;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  highlights: QueryRef[];\n  injections: QueryRef[];\n  notes: string;\n  outputs?: GrammarOutputs;\n}\n\nexport interface SourceRepoEntry {\n  id: string;\n  repo: string;\n  commit: string;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  licenseSha256?: string;\n}\n\nexport interface Manifest {\n  schemaVersion: number;\n  package: string;\n  description: string;\n  runtime: {\n    package: string;\n    version: string;\n    languageVersion: number;\n    minCompatibleVersion: number;\n  };\n  toolchain: {\n    dockerBaseImage: string;\n    treeSitterCli: { version: string; url: string; sha256: string; license: string };\n    wasiSdk: { version: string; url: string; sha256: string; license: string };\n    binaryen: { version: string; url: string; sha256: string; license: string };\n  };\n  sources: SourceRepoEntry[];\n  grammars: Record<string, GrammarEntry>;\n}\n\n/**\n * Predicates evaluated natively by web-tree-sitter 0.27.1.\n * Any other predicate in a highlight or injection query is rejected at build\n * and verification time so patterns cannot silently match unconditionally.\n */\nexport const SUPPORTED_PREDICATE_OPERATORS = new Set<string>([\n  \"eq?\",\n  \"not-eq?\",\n  \"any-eq?\",\n  \"any-not-eq?\",\n  \"match?\",\n  \"not-match?\",\n  \"any-match?\",\n  \"any-not-match?\",\n  \"any-of?\",\n  \"not-any-of?\",\n  \"set!\",\n]);\n\nexport const sha256Hex = (buf: Uint8Array | string): string =>\n  createHash(\"sha256\").update(buf).digest(\"hex\");\n\nconst isRecord = (v: unknown): v is Record<string, unknown> =>\n  typeof v === \"object\" && v !== null && !Array.isArray(v);\n\nconst assertManifest: (v: unknown) => asserts v is Manifest = (v: unknown) => {\n  if (!isRecord(v) || !isRecord(v.grammars) || !Array.isArray(v.sources)) {\n    throw new Error(\"Invalid manifest.json structure\");\n  }\n};\n\nexport const parseManifestJson = (raw: string): Manifest => {\n  const parsed: unknown = JSON.parse(raw);\n  assertManifest(parsed);\n  return parsed;\n};\n\nexport interface PackageJsonMeta {\n  name: string;\n  version: string;\n  files: string[];\n}\n\nconst assertPackageJson: (v: unknown) => asserts v is PackageJsonMeta = (v: unknown) => {\n  if (\n    !isRecord(v) ||\n    typeof v.name !== \"string\" ||\n    typeof v.version !== \"string\" ||\n    !Array.isArray(v.files)\n  ) {\n    throw new Error(\"Invalid package.json structure\");\n  }\n};\n\nexport const parsePackageJson = (raw: string): PackageJsonMeta => {\n  const parsed: unknown = JSON.parse(raw);\n  assertPackageJson(parsed);\n  return parsed;\n};\n\n/**\n * Recursively enumerates all regular files under `rootDir` as sorted POSIX\n * relative paths. Rejects symlinks or special filesystem entries.\n */\nexport const listRelativeFiles = (rootDir: string): string[] => {\n  const results: string[] = [];\n  const walk = (currentDir: string, prefix: string): void => {\n    const entries = readdirSync(currentDir, { withFileTypes: true }).toSorted((a, b) =>\n      a.name.localeCompare(b.name),\n    );\n    for (const entry of entries) {\n      const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;\n      const fullPath = join(currentDir, entry.name);\n      if (entry.isDirectory()) {\n        walk(fullPath, relPath);\n      } else if (entry.isFile()) {\n        results.push(relPath);\n      } else {\n        throw new Error(`Unexpected non-file/non-directory entry in output: ${relPath}`);\n      }\n    }\n  };\n  walk(rootDir, \"\");\n  return results.toSorted();\n};\n\n/**\n * Computes the exact set of expected relative file paths in an output directory.\n */\nexport const computeExpectedOutputFiles = (\n  manifest: Manifest,\n  only: Set<string> | null = null,\n): Set<string> => {\n  const expected = new Set<string>();\n  const entries = Object.values(manifest.grammars).filter((g) => !only || only.has(g.id));\n\n  for (const g of entries) {\n    expected.add(`${g.id}/${g.id}.wasm`);\n    expected.add(`${g.id}/highlights.scm`);\n    if (g.injections.length > 0) {\n      expected.add(`${g.id}/injections.scm`);\n    }\n    expected.add(g.bundledLicensePath);\n    for (const q of [...g.highlights, ...g.injections]) {\n      expected.add(q.bundledLicensePath);\n    }\n  }\n\n  if (!only) {\n    for (const src of manifest.sources) {\n      expected.add(src.bundledLicensePath);\n    }\n  }\n  expected.add(\"manifest.json\");\n  expected.add(\"build-inputs.json\");\n  expected.add(\"package.json\");\n  expected.add(\"SHA256SUMS\");\n\n  return expected;\n};\n\n/**\n * Runs `npm pack --dry-run --json --ignore-scripts` on `outDir` and returns\n * the sorted list of relative file paths that npm would pack.\n */\nexport const listNpmPackedFiles = (outDir: string): string[] => {\n  const packProc = spawnSync(\"npm\", [\"pack\", \"--dry-run\", \"--json\", \"--ignore-scripts\", outDir], {\n    encoding: \"utf8\",\n  });\n  if (packProc.status !== 0) {\n    throw new Error(`npm pack --dry-run failed for ${outDir}: ${(packProc.stderr ?? \"\").trim()}`);\n  }\n  const packJson: unknown = JSON.parse(packProc.stdout ?? \"\");\n  if (\n    !Array.isArray(packJson) ||\n    packJson.length === 0 ||\n    !isRecord(packJson[0]) ||\n    !Array.isArray(packJson[0].files)\n  ) {\n    throw new Error(\"Unexpected npm pack --dry-run --json output structure\");\n  }\n  const packedPaths: string[] = [];\n  for (const f of packJson[0].files) {\n    if (!isRecord(f) || typeof f.path !== \"string\") {\n      throw new Error(\"Invalid file entry in npm pack --dry-run --json output\");\n    }\n    packedPaths.push(f.path);\n  }\n  return packedPaths.toSorted();\n};\n\nlet parserInitialized = false;\nexport const initParser = async (): Promise<void> => {\n  if (!parserInitialized) {\n    await Parser.init();\n    parserInitialized = true;\n  }\n};\n\nexport interface ExtractedPredicateCall {\n  operator: string;\n  args: string[];\n}\n\n/**\n * Extracts all `(#operator arg1 arg2 ...)` predicate/directive calls from a\n * tree-sitter `.scm` query string, ignoring `;` line comments and string literals.\n */\nexport const extractPredicateCalls = (querySource: string): ExtractedPredicateCall[] => {\n  const tokens: string[] = [];\n  let i = 0;\n  const n = querySource.length;\n\n  while (i < n) {\n    const ch = querySource[i]!;\n    if (ch === \";\") {\n      while (i < n && querySource[i] !== \"\\n\") i++;\n      continue;\n    }\n    if (/\\s/.test(ch)) {\n      i++;\n      continue;\n    }\n    if (ch === \"(\" || ch === \")\" || ch === \"[\" || ch === \"]\") {\n      tokens.push(ch);\n      i++;\n      continue;\n    }\n    if (ch === '\"') {\n      let str = '\"';\n      i++;\n      while (i < n) {\n        const c = querySource[i]!;\n        str += c;\n        i++;\n        if (c === \"\\\\\" && i < n) {\n          str += querySource[i]!;\n          i++;\n          continue;\n        }\n        if (c === '\"') break;\n      }\n      tokens.push(str);\n      continue;\n    }\n    let atom = \"\";\n    while (i < n) {\n      const c = querySource[i]!;\n      if (\n        /\\s/.test(c) ||\n        c === \"(\" ||\n        c === \")\" ||\n        c === \"[\" ||\n        c === \"]\" ||\n        c === \";\" ||\n        c === '\"'\n      ) {\n        break;\n      }\n      atom += c;\n      i++;\n    }\n    if (atom.length > 0) {\n      tokens.push(atom);\n    }\n  }\n\n  const calls: ExtractedPredicateCall[] = [];\n  for (let t = 0; t < tokens.length - 1; t++) {\n    if (tokens[t] === \"(\" && tokens[t + 1]?.startsWith(\"#\")) {\n      const operator = tokens[t + 1]!.slice(1);\n      const args: string[] = [];\n      let j = t + 2;\n      let depth = 1;\n      while (j < tokens.length && depth > 0) {\n        const tok = tokens[j]!;\n        if (tok === \"(\") {\n          depth++;\n        } else if (tok === \")\") {\n          depth--;\n          if (depth === 0) break;\n        } else if (depth === 1) {\n          args.push(tok);\n        }\n        j++;\n      }\n      calls.push({ operator, args });\n    }\n  }\n\n  return calls;\n};\n\n/**\n * Compiles `querySource` against `lang` in web-tree-sitter 0.27.1 and verifies\n * that every predicate/directive is supported and evaluated by web-tree-sitter 0.27.1.\n */\nexport const validateQueryAndPredicates = (\n  lang: Language,\n  querySource: string,\n  label: string,\n): Query => {\n  const calls = extractPredicateCalls(querySource);\n  for (const call of calls) {\n    if (!SUPPORTED_PREDICATE_OPERATORS.has(call.operator)) {\n      throw new Error(\n        `Unsupported predicate #${call.operator} in ${label}: web-tree-sitter 0.27.1 does not evaluate #${call.operator} (allowed: ${Array.from(SUPPORTED_PREDICATE_OPERATORS).join(\", \")})`,\n      );\n    }\n    if (call.operator === \"set!\") {\n      if (call.args.length < 1 || call.args.length > 2) {\n        throw new Error(\n          `Unsupported #set! directive in ${label}: expected 1 or 2 arguments, got ${call.args.length} (${call.args.join(\" \")})`,\n        );\n      }\n      for (const arg of call.args) {\n        if (arg.startsWith(\"@\")) {\n          throw new Error(\n            `Unsupported capture-scoped #set! directive in ${label}: argument \"${arg}\" must be a string literal or property name, not a capture`,\n          );\n        }\n      }\n    }\n  }\n\n  let query: Query;\n  try {\n    query = new Query(lang, querySource);\n  } catch (err: unknown) {\n    const msg = err instanceof Error ? err.message : String(err);\n    throw new Error(`Query compilation failed for ${label}: ${msg}`, { cause: err });\n  }\n\n  for (let patternIndex = 0; patternIndex < query.predicates.length; patternIndex++) {\n    const patternPreds = query.predicates[patternIndex] ?? [];\n    for (const pred of patternPreds) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #${pred.operator} in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #${pred.operator}`,\n      );\n    }\n  }\n\n  for (let patternIndex = 0; patternIndex < query.assertedProperties.length; patternIndex++) {\n    const asserted = query.assertedProperties[patternIndex];\n    if (asserted && Object.keys(asserted).length > 0) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #is? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is? property assertions`,\n      );\n    }\n  }\n\n  for (let patternIndex = 0; patternIndex < query.refutedProperties.length; patternIndex++) {\n    const refuted = query.refutedProperties[patternIndex];\n    if (refuted && Object.keys(refuted).length > 0) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #is-not? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is-not? property assertions`,\n      );\n    }\n  }\n\n  return query;\n};\n\nconst CANONICAL_LANG: Record<string, string> = {\n  typescript: \"typescript\",\n  ts: \"typescript\",\n  tsx: \"tsx\",\n  javascript: \"javascript\",\n  js: \"javascript\",\n  jsx: \"javascript\",\n  json: \"json\",\n  css: \"css\",\n  scss: \"scss\",\n  html: \"html\",\n  xml: \"xml\",\n  markdown: \"markdown\",\n  md: \"markdown\",\n  markdown_inline: \"markdown_inline\",\n  python: \"python\",\n  py: \"python\",\n  ruby: \"ruby\",\n  rb: \"ruby\",\n  go: \"go\",\n  rust: \"rust\",\n  rs: \"rust\",\n  java: \"java\",\n  kotlin: \"kotlin\",\n  kt: \"kotlin\",\n  c: \"c\",\n  cpp: \"cpp\",\n  h: \"cpp\",\n  csharp: \"csharp\",\n  cs: \"csharp\",\n  swift: \"swift\",\n  php: \"php\",\n  php_only: \"php_only\",\n  bash: \"bash\",\n  sh: \"bash\",\n  zsh: \"bash\",\n  make: \"make\",\n  makefile: \"make\",\n  dockerfile: \"dockerfile\",\n  yaml: \"yaml\",\n  yml: \"yaml\",\n  toml: \"toml\",\n  ini: \"ini\",\n  sql: \"sql\",\n  graphql: \"graphql\",\n};\n\ninterface LoadedLang {\n  id: string;\n  lang: Language;\n  query: Query;\n  injectionsQuery?: Query;\n}\n\nexport interface CapturedToken {\n  lang: string;\n  capture: string;\n  text: string;\n}\n\nexport interface ParseAndCaptureResult {\n  hostHasError: boolean;\n  injectedHasError: boolean;\n  hostCaptureCount: number;\n  captures: CapturedToken[];\n}\n\n/**\n * Parses `code` with `langItem.lang`, collects all captures from `langItem.query`,\n * and executes one level of language injections from `langItem.injectionsQuery`.\n */\nexport const parseAndCollectCaptures = (\n  parser: Parser,\n  loadedLanguages: Map<string, LoadedLang>,\n  code: string,\n  langItem: LoadedLang,\n): ParseAndCaptureResult => {\n  parser.setLanguage(langItem.lang);\n  const tree = parser.parse(code);\n  if (!tree) {\n    throw new Error(`Parser returned null tree for ${langItem.id}`);\n  }\n\n  const captures: CapturedToken[] = [];\n  let hostHasError = tree.rootNode.hasError;\n  let injectedHasError = false;\n  let hostCaptureCount = 0;\n\n  try {\n    const hostCaptures = langItem.query.captures(tree.rootNode);\n    hostCaptureCount = hostCaptures.length;\n    for (const c of hostCaptures) {\n      if (c.name === \"none\") continue;\n      captures.push({ lang: langItem.id, capture: c.name, text: c.node.text });\n    }\n\n    if (langItem.injectionsQuery) {\n      const matches = langItem.injectionsQuery.matches(tree.rootNode);\n      const combinedByLang = new Map<string, Range[]>();\n      const singleInjections: Array<{ lang: string; contentNode: SyntaxNode }> = [];\n\n      for (const m of matches) {\n        let rawLang = m.setProperties?.[\"injection.language\"] ?? undefined;\n        let contentNode: SyntaxNode | null = null;\n        for (const c of m.captures) {\n          if (c.name === \"injection.language\" && !rawLang) {\n            rawLang = c.node.text;\n          } else if (c.name === \"injection.content\") {\n            contentNode = c.node;\n          }\n        }\n        if (!rawLang || !contentNode) continue;\n        if (contentNode.startIndex >= contentNode.endIndex) continue;\n\n        const isCombined = Boolean(m.setProperties && \"injection.combined\" in m.setProperties);\n        const range: Range = {\n          startIndex: contentNode.startIndex,\n          endIndex: contentNode.endIndex,\n          startPosition: contentNode.startPosition,\n          endPosition: contentNode.endPosition,\n        };\n\n        if (isCombined) {\n          let list = combinedByLang.get(rawLang);\n          if (!list) {\n            list = [];\n            combinedByLang.set(rawLang, list);\n          }\n          list.push(range);\n        } else {\n          singleInjections.push({ lang: rawLang, contentNode });\n        }\n      }\n\n      for (const [rawLang, ranges] of combinedByLang) {\n        const canonical = CANONICAL_LANG[rawLang.toLowerCase()] ?? rawLang.toLowerCase();\n        const injectedLang = loadedLanguages.get(canonical);\n        if (!injectedLang) continue;\n\n        const sortedRanges = ranges.toSorted((a, b) => a.startIndex - b.startIndex);\n        const validRanges: Range[] = [];\n        let lastEnd = -1;\n        for (const r of sortedRanges) {\n          if (r.startIndex >= lastEnd && r.startIndex < r.endIndex) {\n            validRanges.push(r);\n            lastEnd = r.endIndex;\n          }\n        }\n        if (validRanges.length === 0) continue;\n\n        parser.setLanguage(injectedLang.lang);\n        const injectedTree = parser.parse(code, undefined, { includedRanges: validRanges });\n        if (injectedTree) {\n          try {\n            if (injectedTree.rootNode.hasError) {\n              injectedHasError = true;\n            }\n            const injCaptures = injectedLang.query.captures(injectedTree.rootNode);\n            for (const c of injCaptures) {\n              if (c.name === \"none\") continue;\n              captures.push({ lang: injectedLang.id, capture: c.name, text: c.node.text });\n            }\n          } finally {\n            injectedTree.delete();\n          }\n        }\n      }\n\n      for (const { lang: rawLang, contentNode } of singleInjections) {\n        const canonical = CANONICAL_LANG[rawLang.toLowerCase()] ?? rawLang.toLowerCase();\n        const injectedLang = loadedLanguages.get(canonical);\n        if (!injectedLang) continue;\n\n        const range: Range = {\n          startIndex: contentNode.startIndex,\n          endIndex: contentNode.endIndex,\n          startPosition: contentNode.startPosition,\n          endPosition: contentNode.endPosition,\n        };\n        parser.setLanguage(injectedLang.lang);\n        const injectedTree = parser.parse(code, undefined, { includedRanges: [range] });\n        if (injectedTree) {\n          try {\n            if (injectedTree.rootNode.hasError) {\n              injectedHasError = true;\n            }\n            const injCaptures = injectedLang.query.captures(injectedTree.rootNode);\n            for (const c of injCaptures) {\n              if (c.name === \"none\") continue;\n              captures.push({ lang: injectedLang.id, capture: c.name, text: c.node.text });\n            }\n          } finally {\n            injectedTree.delete();\n          }\n        }\n      }\n    }\n  } finally {\n    tree.delete();\n  }\n\n  return {\n    hostHasError,\n    injectedHasError,\n    hostCaptureCount,\n    captures,\n  };\n};\n\nexport const SNIPPETS: Record<string, string> = {\n  typescript: `interface User { id: number; name: string; }\nexport function greet(u: User): string {\n  const tpl = html\\`<div class=\"badge\">\\${u.name}</div>\\`;\n  return tpl;\n}\n`,\n  tsx: `interface Props { label: string; count: number; }\nexport const Counter = ({ label, count }: Props) => (\n  <button className=\"btn\" disabled={count > 10}>{label}: {count}</button>\n);\n`,\n  javascript: `// JS with JSX and tagged template\nconst styles = css\\`.btn { color: #ff0055; display: flex; }\\`;\nexport function Button({ title }) {\n  return <button className=\"btn\" onClick={() => console.log(\"clicked\")}>{title}</button>;\n}\n`,\n  json: `{\n  \"name\": \"purr\",\n  \"version\": \"0.2.0\",\n  \"private\": true,\n  \"count\": 42\n}\n`,\n  css: `@media (min-width: 768px) {\n  .diff-row:hover {\n    background-color: #1e293b;\n    padding: 4px 8px;\n  }\n}\n`,\n  scss: `$primary: #3b82f6;\n@mixin card($radius: 6px) {\n  border-radius: $radius;\n  color: $primary;\n}\n.panel { @include card(8px); }\n`,\n  html: `<!DOCTYPE html>\n<html lang=\"en\">\n  <style>.hero { color: #10b981; }</style>\n  <script>const ready = true; console.log(ready);</script>\n  <div class=\"hero\" data-id=\"1\">Hello</div>\n</html>\n`,\n  xml: `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Maven POM snippet -->\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <artifactId name=\"purr\">purr-core</artifactId>\n</project>\n`,\n  markdown: `# Release Notes\n\nUse **bold**, *italic*, and \\`inlineCode()\\` or visit [Purr](https://example.com).\n\n\\`\\`\\`typescript\nconst x: number = 42;\n\\`\\`\\`\n\n> Quoted note\n- First item\n`,\n  markdown_inline: `Check **important** and *italic* with \\`code\\` at [docs](https://example.com).`,\n  python: `@dataclass\nclass Reviewer:\n    \"\"\"PR reviewer model.\"\"\"\n    id: int = 1\n    def approve(self, note: str) -> bool:\n        return len(note) > 0\n`,\n  ruby: `# Gemfile / Ruby sample\nclass PullRequest\n  attr_reader :number, :title\n  def initialize(number, title: \"Draft\")\n    @number = number\n    @title = title\n  end\nend\n`,\n  go: `package main\n\nimport \"fmt\"\n\ntype Config struct { Port int }\n\nfunc main() {\n\\tcfg := Config{Port: 8080}\n\\tfmt.Println(\"listening\", cfg.Port)\n}\n`,\n  rust: `#[derive(Debug, Clone)]\npub struct Commit<'a> {\n    pub oid: &'a str,\n    pub additions: u32,\n}\n\npub fn is_empty(c: &Commit<'_>) -> bool {\n    c.additions == 0\n}\n`,\n  java: `package app.purr;\n\npublic class DiffSummary {\n    private final int files;\n    public DiffSummary(int files) {\n        this.files = files;\n    }\n    @Override\n    public String toString() { return \"files=\" + files; }\n}\n`,\n  kotlin: `package app.purr\n\ndata class ReviewComment(val id: Long, val body: String)\n\nfun formatComment(c: ReviewComment): String {\n    if (c.body.isEmpty()) throw IllegalArgumentException(\"empty\")\n    return \"#\\${c.id}: \\${c.body}\"\n}\n`,\n  c: `#include <stdint.h>\n#define MAX_LINES 1024\n\nstruct Span {\n    uint32_t start;\n    uint32_t end;\n};\n\nint span_len(const struct Span *s) {\n    return (int)(s->end - s->start);\n}\n`,\n  cpp: `#pragma once\n#include <vector>\n#include <string>\n\nnamespace purr {\ntemplate <typename T>\nclass Cache {\npublic:\n    explicit Cache(size_t cap) : capacity_(cap) {}\nprivate:\n    size_t capacity_ = 0;\n};\n}\n`,\n  csharp: `using System;\nnamespace Purr.Review {\n    public record PullRequest(int Number, string Title) {\n        public bool IsDraft => Title.StartsWith(\"WIP\");\n    }\n}\n`,\n  swift: `import Foundation\n\nstruct PullRequest: Codable {\n    let number: Int\n    var title: String\n    func summary() -> String {\n        return \"PR #\\\\(number): \\\\(title)\"\n    }\n}\n`,\n  php: `<div class=\"profile\">\n  <?php\n  namespace App\\\\View;\n  $name = \"Purr\";\n  echo htmlspecialchars($name);\n  ?>\n</div>\n`,\n  php_only: `namespace App\\\\Service;\n\nfinal class DiffService {\n    public function countLines(string $patch): int {\n        return substr_count($patch, \"\\\\n\");\n    }\n}\n`,\n  bash: `#!/usr/bin/env bash\n# .env & shell config\nexport DATABASE_URL=\"postgres://localhost:5432/purr\"\nrun_check() {\n  if [ -n \"$DATABASE_URL\" ]; then\n    echo \"ready\" 2>&1\n  fi\n}\n`,\n  make: `# Project Makefile\nCC := clang\nCFLAGS := -O2 -Wall\n\n.PHONY: all clean\nall: build\n\nbuild: src/main.c\n\\t$(CC) $(CFLAGS) -o app src/main.c\n`,\n  dockerfile: `# Production image\nFROM ubuntu:24.04 AS base\nENV NODE_ENV=\"production\"\nWORKDIR /app\nCOPY --from=base /usr/local/bin/purr /usr/local/bin/purr\nEXPOSE 3000\nENTRYPOINT [\"purr\"]\n`,\n  yaml: `# GitHub Actions workflow\nname: CI\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    continue-on-error: false\n`,\n  toml: `# Cargo.toml\n[package]\nname = \"purr-desktop\"\nversion = \"0.2.0\"\nedition = \"2024\"\npublish = false\njobs = 4\nreleased = 2026-11-03T10:00:00Z\n`,\n  ini: `; gitconfig / ini example\n[core]\nrepositoryformatversion = 0\nfilemode = true\nbare = false\n`,\n  sql: `-- Analytics query\nSELECT u.id, u.username, COUNT(r.id) AS review_count\nFROM users AS u\nLEFT JOIN reviews AS r ON r.author_id = u.id\nWHERE u.active = TRUE AND r.created_at >= '2026-01-01'\nGROUP BY u.id, u.username\nORDER BY review_count DESC\nLIMIT 25;\n`,\n  graphql: `# GitHub GraphQL query\nquery GetPullRequest($owner: String!, $name: String!, $number: Int!) {\n  repository(owner: $owner, name: $name) {\n    pullRequest(number: $number) {\n      id\n      title\n      isDraft\n    }\n  }\n}\n`,\n};\n\n/**\n * Expected `(captureName, tokenText)` pairs per grammar on `SNIPPETS[id]`.\n * Asserts what the grammars pipeline owns: the query captures known syntax\n * tokens with the grammar's expected capture names, without a role/class map.\n */\nexport const EXPECTED_CAPTURES: Record<string, ReadonlyArray<readonly [string, string]>> = {\n  typescript: [\n    [\"keyword\", \"interface\"],\n    [\"type\", \"User\"],\n    [\"type.builtin\", \"number\"],\n    [\"function\", \"greet\"],\n  ],\n  tsx: [\n    [\"keyword\", \"interface\"],\n    [\"type\", \"Props\"],\n    [\"tag\", \"button\"],\n    [\"attribute\", \"className\"],\n  ],\n  javascript: [\n    [\"keyword\", \"const\"],\n    [\"function\", \"Button\"],\n    [\"tag\", \"button\"],\n    [\"function.method\", \"log\"],\n  ],\n  json: [\n    [\"string.special.key\", '\"name\"'],\n    [\"string\", '\"purr\"'],\n    [\"constant.builtin\", \"true\"],\n    [\"number\", \"42\"],\n  ],\n  css: [\n    [\"keyword\", \"@media\"],\n    [\"property\", \"min-width\"],\n    [\"property\", \"background-color\"],\n    [\"number\", \"768px\"],\n  ],\n  scss: [\n    [\"property\", \"$primary\"],\n    [\"keyword\", \"@mixin\"],\n    [\"function\", \"card\"],\n    [\"keyword.import\", \"@include\"],\n  ],\n  html: [\n    [\"constant\", \"<!DOCTYPE html>\"],\n    [\"tag\", \"html\"],\n    [\"attribute\", \"lang\"],\n    [\"tag\", \"div\"],\n  ],\n  xml: [\n    [\"keyword\", \"xml\"],\n    [\"property\", \"version\"],\n    [\"tag\", \"project\"],\n    [\"tag\", \"artifactId\"],\n  ],\n  markdown: [\n    [\"punctuation.special\", \"#\"],\n    [\"text.title\", \"Release Notes\"],\n    [\"punctuation.special\", \"> \"],\n    [\"punctuation.special\", \"- \"],\n  ],\n  markdown_inline: [\n    [\"text.strong\", \"**important**\"],\n    [\"text.emphasis\", \"*italic*\"],\n    [\"text.literal\", \"`code`\"],\n    [\"text.uri\", \"https://example.com\"],\n  ],\n  python: [\n    [\"function\", \"@dataclass\"],\n    [\"keyword\", \"class\"],\n    [\"constructor\", \"Reviewer\"],\n    [\"function.builtin\", \"len\"],\n  ],\n  ruby: [\n    [\"keyword\", \"class\"],\n    [\"constructor\", \"PullRequest\"],\n    [\"function.method\", \"attr_reader\"],\n    [\"property\", \"@number\"],\n  ],\n  go: [\n    [\"keyword\", \"package\"],\n    [\"type\", \"Config\"],\n    [\"property\", \"Port\"],\n    [\"number\", \"8080\"],\n  ],\n  rust: [\n    [\"constructor\", \"Debug\"],\n    [\"keyword\", \"struct\"],\n    [\"type\", \"Commit\"],\n    [\"type.builtin\", \"u32\"],\n  ],\n  java: [\n    [\"keyword\", \"package\"],\n    [\"type\", \"DiffSummary\"],\n    [\"attribute\", \"Override\"],\n    [\"function.method\", \"toString\"],\n  ],\n  kotlin: [\n    [\"keyword\", \"data\"],\n    [\"type\", \"ReviewComment\"],\n    [\"function\", \"formatComment\"],\n    [\"keyword\", \"val\"],\n  ],\n  c: [\n    [\"keyword\", \"#include\"],\n    [\"constant\", \"MAX_LINES\"],\n    [\"type\", \"Span\"],\n    [\"function\", \"span_len\"],\n  ],\n  cpp: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"template\"],\n    [\"type\", \"Cache\"],\n    [\"property\", \"capacity_\"],\n  ],\n  csharp: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"record\"],\n    [\"type\", \"PullRequest\"],\n    [\"type.builtin\", \"bool\"],\n  ],\n  swift: [\n    [\"keyword.import\", \"import\"],\n    [\"keyword.type\", \"struct\"],\n    [\"type\", \"PullRequest\"],\n    [\"keyword.function\", \"func\"],\n  ],\n  php: [\n    [\"tag\", \"<?php\"],\n    [\"keyword\", \"namespace\"],\n    [\"variable\", \"$name\"],\n    [\"function\", \"htmlspecialchars\"],\n  ],\n  php_only: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"final\"],\n    [\"function.method\", \"countLines\"],\n    [\"function\", \"substr_count\"],\n  ],\n  bash: [\n    [\"keyword\", \"export\"],\n    [\"property\", \"DATABASE_URL\"],\n    [\"function\", \"run_check\"],\n    [\"keyword\", \"if\"],\n  ],\n  make: [\n    [\"string.special.symbol\", \"CC\"],\n    [\"function\", \".PHONY\"],\n    [\"function\", \"build\"],\n    [\"operator\", \":=\"],\n  ],\n  dockerfile: [\n    [\"keyword\", \"FROM\"],\n    [\"keyword\", \"WORKDIR\"],\n    [\"keyword\", \"COPY\"],\n    [\"keyword\", \"ENTRYPOINT\"],\n  ],\n  yaml: [\n    [\"property\", \"name\"],\n    [\"property\", \"jobs\"],\n    [\"number\", \"15\"],\n    [\"boolean\", \"false\"],\n  ],\n  toml: [\n    [\"property\", \"package\"],\n    [\"property\", \"name\"],\n    [\"string\", '\"purr-desktop\"'],\n    [\"boolean\", \"false\"],\n  ],\n  ini: [\n    [\"type\", \"core\"],\n    [\"property\", \"repositoryformatversion\"],\n    [\"property\", \"filemode\"],\n    [\"property\", \"bare\"],\n  ],\n  sql: [\n    [\"keyword\", \"SELECT\"],\n    [\"function.call\", \"COUNT\"],\n    [\"field\", \"username\"],\n    [\"number\", \"25\"],\n  ],\n  graphql: [\n    [\"keyword\", \"query\"],\n    [\"variable\", \"GetPullRequest\"],\n    [\"parameter\", \"$owner\"],\n    [\"type\", \"String\"],\n  ],\n};\n\nexport const INJECTION_SCENARIOS = [\n  {\n    name: \"Markdown inline + fenced TypeScript code block\",\n    lang: \"markdown\",\n    requiredGrammars: [\"markdown\", \"markdown_inline\", \"typescript\"],\n    expectedCaptures: [\n      { lang: \"markdown\", capture: \"text.title\", text: \"Release Notes\" },\n      { lang: \"markdown_inline\", capture: \"text.strong\", text: \"**bold**\" },\n      { lang: \"markdown_inline\", capture: \"text.emphasis\", text: \"*italic*\" },\n      { lang: \"markdown_inline\", capture: \"text.literal\", text: \"`inlineCode()`\" },\n      { lang: \"typescript\", capture: \"keyword\", text: \"const\" },\n      { lang: \"typescript\", capture: \"type.builtin\", text: \"number\" },\n      { lang: \"typescript\", capture: \"number\", text: \"42\" },\n    ],\n  },\n  {\n    name: \"TypeScript html`...` tagged template literal\",\n    lang: \"typescript\",\n    requiredGrammars: [\"typescript\", \"html\"],\n    expectedCaptures: [\n      { lang: \"typescript\", capture: \"function\", text: \"html\" },\n      { lang: \"typescript\", capture: \"punctuation.special\", text: \"${\" },\n      { lang: \"typescript\", capture: \"property\", text: \"name\" },\n      { lang: \"html\", capture: \"tag\", text: \"div\" },\n      { lang: \"html\", capture: \"attribute\", text: \"class\" },\n      { lang: \"html\", capture: \"string\", text: \"badge\" },\n    ],\n  },\n  {\n    name: \"JavaScript css`...` tagged template literal + JSX\",\n    lang: \"javascript\",\n    requiredGrammars: [\"javascript\", \"css\"],\n    expectedCaptures: [\n      { lang: \"javascript\", capture: \"function\", text: \"css\" },\n      { lang: \"javascript\", capture: \"tag\", text: \"button\" },\n      { lang: \"javascript\", capture: \"attribute\", text: \"className\" },\n      { lang: \"css\", capture: \"property\", text: \"btn\" },\n      { lang: \"css\", capture: \"property\", text: \"color\" },\n      { lang: \"css\", capture: \"string.special\", text: \"#ff0055\" },\n      { lang: \"css\", capture: \"property\", text: \"display\" },\n    ],\n  },\n  {\n    name: \"HTML <style> (CSS) and <script> (JS) elements\",\n    lang: \"html\",\n    requiredGrammars: [\"html\", \"css\", \"javascript\"],\n    expectedCaptures: [\n      { lang: \"html\", capture: \"tag\", text: \"style\" },\n      { lang: \"html\", capture: \"tag\", text: \"script\" },\n      { lang: \"css\", capture: \"property\", text: \"hero\" },\n      { lang: \"css\", capture: \"property\", text: \"color\" },\n      { lang: \"css\", capture: \"string.special\", text: \"#10b981\" },\n      { lang: \"javascript\", capture: \"keyword\", text: \"const\" },\n      { lang: \"javascript\", capture: \"constant.builtin\", text: \"true\" },\n      { lang: \"javascript\", capture: \"function.method\", text: \"log\" },\n    ],\n  },\n  {\n    name: \"PHP embedded in HTML template\",\n    lang: \"php\",\n    requiredGrammars: [\"php\", \"html\"],\n    expectedCaptures: [\n      { lang: \"html\", capture: \"tag\", text: \"div\" },\n      { lang: \"html\", capture: \"attribute\", text: \"class\" },\n      { lang: \"html\", capture: \"string\", text: \"profile\" },\n      { lang: \"php\", capture: \"tag\", text: \"<?php\" },\n      { lang: \"php\", capture: \"keyword\", text: \"namespace\" },\n      { lang: \"php\", capture: \"variable\", text: \"$name\" },\n      { lang: \"php\", capture: \"function\", text: \"htmlspecialchars\" },\n    ],\n  },\n] as const;\n\nexport interface VerifyOptions {\n  only?: Set<string> | null;\n  quiet?: boolean;\n}\n\nexport interface VerifySummary {\n  verifiedCount: number;\n  injectionCount: number;\n}\n\n/**\n * Verifies built outputs in `outDir`:\n * 1. Required licence texts exist and are non-empty for every grammar repo and query source repo.\n * 2. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.\n * 3. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI.\n * 4. Every highlights.scm and injections.scm compiles and contains zero unsupported predicates.\n * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens,\n *    shadowed JS/TS/TSX parameters are not captured as built-ins, and all 5 injection scenarios pass.\n */\nexport const verifyGrammars = async (\n  outDir: string,\n  options: VerifyOptions = {},\n): Promise<VerifySummary> => {\n  const sourceManifest: Manifest = parseManifestJson(readFileSync(SOURCE_MANIFEST_PATH, \"utf8\"));\n  const only = options.only ?? null;\n  const quiet = options.quiet ?? false;\n\n  const entries = Object.values(sourceManifest.grammars).filter((g) => !only || only.has(g.id));\n  if (entries.length === 0) {\n    throw new Error(\"No matching grammars to verify\");\n  }\n\n  // 1. Enforce the exact expected file set in outDir (reject any unexpected or missing file)\n  const expectedFiles = computeExpectedOutputFiles(sourceManifest, only);\n  const actualFiles = listRelativeFiles(outDir);\n  for (const relPath of actualFiles) {\n    if (!expectedFiles.has(relPath)) {\n      throw new Error(`Unexpected file in output directory: ${relPath}`);\n    }\n  }\n  for (const relPath of expectedFiles) {\n    if (!actualFiles.includes(relPath)) {\n      throw new Error(`Missing expected file in output directory: ${relPath}`);\n    }\n  }\n\n  // 2. Verify required licence files for every grammar repo and every query source repo\n  const requiredLicences = new Map<string, { repo: string; commit: string; path: string }>();\n  for (const g of entries) {\n    requiredLicences.set(g.bundledLicensePath, {\n      repo: g.repo,\n      commit: g.commit,\n      path: g.bundledLicensePath,\n    });\n    for (const q of [...g.highlights, ...g.injections]) {\n      requiredLicences.set(q.bundledLicensePath, {\n        repo: q.repo,\n        commit: q.commit,\n        path: q.bundledLicensePath,\n      });\n    }\n  }\n  if (!only) {\n    for (const src of sourceManifest.sources) {\n      requiredLicences.set(src.bundledLicensePath, {\n        repo: src.repo,\n        commit: src.commit,\n        path: src.bundledLicensePath,\n      });\n    }\n  }\n\n  for (const lic of requiredLicences.values()) {\n    const fullLicPath = join(outDir, lic.path);\n    if (!existsSync(fullLicPath)) {\n      throw new Error(\n        `Missing required licence text for ${lic.repo}@${lic.commit}: expected ${lic.path}`,\n      );\n    }\n    const text = readFileSync(fullLicPath, \"utf8\").trim();\n    if (text.length === 0) {\n      throw new Error(`Empty licence text for ${lic.repo}@${lic.commit}: ${lic.path}`);\n    }\n  }\n\n  // 3. Verify output manifest.json, build-inputs.json, and SHA256SUMS\n  const outManifestPath = join(outDir, \"manifest.json\");\n  if (!existsSync(outManifestPath)) {\n    throw new Error(`Missing output manifest.json in ${outDir}`);\n  }\n  const outManifest = parseManifestJson(readFileSync(outManifestPath, \"utf8\"));\n  for (const g of entries) {\n    const outGrammar = outManifest.grammars[g.id];\n    if (!outGrammar?.outputs) {\n      throw new Error(`Output manifest.json is missing outputs metadata for grammar \"${g.id}\"`);\n    }\n    const expectedWasmRel = `${g.id}/${g.id}.wasm`;\n    if (outGrammar.outputs.wasm.path !== expectedWasmRel) {\n      throw new Error(\n        `Output manifest.json wasm path mismatch for ${g.id}: expected ${expectedWasmRel}, got ${outGrammar.outputs.wasm.path}`,\n      );\n    }\n    const actualWasmSha = sha256Hex(readFileSync(join(outDir, expectedWasmRel)));\n    if (outGrammar.outputs.wasm.sha256 !== actualWasmSha) {\n      throw new Error(`Output manifest.json wasm sha256 mismatch for ${g.id}`);\n    }\n\n    const expectedHighlightsRel = `${g.id}/highlights.scm`;\n    const actualHighlightsSha = sha256Hex(readFileSync(join(outDir, expectedHighlightsRel)));\n    if (outGrammar.outputs.highlights.sha256 !== actualHighlightsSha) {\n      throw new Error(`Output manifest.json highlights.scm sha256 mismatch for ${g.id}`);\n    }\n\n    if (g.injections.length > 0) {\n      const expectedInjRel = `${g.id}/injections.scm`;\n      if (!outGrammar.outputs.injections) {\n        throw new Error(`Output manifest.json missing injections output for ${g.id}`);\n      }\n      const actualInjSha = sha256Hex(readFileSync(join(outDir, expectedInjRel)));\n      if (outGrammar.outputs.injections.sha256 !== actualInjSha) {\n        throw new Error(`Output manifest.json injections.scm sha256 mismatch for ${g.id}`);\n      }\n    }\n  }\n\n  const buildInputsPath = join(outDir, \"build-inputs.json\");\n  if (!existsSync(buildInputsPath)) {\n    throw new Error(`Missing build-inputs.json in ${outDir}`);\n  }\n  const buildInputsRaw: unknown = JSON.parse(readFileSync(buildInputsPath, \"utf8\"));\n  if (\n    !isRecord(buildInputsRaw) ||\n    typeof buildInputsRaw.dockerBaseImage !== \"string\" ||\n    \"dockerImageId\" in buildInputsRaw ||\n    !isRecord(buildInputsRaw.toolchain) ||\n    !isRecord(buildInputsRaw.toolchain.treeSitterCli) ||\n    typeof buildInputsRaw.toolchain.treeSitterCli.sha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.toolchain.wasiSdk) ||\n    typeof buildInputsRaw.toolchain.wasiSdk.sha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.toolchain.binaryen) ||\n    typeof buildInputsRaw.toolchain.binaryen.sha256 !== \"string\" ||\n    typeof buildInputsRaw.manifestSha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.files) ||\n    typeof buildInputsRaw.files[\"Dockerfile\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"build.ts\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"verify.ts\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"manifest.json\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"package.json\"] !== \"string\"\n  ) {\n    throw new Error(\n      \"build-inputs.json is missing required provenance fields or embeds local image ID\",\n    );\n  }\n\n  const sumsPath = join(outDir, \"SHA256SUMS\");\n  if (!existsSync(sumsPath)) {\n    throw new Error(`Missing SHA256SUMS in ${outDir}`);\n  }\n  const sumLines = readFileSync(sumsPath, \"utf8\")\n    .trim()\n    .split(\"\\n\")\n    .filter((line) => line.length > 0);\n  const sumMap = new Map<string, string>();\n  for (const line of sumLines) {\n    const match = /^([0-9a-f]{64})  (.+)$/.exec(line);\n    if (!match) {\n      throw new Error(`Malformed line in SHA256SUMS: ${line}`);\n    }\n    const hash = match[1]!;\n    const relPath = match[2]!;\n    if (relPath === \"SHA256SUMS\") {\n      throw new Error(\"SHA256SUMS must not list itself\");\n    }\n    if (!expectedFiles.has(relPath)) {\n      throw new Error(`SHA256SUMS lists unexpected file: ${relPath}`);\n    }\n    if (sumMap.has(relPath)) {\n      throw new Error(`Duplicate entry in SHA256SUMS: ${relPath}`);\n    }\n    const fullPath = join(outDir, relPath);\n    if (!existsSync(fullPath)) {\n      throw new Error(`SHA256SUMS references missing file: ${relPath}`);\n    }\n    const actualHash = sha256Hex(readFileSync(fullPath));\n    if (actualHash !== hash) {\n      throw new Error(`SHA256SUMS mismatch for ${relPath}: expected ${hash}, got ${actualHash}`);\n    }\n    sumMap.set(relPath, hash);\n  }\n\n  for (const relPath of actualFiles) {\n    if (relPath === \"SHA256SUMS\") continue;\n    if (!sumMap.has(relPath)) {\n      throw new Error(`File on disk is missing from SHA256SUMS: ${relPath}`);\n    }\n  }\n\n  // When verifying a full build, verify npm pack --dry-run --json --ignore-scripts matches expectedFiles\n  if (!only) {\n    const sortedPacked = listNpmPackedFiles(outDir);\n    const sortedExpected = Array.from(expectedFiles).toSorted();\n    if (\n      sortedPacked.length !== sortedExpected.length ||\n      sortedPacked.some((p, idx) => p !== sortedExpected[idx])\n    ) {\n      throw new Error(\n        `npm pack file list does not match expected output file set (packed: ${sortedPacked.length}, expected: ${sortedExpected.length})`,\n      );\n    }\n  }\n\n  // 3. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.1\n  await initParser();\n  if (!quiet) {\n    console.log(\n      `web-tree-sitter runtime: LANGUAGE_VERSION=${LANGUAGE_VERSION}, MIN_COMPATIBLE_VERSION=${MIN_COMPATIBLE_VERSION}`,\n    );\n    console.log(`Verifying ${entries.length} built grammars in ${outDir}...`);\n  }\n\n  const loadedLanguages = new Map<string, LoadedLang>();\n  const parser = new Parser();\n\n  try {\n    for (const g of entries) {\n      const dir = join(outDir, g.id);\n      const wasmPath = join(dir, `${g.id}.wasm`);\n      const highlightsPath = join(dir, \"highlights.scm\");\n      const injectionsPath = join(dir, \"injections.scm\");\n\n      if (!existsSync(wasmPath)) {\n        throw new Error(`Missing grammar binary: ${g.id}/${g.id}.wasm`);\n      }\n      if (!existsSync(highlightsPath)) {\n        throw new Error(`Missing highlight query: ${g.id}/highlights.scm`);\n      }\n\n      let lang: Language;\n      try {\n        lang = await Language.load(readFileSync(wasmPath));\n      } catch (err: unknown) {\n        const msg = err instanceof Error ? err.message : String(err);\n        throw new Error(`Failed to load grammar ${g.id}/${g.id}.wasm: ${msg}`, { cause: err });\n      }\n\n      const abi = lang.abiVersion;\n      if (abi < MIN_COMPATIBLE_VERSION || abi > LANGUAGE_VERSION) {\n        throw new Error(\n          `Incompatible ABI version ${abi} for ${g.id} (supported: ${MIN_COMPATIBLE_VERSION}..${LANGUAGE_VERSION})`,\n        );\n      }\n\n      const highlightsSource = readFileSync(highlightsPath, \"utf8\");\n      const query = validateQueryAndPredicates(lang, highlightsSource, `${g.id}/highlights.scm`);\n\n      let injectionsQuery: Query | undefined;\n      if (g.injections.length > 0 || existsSync(injectionsPath)) {\n        if (!existsSync(injectionsPath)) {\n          query.delete();\n          throw new Error(`Missing injection query: ${g.id}/injections.scm`);\n        }\n        const injectionsSource = readFileSync(injectionsPath, \"utf8\");\n        injectionsQuery = validateQueryAndPredicates(\n          lang,\n          injectionsSource,\n          `${g.id}/injections.scm`,\n        );\n      }\n\n      loadedLanguages.set(g.id, { id: g.id, lang, query, injectionsQuery });\n    }\n\n    // 4. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures\n    const captureResultsByLang = new Map<string, ParseAndCaptureResult>();\n    for (const g of entries) {\n      const loaded = loadedLanguages.get(g.id)!;\n      const snippet = SNIPPETS[g.id];\n      const expectedPairs = EXPECTED_CAPTURES[g.id];\n      if (!snippet || !expectedPairs) {\n        throw new Error(`Missing sanity snippet or expected captures for ${g.id}`);\n      }\n\n      const result = parseAndCollectCaptures(parser, loadedLanguages, snippet, loaded);\n      captureResultsByLang.set(g.id, result);\n\n      if (result.hostHasError) {\n        throw new Error(`Sanity parse produced syntax ERROR node for ${g.id}`);\n      }\n      if (result.hostCaptureCount === 0) {\n        throw new Error(`Sanity highlight query produced 0 captures for ${g.id}`);\n      }\n\n      for (const [expCapture, expText] of expectedPairs) {\n        const found = result.captures.some(\n          (c) => c.lang === g.id && c.capture === expCapture && c.text === expText,\n        );\n        if (!found) {\n          throw new Error(\n            `Missing expected capture (${expCapture}: ${JSON.stringify(expText)}) for ${g.id}`,\n          );\n        }\n      }\n\n      // Verify shadowed console/require are not captured as built-ins in JS/TS/TSX\n      if (g.id === \"javascript\" || g.id === \"typescript\" || g.id === \"tsx\") {\n        const shadowedCode = \"function f(console, require) { console.log(require); }\\n\";\n        const shadowedRes = parseAndCollectCaptures(parser, loadedLanguages, shadowedCode, loaded);\n        if (shadowedRes.hostHasError) {\n          throw new Error(`Shadowed parameter snippet produced ERROR node in ${g.id}`);\n        }\n        const badBuiltin = shadowedRes.captures.find(\n          (c) =>\n            (c.text === \"console\" || c.text === \"require\") &&\n            (c.capture === \"variable.builtin\" || c.capture === \"function.builtin\"),\n        );\n        if (badBuiltin) {\n          throw new Error(\n            `Shadowed identifier \"${badBuiltin.text}\" was captured as ${badBuiltin.capture} in ${g.id}`,\n          );\n        }\n      }\n\n      if (!quiet) {\n        const distinctCaptures = [\n          ...new Set(result.captures.filter((c) => c.lang === g.id).map((c) => c.capture)),\n        ].toSorted();\n        console.log(\n          `  [PASS] ${g.id.padEnd(16)} | ABI ${String(loaded.lang.abiVersion).padEnd(2)} | query captures: ${String(loaded.query.captureNames.length).padStart(2)} | matched: ${String(result.hostCaptureCount).padStart(2)} | ${distinctCaptures.join(\", \")}`,\n        );\n      }\n    }\n\n    // 5. Verify embedded language injection scenarios\n    let injectionCount = 0;\n    if (!quiet) {\n      console.log(\"\\nVerifying embedded language injection scenarios:\");\n    }\n    for (const chk of INJECTION_SCENARIOS) {\n      const canRun = chk.requiredGrammars.every((req) => loadedLanguages.has(req));\n      if (!canRun) continue;\n\n      const result = captureResultsByLang.get(chk.lang)!;\n      if (result.injectedHasError) {\n        throw new Error(`Embedded injection parse produced ERROR node in scenario: ${chk.name}`);\n      }\n      const missing = chk.expectedCaptures.filter(\n        (exp) =>\n          !result.captures.some(\n            (c) => c.lang === exp.lang && c.capture === exp.capture && c.text === exp.text,\n          ),\n      );\n      if (missing.length > 0) {\n        throw new Error(\n          `Embedded injection scenario failed (${chk.name}):\\n  Missing captures: ${JSON.stringify(missing)}`,\n        );\n      }\n      injectionCount++;\n      if (!quiet) {\n        console.log(`  [PASS] ${chk.name}`);\n      }\n    }\n\n    if (!quiet) {\n      console.log(\n        `\\nVerification complete: ${entries.length}/${entries.length} grammars passed, ${injectionCount} embedded injection checks passed, ${requiredLicences.size} licence files verified.`,\n      );\n    }\n\n    return {\n      verifiedCount: entries.length,\n      injectionCount,\n    };\n  } finally {\n    for (const item of loadedLanguages.values()) {\n      item.query.delete();\n      item.injectionsQuery?.delete();\n    }\n    parser.delete();\n  }\n};\n\nif (import.meta.main) {\n  const rawArgs = process.argv.slice(2);\n  let targetDir = DEFAULT_OUT_DIR;\n  let only: Set<string> | null = null;\n  for (let i = 0; i < rawArgs.length; i++) {\n    const a = rawArgs[i];\n    if (a === \"--out\" && rawArgs[i + 1]) {\n      targetDir = resolve(rawArgs[++i]!);\n    } else if (a === \"--only\" && rawArgs[i + 1]) {\n      only = new Set(\n        rawArgs[++i]!.split(\",\")\n          .map((s) => s.trim())\n          .filter(Boolean),\n      );\n    } else if (!a?.startsWith(\"-\")) {\n      targetDir = resolve(a!);\n    } else {\n      throw new Error(`Unknown flag: ${a}`);\n    }\n  }\n  await verifyGrammars(targetDir, { only });\n}\n",
+      "source": "// Verification and sanity capture runner for built tree-sitter grammar outputs.\n// Usage: bun grammars/verify.ts [outDir]\nimport { createHash } from \"node:crypto\";\nimport { existsSync, readdirSync, readFileSync } from \"node:fs\";\nimport { join, resolve } from \"node:path\";\nimport {\n  LANGUAGE_VERSION,\n  Language,\n  MIN_COMPATIBLE_VERSION,\n  type Node as SyntaxNode,\n  Parser,\n  Query,\n  type Range,\n} from \"web-tree-sitter\";\n\nconst HERE = import.meta.dirname;\nconst SOURCE_MANIFEST_PATH = join(HERE, \"manifest.json\");\nconst DEFAULT_OUT_DIR = join(HERE, \"dist\");\n\nexport interface QueryReplacement {\n  from: string;\n  to: string;\n  reason: string;\n}\n\nexport interface QueryRef {\n  source: string;\n  repo: string;\n  commit: string;\n  refDescription: string;\n  path: string;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  replacements?: QueryReplacement[];\n}\n\nexport interface OutputFileMeta {\n  path: string;\n  sha256: string;\n  bytes: number;\n}\n\nexport interface GrammarOutputs {\n  wasm: OutputFileMeta;\n  highlights: OutputFileMeta;\n  injections: OutputFileMeta | null;\n}\n\nexport interface GrammarEntry {\n  id: string;\n  purrNames: string[];\n  repo: string;\n  commit: string;\n  pinnedRef: string;\n  subdir: string | null;\n  generate: boolean;\n  abiVersion: number;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  highlights: QueryRef[];\n  injections: QueryRef[];\n  notes: string;\n  outputs?: GrammarOutputs;\n}\n\nexport interface SourceRepoEntry {\n  id: string;\n  repo: string;\n  commit: string;\n  license: string;\n  licenseFile: string;\n  bundledLicensePath: string;\n  licenseSha256?: string;\n}\n\nexport interface Manifest {\n  schemaVersion: number;\n  description: string;\n  runtime: {\n    package: string;\n    version: string;\n    languageVersion: number;\n    minCompatibleVersion: number;\n  };\n  toolchain: {\n    dockerBaseImage: string;\n    treeSitterCli: { version: string; url: string; sha256: string; license: string };\n    wasiSdk: { version: string; url: string; sha256: string; license: string };\n    binaryen: { version: string; url: string; sha256: string; license: string };\n  };\n  sources: SourceRepoEntry[];\n  grammars: Record<string, GrammarEntry>;\n}\n\n/**\n * Predicates evaluated natively by web-tree-sitter 0.27.1.\n * Any other predicate in a highlight or injection query is rejected at build\n * and verification time so patterns cannot silently match unconditionally.\n */\nexport const SUPPORTED_PREDICATE_OPERATORS = new Set<string>([\n  \"eq?\",\n  \"not-eq?\",\n  \"any-eq?\",\n  \"any-not-eq?\",\n  \"match?\",\n  \"not-match?\",\n  \"any-match?\",\n  \"any-not-match?\",\n  \"any-of?\",\n  \"not-any-of?\",\n  \"set!\",\n]);\n\nexport const sha256Hex = (buf: Uint8Array | string): string =>\n  createHash(\"sha256\").update(buf).digest(\"hex\");\n\nconst isRecord = (v: unknown): v is Record<string, unknown> =>\n  typeof v === \"object\" && v !== null && !Array.isArray(v);\n\nconst assertManifest: (v: unknown) => asserts v is Manifest = (v: unknown) => {\n  if (!isRecord(v) || !isRecord(v.grammars) || !Array.isArray(v.sources)) {\n    throw new Error(\"Invalid manifest.json structure\");\n  }\n};\n\nexport const parseManifestJson = (raw: string): Manifest => {\n  const parsed: unknown = JSON.parse(raw);\n  assertManifest(parsed);\n  return parsed;\n};\n\n/**\n * Recursively enumerates all regular files under `rootDir` as sorted POSIX\n * relative paths. Rejects symlinks or special filesystem entries.\n */\nexport const listRelativeFiles = (rootDir: string): string[] => {\n  const results: string[] = [];\n  const walk = (currentDir: string, prefix: string): void => {\n    const entries = readdirSync(currentDir, { withFileTypes: true }).toSorted((a, b) =>\n      a.name.localeCompare(b.name),\n    );\n    for (const entry of entries) {\n      const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;\n      const fullPath = join(currentDir, entry.name);\n      if (entry.isDirectory()) {\n        walk(fullPath, relPath);\n      } else if (entry.isFile()) {\n        results.push(relPath);\n      } else {\n        throw new Error(`Unexpected non-file/non-directory entry in output: ${relPath}`);\n      }\n    }\n  };\n  walk(rootDir, \"\");\n  return results.toSorted();\n};\n\n/**\n * Computes the exact set of expected relative file paths in an output directory.\n */\nexport const computeExpectedOutputFiles = (\n  manifest: Manifest,\n  only: Set<string> | null = null,\n): Set<string> => {\n  const expected = new Set<string>();\n  const entries = Object.values(manifest.grammars).filter((g) => !only || only.has(g.id));\n\n  for (const g of entries) {\n    expected.add(`${g.id}/${g.id}.wasm`);\n    expected.add(`${g.id}/highlights.scm`);\n    if (g.injections.length > 0) {\n      expected.add(`${g.id}/injections.scm`);\n    }\n    expected.add(g.bundledLicensePath);\n    for (const q of [...g.highlights, ...g.injections]) {\n      expected.add(q.bundledLicensePath);\n    }\n  }\n\n  if (!only) {\n    for (const src of manifest.sources) {\n      expected.add(src.bundledLicensePath);\n    }\n  }\n  expected.add(\"manifest.json\");\n  expected.add(\"build-inputs.json\");\n  expected.add(\"SHA256SUMS\");\n\n  return expected;\n};\n\nlet parserInitialized = false;\nexport const initParser = async (): Promise<void> => {\n  if (!parserInitialized) {\n    await Parser.init();\n    parserInitialized = true;\n  }\n};\n\nexport interface ExtractedPredicateCall {\n  operator: string;\n  args: string[];\n}\n\n/**\n * Extracts all `(#operator arg1 arg2 ...)` predicate/directive calls from a\n * tree-sitter `.scm` query string, ignoring `;` line comments and string literals.\n */\nexport const extractPredicateCalls = (querySource: string): ExtractedPredicateCall[] => {\n  const tokens: string[] = [];\n  let i = 0;\n  const n = querySource.length;\n\n  while (i < n) {\n    const ch = querySource[i]!;\n    if (ch === \";\") {\n      while (i < n && querySource[i] !== \"\\n\") i++;\n      continue;\n    }\n    if (/\\s/.test(ch)) {\n      i++;\n      continue;\n    }\n    if (ch === \"(\" || ch === \")\" || ch === \"[\" || ch === \"]\") {\n      tokens.push(ch);\n      i++;\n      continue;\n    }\n    if (ch === '\"') {\n      let str = '\"';\n      i++;\n      while (i < n) {\n        const c = querySource[i]!;\n        str += c;\n        i++;\n        if (c === \"\\\\\" && i < n) {\n          str += querySource[i]!;\n          i++;\n          continue;\n        }\n        if (c === '\"') break;\n      }\n      tokens.push(str);\n      continue;\n    }\n    let atom = \"\";\n    while (i < n) {\n      const c = querySource[i]!;\n      if (\n        /\\s/.test(c) ||\n        c === \"(\" ||\n        c === \")\" ||\n        c === \"[\" ||\n        c === \"]\" ||\n        c === \";\" ||\n        c === '\"'\n      ) {\n        break;\n      }\n      atom += c;\n      i++;\n    }\n    if (atom.length > 0) {\n      tokens.push(atom);\n    }\n  }\n\n  const calls: ExtractedPredicateCall[] = [];\n  for (let t = 0; t < tokens.length - 1; t++) {\n    if (tokens[t] === \"(\" && tokens[t + 1]?.startsWith(\"#\")) {\n      const operator = tokens[t + 1]!.slice(1);\n      const args: string[] = [];\n      let j = t + 2;\n      let depth = 1;\n      while (j < tokens.length && depth > 0) {\n        const tok = tokens[j]!;\n        if (tok === \"(\") {\n          depth++;\n        } else if (tok === \")\") {\n          depth--;\n          if (depth === 0) break;\n        } else if (depth === 1) {\n          args.push(tok);\n        }\n        j++;\n      }\n      calls.push({ operator, args });\n    }\n  }\n\n  return calls;\n};\n\n/**\n * Compiles `querySource` against `lang` in web-tree-sitter 0.27.1 and verifies\n * that every predicate/directive is supported and evaluated by web-tree-sitter 0.27.1.\n */\nexport const validateQueryAndPredicates = (\n  lang: Language,\n  querySource: string,\n  label: string,\n): Query => {\n  const calls = extractPredicateCalls(querySource);\n  for (const call of calls) {\n    if (!SUPPORTED_PREDICATE_OPERATORS.has(call.operator)) {\n      throw new Error(\n        `Unsupported predicate #${call.operator} in ${label}: web-tree-sitter 0.27.1 does not evaluate #${call.operator} (allowed: ${Array.from(SUPPORTED_PREDICATE_OPERATORS).join(\", \")})`,\n      );\n    }\n    if (call.operator === \"set!\") {\n      if (call.args.length < 1 || call.args.length > 2) {\n        throw new Error(\n          `Unsupported #set! directive in ${label}: expected 1 or 2 arguments, got ${call.args.length} (${call.args.join(\" \")})`,\n        );\n      }\n      for (const arg of call.args) {\n        if (arg.startsWith(\"@\")) {\n          throw new Error(\n            `Unsupported capture-scoped #set! directive in ${label}: argument \"${arg}\" must be a string literal or property name, not a capture`,\n          );\n        }\n      }\n    }\n  }\n\n  let query: Query;\n  try {\n    query = new Query(lang, querySource);\n  } catch (err: unknown) {\n    const msg = err instanceof Error ? err.message : String(err);\n    throw new Error(`Query compilation failed for ${label}: ${msg}`, { cause: err });\n  }\n\n  for (let patternIndex = 0; patternIndex < query.predicates.length; patternIndex++) {\n    const patternPreds = query.predicates[patternIndex] ?? [];\n    for (const pred of patternPreds) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #${pred.operator} in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #${pred.operator}`,\n      );\n    }\n  }\n\n  for (let patternIndex = 0; patternIndex < query.assertedProperties.length; patternIndex++) {\n    const asserted = query.assertedProperties[patternIndex];\n    if (asserted && Object.keys(asserted).length > 0) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #is? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is? property assertions`,\n      );\n    }\n  }\n\n  for (let patternIndex = 0; patternIndex < query.refutedProperties.length; patternIndex++) {\n    const refuted = query.refutedProperties[patternIndex];\n    if (refuted && Object.keys(refuted).length > 0) {\n      query.delete();\n      throw new Error(\n        `Unsupported predicate #is-not? in ${label} (pattern ${patternIndex}): web-tree-sitter 0.27.1 does not evaluate #is-not? property assertions`,\n      );\n    }\n  }\n\n  return query;\n};\n\nconst CANONICAL_LANG: Record<string, string> = {\n  typescript: \"typescript\",\n  ts: \"typescript\",\n  tsx: \"tsx\",\n  javascript: \"javascript\",\n  js: \"javascript\",\n  jsx: \"javascript\",\n  json: \"json\",\n  css: \"css\",\n  scss: \"scss\",\n  html: \"html\",\n  xml: \"xml\",\n  markdown: \"markdown\",\n  md: \"markdown\",\n  markdown_inline: \"markdown_inline\",\n  python: \"python\",\n  py: \"python\",\n  ruby: \"ruby\",\n  rb: \"ruby\",\n  go: \"go\",\n  rust: \"rust\",\n  rs: \"rust\",\n  java: \"java\",\n  kotlin: \"kotlin\",\n  kt: \"kotlin\",\n  c: \"c\",\n  cpp: \"cpp\",\n  h: \"cpp\",\n  csharp: \"csharp\",\n  cs: \"csharp\",\n  swift: \"swift\",\n  php: \"php\",\n  php_only: \"php_only\",\n  bash: \"bash\",\n  sh: \"bash\",\n  zsh: \"bash\",\n  make: \"make\",\n  makefile: \"make\",\n  dockerfile: \"dockerfile\",\n  yaml: \"yaml\",\n  yml: \"yaml\",\n  toml: \"toml\",\n  ini: \"ini\",\n  sql: \"sql\",\n  graphql: \"graphql\",\n};\n\ninterface LoadedLang {\n  id: string;\n  lang: Language;\n  query: Query;\n  injectionsQuery?: Query;\n}\n\nexport interface CapturedToken {\n  lang: string;\n  capture: string;\n  text: string;\n}\n\nexport interface ParseAndCaptureResult {\n  hostHasError: boolean;\n  injectedHasError: boolean;\n  hostCaptureCount: number;\n  captures: CapturedToken[];\n}\n\n/**\n * Parses `code` with `langItem.lang`, collects all captures from `langItem.query`,\n * and executes one level of language injections from `langItem.injectionsQuery`.\n */\nexport const parseAndCollectCaptures = (\n  parser: Parser,\n  loadedLanguages: Map<string, LoadedLang>,\n  code: string,\n  langItem: LoadedLang,\n): ParseAndCaptureResult => {\n  parser.setLanguage(langItem.lang);\n  const tree = parser.parse(code);\n  if (!tree) {\n    throw new Error(`Parser returned null tree for ${langItem.id}`);\n  }\n\n  const captures: CapturedToken[] = [];\n  let hostHasError = tree.rootNode.hasError;\n  let injectedHasError = false;\n  let hostCaptureCount = 0;\n\n  try {\n    const hostCaptures = langItem.query.captures(tree.rootNode);\n    hostCaptureCount = hostCaptures.length;\n    for (const c of hostCaptures) {\n      if (c.name === \"none\") continue;\n      captures.push({ lang: langItem.id, capture: c.name, text: c.node.text });\n    }\n\n    if (langItem.injectionsQuery) {\n      const matches = langItem.injectionsQuery.matches(tree.rootNode);\n      const combinedByLang = new Map<string, Range[]>();\n      const singleInjections: Array<{ lang: string; contentNode: SyntaxNode }> = [];\n\n      for (const m of matches) {\n        let rawLang = m.setProperties?.[\"injection.language\"] ?? undefined;\n        let contentNode: SyntaxNode | null = null;\n        for (const c of m.captures) {\n          if (c.name === \"injection.language\" && !rawLang) {\n            rawLang = c.node.text;\n          } else if (c.name === \"injection.content\") {\n            contentNode = c.node;\n          }\n        }\n        if (!rawLang || !contentNode) continue;\n        if (contentNode.startIndex >= contentNode.endIndex) continue;\n\n        const isCombined = Boolean(m.setProperties && \"injection.combined\" in m.setProperties);\n        const range: Range = {\n          startIndex: contentNode.startIndex,\n          endIndex: contentNode.endIndex,\n          startPosition: contentNode.startPosition,\n          endPosition: contentNode.endPosition,\n        };\n\n        if (isCombined) {\n          let list = combinedByLang.get(rawLang);\n          if (!list) {\n            list = [];\n            combinedByLang.set(rawLang, list);\n          }\n          list.push(range);\n        } else {\n          singleInjections.push({ lang: rawLang, contentNode });\n        }\n      }\n\n      for (const [rawLang, ranges] of combinedByLang) {\n        const canonical = CANONICAL_LANG[rawLang.toLowerCase()] ?? rawLang.toLowerCase();\n        const injectedLang = loadedLanguages.get(canonical);\n        if (!injectedLang) continue;\n\n        const sortedRanges = ranges.toSorted((a, b) => a.startIndex - b.startIndex);\n        const validRanges: Range[] = [];\n        let lastEnd = -1;\n        for (const r of sortedRanges) {\n          if (r.startIndex >= lastEnd && r.startIndex < r.endIndex) {\n            validRanges.push(r);\n            lastEnd = r.endIndex;\n          }\n        }\n        if (validRanges.length === 0) continue;\n\n        parser.setLanguage(injectedLang.lang);\n        const injectedTree = parser.parse(code, undefined, { includedRanges: validRanges });\n        if (injectedTree) {\n          try {\n            if (injectedTree.rootNode.hasError) {\n              injectedHasError = true;\n            }\n            const injCaptures = injectedLang.query.captures(injectedTree.rootNode);\n            for (const c of injCaptures) {\n              if (c.name === \"none\") continue;\n              captures.push({ lang: injectedLang.id, capture: c.name, text: c.node.text });\n            }\n          } finally {\n            injectedTree.delete();\n          }\n        }\n      }\n\n      for (const { lang: rawLang, contentNode } of singleInjections) {\n        const canonical = CANONICAL_LANG[rawLang.toLowerCase()] ?? rawLang.toLowerCase();\n        const injectedLang = loadedLanguages.get(canonical);\n        if (!injectedLang) continue;\n\n        const range: Range = {\n          startIndex: contentNode.startIndex,\n          endIndex: contentNode.endIndex,\n          startPosition: contentNode.startPosition,\n          endPosition: contentNode.endPosition,\n        };\n        parser.setLanguage(injectedLang.lang);\n        const injectedTree = parser.parse(code, undefined, { includedRanges: [range] });\n        if (injectedTree) {\n          try {\n            if (injectedTree.rootNode.hasError) {\n              injectedHasError = true;\n            }\n            const injCaptures = injectedLang.query.captures(injectedTree.rootNode);\n            for (const c of injCaptures) {\n              if (c.name === \"none\") continue;\n              captures.push({ lang: injectedLang.id, capture: c.name, text: c.node.text });\n            }\n          } finally {\n            injectedTree.delete();\n          }\n        }\n      }\n    }\n  } finally {\n    tree.delete();\n  }\n\n  return {\n    hostHasError,\n    injectedHasError,\n    hostCaptureCount,\n    captures,\n  };\n};\n\nexport const SNIPPETS: Record<string, string> = {\n  typescript: `interface User { id: number; name: string; }\nexport function greet(u: User): string {\n  const tpl = html\\`<div class=\"badge\">\\${u.name}</div>\\`;\n  return tpl;\n}\n`,\n  tsx: `interface Props { label: string; count: number; }\nexport const Counter = ({ label, count }: Props) => (\n  <button className=\"btn\" disabled={count > 10}>{label}: {count}</button>\n);\n`,\n  javascript: `// JS with JSX and tagged template\nconst styles = css\\`.btn { color: #ff0055; display: flex; }\\`;\nexport function Button({ title }) {\n  return <button className=\"btn\" onClick={() => console.log(\"clicked\")}>{title}</button>;\n}\n`,\n  json: `{\n  \"name\": \"purr\",\n  \"version\": \"0.2.0\",\n  \"private\": true,\n  \"count\": 42\n}\n`,\n  css: `@media (min-width: 768px) {\n  .diff-row:hover {\n    background-color: #1e293b;\n    padding: 4px 8px;\n  }\n}\n`,\n  scss: `$primary: #3b82f6;\n@mixin card($radius: 6px) {\n  border-radius: $radius;\n  color: $primary;\n}\n.panel { @include card(8px); }\n`,\n  html: `<!DOCTYPE html>\n<html lang=\"en\">\n  <style>.hero { color: #10b981; }</style>\n  <script>const ready = true; console.log(ready);</script>\n  <div class=\"hero\" data-id=\"1\">Hello</div>\n</html>\n`,\n  xml: `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Maven POM snippet -->\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <artifactId name=\"purr\">purr-core</artifactId>\n</project>\n`,\n  markdown: `# Release Notes\n\nUse **bold**, *italic*, and \\`inlineCode()\\` or visit [Purr](https://example.com).\n\n\\`\\`\\`typescript\nconst x: number = 42;\n\\`\\`\\`\n\n> Quoted note\n- First item\n`,\n  markdown_inline: `Check **important** and *italic* with \\`code\\` at [docs](https://example.com).`,\n  python: `@dataclass\nclass Reviewer:\n    \"\"\"PR reviewer model.\"\"\"\n    id: int = 1\n    def approve(self, note: str) -> bool:\n        return len(note) > 0\n`,\n  ruby: `# Gemfile / Ruby sample\nclass PullRequest\n  attr_reader :number, :title\n  def initialize(number, title: \"Draft\")\n    @number = number\n    @title = title\n  end\nend\n`,\n  go: `package main\n\nimport \"fmt\"\n\ntype Config struct { Port int }\n\nfunc main() {\n\\tcfg := Config{Port: 8080}\n\\tfmt.Println(\"listening\", cfg.Port)\n}\n`,\n  rust: `#[derive(Debug, Clone)]\npub struct Commit<'a> {\n    pub oid: &'a str,\n    pub additions: u32,\n}\n\npub fn is_empty(c: &Commit<'_>) -> bool {\n    c.additions == 0\n}\n`,\n  java: `package app.purr;\n\npublic class DiffSummary {\n    private final int files;\n    public DiffSummary(int files) {\n        this.files = files;\n    }\n    @Override\n    public String toString() { return \"files=\" + files; }\n}\n`,\n  kotlin: `package app.purr\n\ndata class ReviewComment(val id: Long, val body: String)\n\nfun formatComment(c: ReviewComment): String {\n    if (c.body.isEmpty()) throw IllegalArgumentException(\"empty\")\n    return \"#\\${c.id}: \\${c.body}\"\n}\n`,\n  c: `#include <stdint.h>\n#define MAX_LINES 1024\n\nstruct Span {\n    uint32_t start;\n    uint32_t end;\n};\n\nint span_len(const struct Span *s) {\n    return (int)(s->end - s->start);\n}\n`,\n  cpp: `#pragma once\n#include <vector>\n#include <string>\n\nnamespace purr {\ntemplate <typename T>\nclass Cache {\npublic:\n    explicit Cache(size_t cap) : capacity_(cap) {}\nprivate:\n    size_t capacity_ = 0;\n};\n}\n`,\n  csharp: `using System;\nnamespace Purr.Review {\n    public record PullRequest(int Number, string Title) {\n        public bool IsDraft => Title.StartsWith(\"WIP\");\n    }\n}\n`,\n  swift: `import Foundation\n\nstruct PullRequest: Codable {\n    let number: Int\n    var title: String\n    func summary() -> String {\n        return \"PR #\\\\(number): \\\\(title)\"\n    }\n}\n`,\n  php: `<div class=\"profile\">\n  <?php\n  namespace App\\\\View;\n  $name = \"Purr\";\n  echo htmlspecialchars($name);\n  ?>\n</div>\n`,\n  php_only: `namespace App\\\\Service;\n\nfinal class DiffService {\n    public function countLines(string $patch): int {\n        return substr_count($patch, \"\\\\n\");\n    }\n}\n`,\n  bash: `#!/usr/bin/env bash\n# .env & shell config\nexport DATABASE_URL=\"postgres://localhost:5432/purr\"\nrun_check() {\n  if [ -n \"$DATABASE_URL\" ]; then\n    echo \"ready\" 2>&1\n  fi\n}\n`,\n  make: `# Project Makefile\nCC := clang\nCFLAGS := -O2 -Wall\n\n.PHONY: all clean\nall: build\n\nbuild: src/main.c\n\\t$(CC) $(CFLAGS) -o app src/main.c\n`,\n  dockerfile: `# Production image\nFROM ubuntu:24.04 AS base\nENV NODE_ENV=\"production\"\nWORKDIR /app\nCOPY --from=base /usr/local/bin/purr /usr/local/bin/purr\nEXPOSE 3000\nENTRYPOINT [\"purr\"]\n`,\n  yaml: `# GitHub Actions workflow\nname: CI\non:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    continue-on-error: false\n`,\n  toml: `# Cargo.toml\n[package]\nname = \"purr-desktop\"\nversion = \"0.2.0\"\nedition = \"2024\"\npublish = false\njobs = 4\nreleased = 2026-11-03T10:00:00Z\n`,\n  ini: `; gitconfig / ini example\n[core]\nrepositoryformatversion = 0\nfilemode = true\nbare = false\n`,\n  sql: `-- Analytics query\nSELECT u.id, u.username, COUNT(r.id) AS review_count\nFROM users AS u\nLEFT JOIN reviews AS r ON r.author_id = u.id\nWHERE u.active = TRUE AND r.created_at >= '2026-01-01'\nGROUP BY u.id, u.username\nORDER BY review_count DESC\nLIMIT 25;\n`,\n  graphql: `# GitHub GraphQL query\nquery GetPullRequest($owner: String!, $name: String!, $number: Int!) {\n  repository(owner: $owner, name: $name) {\n    pullRequest(number: $number) {\n      id\n      title\n      isDraft\n    }\n  }\n}\n`,\n};\n\n/**\n * Expected `(captureName, tokenText)` pairs per grammar on `SNIPPETS[id]`.\n * Asserts what the grammars pipeline owns: the query captures known syntax\n * tokens with the grammar's expected capture names, without a role/class map.\n */\nexport const EXPECTED_CAPTURES: Record<string, ReadonlyArray<readonly [string, string]>> = {\n  typescript: [\n    [\"keyword\", \"interface\"],\n    [\"type\", \"User\"],\n    [\"type.builtin\", \"number\"],\n    [\"function\", \"greet\"],\n  ],\n  tsx: [\n    [\"keyword\", \"interface\"],\n    [\"type\", \"Props\"],\n    [\"tag\", \"button\"],\n    [\"attribute\", \"className\"],\n  ],\n  javascript: [\n    [\"keyword\", \"const\"],\n    [\"function\", \"Button\"],\n    [\"tag\", \"button\"],\n    [\"function.method\", \"log\"],\n  ],\n  json: [\n    [\"string.special.key\", '\"name\"'],\n    [\"string\", '\"purr\"'],\n    [\"constant.builtin\", \"true\"],\n    [\"number\", \"42\"],\n  ],\n  css: [\n    [\"keyword\", \"@media\"],\n    [\"property\", \"min-width\"],\n    [\"property\", \"background-color\"],\n    [\"number\", \"768px\"],\n  ],\n  scss: [\n    [\"property\", \"$primary\"],\n    [\"keyword\", \"@mixin\"],\n    [\"function\", \"card\"],\n    [\"keyword.import\", \"@include\"],\n  ],\n  html: [\n    [\"constant\", \"<!DOCTYPE html>\"],\n    [\"tag\", \"html\"],\n    [\"attribute\", \"lang\"],\n    [\"tag\", \"div\"],\n  ],\n  xml: [\n    [\"keyword\", \"xml\"],\n    [\"property\", \"version\"],\n    [\"tag\", \"project\"],\n    [\"tag\", \"artifactId\"],\n  ],\n  markdown: [\n    [\"punctuation.special\", \"#\"],\n    [\"text.title\", \"Release Notes\"],\n    [\"punctuation.special\", \"> \"],\n    [\"punctuation.special\", \"- \"],\n  ],\n  markdown_inline: [\n    [\"text.strong\", \"**important**\"],\n    [\"text.emphasis\", \"*italic*\"],\n    [\"text.literal\", \"`code`\"],\n    [\"text.uri\", \"https://example.com\"],\n  ],\n  python: [\n    [\"function\", \"@dataclass\"],\n    [\"keyword\", \"class\"],\n    [\"constructor\", \"Reviewer\"],\n    [\"function.builtin\", \"len\"],\n  ],\n  ruby: [\n    [\"keyword\", \"class\"],\n    [\"constructor\", \"PullRequest\"],\n    [\"function.method\", \"attr_reader\"],\n    [\"property\", \"@number\"],\n  ],\n  go: [\n    [\"keyword\", \"package\"],\n    [\"type\", \"Config\"],\n    [\"property\", \"Port\"],\n    [\"number\", \"8080\"],\n  ],\n  rust: [\n    [\"constructor\", \"Debug\"],\n    [\"keyword\", \"struct\"],\n    [\"type\", \"Commit\"],\n    [\"type.builtin\", \"u32\"],\n  ],\n  java: [\n    [\"keyword\", \"package\"],\n    [\"type\", \"DiffSummary\"],\n    [\"attribute\", \"Override\"],\n    [\"function.method\", \"toString\"],\n  ],\n  kotlin: [\n    [\"keyword\", \"data\"],\n    [\"type\", \"ReviewComment\"],\n    [\"function\", \"formatComment\"],\n    [\"keyword\", \"val\"],\n  ],\n  c: [\n    [\"keyword\", \"#include\"],\n    [\"constant\", \"MAX_LINES\"],\n    [\"type\", \"Span\"],\n    [\"function\", \"span_len\"],\n  ],\n  cpp: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"template\"],\n    [\"type\", \"Cache\"],\n    [\"property\", \"capacity_\"],\n  ],\n  csharp: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"record\"],\n    [\"type\", \"PullRequest\"],\n    [\"type.builtin\", \"bool\"],\n  ],\n  swift: [\n    [\"keyword.import\", \"import\"],\n    [\"keyword.type\", \"struct\"],\n    [\"type\", \"PullRequest\"],\n    [\"keyword.function\", \"func\"],\n  ],\n  php: [\n    [\"tag\", \"<?php\"],\n    [\"keyword\", \"namespace\"],\n    [\"variable\", \"$name\"],\n    [\"function\", \"htmlspecialchars\"],\n  ],\n  php_only: [\n    [\"keyword\", \"namespace\"],\n    [\"keyword\", \"final\"],\n    [\"function.method\", \"countLines\"],\n    [\"function\", \"substr_count\"],\n  ],\n  bash: [\n    [\"keyword\", \"export\"],\n    [\"property\", \"DATABASE_URL\"],\n    [\"function\", \"run_check\"],\n    [\"keyword\", \"if\"],\n  ],\n  make: [\n    [\"string.special.symbol\", \"CC\"],\n    [\"function\", \".PHONY\"],\n    [\"function\", \"build\"],\n    [\"operator\", \":=\"],\n  ],\n  dockerfile: [\n    [\"keyword\", \"FROM\"],\n    [\"keyword\", \"WORKDIR\"],\n    [\"keyword\", \"COPY\"],\n    [\"keyword\", \"ENTRYPOINT\"],\n  ],\n  yaml: [\n    [\"property\", \"name\"],\n    [\"property\", \"jobs\"],\n    [\"number\", \"15\"],\n    [\"boolean\", \"false\"],\n  ],\n  toml: [\n    [\"property\", \"package\"],\n    [\"property\", \"name\"],\n    [\"string\", '\"purr-desktop\"'],\n    [\"boolean\", \"false\"],\n  ],\n  ini: [\n    [\"type\", \"core\"],\n    [\"property\", \"repositoryformatversion\"],\n    [\"property\", \"filemode\"],\n    [\"property\", \"bare\"],\n  ],\n  sql: [\n    [\"keyword\", \"SELECT\"],\n    [\"function.call\", \"COUNT\"],\n    [\"field\", \"username\"],\n    [\"number\", \"25\"],\n  ],\n  graphql: [\n    [\"keyword\", \"query\"],\n    [\"variable\", \"GetPullRequest\"],\n    [\"parameter\", \"$owner\"],\n    [\"type\", \"String\"],\n  ],\n};\n\nexport const INJECTION_SCENARIOS = [\n  {\n    name: \"Markdown inline + fenced TypeScript code block\",\n    lang: \"markdown\",\n    requiredGrammars: [\"markdown\", \"markdown_inline\", \"typescript\"],\n    expectedCaptures: [\n      { lang: \"markdown\", capture: \"text.title\", text: \"Release Notes\" },\n      { lang: \"markdown_inline\", capture: \"text.strong\", text: \"**bold**\" },\n      { lang: \"markdown_inline\", capture: \"text.emphasis\", text: \"*italic*\" },\n      { lang: \"markdown_inline\", capture: \"text.literal\", text: \"`inlineCode()`\" },\n      { lang: \"typescript\", capture: \"keyword\", text: \"const\" },\n      { lang: \"typescript\", capture: \"type.builtin\", text: \"number\" },\n      { lang: \"typescript\", capture: \"number\", text: \"42\" },\n    ],\n  },\n  {\n    name: \"TypeScript html`...` tagged template literal\",\n    lang: \"typescript\",\n    requiredGrammars: [\"typescript\", \"html\"],\n    expectedCaptures: [\n      { lang: \"typescript\", capture: \"function\", text: \"html\" },\n      { lang: \"typescript\", capture: \"punctuation.special\", text: \"${\" },\n      { lang: \"typescript\", capture: \"property\", text: \"name\" },\n      { lang: \"html\", capture: \"tag\", text: \"div\" },\n      { lang: \"html\", capture: \"attribute\", text: \"class\" },\n      { lang: \"html\", capture: \"string\", text: \"badge\" },\n    ],\n  },\n  {\n    name: \"JavaScript css`...` tagged template literal + JSX\",\n    lang: \"javascript\",\n    requiredGrammars: [\"javascript\", \"css\"],\n    expectedCaptures: [\n      { lang: \"javascript\", capture: \"function\", text: \"css\" },\n      { lang: \"javascript\", capture: \"tag\", text: \"button\" },\n      { lang: \"javascript\", capture: \"attribute\", text: \"className\" },\n      { lang: \"css\", capture: \"property\", text: \"btn\" },\n      { lang: \"css\", capture: \"property\", text: \"color\" },\n      { lang: \"css\", capture: \"string.special\", text: \"#ff0055\" },\n      { lang: \"css\", capture: \"property\", text: \"display\" },\n    ],\n  },\n  {\n    name: \"HTML <style> (CSS) and <script> (JS) elements\",\n    lang: \"html\",\n    requiredGrammars: [\"html\", \"css\", \"javascript\"],\n    expectedCaptures: [\n      { lang: \"html\", capture: \"tag\", text: \"style\" },\n      { lang: \"html\", capture: \"tag\", text: \"script\" },\n      { lang: \"css\", capture: \"property\", text: \"hero\" },\n      { lang: \"css\", capture: \"property\", text: \"color\" },\n      { lang: \"css\", capture: \"string.special\", text: \"#10b981\" },\n      { lang: \"javascript\", capture: \"keyword\", text: \"const\" },\n      { lang: \"javascript\", capture: \"constant.builtin\", text: \"true\" },\n      { lang: \"javascript\", capture: \"function.method\", text: \"log\" },\n    ],\n  },\n  {\n    name: \"PHP embedded in HTML template\",\n    lang: \"php\",\n    requiredGrammars: [\"php\", \"html\"],\n    expectedCaptures: [\n      { lang: \"html\", capture: \"tag\", text: \"div\" },\n      { lang: \"html\", capture: \"attribute\", text: \"class\" },\n      { lang: \"html\", capture: \"string\", text: \"profile\" },\n      { lang: \"php\", capture: \"tag\", text: \"<?php\" },\n      { lang: \"php\", capture: \"keyword\", text: \"namespace\" },\n      { lang: \"php\", capture: \"variable\", text: \"$name\" },\n      { lang: \"php\", capture: \"function\", text: \"htmlspecialchars\" },\n    ],\n  },\n] as const;\n\nexport interface VerifyOptions {\n  only?: Set<string> | null;\n  quiet?: boolean;\n}\n\nexport interface VerifySummary {\n  verifiedCount: number;\n  injectionCount: number;\n}\n\n/**\n * Verifies built outputs in `outDir`:\n * 1. Required licence texts exist and are non-empty for every grammar repo and query source repo.\n * 2. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.\n * 3. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI.\n * 4. Every highlights.scm and injections.scm compiles and contains zero unsupported predicates.\n * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens,\n *    shadowed JS/TS/TSX parameters are not captured as built-ins, and all 5 injection scenarios pass.\n */\nexport const verifyGrammars = async (\n  outDir: string,\n  options: VerifyOptions = {},\n): Promise<VerifySummary> => {\n  const sourceManifest: Manifest = parseManifestJson(readFileSync(SOURCE_MANIFEST_PATH, \"utf8\"));\n  const only = options.only ?? null;\n  const quiet = options.quiet ?? false;\n\n  const entries = Object.values(sourceManifest.grammars).filter((g) => !only || only.has(g.id));\n  if (entries.length === 0) {\n    throw new Error(\"No matching grammars to verify\");\n  }\n\n  // 1. Enforce the exact expected file set in outDir (reject any unexpected or missing file)\n  const expectedFiles = computeExpectedOutputFiles(sourceManifest, only);\n  const actualFiles = listRelativeFiles(outDir);\n  for (const relPath of actualFiles) {\n    if (!expectedFiles.has(relPath)) {\n      throw new Error(`Unexpected file in output directory: ${relPath}`);\n    }\n  }\n  for (const relPath of expectedFiles) {\n    if (!actualFiles.includes(relPath)) {\n      throw new Error(`Missing expected file in output directory: ${relPath}`);\n    }\n  }\n\n  // 2. Verify required licence files for every grammar repo and every query source repo\n  const requiredLicences = new Map<string, { repo: string; commit: string; path: string }>();\n  for (const g of entries) {\n    requiredLicences.set(g.bundledLicensePath, {\n      repo: g.repo,\n      commit: g.commit,\n      path: g.bundledLicensePath,\n    });\n    for (const q of [...g.highlights, ...g.injections]) {\n      requiredLicences.set(q.bundledLicensePath, {\n        repo: q.repo,\n        commit: q.commit,\n        path: q.bundledLicensePath,\n      });\n    }\n  }\n  if (!only) {\n    for (const src of sourceManifest.sources) {\n      requiredLicences.set(src.bundledLicensePath, {\n        repo: src.repo,\n        commit: src.commit,\n        path: src.bundledLicensePath,\n      });\n    }\n  }\n\n  for (const lic of requiredLicences.values()) {\n    const fullLicPath = join(outDir, lic.path);\n    if (!existsSync(fullLicPath)) {\n      throw new Error(\n        `Missing required licence text for ${lic.repo}@${lic.commit}: expected ${lic.path}`,\n      );\n    }\n    const text = readFileSync(fullLicPath, \"utf8\").trim();\n    if (text.length === 0) {\n      throw new Error(`Empty licence text for ${lic.repo}@${lic.commit}: ${lic.path}`);\n    }\n  }\n\n  // 3. Verify output manifest.json, build-inputs.json, and SHA256SUMS\n  const outManifestPath = join(outDir, \"manifest.json\");\n  if (!existsSync(outManifestPath)) {\n    throw new Error(`Missing output manifest.json in ${outDir}`);\n  }\n  const outManifest = parseManifestJson(readFileSync(outManifestPath, \"utf8\"));\n  for (const g of entries) {\n    const outGrammar = outManifest.grammars[g.id];\n    if (!outGrammar?.outputs) {\n      throw new Error(`Output manifest.json is missing outputs metadata for grammar \"${g.id}\"`);\n    }\n    const expectedWasmRel = `${g.id}/${g.id}.wasm`;\n    if (outGrammar.outputs.wasm.path !== expectedWasmRel) {\n      throw new Error(\n        `Output manifest.json wasm path mismatch for ${g.id}: expected ${expectedWasmRel}, got ${outGrammar.outputs.wasm.path}`,\n      );\n    }\n    const actualWasmSha = sha256Hex(readFileSync(join(outDir, expectedWasmRel)));\n    if (outGrammar.outputs.wasm.sha256 !== actualWasmSha) {\n      throw new Error(`Output manifest.json wasm sha256 mismatch for ${g.id}`);\n    }\n\n    const expectedHighlightsRel = `${g.id}/highlights.scm`;\n    const actualHighlightsSha = sha256Hex(readFileSync(join(outDir, expectedHighlightsRel)));\n    if (outGrammar.outputs.highlights.sha256 !== actualHighlightsSha) {\n      throw new Error(`Output manifest.json highlights.scm sha256 mismatch for ${g.id}`);\n    }\n\n    if (g.injections.length > 0) {\n      const expectedInjRel = `${g.id}/injections.scm`;\n      if (!outGrammar.outputs.injections) {\n        throw new Error(`Output manifest.json missing injections output for ${g.id}`);\n      }\n      const actualInjSha = sha256Hex(readFileSync(join(outDir, expectedInjRel)));\n      if (outGrammar.outputs.injections.sha256 !== actualInjSha) {\n        throw new Error(`Output manifest.json injections.scm sha256 mismatch for ${g.id}`);\n      }\n    }\n  }\n\n  const buildInputsPath = join(outDir, \"build-inputs.json\");\n  if (!existsSync(buildInputsPath)) {\n    throw new Error(`Missing build-inputs.json in ${outDir}`);\n  }\n  const buildInputsRaw: unknown = JSON.parse(readFileSync(buildInputsPath, \"utf8\"));\n  if (\n    !isRecord(buildInputsRaw) ||\n    typeof buildInputsRaw.dockerBaseImage !== \"string\" ||\n    \"dockerImageId\" in buildInputsRaw ||\n    !isRecord(buildInputsRaw.toolchain) ||\n    !isRecord(buildInputsRaw.toolchain.treeSitterCli) ||\n    typeof buildInputsRaw.toolchain.treeSitterCli.sha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.toolchain.wasiSdk) ||\n    typeof buildInputsRaw.toolchain.wasiSdk.sha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.toolchain.binaryen) ||\n    typeof buildInputsRaw.toolchain.binaryen.sha256 !== \"string\" ||\n    typeof buildInputsRaw.manifestSha256 !== \"string\" ||\n    !isRecord(buildInputsRaw.files) ||\n    typeof buildInputsRaw.files[\"Dockerfile\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"build.ts\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"verify.ts\"] !== \"string\" ||\n    typeof buildInputsRaw.files[\"manifest.json\"] !== \"string\"\n  ) {\n    throw new Error(\n      \"build-inputs.json is missing required provenance fields or embeds local image ID\",\n    );\n  }\n\n  const sumsPath = join(outDir, \"SHA256SUMS\");\n  if (!existsSync(sumsPath)) {\n    throw new Error(`Missing SHA256SUMS in ${outDir}`);\n  }\n  const sumLines = readFileSync(sumsPath, \"utf8\")\n    .trim()\n    .split(\"\\n\")\n    .filter((line) => line.length > 0);\n  const sumMap = new Map<string, string>();\n  for (const line of sumLines) {\n    const match = /^([0-9a-f]{64})  (.+)$/.exec(line);\n    if (!match) {\n      throw new Error(`Malformed line in SHA256SUMS: ${line}`);\n    }\n    const hash = match[1]!;\n    const relPath = match[2]!;\n    if (relPath === \"SHA256SUMS\") {\n      throw new Error(\"SHA256SUMS must not list itself\");\n    }\n    if (!expectedFiles.has(relPath)) {\n      throw new Error(`SHA256SUMS lists unexpected file: ${relPath}`);\n    }\n    if (sumMap.has(relPath)) {\n      throw new Error(`Duplicate entry in SHA256SUMS: ${relPath}`);\n    }\n    const fullPath = join(outDir, relPath);\n    if (!existsSync(fullPath)) {\n      throw new Error(`SHA256SUMS references missing file: ${relPath}`);\n    }\n    const actualHash = sha256Hex(readFileSync(fullPath));\n    if (actualHash !== hash) {\n      throw new Error(`SHA256SUMS mismatch for ${relPath}: expected ${hash}, got ${actualHash}`);\n    }\n    sumMap.set(relPath, hash);\n  }\n\n  for (const relPath of actualFiles) {\n    if (relPath === \"SHA256SUMS\") continue;\n    if (!sumMap.has(relPath)) {\n      throw new Error(`File on disk is missing from SHA256SUMS: ${relPath}`);\n    }\n  }\n\n  // 4. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.1\n  await initParser();\n  if (!quiet) {\n    console.log(\n      `web-tree-sitter runtime: LANGUAGE_VERSION=${LANGUAGE_VERSION}, MIN_COMPATIBLE_VERSION=${MIN_COMPATIBLE_VERSION}`,\n    );\n    console.log(`Verifying ${entries.length} built grammars in ${outDir}...`);\n  }\n\n  const loadedLanguages = new Map<string, LoadedLang>();\n  const parser = new Parser();\n\n  try {\n    for (const g of entries) {\n      const dir = join(outDir, g.id);\n      const wasmPath = join(dir, `${g.id}.wasm`);\n      const highlightsPath = join(dir, \"highlights.scm\");\n      const injectionsPath = join(dir, \"injections.scm\");\n\n      if (!existsSync(wasmPath)) {\n        throw new Error(`Missing grammar binary: ${g.id}/${g.id}.wasm`);\n      }\n      if (!existsSync(highlightsPath)) {\n        throw new Error(`Missing highlight query: ${g.id}/highlights.scm`);\n      }\n\n      let lang: Language;\n      try {\n        lang = await Language.load(readFileSync(wasmPath));\n      } catch (err: unknown) {\n        const msg = err instanceof Error ? err.message : String(err);\n        throw new Error(`Failed to load grammar ${g.id}/${g.id}.wasm: ${msg}`, { cause: err });\n      }\n\n      const abi = lang.abiVersion;\n      if (abi < MIN_COMPATIBLE_VERSION || abi > LANGUAGE_VERSION) {\n        throw new Error(\n          `Incompatible ABI version ${abi} for ${g.id} (supported: ${MIN_COMPATIBLE_VERSION}..${LANGUAGE_VERSION})`,\n        );\n      }\n\n      const highlightsSource = readFileSync(highlightsPath, \"utf8\");\n      const query = validateQueryAndPredicates(lang, highlightsSource, `${g.id}/highlights.scm`);\n\n      let injectionsQuery: Query | undefined;\n      if (g.injections.length > 0 || existsSync(injectionsPath)) {\n        if (!existsSync(injectionsPath)) {\n          query.delete();\n          throw new Error(`Missing injection query: ${g.id}/injections.scm`);\n        }\n        const injectionsSource = readFileSync(injectionsPath, \"utf8\");\n        injectionsQuery = validateQueryAndPredicates(\n          lang,\n          injectionsSource,\n          `${g.id}/injections.scm`,\n        );\n      }\n\n      loadedLanguages.set(g.id, { id: g.id, lang, query, injectionsQuery });\n    }\n\n    // 4. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures\n    const captureResultsByLang = new Map<string, ParseAndCaptureResult>();\n    for (const g of entries) {\n      const loaded = loadedLanguages.get(g.id)!;\n      const snippet = SNIPPETS[g.id];\n      const expectedPairs = EXPECTED_CAPTURES[g.id];\n      if (!snippet || !expectedPairs) {\n        throw new Error(`Missing sanity snippet or expected captures for ${g.id}`);\n      }\n\n      const result = parseAndCollectCaptures(parser, loadedLanguages, snippet, loaded);\n      captureResultsByLang.set(g.id, result);\n\n      if (result.hostHasError) {\n        throw new Error(`Sanity parse produced syntax ERROR node for ${g.id}`);\n      }\n      if (result.hostCaptureCount === 0) {\n        throw new Error(`Sanity highlight query produced 0 captures for ${g.id}`);\n      }\n\n      for (const [expCapture, expText] of expectedPairs) {\n        const found = result.captures.some(\n          (c) => c.lang === g.id && c.capture === expCapture && c.text === expText,\n        );\n        if (!found) {\n          throw new Error(\n            `Missing expected capture (${expCapture}: ${JSON.stringify(expText)}) for ${g.id}`,\n          );\n        }\n      }\n\n      // Verify shadowed console/require are not captured as built-ins in JS/TS/TSX\n      if (g.id === \"javascript\" || g.id === \"typescript\" || g.id === \"tsx\") {\n        const shadowedCode = \"function f(console, require) { console.log(require); }\\n\";\n        const shadowedRes = parseAndCollectCaptures(parser, loadedLanguages, shadowedCode, loaded);\n        if (shadowedRes.hostHasError) {\n          throw new Error(`Shadowed parameter snippet produced ERROR node in ${g.id}`);\n        }\n        const badBuiltin = shadowedRes.captures.find(\n          (c) =>\n            (c.text === \"console\" || c.text === \"require\") &&\n            (c.capture === \"variable.builtin\" || c.capture === \"function.builtin\"),\n        );\n        if (badBuiltin) {\n          throw new Error(\n            `Shadowed identifier \"${badBuiltin.text}\" was captured as ${badBuiltin.capture} in ${g.id}`,\n          );\n        }\n      }\n\n      if (!quiet) {\n        const distinctCaptures = [\n          ...new Set(result.captures.filter((c) => c.lang === g.id).map((c) => c.capture)),\n        ].toSorted();\n        console.log(\n          `  [PASS] ${g.id.padEnd(16)} | ABI ${String(loaded.lang.abiVersion).padEnd(2)} | query captures: ${String(loaded.query.captureNames.length).padStart(2)} | matched: ${String(result.hostCaptureCount).padStart(2)} | ${distinctCaptures.join(\", \")}`,\n        );\n      }\n    }\n\n    // 5. Verify embedded language injection scenarios\n    let injectionCount = 0;\n    if (!quiet) {\n      console.log(\"\\nVerifying embedded language injection scenarios:\");\n    }\n    for (const chk of INJECTION_SCENARIOS) {\n      const canRun = chk.requiredGrammars.every((req) => loadedLanguages.has(req));\n      if (!canRun) continue;\n\n      const result = captureResultsByLang.get(chk.lang)!;\n      if (result.injectedHasError) {\n        throw new Error(`Embedded injection parse produced ERROR node in scenario: ${chk.name}`);\n      }\n      const missing = chk.expectedCaptures.filter(\n        (exp) =>\n          !result.captures.some(\n            (c) => c.lang === exp.lang && c.capture === exp.capture && c.text === exp.text,\n          ),\n      );\n      if (missing.length > 0) {\n        throw new Error(\n          `Embedded injection scenario failed (${chk.name}):\\n  Missing captures: ${JSON.stringify(missing)}`,\n        );\n      }\n      injectionCount++;\n      if (!quiet) {\n        console.log(`  [PASS] ${chk.name}`);\n      }\n    }\n\n    if (!quiet) {\n      console.log(\n        `\\nVerification complete: ${entries.length}/${entries.length} grammars passed, ${injectionCount} embedded injection checks passed, ${requiredLicences.size} licence files verified.`,\n      );\n    }\n\n    return {\n      verifiedCount: entries.length,\n      injectionCount,\n    };\n  } finally {\n    for (const item of loadedLanguages.values()) {\n      item.query.delete();\n      item.injectionsQuery?.delete();\n    }\n    parser.delete();\n  }\n};\n\nif (import.meta.main) {\n  const rawArgs = process.argv.slice(2);\n  let targetDir = DEFAULT_OUT_DIR;\n  let only: Set<string> | null = null;\n  for (let i = 0; i < rawArgs.length; i++) {\n    const a = rawArgs[i];\n    if (a === \"--out\" && rawArgs[i + 1]) {\n      targetDir = resolve(rawArgs[++i]!);\n    } else if (a === \"--only\" && rawArgs[i + 1]) {\n      only = new Set(\n        rawArgs[++i]!.split(\",\")\n          .map((s) => s.trim())\n          .filter(Boolean),\n      );\n    } else if (!a?.startsWith(\"-\")) {\n      targetDir = resolve(a!);\n    } else {\n      throw new Error(`Unknown flag: ${a}`);\n    }\n  }\n  await verifyGrammars(targetDir, { only });\n}\n",
       "samples": [
         {
           "line": 3,
           "column": 9,
           "expected": {
-            "identifier": "spawnSync",
-            "chain": ["spawnSync"],
+            "identifier": "createHash",
+            "chain": ["createHash"],
             "position": "value",
             "binding": {
               "kind": "import",
-              "imported": "spawnSync",
-              "source": "node:child_process",
+              "imported": "createHash",
+              "source": "node:crypto",
               "typeOnly": false,
               "ranges": [
                 {
                   "startLine": 3,
                   "startColumn": 9,
                   "endLine": 3,
-                  "endColumn": 18,
-                  "startIndex": 137,
-                  "endIndex": 146,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 81,
-          "column": 2,
-          "expected": {
-            "identifier": "package",
-            "chain": ["package"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 142,
-          "column": 49,
-          "expected": {
-            "identifier": "v",
-            "chain": ["v"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 192,
-          "column": 8,
-          "expected": {
-            "identifier": "expected",
-            "chain": ["expected"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 192,
-                  "startColumn": 8,
-                  "endLine": 192,
-                  "endColumn": 16,
-                  "startIndex": 5016,
-                  "endIndex": 5024,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 231,
-          "column": 33,
-          "expected": {
-            "identifier": "parse",
-            "chain": ["JSON", "parse"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 292,
-          "column": 8,
-          "expected": {
-            "identifier": "str",
-            "chain": ["str"],
-            "position": "value",
-            "binding": {
-              "kind": "unresolved"
-            }
-          }
-        },
-        {
-          "line": 356,
-          "column": 13,
-          "expected": {
-            "identifier": "validateQueryAndPredicates",
-            "chain": ["validateQueryAndPredicates"],
-            "position": "value",
-            "binding": {
-              "kind": "module",
-              "ranges": [
-                {
-                  "startLine": 356,
-                  "startColumn": 13,
-                  "endLine": 356,
-                  "endColumn": 39,
-                  "startIndex": 9268,
-                  "endIndex": 9294,
-                  "kind": "variable"
-                }
-              ],
-              "outerStartLines": [356]
-            }
-          }
-        },
-        {
-          "line": 394,
-          "column": 15,
-          "expected": {
-            "identifier": "pred",
-            "chain": ["pred"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 394,
-                  "startColumn": 15,
-                  "endLine": 394,
                   "endColumn": 19,
-                  "startIndex": 10716,
-                  "endIndex": 10720,
+                  "startIndex": 132,
+                  "endIndex": 142,
                   "kind": "variable"
                 }
               ]
@@ -8259,8 +8172,159 @@
           }
         },
         {
-          "line": 450,
+          "line": 74,
           "column": 2,
+          "expected": {
+            "identifier": "bundledLicensePath",
+            "chain": ["bundledLicensePath"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 131,
+          "column": 9,
+          "expected": {
+            "identifier": "parsed",
+            "chain": ["parsed"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 129,
+                  "startColumn": 8,
+                  "endLine": 129,
+                  "endColumn": 14,
+                  "startIndex": 3193,
+                  "endIndex": 3199,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 171,
+          "column": 22,
+          "expected": {
+            "identifier": "id",
+            "chain": ["g", "id"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 226,
+          "column": 8,
+          "expected": {
+            "identifier": "ch",
+            "chain": ["ch"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 217,
+                  "startColumn": 10,
+                  "endLine": 217,
+                  "endColumn": 12,
+                  "startIndex": 5740,
+                  "endIndex": 5742,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 277,
+          "column": 24,
+          "expected": {
+            "identifier": "length",
+            "chain": ["tokens", "length"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 212,
+                  "startColumn": 8,
+                  "endLine": 212,
+                  "endColumn": 14,
+                  "startIndex": 5643,
+                  "endIndex": 5649,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 330,
+          "column": 22,
+          "expected": {
+            "identifier": "lang",
+            "chain": ["lang"],
+            "position": "value",
+            "binding": {
+              "kind": "unresolved"
+            }
+          }
+        },
+        {
+          "line": 361,
+          "column": 45,
+          "expected": {
+            "identifier": "label",
+            "chain": ["label"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 303,
+                  "startColumn": 2,
+                  "endLine": 303,
+                  "endColumn": 7,
+                  "startIndex": 7651,
+                  "endIndex": 7656,
+                  "kind": "parameter"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 444,
+          "column": 2,
+          "expected": {
+            "identifier": "langItem",
+            "chain": ["langItem"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 444,
+                  "startColumn": 2,
+                  "endLine": 444,
+                  "endColumn": 10,
+                  "startIndex": 11598,
+                  "endIndex": 11606,
+                  "kind": "parameter"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 474,
+          "column": 14,
           "expected": {
             "identifier": "c",
             "chain": ["c"],
@@ -8271,34 +8335,11 @@
           }
         },
         {
-          "line": 516,
-          "column": 20,
+          "line": 508,
+          "column": 46,
           "expected": {
-            "identifier": "hostCaptures",
-            "chain": ["hostCaptures"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 514,
-                  "startColumn": 10,
-                  "endLine": 514,
-                  "endColumn": 22,
-                  "startIndex": 13666,
-                  "endIndex": 13678,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 544,
-          "column": 35,
-          "expected": {
-            "identifier": "endPosition",
-            "chain": ["contentNode", "endPosition"],
+            "identifier": "a",
+            "chain": ["a"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -8306,11 +8347,11 @@
           }
         },
         {
-          "line": 582,
-          "column": 18,
+          "line": 538,
+          "column": 67,
           "expected": {
-            "identifier": "injCaptures",
-            "chain": ["injCaptures"],
+            "identifier": "rawLang",
+            "chain": ["rawLang"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -8318,34 +8359,11 @@
           }
         },
         {
-          "line": 614,
-          "column": 14,
-          "expected": {
-            "identifier": "captures",
-            "chain": ["captures"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 508,
-                  "startColumn": 8,
-                  "endLine": 508,
-                  "endColumn": 16,
-                  "startIndex": 13510,
-                  "endIndex": 13518,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 1034,
+          "line": 617,
           "column": 2,
           "expected": {
-            "identifier": "make",
-            "chain": ["make"],
+            "identifier": "html",
+            "chain": ["html"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -8353,11 +8371,11 @@
           }
         },
         {
-          "line": 1117,
-          "column": 21,
+          "line": 1032,
+          "column": 8,
           "expected": {
-            "identifier": "capture",
-            "chain": ["capture"],
+            "identifier": "lang",
+            "chain": ["lang"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -8365,57 +8383,11 @@
           }
         },
         {
-          "line": 1176,
-          "column": 24,
+          "line": 1073,
+          "column": 48,
           "expected": {
-            "identifier": "quiet",
-            "chain": ["options", "quiet"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 1172,
-                  "startColumn": 2,
-                  "endLine": 1172,
-                  "endColumn": 9,
-                  "startIndex": 31587,
-                  "endIndex": 31594,
-                  "kind": "parameter"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 1214,
-          "column": 37,
-          "expected": {
-            "identifier": "sources",
-            "chain": ["sourceManifest", "sources"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 1174,
-                  "startColumn": 8,
-                  "endLine": 1174,
-                  "endColumn": 22,
-                  "startIndex": 31655,
-                  "endIndex": 31669,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 1250,
-          "column": 55,
-          "expected": {
-            "identifier": "g",
-            "chain": ["g"],
+            "identifier": "text",
+            "chain": ["text"],
             "position": "value",
             "binding": {
               "kind": "unresolved"
@@ -8423,31 +8395,8 @@
           }
         },
         {
-          "line": 1283,
-          "column": 11,
-          "expected": {
-            "identifier": "buildInputsRaw",
-            "chain": ["buildInputsRaw"],
-            "position": "value",
-            "binding": {
-              "kind": "local",
-              "ranges": [
-                {
-                  "startLine": 1280,
-                  "startColumn": 8,
-                  "endLine": 1280,
-                  "endColumn": 22,
-                  "startIndex": 35826,
-                  "endIndex": 35840,
-                  "kind": "variable"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "line": 1324,
-          "column": 9,
+          "line": 1128,
+          "column": 8,
           "expected": {
             "identifier": "expectedFiles",
             "chain": ["expectedFiles"],
@@ -8456,12 +8405,12 @@
               "kind": "local",
               "ranges": [
                 {
-                  "startLine": 1184,
+                  "startLine": 1128,
                   "startColumn": 8,
-                  "endLine": 1184,
+                  "endLine": 1128,
                   "endColumn": 21,
-                  "startIndex": 32112,
-                  "endIndex": 32125,
+                  "startIndex": 30421,
+                  "endIndex": 30434,
                   "kind": "variable"
                 }
               ]
@@ -8469,32 +8418,113 @@
           }
         },
         {
-          "line": 1371,
-          "column": 42,
+          "line": 1162,
+          "column": 8,
           "expected": {
-            "identifier": "LoadedLang",
-            "chain": ["LoadedLang"],
-            "position": "type",
+            "identifier": "path",
+            "chain": ["path"],
+            "position": "value",
             "binding": {
-              "kind": "module",
-              "ranges": [
-                {
-                  "startLine": 472,
-                  "startColumn": 10,
-                  "endLine": 472,
-                  "endColumn": 20,
-                  "startIndex": 12661,
-                  "endIndex": 12671,
-                  "kind": "variable"
-                }
-              ],
-              "outerStartLines": [472]
+              "kind": "unresolved"
             }
           }
         },
         {
-          "line": 1406,
+          "line": 1197,
           "column": 10,
+          "expected": {
+            "identifier": "actualWasmSha",
+            "chain": ["actualWasmSha"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 1197,
+                  "startColumn": 10,
+                  "endLine": 1197,
+                  "endColumn": 23,
+                  "startIndex": 32930,
+                  "endIndex": 32943,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 1229,
+          "column": 5,
+          "expected": {
+            "identifier": "isRecord",
+            "chain": ["isRecord"],
+            "position": "value",
+            "binding": {
+              "kind": "module",
+              "ranges": [
+                {
+                  "startLine": 119,
+                  "startColumn": 6,
+                  "endLine": 119,
+                  "endColumn": 14,
+                  "startIndex": 2785,
+                  "endIndex": 2793,
+                  "kind": "variable"
+                }
+              ],
+              "outerStartLines": [119]
+            }
+          }
+        },
+        {
+          "line": 1267,
+          "column": 23,
+          "expected": {
+            "identifier": "has",
+            "chain": ["expectedFiles", "has"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 1128,
+                  "startColumn": 8,
+                  "endLine": 1128,
+                  "endColumn": 21,
+                  "startIndex": 30421,
+                  "endIndex": 30434,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 1310,
+          "column": 22,
+          "expected": {
+            "identifier": "wasmPath",
+            "chain": ["wasmPath"],
+            "position": "value",
+            "binding": {
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 1306,
+                  "startColumn": 12,
+                  "endLine": 1306,
+                  "endColumn": 20,
+                  "startIndex": 37212,
+                  "endIndex": 37220,
+                  "kind": "variable"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "line": 1342,
+          "column": 8,
           "expected": {
             "identifier": "injectionsQuery",
             "chain": ["injectionsQuery"],
@@ -8505,22 +8535,22 @@
           }
         },
         {
-          "line": 1443,
-          "column": 30,
+          "line": 1374,
+          "column": 50,
           "expected": {
-            "identifier": "expText",
-            "chain": ["expText"],
+            "identifier": "expCapture",
+            "chain": ["expCapture"],
             "position": "value",
             "binding": {
               "kind": "local",
               "ranges": [
                 {
-                  "startLine": 1443,
-                  "startColumn": 30,
-                  "endLine": 1443,
-                  "endColumn": 37,
-                  "startIndex": 42132,
-                  "endIndex": 42139,
+                  "startLine": 1372,
+                  "startColumn": 18,
+                  "endLine": 1372,
+                  "endColumn": 28,
+                  "startIndex": 39809,
+                  "endIndex": 39819,
                   "kind": "variable"
                 }
               ]
@@ -8528,26 +8558,48 @@
           }
         },
         {
-          "line": 1475,
-          "column": 81,
+          "line": 1407,
+          "column": 61,
           "expected": {
-            "identifier": "capture",
-            "chain": ["c", "capture"],
+            "identifier": "lang",
+            "chain": ["loaded", "lang"],
             "position": "value",
             "binding": {
-              "kind": "unresolved"
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 1355,
+                  "startColumn": 12,
+                  "endLine": 1355,
+                  "endColumn": 18,
+                  "startIndex": 39139,
+                  "endIndex": 39145,
+                  "kind": "variable"
+                }
+              ]
             }
           }
         },
         {
-          "line": 1507,
-          "column": 6,
+          "line": 1438,
+          "column": 36,
           "expected": {
-            "identifier": "injectionCount",
-            "chain": ["injectionCount"],
+            "identifier": "name",
+            "chain": ["chk", "name"],
             "position": "value",
             "binding": {
-              "kind": "unresolved"
+              "kind": "local",
+              "ranges": [
+                {
+                  "startLine": 1417,
+                  "startColumn": 15,
+                  "endLine": 1417,
+                  "endColumn": 18,
+                  "startIndex": 41740,
+                  "endIndex": 41743,
+                  "kind": "variable"
+                }
+              ]
             }
           }
         }
