@@ -97,24 +97,30 @@ one-time R2/key setup and the exact commands.
 
 ## Running from a fresh clone
 
-Prerequisites: Bun >= 1.4.3 (`curl -fsSL https://bun.sh/install | bash`) and
-an authenticated `gh` CLI. Node is not needed: Bun installs, runs, builds and
-tests everything.
+Prerequisites: Bun >= 1.4.3 (`curl -fsSL https://bun.sh/install | bash`),
+an authenticated `gh` CLI, and Docker (used once to build the offline
+reproducible WASM syntax grammars via `bun run build:grammars`, unless pointing
+`PURR_GRAMMARS_DIR` at an existing build). Node is not needed: Bun installs,
+runs, builds and tests everything.
 
 ```
 git clone https://github.com/purr-labs/purr && cd purr
 bun install
+bun run build:grammars
+bun run start
 ln -s "$(pwd)/bin/purr.ts" ~/.local/bin/purr   # optional: puts `purr` on your PATH
 ```
 
-`bun install` does everything: it runs `prepare`, which wires up the
-pre-commit hooks and builds the browser UI (a React + Vite app; `vite build`
-emits the static bundle into `web/dist/`, which the local server serves).
-There is no separate build or transpile step for the CLI — Bun runs the
-TypeScript directly. Syntax highlighting from source needs the tree-sitter
-grammars: either a local build in `grammars/dist` via `bun run build:grammars`
-(Docker; on Apple Silicon it runs the x86-64 toolchain under emulation, so allow
-several minutes) or `PURR_GRAMMARS_DIR` pointing at a grammars build directory.
+`bun install` runs `prepare`, which wires up the pre-commit hooks and builds the
+browser UI (a React + Vite app; `vite build` emits the static bundle into
+`web/dist/`, which the local server serves). There is no separate build or
+transpile step for the CLI — Bun runs the TypeScript directly.
+`bun run build:grammars` compiles the pinned tree-sitter grammars into
+`grammars/dist` inside an offline Docker container (on Apple Silicon it runs the
+x86-64 toolchain under emulation, so allow several minutes). Tests, symbol
+outlines/peek/moves, syntax highlighting, and desktop builds all use
+`grammars/dist` (or `PURR_GRAMMARS_DIR` pointing at an existing grammars build
+directory).
 
 After the initial clone, `git pull` triggers a web rebuild automatically via
 the post-merge hook; if hooks aren't set up yet (the hook path is wired up by

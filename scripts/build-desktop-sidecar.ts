@@ -554,7 +554,7 @@ const fetchBun = async (triple: string): Promise<void> => {
   await chmod(out, 0o755);
 };
 
-/** THIRD_PARTY_NOTICES.md from its parts; the grammars section comes from the grammars package. */
+/** THIRD_PARTY_NOTICES.md from its parts; the grammars section comes from the built grammars directory. */
 export const renderNotices = ({
   jsLicenses,
   grammarNotices,

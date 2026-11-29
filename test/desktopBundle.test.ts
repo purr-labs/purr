@@ -239,65 +239,66 @@ void test(
       return;
     }
 
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    if (hasDefaultGrammarsDir) {
-      // When a default grammars directory (grammars/dist) is present, remove
-      // the PURR_GRAMMARS_DIR override so the source worker resolves grammars
-      // through its default lookup.
-      delete env.PURR_GRAMMARS_DIR;
-    } else {
-      env.PURR_GRAMMARS_DIR = testGrammarsDir();
-    }
+    // 1. Verify PURR_GRAMMARS_DIR override end-to-end against sourceWorkerPath.
+    const overrideEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PURR_GRAMMARS_DIR: testGrammarsDir(),
+    };
+    const overrideResults = await runWorkerSmoke(sourceWorkerPath, unrelatedCwd, overrideEnv);
+    assertSmokeResults(overrideResults);
 
-    const results = await runWorkerSmoke(sourceWorkerPath, unrelatedCwd, env);
-    assertSmokeResults(results);
-
-    // Also verify the checkout path (PURR_GRAMMARS_DIR unset, grammars resolved
-    // from ../grammars/dist relative to src/highlightWorker.ts).
-    const checkout = tmpDir(t, "purr-source-hl-dist-checkout-");
-    const srcCopy = join(checkout, "src");
-    mkdirSync(srcCopy, { recursive: true });
-    cpSync(
-      fileURLToPath(new URL("../src/highlightWorker.ts", import.meta.url)),
-      join(srcCopy, "highlightWorker.ts"),
-    );
-    cpSync(
-      fileURLToPath(new URL("../src/highlight", import.meta.url)),
-      join(srcCopy, "highlight"),
-      {
-        recursive: true,
-      },
-    );
-    cpSync(fileURLToPath(new URL("../src/symbols", import.meta.url)), join(srcCopy, "symbols"), {
-      recursive: true,
-    });
-    const grammarsSource = testGrammarsDir();
-    const distGrammars = join(checkout, "grammars", "dist");
-    mkdirSync(distGrammars, { recursive: true });
-    for (const id of GRAMMAR_IDS) {
-      symlinkSync(join(grammarsSource, id), join(distGrammars, id), "dir");
-    }
-    const nmPurr = join(checkout, "node_modules", "@purr");
-    mkdirSync(nmPurr, { recursive: true });
-    symlinkSync(
-      fileURLToPath(new URL("../packages/highlight", import.meta.url)),
-      join(nmPurr, "highlight"),
-      "dir",
-    );
-    symlinkSync(
-      dirname(fileURLToPath(import.meta.resolve("web-tree-sitter/package.json"))),
-      join(checkout, "node_modules", "web-tree-sitter"),
-      "dir",
-    );
-
+    // 2. Verify ../grammars/dist relative lookup with PURR_GRAMMARS_DIR unset
+    // (using the real repo worker when grammars/dist exists, or a scratch
+    // checkout with grammars/dist symlinked otherwise).
     const noOverrideEnv: NodeJS.ProcessEnv = { ...process.env };
     delete noOverrideEnv.PURR_GRAMMARS_DIR;
-    const distResults = await runWorkerSmoke(
-      join(srcCopy, "highlightWorker.ts"),
-      unrelatedCwd,
-      noOverrideEnv,
-    );
-    assertSmokeResults(distResults);
+    if (hasDefaultGrammarsDir) {
+      const defaultResults = await runWorkerSmoke(sourceWorkerPath, unrelatedCwd, noOverrideEnv);
+      assertSmokeResults(defaultResults);
+    } else {
+      const checkout = tmpDir(t, "purr-source-hl-dist-checkout-");
+      const srcCopy = join(checkout, "src");
+      mkdirSync(srcCopy, { recursive: true });
+      cpSync(
+        fileURLToPath(new URL("../src/highlightWorker.ts", import.meta.url)),
+        join(srcCopy, "highlightWorker.ts"),
+      );
+      cpSync(
+        fileURLToPath(new URL("../src/highlight", import.meta.url)),
+        join(srcCopy, "highlight"),
+        {
+          recursive: true,
+        },
+      );
+      cpSync(fileURLToPath(new URL("../src/symbols", import.meta.url)), join(srcCopy, "symbols"), {
+        recursive: true,
+      });
+      const grammarsSource = testGrammarsDir();
+      const distGrammars = join(checkout, "grammars", "dist");
+      mkdirSync(distGrammars, { recursive: true });
+      for (const id of GRAMMAR_IDS) {
+        symlinkSync(join(grammarsSource, id), join(distGrammars, id), "dir");
+      }
+      const nmPurr = join(checkout, "node_modules", "@purr");
+      mkdirSync(nmPurr, { recursive: true });
+      symlinkSync(
+        fileURLToPath(new URL("../packages/highlight", import.meta.url)),
+        join(nmPurr, "highlight"),
+        "dir",
+      );
+      symlinkSync(
+        dirname(fileURLToPath(import.meta.resolve("web-tree-sitter/package.json"))),
+        join(checkout, "node_modules", "web-tree-sitter"),
+        "dir",
+      );
+
+      const distResults = await runWorkerSmoke(
+        join(srcCopy, "highlightWorker.ts"),
+        unrelatedCwd,
+        noOverrideEnv,
+      );
+      assertSmokeResults(distResults);
+    }
   },
 );
 

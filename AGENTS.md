@@ -109,8 +109,10 @@ When fixing a bug:
 ### 4.2 Standard Quality Gates
 
 `bun run test` runs the server suite on Bun (`bun test`, in parallel), then
-the web suite (Vitest, under Bun). Use it while working too. Note that
-`bun test` on its own is Bun's bare runner: it skips the suite's preload
+the web suite (Vitest, under Bun). Use it while working too. A fresh clone needs
+`bun run build:grammars` once (or `PURR_GRAMMARS_DIR` set to an existing
+grammars build) before running `bun run test`. Note that `bun test` on its own
+is Bun's bare runner: it skips the suite's preload
 (`test/helpers/noRealGitHub.ts`), so always go through `bun run test`.
 
 Targeted and mode runs:

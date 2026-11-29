@@ -17,6 +17,7 @@ import { join, resolve } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
 import { RELEASES_BASE_URL } from "../packages/constants/src/index.ts";
+import { sha256Hex, verifyGrammars } from "../grammars/verify.ts";
 import { packageBuild, readPackageVersion } from "./package-desktop-release.ts";
 import {
   prepareReleaseDir,
@@ -163,11 +164,68 @@ const loadR2Config = (): R2Config => {
   };
 };
 
-const ensureGrammarsBuilt = async (root: string): Promise<void> => {
+const GRAMMAR_INPUT_FILES = ["Dockerfile", "build.ts", "verify.ts", "manifest.json"] as const;
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const distMatchesCurrentSources = async (root: string, distDir: string): Promise<boolean> => {
+  const buildInputsPath = join(distDir, "build-inputs.json");
+  if (!existsSync(join(distDir, "manifest.json")) || !existsSync(buildInputsPath)) {
+    return false;
+  }
+  try {
+    const raw: unknown = JSON.parse(await readFile(buildInputsPath, "utf8"));
+    if (!isRecord(raw) || typeof raw.manifestSha256 !== "string" || !isRecord(raw.files)) {
+      return false;
+    }
+    const grammarsDir = join(root, "grammars");
+    for (const file of GRAMMAR_INPUT_FILES) {
+      const srcPath = join(grammarsDir, file);
+      if (!existsSync(srcPath)) return false;
+      const expectedHash = sha256Hex(await readFile(srcPath));
+      if (raw.files[file] !== expectedHash) return false;
+      if (file === "manifest.json" && raw.manifestSha256 !== expectedHash) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export interface EnsureGrammarsBuiltDeps {
+  verify?: (outDir: string, options?: { quiet?: boolean }) => Promise<unknown>;
+  build?: (root: string, distDir: string) => Promise<void>;
+}
+
+export const ensureGrammarsBuilt = async (
+  root: string,
+  deps: EnsureGrammarsBuiltDeps = {},
+): Promise<void> => {
   const distDir = join(root, "grammars", "dist");
-  if (existsSync(join(distDir, "manifest.json"))) return;
+  const verify = deps.verify ?? verifyGrammars;
+  const build =
+    deps.build ??
+    ((cwd: string, outDir: string) =>
+      runStreaming(process.execPath, ["grammars/build.ts", "--out", outDir], { cwd }));
+
+  if (await distMatchesCurrentSources(root, distDir)) {
+    try {
+      await verify(distDir, { quiet: true });
+      return;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.log(
+        `purr release: existing grammars/dist failed verification (${msg}); rebuilding...`,
+      );
+    }
+  } else if (existsSync(distDir)) {
+    console.log("purr release: existing grammars/dist is missing or stale; rebuilding...");
+  }
+
+  await rm(distDir, { recursive: true, force: true });
   console.log("purr release: building tree-sitter grammars into grammars/dist...");
-  await runStreaming(process.execPath, ["grammars/build.ts", "--out", distDir], { cwd: root });
+  await build(root, distDir);
 };
 
 const buildNativeTarget = async (
@@ -199,8 +257,14 @@ const buildNativeTarget = async (
     ],
     {
       cwd: join(root, "desktop"),
-      // A release build must list the Rust crates' licenses (cargo-about).
-      env: { ...process.env, ...signingEnv, PURR_RELEASE: "1" },
+      // A release build must list the Rust crates' licenses (cargo-about) and
+      // bundle the exact verified grammars/dist rather than an ambient env var.
+      env: {
+        ...process.env,
+        ...signingEnv,
+        PURR_GRAMMARS_DIR: join(root, "grammars", "dist"),
+        PURR_RELEASE: "1",
+      },
     },
   );
   await packageBuild(root, target, "dist", outDir, true);

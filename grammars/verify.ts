@@ -1104,12 +1104,14 @@ export interface VerifySummary {
 
 /**
  * Verifies built outputs in `outDir`:
- * 1. Required licence texts exist and are non-empty for every grammar repo and query source repo.
- * 2. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.
- * 3. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI.
- * 4. Every highlights.scm and injections.scm compiles and contains zero unsupported predicates.
- * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens,
- *    shadowed JS/TS/TSX parameters are not captured as built-ins, and all 5 injection scenarios pass.
+ * 1. Exact expected file set matches `outDir` (no missing or unexpected files).
+ * 2. Required licence texts exist and are non-empty for every grammar repo and query source repo.
+ * 3. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.
+ * 4. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI, and every
+ *    highlights.scm and injections.scm compiles with zero unsupported predicates.
+ * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens, and
+ *    shadowed JS/TS/TSX parameters are not captured as built-ins.
+ * 6. All embedded language injection scenarios pass.
  */
 export const verifyGrammars = async (
   outDir: string,
@@ -1349,7 +1351,7 @@ export const verifyGrammars = async (
       loadedLanguages.set(g.id, { id: g.id, lang, query, injectionsQuery });
     }
 
-    // 4. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures
+    // 5. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures
     const captureResultsByLang = new Map<string, ParseAndCaptureResult>();
     for (const g of entries) {
       const loaded = loadedLanguages.get(g.id)!;
@@ -1409,7 +1411,7 @@ export const verifyGrammars = async (
       }
     }
 
-    // 5. Verify embedded language injection scenarios
+    // 6. Verify embedded language injection scenarios
     let injectionCount = 0;
     if (!quiet) {
       console.log("\nVerifying embedded language injection scenarios:");

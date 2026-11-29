@@ -6073,7 +6073,7 @@
           "kind": "key",
           "name": "on",
           "startLine": 7,
-          "endLine": 20,
+          "endLine": 21,
           "headerEndLine": 7,
           "standalone": true,
           "moduleScope": true,
@@ -6083,41 +6083,29 @@
               "kind": "key",
               "name": "push",
               "startLine": 8,
-              "endLine": 13,
+              "endLine": 14,
               "headerEndLine": 8,
               "standalone": true,
               "moduleScope": false,
               "children": [
                 {
-                  "id": "9:key:paths",
+                  "id": "9:key:branches",
                   "kind": "key",
-                  "name": "paths",
+                  "name": "branches",
                   "startLine": 9,
-                  "endLine": 13,
+                  "endLine": 9,
                   "headerEndLine": 9,
                   "standalone": true,
                   "moduleScope": false,
                   "children": []
-                }
-              ]
-            },
-            {
-              "id": "14:key:pull_request",
-              "kind": "key",
-              "name": "pull_request",
-              "startLine": 14,
-              "endLine": 19,
-              "headerEndLine": 14,
-              "standalone": true,
-              "moduleScope": false,
-              "children": [
+                },
                 {
-                  "id": "15:key:paths",
+                  "id": "10:key:paths",
                   "kind": "key",
                   "name": "paths",
-                  "startLine": 15,
-                  "endLine": 19,
-                  "headerEndLine": 15,
+                  "startLine": 10,
+                  "endLine": 14,
+                  "headerEndLine": 10,
                   "standalone": true,
                   "moduleScope": false,
                   "children": []
@@ -6125,100 +6113,157 @@
               ]
             },
             {
-              "id": "20:key:workflow_dispatch",
+              "id": "15:key:pull_request",
               "kind": "key",
-              "name": "workflow_dispatch",
-              "startLine": 20,
+              "name": "pull_request",
+              "startLine": 15,
               "endLine": 20,
-              "headerEndLine": 20,
-              "standalone": true,
-              "moduleScope": false,
-              "children": []
-            }
-          ]
-        },
-        {
-          "id": "22:key:permissions",
-          "kind": "key",
-          "name": "permissions",
-          "startLine": 22,
-          "endLine": 23,
-          "headerEndLine": 22,
-          "standalone": true,
-          "moduleScope": true,
-          "children": [
-            {
-              "id": "23:key:contents",
-              "kind": "key",
-              "name": "contents",
-              "startLine": 23,
-              "endLine": 23,
-              "headerEndLine": 23,
-              "standalone": true,
-              "moduleScope": false,
-              "children": []
-            }
-          ]
-        },
-        {
-          "id": "25:key:jobs",
-          "kind": "key",
-          "name": "jobs",
-          "startLine": 25,
-          "endLine": 54,
-          "headerEndLine": 25,
-          "standalone": true,
-          "moduleScope": true,
-          "children": [
-            {
-              "id": "26:key:verify",
-              "kind": "key",
-              "name": "verify",
-              "startLine": 26,
-              "endLine": 54,
-              "headerEndLine": 26,
+              "headerEndLine": 15,
               "standalone": true,
               "moduleScope": false,
               "children": [
                 {
-                  "id": "27:key:name",
+                  "id": "16:key:paths",
+                  "kind": "key",
+                  "name": "paths",
+                  "startLine": 16,
+                  "endLine": 20,
+                  "headerEndLine": 16,
+                  "standalone": true,
+                  "moduleScope": false,
+                  "children": []
+                }
+              ]
+            },
+            {
+              "id": "21:key:workflow_dispatch",
+              "kind": "key",
+              "name": "workflow_dispatch",
+              "startLine": 21,
+              "endLine": 21,
+              "headerEndLine": 21,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "23:key:permissions",
+          "kind": "key",
+          "name": "permissions",
+          "startLine": 23,
+          "endLine": 24,
+          "headerEndLine": 23,
+          "standalone": true,
+          "moduleScope": true,
+          "children": [
+            {
+              "id": "24:key:contents",
+              "kind": "key",
+              "name": "contents",
+              "startLine": 24,
+              "endLine": 24,
+              "headerEndLine": 24,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "26:key:concurrency",
+          "kind": "key",
+          "name": "concurrency",
+          "startLine": 26,
+          "endLine": 28,
+          "headerEndLine": 26,
+          "standalone": true,
+          "moduleScope": true,
+          "children": [
+            {
+              "id": "27:key:group",
+              "kind": "key",
+              "name": "group",
+              "startLine": 27,
+              "endLine": 27,
+              "headerEndLine": 27,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            },
+            {
+              "id": "28:key:cancel-in-progress",
+              "kind": "key",
+              "name": "cancel-in-progress",
+              "startLine": 28,
+              "endLine": 28,
+              "headerEndLine": 28,
+              "standalone": true,
+              "moduleScope": false,
+              "children": []
+            }
+          ]
+        },
+        {
+          "id": "30:key:jobs",
+          "kind": "key",
+          "name": "jobs",
+          "startLine": 30,
+          "endLine": 62,
+          "headerEndLine": 30,
+          "standalone": true,
+          "moduleScope": true,
+          "children": [
+            {
+              "id": "31:key:verify",
+              "kind": "key",
+              "name": "verify",
+              "startLine": 31,
+              "endLine": 62,
+              "headerEndLine": 31,
+              "standalone": true,
+              "moduleScope": false,
+              "children": [
+                {
+                  "id": "32:key:name",
                   "kind": "key",
                   "name": "name",
-                  "startLine": 27,
-                  "endLine": 27,
-                  "headerEndLine": 27,
+                  "startLine": 32,
+                  "endLine": 32,
+                  "headerEndLine": 32,
                   "standalone": true,
                   "moduleScope": false,
                   "children": []
                 },
                 {
-                  "id": "28:key:runs-on",
+                  "id": "33:key:runs-on",
                   "kind": "key",
                   "name": "runs-on",
-                  "startLine": 28,
-                  "endLine": 28,
-                  "headerEndLine": 28,
+                  "startLine": 33,
+                  "endLine": 33,
+                  "headerEndLine": 33,
                   "standalone": true,
                   "moduleScope": false,
                   "children": []
                 },
                 {
-                  "id": "29:key:permissions",
+                  "id": "34:key:permissions",
                   "kind": "key",
                   "name": "permissions",
-                  "startLine": 29,
-                  "endLine": 30,
-                  "headerEndLine": 29,
+                  "startLine": 34,
+                  "endLine": 35,
+                  "headerEndLine": 34,
                   "standalone": true,
                   "moduleScope": false,
                   "children": [
                     {
-                      "id": "30:key:contents",
+                      "id": "35:key:contents",
                       "kind": "key",
                       "name": "contents",
-                      "startLine": 30,
-                      "endLine": 30,
-                      "headerEndLine": 30,
+                      "startLine": 35,
+                      "endLine": 35,
+                      "headerEndLine": 35,
                       "standalone": true,
                       "moduleScope": false,
                       "children": []
@@ -6226,22 +6271,22 @@
                   ]
                 },
                 {
-                  "id": "31:key:defaults",
+                  "id": "36:key:defaults",
                   "kind": "key",
                   "name": "defaults",
-                  "startLine": 31,
-                  "endLine": 33,
-                  "headerEndLine": 31,
+                  "startLine": 36,
+                  "endLine": 38,
+                  "headerEndLine": 36,
                   "standalone": true,
                   "moduleScope": false,
                   "children": [
                     {
-                      "id": "32:key:run",
+                      "id": "37:key:run",
                       "kind": "key",
                       "name": "run",
-                      "startLine": 32,
-                      "endLine": 33,
-                      "headerEndLine": 32,
+                      "startLine": 37,
+                      "endLine": 38,
+                      "headerEndLine": 37,
                       "standalone": true,
                       "moduleScope": false,
                       "children": []
@@ -6249,12 +6294,12 @@
                   ]
                 },
                 {
-                  "id": "34:key:steps",
+                  "id": "39:key:steps",
                   "kind": "key",
                   "name": "steps",
-                  "startLine": 34,
-                  "endLine": 54,
-                  "headerEndLine": 34,
+                  "startLine": 39,
+                  "endLine": 62,
+                  "headerEndLine": 39,
                   "standalone": true,
                   "moduleScope": false,
                   "children": []

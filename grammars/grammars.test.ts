@@ -1,10 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Language, Parser, Query } from "web-tree-sitter";
 import { applyQueryReplacements } from "./build.ts";
 import {
+  computeExpectedOutputFiles,
   extractPredicateCalls,
   initParser,
   listRelativeFiles,
@@ -58,6 +67,43 @@ describe("grammars manifest", () => {
         expect(q.commit).toMatch(/^[0-9a-f]{40}$/);
         expect(sourceByLicensePath.has(q.bundledLicensePath)).toBe(true);
       }
+    }
+  });
+
+  test("computeExpectedOutputFiles returns the exact full 30-grammar output set without package.json", () => {
+    const expected = computeExpectedOutputFiles(manifest, null);
+    expect(expected.has("package.json")).toBe(false);
+    expect(expected.has("manifest.json")).toBe(true);
+    expect(expected.has("build-inputs.json")).toBe(true);
+    expect(expected.has("SHA256SUMS")).toBe(true);
+
+    const grammars = Object.values(manifest.grammars);
+    const injectionsCount = grammars.filter((g) => g.injections.length > 0).length;
+    for (const g of grammars) {
+      expect(expected.has(`${g.id}/${g.id}.wasm`)).toBe(true);
+      expect(expected.has(`${g.id}/highlights.scm`)).toBe(true);
+      expect(expected.has(`${g.id}/injections.scm`)).toBe(g.injections.length > 0);
+      expect(expected.has(g.bundledLicensePath)).toBe(true);
+    }
+    for (const s of manifest.sources) {
+      expect(expected.has(s.bundledLicensePath)).toBe(true);
+    }
+
+    const expectedTotal = grammars.length * 2 + injectionsCount + manifest.sources.length + 3;
+    expect(expected.size).toBe(expectedTotal);
+  });
+
+  test("listRelativeFiles rejects symlinks inside an output directory", () => {
+    const tmpOut = mkdtempSync(join(tmpdir(), "purr-grammars-symlink-test-"));
+    try {
+      const target = join(tmpOut, "real.txt");
+      writeFileSync(target, "hello\n", "utf8");
+      symlinkSync(target, join(tmpOut, "link.txt"));
+      expect(() => listRelativeFiles(tmpOut)).toThrow(
+        /Unexpected non-file\/non-directory entry in output: link\.txt/,
+      );
+    } finally {
+      rmSync(tmpOut, { recursive: true, force: true });
     }
   });
 });

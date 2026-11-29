@@ -1,11 +1,12 @@
 # Builds and verifies Purr's tree-sitter grammars from pinned upstream commits
-# in an offline Docker container. Pull requests, pushes touching grammars/**,
-# this workflow, package.json, or bun.lock, and manual workflow_dispatch runs
-# execute build + verify + reproducibility checks.
+# in an offline Docker container. Pull requests and pushes to main touching
+# grammars/**, this workflow, package.json, or bun.lock, and manual
+# workflow_dispatch runs execute build + verify + reproducibility checks.
 name: grammars
 
 on:
   push:
+    branches: [main]
     paths:
       - "grammars/**"
       - ".github/workflows/grammars.yml"
@@ -21,6 +22,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: grammars-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
@@ -41,6 +46,9 @@ jobs:
           bun-version-file: package.json
 
       - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Typecheck grammars pipeline
+        run: bunx tsc -p grammars/tsconfig.json --noEmit
 
       - name: Build grammars and verify reproducibility
         run: bun grammars/build.ts --check-reproducible --out grammars/dist

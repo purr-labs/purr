@@ -301,7 +301,7 @@ void describe("syntax grammars notices section (buildGrammarSection)", () => {
 });
 
 void describe("THIRD_PARTY_NOTICES.md (renderNotices)", () => {
-  test("lists the grammars package's sources between the JavaScript packages and the Rust crates", async (t) => {
+  test("lists the syntax grammars' sources between the JavaScript packages and the Rust crates", async (t) => {
     const dir = tmpDir(t, "notices-render-");
     mkdirSync(join(dir, "LICENSES"), { recursive: true });
     const text = "Grammar license text";
