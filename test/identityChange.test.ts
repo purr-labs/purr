@@ -42,6 +42,7 @@ import {
   offlineReviewPayload,
   refreshViewerState,
   reviewPayload,
+  serverControllersOf,
   sessionsOf,
   startServer,
   triggerViewerRefresh,
@@ -57,6 +58,7 @@ import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
 import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { splitReviewPayload, type SharedReview, type ViewerReview } from "../src/prLayers.ts";
+import { refKey } from "../src/processStamps.ts";
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
   id: "PR_kwDOtest",
@@ -3449,4 +3451,37 @@ void test("publication gate: a rebuild whose swap crosses a generation writes no
     `no shared-file write after the switch (writes at generations ${sharedWrites.join(", ")})`,
   );
   assert.equal(readFileSync(sharedPath, "utf8"), before);
+});
+
+void test("per-ref controller state of a dropped PR is cleared by a default generation change", async (t) => {
+  const repoDir = initRepo(t, "purr-dropped-controllers-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const gh = fakeGitHub(t);
+  const { server, pr, ref } = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  const controllers = serverControllersOf(server);
+  const sessions = sessionsOf(server);
+  assert.ok(controllers && sessions);
+  const key = refKey(ref);
+  controllers.boundedAckTokens.set(key, "token");
+  controllers.lastCompletedFingerprints.set(`${key}@${headOid}`, "fingerprint");
+  controllers.reviewRefreshFailing.add(key);
+  controllers.rollupRefreshFailing.add(key);
+  // The PR is released: no open session holds it any more.
+  sessions.drop(ref);
+  assert.deepEqual(sessions.openRefs(), []);
+
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+
+  assert.equal(controllers.boundedAckTokens.size, 0);
+  assert.equal(controllers.lastCompletedFingerprints.size, 0);
+  assert.equal(controllers.reviewRefreshFailing.size, 0);
+  assert.equal(controllers.rollupRefreshFailing.size, 0);
 });

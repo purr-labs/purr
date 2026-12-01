@@ -9,6 +9,7 @@
 
 import {
   type Account,
+  type AccountServe,
   createAccount,
   type Lease,
   type Principal,
@@ -17,6 +18,7 @@ import {
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
 import { createInMemorySettingsStore, type SettingsStore } from "../../src/account/settings.ts";
+import { createInMemorySecretStore } from "./accountFakes.ts";
 import { isGitNetworkErrorText } from "../../src/git.ts";
 import {
   GitHubAbortError,
@@ -64,6 +66,16 @@ export interface FakeRecordedRequest {
   signal?: AbortSignal;
   timeoutMs?: number;
   generation: number;
+  /** The issuing account's `key()`. */
+  accountKey: string;
+  /** Who sent it: the lease's principal login, null while unverified. */
+  login: string | null;
+  authFingerprint: string;
+}
+
+/** `as`: the rule answers only requests sent as this login. */
+export interface FakeRuleOptions {
+  as?: string;
 }
 
 export interface FakeGh {
@@ -90,15 +102,16 @@ export interface FakeGh {
    * it possible to exercise a REST write under `defaultDeny` at all.
    *
    * Rules are tried in the order registered and each is consumed at most once —
-   * register one per expected concurrent call.
+   * register one per expected concurrent call. With `as`, only requests sent as that login
+   * match; others pass it by without consuming it.
    */
-  respondWhen: (match: string, payload: FakeAnswer) => void;
+  respondWhen: (match: string, payload: FakeAnswer, opts?: FakeRuleOptions) => void;
   /**
    * Like `respondWhen`, but repeats indefinitely without being consumed.
    * Matching calls always receive this payload (latest-registered repeat rule wins),
    * unless overridden by a matching one-time `respondWhen` rule.
    */
-  respondAlways: (match: string, payload: FakeAnswer) => void;
+  respondAlways: (match: string, payload: FakeAnswer, opts?: FakeRuleOptions) => void;
   /**
    * `respondWhen`, but the matching call holds its answer until `release()`:
    * the process signals `reached()` once it has matched, then waits. Lets a
@@ -108,6 +121,7 @@ export interface FakeGh {
   respondWhenGated: (
     match: string,
     payload: FakeAnswer,
+    opts?: FakeRuleOptions,
   ) => { reached: () => Promise<void>; release: () => void };
   idle: (timeoutMs?: number) => Promise<void>;
   reset: (options?: FakeGhOptions) => void;
@@ -204,6 +218,13 @@ export interface FakeAccountOptions {
   ghListingSupported?: boolean;
   /** false: there is no `gh` on PATH at all. */
   ghInstalled?: boolean;
+  /**
+   * Extra confirmed identities stored after the main one (default token `token_<login>`,
+   * source gh). gh holds the gh ones' tokens; app ones are in `secrets` under
+   * `<host>:<userId>`. Their fingerprints are known.
+   */
+  others?: { login: string; userId: string; token?: string; source?: "gh" | "app" }[];
+  serve?: AccountServe;
 }
 
 export type FakeAccount = Account & {
@@ -216,6 +237,13 @@ export type FakeAccount = Account & {
   advance(ms: number): void;
   /** The settings file the account reads and writes. */
   settings: SettingsStore;
+  /** Every gh read this account object made, as the gh account it was pinned to (null: unpinned). */
+  ghReads: (string | null)[];
+  /**
+   * An account pinned to `userId`, sharing this fake's gh tokens, viewers, fingerprints,
+   * settings, secrets, refresh `fetch` and clock.
+   */
+  pinned(userId: string): FakeAccount;
 };
 
 /** gh-backed fake account. gh holds one token per account name; reads pinned with `--user` see that account's. */
@@ -225,6 +253,11 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
   const userId = opts?.userId ?? "U_octocat";
   const initialToken = opts?.token ?? `token_${login}`;
   const ttlMs = opts?.ttlMs ?? 60_000;
+  const others = (opts?.others ?? []).map((o) => ({
+    ...o,
+    token: o.token ?? `token_${o.login}`,
+    source: o.source ?? "gh",
+  }));
 
   let currentTime = 1_000_000;
   // oxlint-disable-next-line purr/no-adhoc-state -- test fake: gh's accounts by name
@@ -238,6 +271,17 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
   // oxlint-disable-next-line purr/no-adhoc-state -- test fake: fingerprint store
   const store = new Map<string, Principal>();
   if (opts?.fingerprintKnown !== false) store.set(fingerprint(initialToken), initialPrincipal);
+
+  const secrets =
+    opts?.secrets ??
+    (others.some((o) => o.source === "app") ? createInMemorySecretStore() : undefined);
+  for (const other of others) {
+    viewers.set(other.token, { id: other.userId, login: other.login });
+    store.set(fingerprint(other.token), { host, userId: other.userId, login: other.login });
+    if (other.source === "gh") ghTokens.set(other.login, other.token);
+    // In-memory stores write synchronously; the account reads after boot starts.
+    else void secrets?.set(`${host}:${other.userId}`, other.token);
+  }
 
   const fingerprints: FingerprintStore = {
     get(fp: string): Principal | null {
@@ -265,42 +309,17 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
                 confirmed: true,
                 addedAt: new Date(0).toISOString(),
               },
+              ...others.map((other) => ({
+                userId: other.userId,
+                login: other.login,
+                ...(other.source === "gh" ? { ghAccount: other.login } : {}),
+                source: other.source,
+                confirmed: true,
+                addedAt: new Date(0).toISOString(),
+              })),
             ],
           },
     );
-
-  const account = createAccount({
-    host,
-    readGhToken: async (_host, ghAccount) => {
-      const name = ghAccount ?? ghActive;
-      return name === null ? null : (ghTokens.get(name) ?? null);
-    },
-    listGhAccounts: async () =>
-      opts?.ghInstalled === false
-        ? { accounts: [], supported: true, installed: false }
-        : opts?.ghListingSupported === false
-          ? { accounts: [], supported: false, installed: true }
-          : {
-              accounts: [...ghTokens.keys()].map((name) => ({ name, active: name === ghActive })),
-              supported: true,
-              installed: true,
-            },
-    fetchViewer:
-      opts?.fetchViewer ??
-      (async (lease) => {
-        const rest = lease.profile.rest;
-        const token = rest === null ? null : lease.authorize(rest);
-        return (token !== null ? viewers.get(token) : undefined) ?? lastViewer;
-      }),
-    fingerprints,
-    now: () => currentTime,
-    ttlMs,
-    secrets: opts?.secrets,
-    settings,
-    hasPriorState: () => opts?.legacyAuto === true,
-    clientId: opts?.clientId,
-    fetch: opts?.fetch,
-  });
 
   const switchTo = (token: string, viewer: Viewer): void => {
     ghTokens.set(viewer.login, token);
@@ -309,21 +328,68 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
     lastViewer = viewer;
   };
 
-  return Object.assign(account, {
-    settings,
-    switchTo,
-    async switchUser(token: string, viewer: Viewer): Promise<void> {
-      switchTo(token, viewer);
-      await account.useGh(viewer.login);
-    },
-    ghLogout(ghAccount: string): void {
-      ghTokens.delete(ghAccount);
-      if (ghActive === ghAccount) ghActive = [...ghTokens.keys()][0] ?? null;
-    },
-    advance(ms: number): void {
-      currentTime += ms;
-    },
-  });
+  const build = (serve: AccountServe | undefined): FakeAccount => {
+    const ghReads: (string | null)[] = [];
+    const account = createAccount({
+      host,
+      readGhToken: async (_host, ghAccount) => {
+        ghReads.push(ghAccount);
+        const name = ghAccount ?? ghActive;
+        return name === null ? null : (ghTokens.get(name) ?? null);
+      },
+      listGhAccounts: async () =>
+        opts?.ghInstalled === false
+          ? { accounts: [], supported: true, installed: false }
+          : opts?.ghListingSupported === false
+            ? { accounts: [], supported: false, installed: true }
+            : {
+                accounts: [...ghTokens.keys()].map((name) => ({
+                  name,
+                  active: name === ghActive,
+                })),
+                supported: true,
+                installed: true,
+              },
+      fetchViewer:
+        opts?.fetchViewer ??
+        (async (lease) => {
+          const rest = lease.profile.rest;
+          const token = rest === null ? null : lease.authorize(rest);
+          return (token !== null ? viewers.get(token) : undefined) ?? lastViewer;
+        }),
+      fingerprints,
+      now: () => currentTime,
+      ttlMs,
+      secrets,
+      settings,
+      hasPriorState: () => opts?.legacyAuto === true,
+      clientId: opts?.clientId,
+      fetch: opts?.fetch,
+      ...(serve !== undefined ? { serve } : {}),
+    });
+
+    return Object.assign(account, {
+      settings,
+      ghReads,
+      switchTo,
+      async switchUser(token: string, viewer: Viewer): Promise<void> {
+        switchTo(token, viewer);
+        await account.useGh(viewer.login);
+      },
+      ghLogout(ghAccount: string): void {
+        ghTokens.delete(ghAccount);
+        if (ghActive === ghAccount) ghActive = [...ghTokens.keys()][0] ?? null;
+      },
+      advance(ms: number): void {
+        currentTime += ms;
+      },
+      pinned(pinnedUserId: string): FakeAccount {
+        return build({ userId: pinnedUserId });
+      },
+    });
+  };
+
+  return build(opts?.serve);
 };
 
 export const createFakeGitHubEngine = ({
@@ -336,6 +402,7 @@ export const createFakeGitHubEngine = ({
     gate?: Gate;
     repeat?: boolean;
     claimed?: boolean;
+    as?: string;
   }
   const allRules: RuleEntry[] = [];
   const allGates: Gate[] = [];
@@ -356,6 +423,7 @@ export const createFakeGitHubEngine = ({
         validateDispatch(lease, request, isCurrent);
         const { token } = validatePathAndBuildUrl(lease, request);
         const authFingerprint = fingerprint(token);
+        const login = lease.principal?.login ?? null;
 
         if (request.signal?.aborted) {
           throw new GitHubAbortError("GitHub request aborted", {
@@ -401,6 +469,9 @@ export const createFakeGitHubEngine = ({
           ...(request.signal ? { signal: request.signal } : {}),
           ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
           generation: lease.generation,
+          accountKey: lease.accountKey,
+          login,
+          authFingerprint,
         });
 
         // Match target: GraphQL query text (same for argv and HTTP calls), else "<METHOD> <path> <json body>"
@@ -418,7 +489,8 @@ export const createFakeGitHubEngine = ({
           ? [request.method, request.path.replace(/^\/+/, ""), bodyText].filter(Boolean).join(" ")
           : matchTarget;
 
-        const matchesRule = (ruleMatch: string): boolean => {
+        const matchesRule = ({ match: ruleMatch, as }: RuleEntry): boolean => {
+          if (as !== undefined && as !== login) return false;
           const stripped = ruleMatch.replace(/^--method\s+/, "");
           return (
             matchTarget.includes(ruleMatch) ||
@@ -438,7 +510,7 @@ export const createFakeGitHubEngine = ({
         for (let i = 0; i < allRules.length; i++) {
           const rule = allRules[i]!;
           if (rule.repeat) continue;
-          if (!matchesRule(rule.match)) continue;
+          if (!matchesRule(rule)) continue;
           if (rule.claimed) continue;
           rule.claimed = true;
           next = rule.payload;
@@ -452,7 +524,7 @@ export const createFakeGitHubEngine = ({
           for (let i = allRules.length - 1; i >= 0; i--) {
             const rule = allRules[i]!;
             if (!rule.repeat) continue;
-            if (!matchesRule(rule.match)) continue;
+            if (!matchesRule(rule)) continue;
             next = rule.payload;
             matched = true;
             break;
@@ -640,19 +712,25 @@ export const createFakeGitHubEngine = ({
     respond: (...payloads: FakeAnswer[]): void => {
       queue.push(...payloads);
     },
-    respondWhen: (match: string, payload: FakeAnswer): void => {
-      allRules.push({ match, payload });
+    respondWhen: (match: string, payload: FakeAnswer, opts?: FakeRuleOptions): void => {
+      allRules.push({ match, payload, ...(opts?.as !== undefined ? { as: opts.as } : {}) });
     },
-    respondAlways: (match: string, payload: FakeAnswer): void => {
-      allRules.push({ match, payload, repeat: true });
+    respondAlways: (match: string, payload: FakeAnswer, opts?: FakeRuleOptions): void => {
+      allRules.push({
+        match,
+        payload,
+        repeat: true,
+        ...(opts?.as !== undefined ? { as: opts.as } : {}),
+      });
     },
     respondWhenGated: (
       match: string,
       payload: FakeAnswer,
+      opts?: FakeRuleOptions,
     ): { reached: () => Promise<void>; release: () => void } => {
       const gate = new Gate();
       allGates.push(gate);
-      allRules.push({ match, payload, gate });
+      allRules.push({ match, payload, gate, ...(opts?.as !== undefined ? { as: opts.as } : {}) });
       return {
         reached: async (): Promise<void> => {
           const deadline = Date.now() + 10_000;

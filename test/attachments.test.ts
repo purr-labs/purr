@@ -39,7 +39,7 @@ import {
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -871,7 +871,7 @@ void test("the asset-proxy route with GHES account proxies github.com attachment
   const server = await startServer({
     port: 0,
     open: false,
-    github: gh.github,
+    github: githubFor(gh, ghesAccount),
     connectivity: gh.connectivity,
     account: ghesAccount,
   });
@@ -930,7 +930,7 @@ void test("the asset-proxy route with signed-out account proxies github.com atta
   const server = await startServer({
     port: 0,
     open: false,
-    github: gh.github,
+    github: githubFor(gh, signedOutAccount),
     connectivity: gh.connectivity,
     account: signedOutAccount,
   });
@@ -976,7 +976,7 @@ void test("the asset-proxy route with tenant account proxies tenant attachments 
   const server = await startServer({
     port: 0,
     open: false,
-    github: gh.github,
+    github: githubFor(gh, tenantAccount),
     connectivity: gh.connectivity,
     account: tenantAccount,
   });

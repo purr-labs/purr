@@ -2571,3 +2571,136 @@ void test("weak: shared: peekStale keeps an expired ok answer across a generatio
   runSharedPeekStaleTest(createWeakHarness, "weak"));
 void test("partitioned: shared: peekStale keeps an expired ok answer across a generation change", () =>
   runSharedPeekStaleTest(createPartitionedHarness, "partitioned"));
+
+const stubGenerationAccount = (): CacheAccount & { bump(): void } => {
+  let gen = 1;
+  return {
+    generation: () => gen,
+    registerScoped: () => () => {},
+    bump: () => {
+      gen++;
+    },
+  };
+};
+
+const sharedProbe = (account: CacheAccount, scope: DisposerScope): Cache<string, string> =>
+  createCache<string, string>(
+    {
+      name: "shared-per-load",
+      invalidation: { on: "shared" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { account, scope },
+    (k) => k,
+  );
+
+const deferredLoad = () => {
+  const settled = Promise.withResolvers<{ kind: "ok"; value: string }>();
+  return {
+    load: () => settled.promise,
+    settle: (value: string) => settled.resolve({ kind: "ok", value }),
+  };
+};
+
+void test("shared: a load fetched by another account is gated by that account's generation", async () => {
+  const a = stubGenerationAccount();
+  const b = stubGenerationAccount();
+  const scope = createDisposerScope();
+  const cache = sharedProbe(a, scope);
+
+  const dropped = deferredLoad();
+  const droppedCall = cache.get("b-moved", dropped.load, { account: b });
+  b.bump();
+  dropped.settle("late");
+  const late = await droppedCall;
+  assert.equal(late.value, "late");
+  assert.equal(late.isCurrent(), false);
+  assert.equal(cache.peek("b-moved"), undefined);
+
+  const kept = deferredLoad();
+  const keptCall = cache.get("a-moved", kept.load, { account: b });
+  a.bump();
+  kept.settle("kept");
+  const answer = await keptCall;
+  assert.equal(answer.isCurrent(), true);
+  assert.equal(cache.peek("a-moved")?.value, "kept");
+  scope.dispose();
+});
+
+void test("shared: a caller joins another account's in-flight load while that account is current, and starts its own after it moved", async () => {
+  const a = stubGenerationAccount();
+  const b = stubGenerationAccount();
+  const scope = createDisposerScope();
+  const cache = sharedProbe(a, scope);
+  let loads = 0;
+  const first = deferredLoad();
+  const firstCall = cache.get(
+    "k",
+    () => {
+      loads++;
+      return first.load();
+    },
+    { account: b },
+  );
+  const other = async () => {
+    loads++;
+    return { kind: "ok" as const, value: "own" };
+  };
+
+  // The default account moving does not stop a caller joining B's load.
+  a.bump();
+  const joined = cache.get("k", other);
+  assert.equal(loads, 1);
+
+  b.bump();
+  const own = await cache.get("k", other);
+  assert.equal(loads, 2);
+  assert.equal(own.value, "own");
+
+  first.settle("first");
+  assert.equal((await firstCall).value, "first");
+  assert.equal((await joined).value, "first");
+  assert.equal(cache.peek("k")?.value, "own");
+  scope.dispose();
+});
+
+void test("a generation cache refuses a per-load account", async () => {
+  const a = stubGenerationAccount();
+  const scope = createDisposerScope();
+  const generation = createCache<string, string>(
+    {
+      name: "generation-per-load",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { account: a, scope },
+    (k) => k,
+  );
+  const never = createCache<string, string>(
+    {
+      name: "never-per-load",
+      invalidation: { on: "never", why: "test" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { scope },
+    (k) => k,
+  );
+  let loads = 0;
+  const load = async () => {
+    loads++;
+    return { kind: "ok" as const, value: "v" };
+  };
+  for (const cache of [generation, never]) {
+    await assert.rejects(cache.get("k", load, { account: a }), {
+      message: "per-load account needs a shared cache",
+    });
+  }
+  assert.equal(loads, 0);
+  scope.dispose();
+});

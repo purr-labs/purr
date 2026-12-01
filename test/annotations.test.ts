@@ -34,6 +34,7 @@ import { createDisposerScope } from "../src/cache.ts";
 import { SignedOutError } from "../src/account/account.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { eventually } from "./helpers/multiAccountServer.ts";
 
 /** Captured live GraphQL wire response from faux-org/demo#200 at head 5b6cfef29a0f638956d997229dfee985dbe68064 */
 const REAL_PR_200_SUITES: CheckSuiteWire[] = [
@@ -1884,6 +1885,66 @@ void test("annotations: a drain that crosses a generation stores nothing, withou
   });
   assert.equal(fetches, 1, "the drained answer was not stored; the next read loads");
   assert.equal(again.loading, undefined);
+});
+
+const nextTick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const switchAway = async (account: ReturnType<typeof fakeAccount>, login: string) => {
+  await account.switchUser(`token_${login}`, { id: `U_${login}`, login });
+  account.advance(60_000);
+  await account.lease();
+};
+
+void test("annotations: a drain fetched by another account stops when that account changes, and survives the default account's change", async (t) => {
+  const defaultAccount = fakeAccount({ login: "alice", userId: "U_alice" });
+  const fetching = fakeAccount({ login: "carol", userId: "U_carol" });
+  await Promise.all([defaultAccount.ready, fetching.ready]);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const cache = createAnnotationsCache({ account: defaultAccount, scope });
+
+  const drainAcross = async (commit: string, moving: typeof defaultAccount, login: string) => {
+    const common = { sessionKey: "o/r#1", commit, checks: [completedCheck("lint", "t1")] };
+    const drained = Promise.withResolvers<CommitAnnotations>();
+    let drainStarted = false;
+    const first = await cache.getAnnotations({
+      ...common,
+      account: fetching,
+      fetcher: async () => ({
+        ...emptyPayload(commit, ["lint"]),
+        drain: () => {
+          drainStarted = true;
+          return drained.promise;
+        },
+      }),
+    });
+    assert.equal(first.loading, true);
+    await eventually(() => drainStarted, "the drain to start");
+    await switchAway(moving, login);
+    drained.resolve(emptyPayload(commit, ["lint", "more"]));
+    await nextTick();
+    await nextTick();
+    let fetches = 0;
+    const again = await cache.getAnnotations({
+      ...common,
+      account: fetching,
+      fetcher: async () => {
+        fetches++;
+        return emptyPayload(commit, ["lint"]);
+      },
+    });
+    return { fetches, again };
+  };
+
+  const stopped = await drainAcross("A", fetching, "dave");
+  assert.equal(stopped.fetches, 1, "the fetching account changed: the drain stored nothing");
+
+  const survived = await drainAcross("B", defaultAccount, "bob");
+  assert.equal(survived.fetches, 0, "the default account's change leaves the drain alone");
+  assert.equal(survived.again.loading, false);
+  assert.deepEqual(
+    survived.again.runs.map((run) => run.checkName),
+    ["lint", "more"],
+  );
 });
 
 interface SseEventRecord {

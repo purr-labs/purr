@@ -82,6 +82,8 @@ export interface MentionableDeps<TContext> {
    */
   alwaysAvailable?: () => MentionableUser[];
   account: CacheAccount;
+  /** The account `remote` reads through for one context; defaults to `account`. */
+  accountOf?: (context: TContext) => CacheAccount;
   scope: DisposerScope;
   ttlMs?: number;
   now?: () => number;
@@ -107,6 +109,7 @@ export const createMentionableProvider = <TContext>({
   remote,
   alwaysAvailable,
   account,
+  accountOf = () => account,
   scope,
   ttlMs = 5 * 60_000,
   now = Date.now,
@@ -140,29 +143,33 @@ export const createMentionableProvider = <TContext>({
     const remoteKey = `${contextKey}:${query.trim().toLowerCase()}`;
     const [participantAns, remoteAns] = await Promise.all([
       participantsCache.get(context, () => participants(context)),
-      remoteCache.get(remoteKey, async () => {
-        try {
-          const users = await remote(context, query);
-          return { kind: "ok", value: { users, error: undefined } };
-        } catch (error) {
-          if (error instanceof SignedOutError || error instanceof AccountChangedError) {
+      remoteCache.get(
+        remoteKey,
+        async () => {
+          try {
+            const users = await remote(context, query);
+            return { kind: "ok", value: { users, error: undefined } };
+          } catch (error) {
+            if (error instanceof SignedOutError || error instanceof AccountChangedError) {
+              return {
+                kind: "account",
+                value: {
+                  users: [],
+                  error: error.message,
+                },
+              };
+            }
             return {
-              kind: "account",
+              kind: "failure",
               value: {
                 users: [],
-                error: error.message,
+                error: error instanceof Error ? error.message : String(error),
               },
             };
           }
-          return {
-            kind: "failure",
-            value: {
-              users: [],
-              error: error instanceof Error ? error.message : String(error),
-            },
-          };
-        }
-      }),
+        },
+        { account: accountOf(context) },
+      ),
     ]);
     const participantList = participantAns.value;
     const remoteOutcome = remoteAns.value;

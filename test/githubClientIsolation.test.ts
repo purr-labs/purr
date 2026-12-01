@@ -8,7 +8,8 @@ import type { Server } from "node:http";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { stateDir } from "../src/state.ts";
-import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
+import { createSharedDispatch, getOrCreateAppDispatch } from "../src/appDispatch.ts";
+import { splitReviewPayload } from "../src/prLayers.ts";
 import {
   startServer,
   recordPendingDiscard,
@@ -16,7 +17,7 @@ import {
   reconcilePendingComments,
 } from "../src/server.ts";
 import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
-import type { ConnectivityPayload, ReviewPayload } from "@purr/api-types";
+import type { ConnectivityPayload, OutboxSyncResult, ReviewPayload } from "@purr/api-types";
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -612,4 +613,79 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
   // Server A has not replayed any outbox for its app, so lastSync must be null,
   // NOT falling back to outbox.lastSyncResult()
   assert.equal(connA.lastSync, null);
+});
+
+const hubot = { login: "hubot", userId: "U_hubot" };
+
+void test("two clients' dispatches share the shared reviews and keep their own viewer reviews, pending discards and Viewed sync", async (t) => {
+  const gh = fakeGitHub(t, { others: [hubot] });
+  await gh.account.ready;
+  const ctx = gh.identities.contextFor({ userId: hubot.userId });
+  await ctx.account.ready;
+  const shared = createSharedDispatch({ account: gh.account, scope: gh.scope });
+  const mine = getOrCreateAppDispatch(gh.github, gh.connectivity, { shared });
+  const theirs = getOrCreateAppDispatch(ctx.github, gh.connectivity, {
+    account: ctx.account,
+    scope: ctx.scope,
+    shared,
+  });
+  t.after(() => {
+    theirs.stop();
+    mine.stop();
+    shared.stop();
+  });
+
+  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity, { shared }), mine);
+  for (const dispatch of [mine, theirs]) {
+    assert.equal(dispatch.sharedReviews, shared.sharedReviews);
+    assert.equal(dispatch.mergedHeadCache, shared.mergedHeadCache);
+    assert.equal(dispatch.baseChangeDeps.mergedHeadCache, shared.mergedHeadCache);
+    assert.equal(dispatch.mergesInFlight, shared.mergesInFlight);
+  }
+  const sync: OutboxSyncResult = { synced: 1, failed: 0, at: "2026-11-21T00:00:00Z" };
+  mine.setLastSync(sync);
+  assert.equal(theirs.getLastSync(), sync);
+  assert.notEqual(mine.viewerReviews, theirs.viewerReviews);
+  assert.notEqual(mine.pendingDiscards, theirs.pendingDiscards);
+  assert.notEqual(mine.viewedSync, theirs.viewedSync);
+  assert.notEqual(mine.baseChangeDeps, theirs.baseChangeDeps);
+
+  const key = "octo/repo#1";
+  const { shared: sharedPart, viewer } = splitReviewPayload({
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+  });
+  shared.sharedReviews.put(key, { kind: "ok", value: sharedPart });
+  mine.viewerReviews.put(key, { kind: "ok", value: viewer });
+  theirs.viewerReviews.put(key, { kind: "ok", value: viewer });
+  mine.pendingDiscards.set(key, 1);
+  theirs.pendingDiscards.set(key, 2);
+
+  // The default account changes user: only its own viewer state resets.
+  const theirGeneration = ctx.account.generation();
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  assert.equal(ctx.account.generation(), theirGeneration);
+  assert.equal(mine.viewerReviews.peek(key), undefined);
+  assert.equal(mine.pendingDiscards.size, 0);
+  assert.equal(theirs.viewerReviews.peek(key)?.value, viewer);
+  assert.equal(theirs.pendingDiscards.get(key), 2);
+  assert.equal(shared.sharedReviews.peek(key)?.value, sharedPart);
+});
+
+void test("a second dispatch request with another shared dispatch throws", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  const shared = createSharedDispatch({ account: gh.account, scope: gh.scope });
+  const dispatch = getOrCreateAppDispatch(gh.github, gh.connectivity, { shared });
+  t.after(() => dispatch.stop());
+  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity), dispatch);
+  assert.equal(getOrCreateAppDispatch(gh.github, gh.connectivity, { shared }), dispatch);
+  const other = createSharedDispatch({ account: gh.account, scope: gh.scope });
+  assert.throws(() => getOrCreateAppDispatch(gh.github, gh.connectivity, { shared: other }), {
+    message: "dispatch already built with another shared dispatch",
+  });
 });

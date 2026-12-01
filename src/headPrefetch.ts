@@ -11,7 +11,8 @@ interface Flight {
 
 export const createHeadPrefetch = (deps: {
   sessionFor: (ref: PrRef) => Session | undefined;
-  generation: () => number;
+  /** The generation of the account `session` is fetched as: a change abandons its prefetch. */
+  generation: (session: Session) => number;
   fetch: (session: Session, head: string, stillCurrent: () => boolean) => Promise<void>;
 }) => {
   // startFlight is bound to a CurrencyController and cannot coalesce the latest head;
@@ -29,7 +30,7 @@ export const createHeadPrefetch = (deps: {
       head === session.head
     )
       return;
-    const gen = deps.generation();
+    const gen = deps.generation(session);
     const key = refKey(ref);
     const previous = flights.get(session);
     if (previous && previous.session === session && previous.generation === gen) {
@@ -48,7 +49,7 @@ export const createHeadPrefetch = (deps: {
     const run = (target: string): void => {
       flight.head = target;
       const stillCurrent = () =>
-        deps.generation() === gen &&
+        deps.generation(session) === gen &&
         deps.sessionFor(ref) === session &&
         flights.get(session) === flight;
       void deps

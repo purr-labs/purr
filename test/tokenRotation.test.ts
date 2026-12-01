@@ -27,7 +27,7 @@ import { hostProfile } from "../src/account/hostProfile.ts";
 import { createAppCredential, RefreshTransientError } from "../src/account/appCredential.ts";
 import { GitHubNetworkError, isUnauthorized } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeTimerController,
@@ -1478,7 +1478,7 @@ void test("boot storage failure allows the server to start signed in with warnin
     port: 0,
     open: false,
     account,
-    github: gh.github,
+    github: githubFor(gh, account),
     connectivity: gh.connectivity,
   });
   t.after(() => {
@@ -3004,7 +3004,7 @@ void test("lock busy is not reported as offline", async (t) => {
     port: 0,
     open: false,
     account,
-    github: gh.github,
+    github: githubFor(gh, account),
     connectivity: gh.connectivity,
   });
   t.after(() => void server.close());

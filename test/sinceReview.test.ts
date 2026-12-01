@@ -48,8 +48,9 @@ import {
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
-const createSessionManager: typeof createManager = (openFn, cache, owners, reviewDeps) =>
-  createManager(
+const createSessionManager: typeof createManager = (openFn, cache, owners, reviewDeps) => {
+  const scope = createDisposerScope();
+  return createManager(
     async (ref, ledger, previous) => {
       // These doubles build their sessions up front: move each onto the
       // ledger the manager acquired, as a real build would have used it.
@@ -63,8 +64,11 @@ const createSessionManager: typeof createManager = (openFn, cache, owners, revie
     },
     cache,
     owners ?? testOwners(),
-    { scope: createDisposerScope(), ...reviewDeps },
+    typeof reviewDeps === "function"
+      ? (ref) => ({ scope, ...reviewDeps(ref) })
+      : { scope, ...reviewDeps },
   );
+};
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));

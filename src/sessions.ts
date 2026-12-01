@@ -25,6 +25,7 @@ import type { BaseChangeDeps } from "./baseChange.ts";
 import { createScopeDeps, type ScopeDeps } from "./scopeResolver.ts";
 import {
   createPartitionedCache,
+  createWeakOwnerMemo,
   ownerOf,
   type CacheAccount,
   type DisposerScope,
@@ -530,6 +531,17 @@ export interface OpenFnOptions {
   scopeDeps?: ScopeDeps;
   scope?: DisposerScope;
   reviewDeps?: review.ReviewDeps;
+  /** The identity a PR's session is built as: overrides the fixed deps above, per call. */
+  boundTo?: (ref: PrRef) => BoundDeps;
+}
+
+/** What a session's bound identity supplies to its build (spec §5). */
+export interface BoundDeps {
+  account: Account;
+  github: GitHub;
+  viewedSync: ViewedSync;
+  baseChangeDeps: BaseChangeDeps;
+  scopeDeps: ScopeDeps;
 }
 
 /**
@@ -555,6 +567,7 @@ export const createOpenFn =
     scopeDeps: explicitScopeDeps,
     scope: explicitScope,
     reviewDeps: explicitReviewDeps,
+    boundTo,
   }: OpenFnOptions = {}) =>
   async (
     ref: PrRef,
@@ -563,20 +576,27 @@ export const createOpenFn =
     options?: RebuildOptions,
   ): Promise<Session> => {
     const repo = `${ref.owner}/${ref.repo}`;
+    // The bound identity's deps, else the fixed ones.
+    const bound = boundTo?.(ref);
+    const github = bound?.github ?? explicitGithub;
+    const viewedSync = bound?.viewedSync ?? explicitViewedSync;
+    const baseChangeDeps = bound?.baseChangeDeps ?? explicitBaseChangeDeps;
+    const givenScopeDeps = bound?.scopeDeps ?? explicitScopeDeps;
     const reviewDeps: review.ReviewDeps = {
       ...explicitReviewDeps,
-      ...(explicitGithub ? { github: explicitGithub } : {}),
+      ...(github ? { github } : {}),
       ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
-      ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
-      ...(explicitBaseChangeDeps ? { baseChangeDeps: explicitBaseChangeDeps } : {}),
+      ...(viewedSync ? { viewedSync } : {}),
+      ...(baseChangeDeps ? { baseChangeDeps } : {}),
       ...(explicitScope ? { scope: explicitScope } : {}),
-      ...(explicitScopeDeps ? { scopeDeps: explicitScopeDeps } : {}),
+      ...(givenScopeDeps ? { scopeDeps: givenScopeDeps } : {}),
+      ...(bound ? { account: bound.account } : {}),
     };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
     // feature.
     const gh = reviewDeps.github ?? explicitGithub;
-    const acct = explicitAccount ?? gh?.account;
+    const acct = bound?.account ?? explicitAccount ?? gh?.account;
     const ownerScope = explicitScope ?? reviewDeps.scope ?? gh?.scope;
     if (!ownerScope) throw new Error("openFn requires an owner scope");
     if (!acct) throw new Error("openFn requires an account in deps");
@@ -820,6 +840,16 @@ const owned = (session: Session, ledger: Ledger): Session => {
 
 const identityKey = (k: string): string => k;
 
+const scopeOf = (deps: review.ReviewDeps | undefined): DisposerScope => {
+  const scope = deps?.scope ?? deps?.github?.scope;
+  if (!scope) {
+    throw new Error(
+      "createSessionManager requires an owner scope in reviewDeps (reviewDeps.scope or reviewDeps.github.scope)",
+    );
+  }
+  return scope;
+};
+
 export const createSessionManager = (
   /**
    * `previous` is the session being replaced on a rebuild, so a build step
@@ -835,7 +865,8 @@ export const createSessionManager = (
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
-  reviewDeps?: review.ReviewDeps,
+  /** Fixed, or per PR: the deps of the identity the PR's session is bound to. */
+  reviewDeps?: review.ReviewDeps | ((ref: PrRef) => review.ReviewDeps),
   onBackgroundRebuild?: (
     ref: PrRef,
     session: Session,
@@ -843,43 +874,43 @@ export const createSessionManager = (
     refillChecks?: boolean,
   ) => void,
 ): SessionManager => {
-  const managerScope = reviewDeps?.scope ?? reviewDeps?.github?.scope;
-  if (!managerScope) {
-    throw new Error(
-      "createSessionManager requires an owner scope in reviewDeps (reviewDeps.scope or reviewDeps.github.scope)",
-    );
-  }
-  const commitViewsCache: CommitViewsCache = createPartitionedCache<
-    Session,
-    string,
-    { views: CommitView[]; complete: boolean }
-  >(
-    {
-      name: "session-commit-views",
-      invalidation: {
-        on: "never",
-        why: "invalidated on ledger revision change or history generation advance",
+  const depsOf = (ref: PrRef): review.ReviewDeps | undefined =>
+    typeof reviewDeps === "function" ? reviewDeps(ref) : reviewDeps;
+  // One commit-views cache per owner scope; fixed deps have one, checked here.
+  const commitViewsFor = createWeakOwnerMemo((scope: DisposerScope): CommitViewsCache =>
+    createPartitionedCache<Session, string, { views: CommitView[]; complete: boolean }>(
+      {
+        name: "session-commit-views",
+        invalidation: {
+          on: "never",
+          why: "invalidated on ledger revision change or history generation advance",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 10,
       },
-      okTtlMs: Infinity,
-      failureTtlMs: 0,
-      maxEntries: 10,
-    },
-    { scope: managerScope },
-    identityKey,
+      { scope },
+      identityKey,
+    ),
   );
+  if (typeof reviewDeps !== "function") commitViewsFor(scopeOf(reviewDeps));
+  const commitViewsOf = (deps: review.ReviewDeps | undefined): CommitViewsCache =>
+    commitViewsFor(scopeOf(deps));
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: open PR session records
   const entries = new Map<string, OpenRecord>();
   const dropListeners: Array<(ref: PrRef) => void> = [];
   const goneController = createGoneController();
   const evict = (ref: PrRef): void => {
-    const existing = entries.get(refKey(ref));
-    if (existing?.managed?.entry.session) {
-      commitViewsCache.delete(existing.managed.entry.session);
-    }
+    entries.get(refKey(ref))?.managed?.resetViews();
     entries.delete(refKey(ref));
     for (const listener of dropListeners) listener(ref);
   };
-  const runCommitChecksDrain = async (ref: PrRef, key: string, session: Session): Promise<void> => {
+  const runCommitChecksDrain = async (
+    ref: PrRef,
+    key: string,
+    managed: ManagedEntry,
+  ): Promise<void> => {
+    const { session } = managed.entry;
     if (!session.commitChecksPaging) return;
     const stillCurrent = (): boolean =>
       entries.get(key)?.managed?.entry.session === session &&
@@ -889,7 +920,7 @@ export const createSessionManager = (
       label: key,
       onSettled: (updated) => {
         if (updated) {
-          commitViewsCache.delete(session);
+          managed.resetViews();
         }
         publishCheckAnnotationsUpdated({
           owner: ref.owner,
@@ -940,11 +971,12 @@ export const createSessionManager = (
       }
       return;
     }
-    void runCommitChecksDrain(ref, key, session);
+    void runCommitChecksDrain(ref, key, managed);
     void runCommitsDrain(ref, key, session);
   };
   const buildEntry = (
     ref: PrRef,
+    deps: review.ReviewDeps | undefined,
     session: Session,
     reviewPayload?: ReviewPayload,
     reviewPayloadStale?: boolean,
@@ -952,7 +984,7 @@ export const createSessionManager = (
   ): ManagedEntry => {
     const managed = build(
       session,
-      commitViewsCache,
+      commitViewsOf(deps),
       reviewPayload,
       reviewPayloadStale,
       viewerStale,
@@ -969,14 +1001,16 @@ export const createSessionManager = (
     owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
   const openOn = async (ref: PrRef, ledger: Ledger): Promise<ManagedEntry> => {
-    const initialAccount = reviewDeps?.github?.account;
+    const deps = depsOf(ref);
+    const initialAccount = deps?.account ?? deps?.github?.account;
+    await initialAccount?.ready;
     const startGen = initialAccount?.generation();
     const initialAccountState = initialAccount?.state();
     const startPrincipal =
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
     if (cache?.load) {
-      const account = reviewDeps?.github?.account;
+      const account = initialAccount;
       const cached = await cache.load(ref, ledger, account);
       if (cached.outcome === "unrestorable") {
         goneController.markGone(ref);
@@ -984,8 +1018,8 @@ export const createSessionManager = (
       }
       if (cached.outcome === "restored") {
         const session = owned(cached.session, ledger);
-        if (reviewDeps) {
-          session.deps = { ...reviewDeps, ...session.deps };
+        if (deps) {
+          session.deps = { ...deps, ...session.deps };
         }
         if (account) {
           session.account = account;
@@ -996,14 +1030,14 @@ export const createSessionManager = (
         const reviewPayload = cached.reviewPayload;
         const { scope, account: sessionAccount } = ownerOf(session);
         const scopeDeps =
-          reviewDeps?.scopeDeps ??
+          deps?.scopeDeps ??
           session.deps?.scopeDeps ??
           createScopeDeps({
-            connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+            connectivity: session.deps?.connectivity ?? deps?.connectivity,
             account: sessionAccount,
             scope,
           });
-        const warmFn = reviewDeps?.warmMergeCommits ?? review.warmMergeCommits;
+        const warmFn = deps?.warmMergeCommits ?? review.warmMergeCommits;
         try {
           await warmFn(session, scopeDeps);
         } catch (error) {
@@ -1030,14 +1064,14 @@ export const createSessionManager = (
           session.accountGeneration = session.account.generation();
           // Viewed import is one per same-principal restore, possibly paginated,
           // and NOT budget-admitted. A follow-up is needed.
-          void review.importViewedStates(session, reviewDeps);
+          void review.importViewedStates(session, deps);
         }
 
         // No drains: a restored session carries no drain, and a commit list
         // saved mid-drain is restored as failed for the poller to retry.
         return build(
           session,
-          commitViewsCache,
+          commitViewsOf(deps),
           effectiveReviewPayload,
           effectiveReviewPayload !== undefined,
           isViewerStale ? true : undefined,
@@ -1046,8 +1080,8 @@ export const createSessionManager = (
       // cached.outcome === "no-file": falls through to fresh build!
     }
     const session = owned(await openFn(ref, ledger), ledger);
-    if (reviewDeps) {
-      session.deps = { ...reviewDeps, ...session.deps };
+    if (deps) {
+      session.deps = { ...deps, ...session.deps };
     }
     ledger.attach(session);
 
@@ -1060,7 +1094,7 @@ export const createSessionManager = (
     } else {
       // GitHub's Viewed checkboxes are imported once the session is the PR's
       // current one, so the import publishes like any review write.
-      await review.importViewedStates(session, reviewDeps);
+      await review.importViewedStates(session, deps);
     }
     if (cache?.save) {
       try {
@@ -1075,7 +1109,14 @@ export const createSessionManager = (
         // Best-effort cache save
       }
     }
-    return buildEntry(ref, session, undefined, undefined, principalChanged ? true : undefined);
+    return buildEntry(
+      ref,
+      deps,
+      session,
+      undefined,
+      undefined,
+      principalChanged ? true : undefined,
+    );
   };
   /** Builds `ref`'s session aside on its ledger and swaps it in on success. */
   const rebuildOn = async (
@@ -1084,7 +1125,9 @@ export const createSessionManager = (
     ledger: Ledger,
     options?: RebuildOptions,
   ): Promise<SessionEntry> => {
-    const initialAccount = reviewDeps?.github?.account;
+    const deps = depsOf(ref);
+    const initialAccount = deps?.account ?? deps?.github?.account;
+    await initialAccount?.ready;
     const startGen = initialAccount?.generation();
     const initialAccountState = initialAccount?.state();
     const startPrincipal =
@@ -1093,29 +1136,26 @@ export const createSessionManager = (
     const previousAtStart = entries.get(key)?.managed?.entry.session;
 
     const session = owned(await openFn(ref, ledger, previousAtStart, options), ledger);
-    if (reviewDeps) {
-      session.deps = { ...reviewDeps, ...session.deps };
+    if (deps) {
+      session.deps = { ...deps, ...session.deps };
     }
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = entries.get(key)?.managed?.entry.session;
     if (options?.pr && serving !== previousAtStart) {
-      return (entries.get(key)?.managed ?? build(session, commitViewsCache)).entry;
+      return (entries.get(key)?.managed ?? build(session, commitViewsOf(deps))).entry;
     }
-    if (serving) {
-      commitViewsCache.delete(serving);
-    }
+    entries.get(key)?.managed?.resetViews();
     const { scope, account: sessionAccount } = ownerOf(session);
     const scopeDeps =
-      reviewDeps?.scopeDeps ??
+      deps?.scopeDeps ??
       session.deps?.scopeDeps ??
       createScopeDeps({
-        connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+        connectivity: session.deps?.connectivity ?? deps?.connectivity,
         account: sessionAccount,
         scope,
       });
-    if (serving)
-      await review.adoptLastReview(session, serving, scopeDeps, session.deps ?? reviewDeps);
+    if (serving) await review.adoptLastReview(session, serving, scopeDeps, session.deps ?? deps);
 
     const curAccount = session.account ?? sessionAccount ?? initialAccount;
     const curGen = curAccount?.generation();
@@ -1143,6 +1183,7 @@ export const createSessionManager = (
     }
     const managed = buildEntry(
       ref,
+      deps,
       session,
       undefined,
       undefined,
@@ -1178,10 +1219,10 @@ export const createSessionManager = (
         const stillCurrent = () =>
           entries.get(key)?.managed?.entry.session === session &&
           session.account.generation() === startGen;
-        void review.importViewedStates(session, reviewDeps, stillCurrent);
+        void review.importViewedStates(session, deps, stillCurrent);
         onBackgroundRebuild?.(ref, session, stillCurrent, !serving?.commitChecksPaging);
       } else {
-        await review.importViewedStates(session, reviewDeps);
+        await review.importViewedStates(session, deps);
       }
     }
     return managed.entry;
@@ -1260,7 +1301,7 @@ export const createSessionManager = (
       if (!managed || managed.entry.viewerStale) return;
       const session = managed.entry.session;
       if (session.commitChecksPaging !== "failed") return;
-      await runCommitChecksDrain(ref, key, session);
+      await runCommitChecksDrain(ref, key, managed);
     },
     invalidate: (ref) => {
       evict(ref);

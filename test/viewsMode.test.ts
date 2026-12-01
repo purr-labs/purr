@@ -11,7 +11,7 @@ import {
   loadWhitespaceMode,
   setWhitespaceMode,
 } from "../src/whitespaceMode.ts";
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeGitHub, githubFor } from "./helpers/fakeGitHub.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import type { RangeViewPayload } from "@purr/api-types";
@@ -222,7 +222,9 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   await setWhitespaceMode("hidden", stateDir);
 
   const session = sessionFor(root, [base, head], { marks: [], acks: [], collapsed: [], notes: [] });
-  session.deps = { github: gh.github, connectivity: gh.connectivity };
+  // The session's own account's client: a lease is never served through another's.
+  const github = githubFor(gh, session.account);
+  session.deps = { github, connectivity: gh.connectivity };
 
   // 1. Status path: loadWhitespaceMode loads hidden; summary excludes ws.txt
   loadWhitespaceMode(stateDir);
@@ -238,10 +240,7 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   assert.equal(wsFile?.nothingToReview, true);
 
   // 2. Sync path: syncViewed computes in the already-loaded mode
-  const syncResult = await syncViewed(session, {
-    github: gh.github,
-    connectivity: gh.connectivity,
-  });
+  const syncResult = await syncViewed(session, { github, connectivity: gh.connectivity });
   assert.equal(syncResult.total, 1); // whitespace-only file is excluded as it has nothing to review in hidden mode
   assert.equal(currentWhitespaceMode(), "hidden");
 });

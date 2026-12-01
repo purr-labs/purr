@@ -305,7 +305,7 @@ void test("baseChangedSince memoizes replaySound and mergedHeadOf across calls",
   const mergedHeadCache = createCache<string, string>(
     {
       name: "test-merged-head",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: Infinity,
       failureTtlMs: 0,
       maxEntries: 100,
@@ -421,7 +421,7 @@ void test("baseChange: missing evidence (old tip not fetchable) is a failure ret
   const mergedHeadCache = createCache<string, string>(
     {
       name: "base-change-merged-head",
-      invalidation: { on: "generation" },
+      invalidation: { on: "shared" },
       okTtlMs: Infinity,
       failureTtlMs: 0,
       maxEntries: 1_000,

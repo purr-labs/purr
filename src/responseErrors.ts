@@ -14,6 +14,8 @@ import {
   SignedOutError,
 } from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
+import { DisposedError } from "./cache.ts";
+import { UnknownIdentityError } from "./identityContexts.ts";
 import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
 import {
   describeGitHubFailure,
@@ -134,7 +136,13 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   if (error instanceof AuthAccountChangedError) {
     return { message: error.message, error: error.message, code: "account-changed", status: 409 };
   }
-  if (error instanceof AccountChangedError) {
+  // A ref bound to a removed user, or a request that met a retired identity context's
+  // disposed caches: the identity it ran as is gone, like a changed account.
+  if (
+    error instanceof AccountChangedError ||
+    error instanceof UnknownIdentityError ||
+    (error instanceof DisposedError && options?.isPr === true)
+  ) {
     return { message: "account changed", code: "account-changed", status: 409 };
   }
   if (error instanceof IdentityMismatchError) {

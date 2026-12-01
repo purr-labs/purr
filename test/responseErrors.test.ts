@@ -20,6 +20,8 @@ import {
   SubjectNotFoundError,
 } from "../src/githubErrors.ts";
 import { GitError, RepoMissingError } from "../src/git.ts";
+import { DisposedError } from "../src/cache.ts";
+import { UnknownIdentityError } from "../src/identityContexts.ts";
 
 void test("commandExitMessage formats ENOENT, numeric exit codes, and non-ENOENT string codes", () => {
   assert.equal(commandExitMessage("gh", { code: "EACCES" }), "gh exited EACCES");
@@ -493,4 +495,19 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       message: "Another purr is updating your sign-in. Try again.",
     }),
   );
+});
+
+void test("a removed identity and a retired context's disposed caches answer a PR route like a changed account", () => {
+  const accountChanged = { message: "account changed", code: "account-changed", status: 409 };
+  assert.deepEqual(responseError(new UnknownIdentityError(), { isPr: true }), accountChanged);
+  assert.deepEqual(responseError(new UnknownIdentityError()), accountChanged);
+  assert.deepEqual(
+    responseError(new DisposedError('Cache "x" is disposed'), { isPr: true }),
+    accountChanged,
+  );
+  // Outside a PR route a disposed cache stays what it was: an internal error.
+  assert.deepEqual(responseError(new DisposedError('Cache "x" is disposed')), {
+    status: 500,
+    message: 'Cache "x" is disposed',
+  });
 });

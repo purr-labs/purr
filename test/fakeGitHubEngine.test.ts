@@ -20,6 +20,7 @@ import {
   type Viewer,
 } from "../src/account/account.ts";
 import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
+import { fingerprint } from "../src/account/fingerprints.ts";
 
 interface RunResult {
   ok: boolean;
@@ -560,6 +561,9 @@ void test("HTTP transport: requests() records incoming HTTP requests with genera
     path: "repos/o/r/pulls",
     query: { state: "open" },
     generation: lease.generation,
+    accountKey: account.key(),
+    login: "octocat",
+    authFingerprint: fingerprint("token_octocat"),
   });
 
   assert.deepEqual(reqs[1], {
@@ -568,6 +572,9 @@ void test("HTTP transport: requests() records incoming HTTP requests with genera
     path: "",
     body: { query: "{ viewer { login } }" },
     generation: lease.generation,
+    accountKey: account.key(),
+    login: "octocat",
+    authFingerprint: fingerprint("token_octocat"),
   });
 });
 
@@ -702,6 +709,15 @@ void test("dispatch validation: fake httpTransport and fetchGitHubTransport agre
 
   await assert.rejects(async () => httpFake(staleLease, regularReq), AccountChangedError);
   await assert.rejects(async () => realTransport(staleLease, regularReq), AccountChangedError);
+
+  // 4. Another account's lease throws AccountChangedError, at the same generation
+  const foreignLease: Lease = {
+    ...currentLease,
+    accountKey: "another-account",
+  };
+
+  await assert.rejects(async () => httpFake(foreignLease, regularReq), AccountChangedError);
+  await assert.rejects(async () => realTransport(foreignLease, regularReq), AccountChangedError);
 });
 
 void test("fakeGitHub: returns http transport wired to engine and account", async (t) => {
@@ -721,4 +737,67 @@ void test("fakeGitHub: returns http transport wired to engine and account", asyn
   });
   assert.equal(httpRes.body, "http-response");
   assert.equal(fake.requests().length, 1);
+});
+
+const twoIdentityEngine = async (t: TestContext) => {
+  const engine = createFakeGitHubEngine();
+  t.after(() => engine.dispose());
+  const octocat = engine.fakeAccount({ others: [{ login: "hubot", userId: "U_hubot" }] });
+  await octocat.ready;
+  const hubot = octocat.pinned("U_hubot");
+  await hubot.ready;
+  const send = async (account: Account, path: string) =>
+    engine.httpTransport({ account })(await account.lease(), {
+      method: "GET",
+      endpoint: "rest",
+      path,
+      write: false,
+    });
+  return { engine, octocat, hubot, send };
+};
+
+void test("the engine records which identity sent each request", async (t) => {
+  const { engine, octocat, hubot, send } = await twoIdentityEngine(t);
+
+  await send(octocat, "repos/o/r/one");
+  await send(hubot, "repos/o/r/two");
+
+  const recorded = engine.requests().map((r) => ({
+    path: r.path,
+    accountKey: r.accountKey,
+    login: r.login,
+    authFingerprint: r.authFingerprint,
+  }));
+  assert.deepEqual(recorded, [
+    {
+      path: "repos/o/r/one",
+      accountKey: octocat.key(),
+      login: "octocat",
+      authFingerprint: fingerprint("token_octocat"),
+    },
+    {
+      path: "repos/o/r/two",
+      accountKey: hubot.key(),
+      login: "hubot",
+      authFingerprint: fingerprint("token_hubot"),
+    },
+  ]);
+});
+
+void test("an as-rule answers only that identity", async (t) => {
+  const { engine, octocat, hubot, send } = await twoIdentityEngine(t);
+  engine.respondWhen("repos/o/r", "for hubot", { as: "hubot" });
+  engine.respondAlways("repos/o/r/always", "always hubot", { as: "hubot" });
+  const gate = engine.respondWhenGated("repos/o/r/gated", "gated hubot", { as: "hubot" });
+
+  // octocat's call skips the rule without consuming it.
+  assert.equal((await send(octocat, "repos/o/r/x")).body, "{}");
+  assert.equal((await send(hubot, "repos/o/r/x")).body, "for hubot");
+  assert.equal((await send(octocat, "repos/o/r/always")).body, "{}");
+  assert.equal((await send(hubot, "repos/o/r/always")).body, "always hubot");
+  assert.equal((await send(octocat, "repos/o/r/gated")).body, "{}");
+  const held = send(hubot, "repos/o/r/gated");
+  await gate.reached();
+  gate.release();
+  assert.equal((await held).body, "gated hubot");
 });

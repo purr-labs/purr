@@ -579,6 +579,105 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
   assert.equal(result.failed, 0);
 });
 
+void test("a second trigger for a running principal returns at once without replaying", async (t) => {
+  useTempStateDir(t);
+  queueComment("once");
+  const gate = Promise.withResolvers<void>();
+  const deps = recordingDeps({ comment: () => gate.promise });
+
+  const first = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
+  let secondSettled = false;
+  await replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER }).then(() => {
+    secondSettled = true;
+  });
+  assert.equal(secondSettled, true, "the second trigger returned while the first still runs");
+  assert.equal(isReplaying(), true);
+  gate.resolve();
+  await first;
+  assert.deepEqual(
+    deps.log.filter((line) => line.startsWith("comment")),
+    [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 once`],
+  );
+});
+
+void test("replays of two principals on one store run one after the other", async (t) => {
+  const dir = useTempStateDir(t);
+  const other: Principal = { host: "github.com", userId: "U_hubot", login: "hubot" };
+  queueComment("octo's");
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "hubot's" },
+    },
+    other,
+  );
+  const order: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  const octoDeps = recordingDeps({
+    comment: async (body) => {
+      order.push(`start ${body}`);
+      await gate.promise;
+      order.push(`end ${body}`);
+    },
+  });
+  const hubotDeps = recordingDeps({
+    comment: async (body) => {
+      order.push(`start ${body}`);
+    },
+  });
+
+  const first = replayAllOutboxes(octoDeps, { currentPrincipal: TEST_OWNER });
+  const second = replayAllOutboxes(hubotDeps, { currentPrincipal: other });
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, ["start octo's"], "hubot's replay waits for octo's");
+  gate.resolve();
+  await Promise.all([first, second]);
+
+  assert.deepEqual(order, ["start octo's", "end octo's", "start hubot's"]);
+  assert.equal(octoDeps.log.length, 1);
+  assert.equal(hubotDeps.log.length, 1);
+  assert.equal(loadOutbox(REPO, PR), null, "both entries were sent");
+  assert.equal(isReplaying(dir), false);
+});
+
+void test("a rejected replay of one principal lets another principal's queued replay run", async (t) => {
+  const dir = useTempStateDir(t);
+  const other: Principal = { host: "github.com", userId: "U_hubot", login: "hubot" };
+  queueComment("octo's");
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "hubot's" },
+    },
+    other,
+  );
+  const gate = Promise.withResolvers<void>();
+  const octoDeps = recordingDeps({ comment: () => gate.promise });
+  const hubotDeps = recordingDeps();
+
+  const first = replayAllOutboxes(octoDeps, {
+    currentPrincipal: TEST_OWNER,
+    onSyncResult: () => {
+      throw new Error("octo's run failed");
+    },
+  });
+  const second = replayAllOutboxes(hubotDeps, { currentPrincipal: other });
+  gate.resolve();
+  await assert.rejects(first, /octo's run failed/);
+  await second;
+
+  assert.equal(octoDeps.log.length, 1);
+  assert.equal(hubotDeps.log.length, 1, "hubot's replay ran after octo's rejected");
+  assert.equal(loadOutbox(REPO, PR), null, "both entries were sent");
+  assert.equal(isReplaying(dir), false);
+});
+
 void test("an aborted replayAllOutboxes run does not record a completed sync", async (t) => {
   const dir = useTempStateDir(t);
   queueComment("unreachable");

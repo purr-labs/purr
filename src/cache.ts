@@ -31,7 +31,8 @@ export interface Answer<V> {
    * - `{ on: "generation" }`: true while the account is still in the generation
    *   the answer settled in; it turns false after a generation change.
    * - `{ on: "shared" }`: fixed at settlement. A loaded answer is current iff the
-   *   generation did not change during its load (it passed the publication gate);
+   *   generation of the account it was fetched by (`get`'s `opts.account`, else the
+   *   cache's) did not change during its load (it passed the publication gate);
    *   an answer read from a stored entry, or given to `put`, is always current.
    * - `{ on: "never" }`: always true.
    * Does NOT check controller disposal, reset epochs, or session identity;
@@ -45,9 +46,17 @@ export interface Cache<K, V> {
    * Retrieves a cached value or executes `load()` to populate it.
    * Concurrent calls for the same key join the in-flight load (single-flight).
    * Reentrant calls from inside `load()` for the same key also join.
-   * If the cache is disposed, `get()` rejects immediately.
+   * If the cache is disposed, `get()` rejects immediately with `DisposedError`.
+   *
+   * `opts.account` (shared caches only; any other policy rejects): the account `load`
+   * fetches through, when it is not the cache's own. The publication gate, and whether a
+   * later caller joins this load, follow that account's generation instead.
    */
-  get(k: K, load: () => Promise<Classified<V>>): Promise<Answer<V>>;
+  get(
+    k: K,
+    load: () => Promise<Classified<V>>,
+    opts?: { account?: CacheAccount },
+  ): Promise<Answer<V>>;
 
   /**
    * Returns the cached answer if settled and currently valid, or `undefined`.
@@ -360,6 +369,8 @@ interface CacheEntryInternal<V> {
   expiresAt?: number;
   settledAt?: number;
   staleOk?: { value: V; generation?: number };
+  /** In flight: the account whose generation gates this load (`generation` is its start). */
+  gate?: CacheAccount;
   promise: Promise<Answer<V>>;
 }
 
@@ -561,29 +572,38 @@ function createCacheCore<K, SK, V>(
       return undefined;
     },
 
-    async get(k: K, load: () => Promise<Classified<V>>): Promise<Answer<V>> {
-      if (disposed) {
-        throw new Error(`Cache "${policy.name}" is disposed`);
+    async get(
+      k: K,
+      load: () => Promise<Classified<V>>,
+      opts?: { account?: CacheAccount },
+    ): Promise<Answer<V>> {
+      if (opts?.account !== undefined && policy.invalidation.on !== "shared") {
+        throw new Error("per-load account needs a shared cache");
       }
+      if (disposed) {
+        throw new DisposedError(`Cache "${policy.name}" is disposed`);
+      }
+      const gate = opts?.account ?? account;
       const sk = toStorageKey(k);
       const existing = storage.get(sk);
 
       if (existing) {
         if (!existing.settled) {
-          // Check if in-flight load is from current generation
+          // Join the in-flight load while its own gate account is still where it started,
+          // whichever account this caller has.
           if (
             !gatesPublication ||
-            (account !== undefined && account.generation() === existing.generation)
+            (existing.gate !== undefined && existing.gate.generation() === existing.generation)
           ) {
             return await existing.promise;
           }
-          // Older generation in flight: caller arriving after generation change starts a new load
+          // Its gate account moved: this caller starts a new load
         } else if (isEntryValid(existing)) {
           return toAnswer(existing);
         }
       }
 
-      const startGen = gatesPublication && account !== undefined ? account.generation() : undefined;
+      const startGen = gatesPublication && gate !== undefined ? gate.generation() : undefined;
       let resolvePromise!: (ans: Answer<V>) => void;
       let rejectPromise!: (err: unknown) => void;
       const promise = new Promise<Answer<V>>((res, rej) => {
@@ -602,6 +622,7 @@ function createCacheCore<K, SK, V>(
         settled: false,
         generation: startGen,
         ...(staleOk ? { staleOk } : {}),
+        gate,
         promise,
       };
       storage.set(sk, newEntry);
@@ -618,7 +639,7 @@ function createCacheCore<K, SK, V>(
           );
 
           const curGenStillMatches =
-            !gatesPublication || (account !== undefined && account.generation() === startGen);
+            !gatesPublication || (gate !== undefined && gate.generation() === startGen);
           // "shared" answers are fixed at settlement: they passed the publication gate or they did not.
           const isCurrent = followsGeneration
             ? makeIsCurrent(true, account, startGen)
@@ -639,6 +660,7 @@ function createCacheCore<K, SK, V>(
             newEntry.retryAt = effectiveRetryAt;
             newEntry.expiresAt = expiresAt;
             newEntry.settledAt = settledAt;
+            delete newEntry.gate;
             if (classified.kind === "ok") {
               delete newEntry.staleOk;
             }

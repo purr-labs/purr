@@ -9,8 +9,16 @@ import {
   postJson,
   fixtureStore,
   MERGE_UUID,
+  respondAsyncMerged,
   respondStatusRefetches,
+  STACK_ONE_BEHIND,
+  stackBox,
+  stackPin,
 } from "./helpers/mergeRouteFixture.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
+import { AccountChangedError } from "../src/account/account.ts";
+import type { GitHub } from "../src/github.ts";
+import { sessionsOf } from "../src/server.ts";
 
 void test("every status from the merge PUT (202, 403, 404, 405, 409, 422, 500) reaches mergeService as a definite answer", async (t) => {
   const statuses = [
@@ -216,7 +224,6 @@ void test("rate-limited pre-dispatch settles the claim as rejected with code rat
 void test("startAutoMerge: gate read and mutation both use the supplied client", async (t) => {
   const { pr: _pr, headOid, gh, server } = await openFixture(t);
   const ref = { owner: "octo", repo: "smoke", number: 1 };
-  const { sessionsOf } = await import("../src/server.ts");
   const sessions = sessionsOf(server)!;
   const session = sessions.peek(ref)!;
 
@@ -283,4 +290,241 @@ void test("startAutoMerge: account change while waiting for gate read fails with
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   const jsonResp = (await response.json()) as { error?: string; code?: string };
   assert.equal(jsonResp.code, "account-changed");
+});
+
+/* ---------------------------------- merge writes go through the admitted client only */
+
+type Fixture = Awaited<ReturnType<typeof openFixture>>;
+type MergeWriteMethod =
+  | "mergeAsync"
+  | "enablePullRequestAutoMerge"
+  | "updatePullRequestBranch"
+  | "deleteRef"
+  | "disablePullRequestAutoMerge"
+  | "dequeuePullRequest";
+
+const QUEUED_REPO = { repository: { mergeQueue: { id: "MQ_main" } } };
+const AUTO_MERGE_ON = {
+  autoMergeRequest: { enabledAt: "x", mergeMethod: "SQUASH", enabledBy: null },
+};
+
+const okMutation = (name: string): string =>
+  JSON.stringify({ data: { [name]: { clientMutationId: null } } });
+
+interface MergeWriteRow {
+  name: string;
+  /** The `mergeBoxFor` answer the write's gate reads. */
+  box: (headOid: string) => string;
+  /** A read after the box and before the mutation, when there is one: the one held. */
+  lastRead?: { pattern: string; answer: string };
+  /** Every other answer the write needs to reach (and finish) its mutation. */
+  answers: (gh: Fixture["gh"], headOid: string) => void;
+  /** Delete branch reports a failed deletion rather than rejecting (as after a merge). */
+  reportsFailure?: true;
+  /** The client method that sends the write. */
+  mutation: MergeWriteMethod;
+  run: (f: Fixture, gh: GitHub) => Promise<unknown>;
+}
+
+const sessionOf = (server: Fixture["server"]) => {
+  const session = sessionsOf(server)?.peek(REF);
+  assert.ok(session);
+  return session;
+};
+
+const REF = { owner: "octo", repo: "smoke", number: 1 };
+
+const MERGE_WRITES: MergeWriteRow[] = [
+  {
+    name: "merge",
+    box: (headOid) => boxJson(headOid),
+    answers: (gh, headOid) => respondAsyncMerged(gh, headOid),
+    mutation: "mergeAsync",
+    run: (f, gh) =>
+      f.server.mergeService.startMerge(sessionOf(f.server), REF, mergeBody(f.headOid), { gh }),
+  },
+  {
+    name: "auto-merge",
+    box: (headOid) => boxJson(headOid, { pr: { mergeStateStatus: "BLOCKED" } }),
+    answers: (gh, headOid) => {
+      gh.respondWhen(
+        "enablePullRequestAutoMerge",
+        JSON.stringify({
+          data: {
+            enablePullRequestAutoMerge: {
+              pullRequest: {
+                autoMergeRequest: { enabledAt: "x", mergeMethod: "SQUASH", enabledBy: null },
+              },
+            },
+          },
+        }),
+      );
+      respondStatusRefetches(gh, headOid);
+    },
+    mutation: "enablePullRequestAutoMerge",
+    run: (f, gh) =>
+      f.server.mergeService.startAutoMerge(sessionOf(f.server), REF, autoMergeBody(f.headOid), {
+        gh,
+      }),
+  },
+  {
+    name: "update branch",
+    box: (headOid) => boxJson(headOid, { pr: { viewerCanUpdateBranch: true } }),
+    answers: (gh) => {
+      gh.respondWhen("updatePullRequestBranch", okMutation("updatePullRequestBranch"));
+      // The new head has landed: the wait ends at once.
+      respondStatusRefetches(gh, "2".repeat(40));
+    },
+    mutation: "updatePullRequestBranch",
+    run: (f, gh) =>
+      f.server.mergeService.updateBranch(
+        sessionOf(f.server),
+        REF,
+        { expectedHeadOid: f.headOid, method: "MERGE" },
+        { gh },
+      ),
+  },
+  {
+    name: "rebase stack",
+    box: (headOid) => stackBox(headOid),
+    lastRead: {
+      pattern: "StackLinearity",
+      answer: STACK_ONE_BEHIND,
+    },
+    answers: (gh) => {
+      // The first layer's update is refused: the cascade stops after one mutation.
+      gh.respondWhen(
+        "updatePullRequestBranch",
+        JSON.stringify({ errors: [{ type: "UNPROCESSABLE", message: "merge conflict" }] }),
+      );
+    },
+    mutation: "updatePullRequestBranch",
+    run: (f, gh) =>
+      f.server.mergeService.rebaseStack(
+        sessionOf(f.server),
+        REF,
+        { pin: stackPin(f.headOid) },
+        {
+          gh,
+        },
+      ),
+  },
+  {
+    name: "delete branch",
+    box: (headOid) => boxJson(headOid, { pr: { state: "MERGED" } }),
+    answers: (gh) => gh.respondWhen("deleteRef", okMutation("deleteRef")),
+    mutation: "deleteRef",
+    reportsFailure: true,
+    run: (f, gh) => f.server.mergeService.cancel(sessionOf(f.server), REF, "delete-branch", { gh }),
+  },
+  {
+    name: "disable auto-merge",
+    box: (headOid) => boxJson(headOid, { pr: AUTO_MERGE_ON }),
+    answers: (gh, headOid) => {
+      gh.respondWhen(
+        "disablePullRequestAutoMerge",
+        JSON.stringify({ data: { disablePullRequestAutoMerge: {} } }),
+      );
+      respondStatusRefetches(gh, headOid);
+    },
+    mutation: "disablePullRequestAutoMerge",
+    run: (f, gh) => f.server.mergeService.cancel(sessionOf(f.server), REF, "disable-auto", { gh }),
+  },
+  {
+    name: "dequeue",
+    box: (headOid) =>
+      boxJson(headOid, {
+        ...QUEUED_REPO,
+        pr: { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } },
+      }),
+    answers: (gh, headOid) => {
+      gh.respondWhen(
+        "dequeuePullRequest",
+        JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
+      );
+      respondStatusRefetches(gh, headOid);
+    },
+    mutation: "dequeuePullRequest",
+    run: (f, gh) => f.server.mergeService.cancel(sessionOf(f.server), REF, "dequeue", { gh }),
+  },
+];
+
+const isMutationRequest = (request: FakeRecordedRequest): boolean => {
+  if (request.endpoint !== "graphql") return request.method !== "GET";
+  const body = request.body;
+  const query =
+    typeof body === "object" && body !== null && "query" in body ? String(body.query) : "";
+  return /^\s*mutation\b/.test(query);
+};
+
+/** The client a write is admitted with: its account's root client, held to one lease. */
+const admit = async (f: Fixture): Promise<GitHub> =>
+  f.gh.github.withLease(await f.gh.account.lease());
+
+void test("every merge write reads its box and sends its mutation through the client it was admitted with", async (t) => {
+  for (const row of MERGE_WRITES) {
+    const f = await openFixture(t);
+    f.gh.respondWhen("viewerMergeHeadlineText", row.box(f.headOid));
+    if (row.lastRead) f.gh.respondWhen(row.lastRead.pattern, row.lastRead.answer);
+    row.answers(f.gh, f.headOid);
+    const admitted = await admit(f);
+    const used: string[] = [];
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a spy over the admitted client
+    const spy = Object.create(admitted) as GitHub;
+    spy.mergeBoxFor = (...args) => {
+      used.push("mergeBoxFor");
+      return admitted.mergeBoxFor(...args);
+    };
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every spied method takes and returns what the admitted one does
+    const send = admitted[row.mutation] as (...args: unknown[]) => Promise<unknown>;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above
+    (spy as unknown as Record<string, unknown>)[row.mutation] = (...args: unknown[]) => {
+      used.push(row.mutation);
+      return send(...args);
+    };
+    await row.run(f, spy).catch(() => {});
+    assert.deepEqual(
+      used.filter((m, i) => used.indexOf(m) === i),
+      ["mergeBoxFor", row.mutation],
+      `${row.name}: the box read and the mutation go through the admitted client`,
+    );
+  }
+});
+
+void test("a merge write never crosses a generation", async (t) => {
+  for (const row of MERGE_WRITES) {
+    const f = await openFixture(t);
+    // The last read before the mutation is held: the box, or the stack's linearity after it.
+    const held = row.lastRead ?? { pattern: "viewerMergeHeadlineText", answer: row.box(f.headOid) };
+    if (row.lastRead) f.gh.respondWhen("viewerMergeHeadlineText", row.box(f.headOid));
+    const gate = f.gh.respondWhenGated(held.pattern, held.answer);
+    row.answers(f.gh, f.headOid);
+    const admitted = await admit(f);
+    const write = row.run(f, admitted);
+    await gate.reached();
+    // The admitting account moves after admission, while the box read is held.
+    await f.gh.account.switchUser(`token_${row.name}`, { id: "U_switched", login: "switched" });
+    f.gh.account.advance(60_000);
+    await f.gh.account.lease();
+    const moved = f.gh.account.generation();
+    gate.release();
+    if (row.reportsFailure) {
+      const result: unknown = await write;
+      assert.ok(
+        typeof result === "object" && result !== null && "branchDeleted" in result,
+        row.name,
+      );
+      assert.equal(result.branchDeleted, false, `${row.name}: the deletion is reported failed`);
+    } else {
+      await assert.rejects(write, AccountChangedError, `${row.name} rejects`);
+    }
+    assert.deepEqual(
+      f.gh
+        .requests()
+        .filter((r) => r.generation === moved)
+        .filter(isMutationRequest),
+      [],
+      `${row.name}: no mutation was sent under the new generation`,
+    );
+  }
 });

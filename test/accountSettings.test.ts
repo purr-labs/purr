@@ -75,6 +75,23 @@ void test("file store round-trips identities and drops malformed entries", (t) =
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).identities, [a, b]);
 });
 
+void test("file store keeps credentialAt and drops an entry whose credentialAt is not a string", (t) => {
+  const path = join(tmpDir(t, "purr-settings-"), "account.json");
+  const a = identity({ credentialAt: "2026-03-01T00:00:00.000Z-1f0c" });
+  const b = identity({ userId: "U_2", login: "bob" });
+  writeFileSync(
+    path,
+    JSON.stringify({
+      mode: "auto",
+      identities: [a, { ...b, userId: "U_3", credentialAt: 7 }, b],
+    }),
+  );
+  const store = fileSettingsStore(path);
+  assert.deepEqual(store.get().identities, [a, b]);
+  store.set(store.get());
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).identities, [a, b]);
+});
+
 void test("in-memory store preserves identities", () => {
   const store = createInMemorySettingsStore({ identities: [identity()] });
   assert.deepEqual(store.get().identities, [identity()]);

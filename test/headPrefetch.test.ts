@@ -132,3 +132,29 @@ void test("a failed prefetch is retried when the next poll sees the same head", 
   }
   assert.deepEqual(calls, ["one", "one"]);
 });
+
+void test("a prefetch is abandoned when its session's account changes", async () => {
+  const first = session("full");
+  const second = session("full");
+  const refs = { first: { ...ref, number: 1 }, second: { ...ref, number: 2 } };
+  // Each session is fetched as an account of its own.
+  const generations = new Map<Session, number>([
+    [first, 1],
+    [second, 1],
+  ]);
+  const valid = new Map<Session, () => boolean>();
+  const prefetch = createHeadPrefetch({
+    sessionFor: (r) => (r.number === 1 ? first : second),
+    generation: (s) => generations.get(s) ?? -1,
+    fetch: async (s, _head, isCurrent) => {
+      valid.set(s, isCurrent);
+    },
+  });
+  prefetch(refs.first, "new", () => true);
+  prefetch(refs.second, "new", () => true);
+  assert.equal(valid.get(first)?.(), true);
+  assert.equal(valid.get(second)?.(), true);
+  generations.set(first, 2);
+  assert.equal(valid.get(first)?.(), false, "the first session's account moved");
+  assert.equal(valid.get(second)?.(), true, "the second session's account did not");
+});

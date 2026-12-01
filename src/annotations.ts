@@ -241,6 +241,8 @@ export interface AnnotationsCacheOptions {
   fetcher: () => Promise<AnnotationsFetchedPage>;
   stillCurrent?: () => boolean;
   onSettled?: () => void;
+  /** The account `fetcher` (and its drain) reads through; defaults to the cache's own. */
+  account?: CacheAccount;
 }
 
 export interface RetryAnnotationsOptions {
@@ -307,6 +309,7 @@ export class AnnotationsCache {
     fetcher,
     stillCurrent,
     onSettled,
+    account = this.account,
   }: AnnotationsCacheOptions): Promise<CommitAnnotations> {
     const fingerprint = computeCompletedRunsFingerprint(checks);
     if (!fingerprint) {
@@ -322,17 +325,21 @@ export class AnnotationsCache {
         }
       | undefined;
 
-    const answer = await this.cache.get(key, async () => {
-      const fetched = await fetcher();
-      if (!fetched.drain) {
-        delete this.annotationsPaging[commitKey];
-        return { kind: "ok", value: fetched };
-      }
-      const { drain, ...firstPage } = fetched;
-      const initial: CommitAnnotations = { ...firstPage, loading: true };
-      pendingDrain = { initial, drain };
-      return { kind: "ok", value: initial };
-    });
+    const answer = await this.cache.get(
+      key,
+      async () => {
+        const fetched = await fetcher();
+        if (!fetched.drain) {
+          delete this.annotationsPaging[commitKey];
+          return { kind: "ok", value: fetched };
+        }
+        const { drain, ...firstPage } = fetched;
+        const initial: CommitAnnotations = { ...firstPage, loading: true };
+        pendingDrain = { initial, drain };
+        return { kind: "ok", value: initial };
+      },
+      { account },
+    );
 
     if (
       pendingDrain &&
@@ -345,6 +352,7 @@ export class AnnotationsCache {
         fingerprint,
         stillCurrent,
         onSettled,
+        account,
       });
     }
     return answer.value;
@@ -361,9 +369,10 @@ export class AnnotationsCache {
       fingerprint: string;
       stillCurrent?: () => boolean;
       onSettled?: () => void;
+      account: CacheAccount;
     },
   ): void {
-    const { sessionKey, commit, fingerprint, stillCurrent, onSettled } = options;
+    const { sessionKey, commit, fingerprint, stillCurrent, onSettled, account } = options;
     const prev = this.annotationsPaging[commitKey];
     const alreadyFailed = prev?.fingerprint === fingerprint && prev.paging === "failed";
     const entry: AnnotationsPagingEntry = {
@@ -373,13 +382,13 @@ export class AnnotationsCache {
       paging: "loading",
     };
     this.annotationsPaging[commitKey] = entry;
-    // The first page passed the publication gate in this generation; the
-    // drain's `put` stores its rest only while the account stays in it,
-    // whatever the caller's `stillCurrent` says.
-    const startGen = this.account.generation();
+    // The first page passed the publication gate in this generation of the
+    // account that fetched it; the drain's `put` stores its rest only while
+    // that account stays in it, whatever the caller's `stillCurrent` says.
+    const startGen = account.generation();
     const dropIfAbandoned = (): boolean => {
       if (
-        this.account.generation() === startGen &&
+        account.generation() === startGen &&
         (stillCurrent ? stillCurrent() : true) &&
         this.cache.peek(key)?.value === initial
       ) {

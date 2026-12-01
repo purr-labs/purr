@@ -72,6 +72,7 @@ export interface Lease {
   readonly profile: HostProfile;
   readonly principal: Principal | null;
   readonly writable: boolean; // captured: true only for a current lease of a signed-in, confirmed account
+  readonly accountKey: string; // the issuing account's key(); another account's lease is never current
   authorize(url: string): string | null; // union of the profile's destinations; endpoint confinement is the transport's
 }
 
@@ -88,6 +89,17 @@ export class AuthAccountChangedError extends AccountChangedError {
     this.name = "AuthAccountChangedError";
   }
 }
+
+/** An identity operation on an account pinned to one identity; only the default account owns them. */
+export class PinnedAccountError extends Error {
+  constructor(message = "This account serves one identity and cannot change it") {
+    super(message);
+    this.name = "PinnedAccountError";
+  }
+}
+
+/** What an account serves: the stored active identity, or exactly one stored identity. */
+export type AccountServe = "active" | { userId: string };
 
 export class SignedOutError extends Error {
   constructor(message = "signed out") {
@@ -133,6 +145,9 @@ export interface Account {
   state(): AccountState;
   generation(): number;
   revision(): string; // opaque; changes iff generation changes
+  /** Opaque, unique per account object in this process; today's boot nonce. */
+  key(): string;
+  serves(): AccountServe;
   lease(): Promise<Lease>; // awaits ready; refreshes the source if its TTL elapsed; rejects SignedOutError
   isCurrent(lease: Lease): boolean;
   canWrite(): boolean; // signed-in only
@@ -271,11 +286,13 @@ export const createAccount = (deps: {
   fetch?: typeof fetch;
   onRefreshNetworkError?: (err: RefreshTransientError) => void;
   platform?: NodeJS.Platform;
+  serve?: AccountServe;
 }): Account => {
+  const serve: AccountServe = deps.serve ?? "active";
   const profile = hostProfile(deps.host);
   const ttlMs = deps.ttlMs ?? 60_000;
   const viewerTimeoutMs = deps.viewerTimeoutMs ?? 10_000;
-  const bootNonce = randomUUID();
+  const accountKey = randomUUID();
   const customFetch = deps.fetch ?? globalThis.fetch;
   const platform = deps.platform ?? process.platform;
   const copy = keychainRefusalCopy(platform);
@@ -318,7 +335,7 @@ export const createAccount = (deps: {
   let mismatchToken: string | null = null;
   // Settings are in a legacy gh mode ("auto" with prior state, or {source:"gh"}) not yet
   // migrated to a pinned identity. gh is read unpinned until the first verified principal.
-  let legacyGh = isLegacyGhMode(settingsStore.get(), hasPriorState);
+  let legacyGh = serve === "active" && isLegacyGhMode(settingsStore.get(), hasPriorState);
   // A legacy app/token install whose identity entry is not written yet.
   let legacyExplicit: { source: "app" | "token"; userId: string } | null = null;
   // The user's last Try again was refused too; any state change clears it.
@@ -383,8 +400,51 @@ export const createAccount = (deps: {
     }
   }
 
+  /**
+   * The identity this account serves, as `saved` stores it: the active identity, or, when
+   * pinned, the entry for its user (null once removed). Every credential path reads it here.
+   */
+  function served(saved: AccountSettingsData): {
+    entry: StoredIdentity | null;
+    source: Source | null;
+    userId: string | null;
+  } {
+    if (serve === "active") {
+      return {
+        entry: activeIn(saved),
+        source: sourceOf(saved.mode),
+        userId: saved.activeUserId ?? null,
+      };
+    }
+    const entry = saved.identities?.find((i) => i.userId === serve.userId) ?? null;
+    return { entry, source: entry?.source ?? null, userId: entry?.userId ?? null };
+  }
+
   function activeEntry(): StoredIdentity | null {
-    return activeIn(settingsStore.get());
+    return served(settingsStore.get()).entry;
+  }
+
+  /** The stored fields a pinned account loaded its credential from; a change means reload. */
+  type LoadedFrom = Pick<StoredIdentity, "source" | "ghAccount" | "credentialAt">;
+  // Pinned only: from the settings snapshot read before the credential read; null: no entry.
+  let loadedFrom: LoadedFrom | null = null;
+
+  function rememberLoaded(entry: StoredIdentity | null): void {
+    if (serve === "active") return;
+    loadedFrom =
+      entry === null
+        ? null
+        : { source: entry.source, ghAccount: entry.ghAccount, credentialAt: entry.credentialAt };
+  }
+
+  /** A pinned account's stored entry is not the one it loaded: it vanished, appeared or changed. */
+  function pinnedEntryChanged(entry: StoredIdentity | null): boolean {
+    if (entry === null || loadedFrom === null) return entry !== null || loadedFrom !== null;
+    return (
+      entry.source !== loadedFrom.source ||
+      entry.ghAccount !== loadedFrom.ghAccount ||
+      entry.credentialAt !== loadedFrom.credentialAt
+    );
   }
 
   /** The user id a newly read credential must answer for, when one is known. */
@@ -394,8 +454,9 @@ export const createAccount = (deps: {
 
   function confirmedIn(saved: AccountSettingsData): boolean {
     if (legacyGh) return false;
-    const entry = activeIn(saved);
-    if (entry === null) return true;
+    const entry = served(saved).entry;
+    // A pinned account with no stored entry has nothing confirmed.
+    if (entry === null) return serve === "active";
     // Another process made another identity active: its flag says nothing about this one.
     if (servedUserId !== null && entry.userId !== servedUserId) return false;
     return entry.confirmed;
@@ -407,8 +468,10 @@ export const createAccount = (deps: {
    * for the principal it was verified for.
    */
   function changedElsewhere(saved: AccountSettingsData): boolean {
+    // Pinned: follows its own entry, signed in or signed out (a re-sign-in revives it).
+    if (serve !== "active") return pinnedEntryChanged(served(saved).entry);
     if (legacyGh || servedUserId === null || state.kind === "signed-out") return false;
-    const entry = activeIn(saved);
+    const entry = served(saved).entry;
     if (entry === null) {
       // A legacy app/token install whose entry is not written yet still serves its user.
       return !(
@@ -423,9 +486,13 @@ export const createAccount = (deps: {
   /** Follows an account change made elsewhere with full transitions: signed out, then the new active identity loaded. */
   async function followElsewhere(): Promise<void> {
     appCredential = null;
-    transition({ kind: "signed-out", reason: "none" }, null);
+    // Active mode only gets here signed in. A signed-out pinned account reloads without a
+    // transition, but a pending fallback check was for the entry it is leaving.
+    if (state.kind !== "signed-out") transition({ kind: "signed-out", reason: "none" }, null);
+    else dropCandidate();
     lastReadTime = deps.now();
     const entry = activeEntry();
+    if (entry === null || entry.source === "gh") rememberLoaded(entry);
     if (entry === null) return;
     if (entry.source === "gh") {
       await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry);
@@ -478,10 +545,11 @@ export const createAccount = (deps: {
     const lease: Lease = {
       kind,
       generation: gen,
-      source: sourceOf(saved.mode) ?? undefined,
+      source: served(saved).source ?? undefined,
       profile,
       principal,
       writable: kind === "current" && principal !== null && confirmedIn(saved),
+      accountKey,
       authorize(url: string) {
         const activeToken = kind === "current" ? (isCurrent(lease) ? currentToken : null) : token;
         if (!activeToken) return null;
@@ -938,6 +1006,7 @@ export const createAccount = (deps: {
           source: "gh",
           confirmed: existing?.source === "gh" ? existing.confirmed : false,
           addedAt: new Date(deps.now()).toISOString(),
+          ...(existing?.credentialAt !== undefined ? { credentialAt: existing.credentialAt } : {}),
         });
         settingsStore.set(setActive(data, principal.userId));
         return true;
@@ -1111,23 +1180,36 @@ export const createAccount = (deps: {
       fetch: customFetch,
       clientId: deps.clientId,
       isSignedOut: () => {
-        const cur = settingsStore.get();
-        return (
-          cur.mode === "signed-out" || sourceOf(cur.mode) !== "app" || cur.activeUserId !== userId
-        );
+        const cur = served(settingsStore.get());
+        // An active-mode source is null while settings are signed out.
+        return cur.source !== "app" || cur.userId !== userId;
       },
     });
   }
 
-  async function loadStoredAppCredential(opts?: { boot?: boolean }): Promise<void> {
-    const boot = opts?.boot === true;
-    const saved = settingsStore.get();
-    const source = sourceOf(saved.mode);
-    if ((source !== "app" && source !== "token") || !saved.activeUserId) {
+  /**
+   * No stored credential to load. Active mode keeps its boot-style transition everywhere; a
+   * pinned reload outside boot is a real transition, skipped when already signed out.
+   */
+  function signOutNoCredential(boot: boolean): void {
+    if (serve === "active" || boot) {
       transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
       return;
     }
-    const expected = saved.activeUserId;
+    if (state.kind === "signed-out" && state.reason === "none") return;
+    transition({ kind: "signed-out", reason: "none" }, null);
+  }
+
+  async function loadStoredAppCredential(opts?: { boot?: boolean }): Promise<void> {
+    const boot = opts?.boot === true;
+    const saved = served(settingsStore.get());
+    const source = saved.source;
+    if ((source !== "app" && source !== "token") || !saved.userId) {
+      signOutNoCredential(boot);
+      return;
+    }
+    rememberLoaded(saved.entry);
+    const expected = saved.userId;
     const keyName = `${profile.host}:${expected}`;
     let stored: string | null = null;
     try {
@@ -1147,7 +1229,7 @@ export const createAccount = (deps: {
       return;
     }
     if (!stored) {
-      transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
+      signOutNoCredential(boot);
       return;
     }
 
@@ -1209,16 +1291,22 @@ export const createAccount = (deps: {
   async function runInitialLoad(): Promise<void> {
     lastReadTime = deps.now();
     const saved = settingsStore.get();
-    const entry = activeIn(saved);
-    legacyGh = isLegacyGhMode(saved, hasPriorState);
+    const entry = served(saved).entry;
+    legacyGh = serve === "active" && isLegacyGhMode(saved, hasPriorState);
 
     if (entry) {
-      // Settings with identities: load the active identity's credential.
+      // Settings with identities: load the served identity's credential.
       if (entry.source === "gh") {
+        rememberLoaded(entry);
         await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry, { boot: true });
       } else {
         await loadStoredAppCredential({ boot: true });
       }
+      return;
+    }
+    if (serve !== "active") {
+      // A pinned identity that is not stored: signed out until its entry appears.
+      transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
       return;
     }
 
@@ -1264,7 +1352,7 @@ export const createAccount = (deps: {
       await followElsewhere();
       return;
     }
-    const entry = legacyGh ? null : activeIn(saved);
+    const entry = legacyGh ? null : served(saved).entry;
     if (!legacyGh && entry?.source !== "gh") {
       return;
     }
@@ -1431,9 +1519,7 @@ export const createAccount = (deps: {
       await followElsewhere();
       return false;
     }
-    const currentMode = saved.mode;
-
-    if (sourceOf(currentMode) === "app") {
+    if (served(saved).source === "app") {
       if (
         sentFingerprint !== null &&
         currentToken !== null &&
@@ -1531,6 +1617,9 @@ export const createAccount = (deps: {
     if (lease.kind !== "current") {
       return false;
     }
+    if (lease.accountKey !== accountKey) {
+      return false;
+    }
     if (state.kind === "signed-out") {
       return false;
     }
@@ -1574,6 +1663,16 @@ export const createAccount = (deps: {
     });
   }
 
+  /** Identity operations belong to the default account; a pinned one changes nothing. */
+  function refuseIfPinned(): void {
+    if (serve !== "active") throw new PinnedAccountError();
+  }
+
+  /** A fresh `credentialAt`: unique even for two sign-ins in one millisecond. */
+  function newCredentialAt(): string {
+    return `${new Date(deps.now()).toISOString()}-${randomUUID()}`;
+  }
+
   async function deleteKeyBestEffort(userId: string): Promise<void> {
     try {
       await secretStore.exclusive(async () => {
@@ -1589,6 +1688,7 @@ export const createAccount = (deps: {
     tokenOrCredential: string | AppCredential,
     opts?: { expectedGeneration?: number; signal?: AbortSignal },
   ): Promise<{ principal: Principal; replaced: StoredIdentity | null }> {
+    refuseIfPinned();
     secretStore.allowAgain();
     await ready;
     const credential: AppCredential =
@@ -1643,6 +1743,7 @@ export const createAccount = (deps: {
               source,
               confirmed: true,
               addedAt: new Date(deps.now()).toISOString(),
+              credentialAt: newCredentialAt(),
             });
             settingsStore.set(setActive(upserted.data, principal.userId));
             out.replaced = upserted.replaced;
@@ -1666,6 +1767,7 @@ export const createAccount = (deps: {
   async function useGh(
     ghAccount: string | null,
   ): Promise<{ principal: Principal; replaced: StoredIdentity | null }> {
+    refuseIfPinned();
     await ready;
     const candidateGen = currentGeneration;
     const read = await readGhPinned(ghAccount);
@@ -1694,6 +1796,7 @@ export const createAccount = (deps: {
             source: "gh",
             confirmed: true,
             addedAt: new Date(deps.now()).toISOString(),
+            credentialAt: newCredentialAt(),
           });
           settingsStore.set(setActive(upserted.data, principal.userId));
           out.replaced = upserted.replaced;
@@ -1821,6 +1924,7 @@ export const createAccount = (deps: {
   }
 
   async function activateIdentity(userId: string): Promise<Principal> {
+    refuseIfPinned();
     secretStore.allowAgain();
     await ready;
     const entry = settingsStore.get().identities?.find((i) => i.userId === userId);
@@ -1915,6 +2019,7 @@ export const createAccount = (deps: {
   }
 
   async function removeIdentity(userId: string): Promise<void> {
+    refuseIfPinned();
     secretStore.allowAgain();
     await ready;
     const saved = settingsStore.get();
@@ -1974,6 +2079,7 @@ export const createAccount = (deps: {
   }
 
   async function signOut(): Promise<void> {
+    refuseIfPinned();
     secretStore.allowAgain();
     await ready;
     const entry = activeEntry();
@@ -1998,6 +2104,7 @@ export const createAccount = (deps: {
   }
 
   async function confirm(userId: string): Promise<void> {
+    refuseIfPinned();
     await ready;
     await enqueueStep(async () => {
       await secretStore.exclusive(async () => {
@@ -2036,7 +2143,13 @@ export const createAccount = (deps: {
       return currentGeneration;
     },
     revision(): string {
-      return `${bootNonce}.${currentGeneration}`;
+      return `${accountKey}.${currentGeneration}`;
+    },
+    key(): string {
+      return accountKey;
+    },
+    serves(): AccountServe {
+      return serve;
     },
     lastKnownPrincipal(): Principal | null {
       return state.kind === "signed-in" ? state.principal : lastKnown;
@@ -2181,7 +2294,7 @@ export const createAccount = (deps: {
     useGh,
     retryKeychain,
     credentialStorage(): "keychain" | "file" | null {
-      const src = sourceOf(settingsStore.get().mode);
+      const src = served(settingsStore.get()).source;
       if (state.kind === "signed-in" || state.kind === "unverified") {
         if (src === "app" || src === "token") {
           return secretStore.kind;

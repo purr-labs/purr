@@ -9,6 +9,7 @@ import {
   createAccount,
   AccountChangedError,
   type Account,
+  type AccountServe,
   type Lease,
   type Viewer,
 } from "./account/account.ts";
@@ -22,6 +23,7 @@ import {
 } from "./account/secrets.ts";
 import { fileSettingsStore, type SettingsStore } from "./account/settings.ts";
 import { storageRoot, userStateDir } from "./hostStorage.ts";
+import { createIdentityContexts, type IdentityContexts } from "./identityContexts.ts";
 import {
   fetchGitHubTransport,
   type GitHubTransport,
@@ -5963,7 +5965,13 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       // withLease view must pin its immutable Lease snapshot independently without mutable
       // shared state that could cross-talk between concurrent async operations across
       // generation transitions.
-      withLease: (lease: Lease) => createView(() => Promise.resolve(lease)),
+      withLease: (lease: Lease) => {
+        // A lease's token belongs to its account: never served through another's client.
+        if (lease.accountKey !== account.key()) {
+          throw new AccountChangedError("lease from another account");
+        }
+        return createView(() => Promise.resolve(lease));
+      },
       resolvePrLocation: (lease: Lease, pullRequestId: string) =>
         resolvePrLocation(lease, pullRequestId),
       currentRepo,
@@ -6063,6 +6071,8 @@ export interface GitHubContext {
   account: Account;
   http: GitHubTransport;
   scope: DisposerScope;
+  /** The default context is `account`/`github`/`scope`; pinned ones are built on first use. */
+  identities: IdentityContexts;
 }
 
 export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHubContext => {
@@ -6083,39 +6093,60 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
       isServiceUnavailable: defaultIsServiceUnavailable,
     });
   const readToken = options?.readGhToken ?? readGhToken;
-
-  let account: Account;
-  let github: GitHub;
-
-  const http = fetchGitHubTransport({
-    isCurrent: (lease) => account.isCurrent(lease),
-    fetch: options?.fetch,
-    version: pkg.version,
-  });
-
+  const ghAccounts = options?.listGhAccounts ?? listGhAccounts;
+  const hasPriorState = options?.hasPriorState ?? (() => existsSync(fingerprintsPath));
   const viewerTimeoutMs = options?.viewerTimeoutMs ?? 10_000;
-  account = createAccount({
-    host,
-    readGhToken: readToken,
-    listGhAccounts: options?.listGhAccounts ?? listGhAccounts,
-    fetchViewer: (lease) => github.getViewer(lease, { timeoutMs: viewerTimeoutMs }),
-    viewerTimeoutMs,
-    fingerprints,
-    settings,
-    secrets,
-    hasPriorState: options?.hasPriorState ?? (() => existsSync(fingerprintsPath)),
-    now: Date.now,
-    clientId: options?.clientId,
-    fetch: options?.fetch,
-    onRefreshNetworkError: (err) => connectivity.reportGitHubFailure(err),
+
+  /**
+   * One identity's transport, account and client (and so its own budget); everything else
+   * is shared. The default serves the active identity, a pinned one exactly one user.
+   */
+  const buildIdentity = (serve: AccountServe, identityScope: DisposerScope) => {
+    let account: Account;
+    let github: GitHub;
+
+    const http = fetchGitHubTransport({
+      isCurrent: (lease) => account.isCurrent(lease),
+      fetch: options?.fetch,
+      version: pkg.version,
+    });
+
+    account = createAccount({
+      host,
+      readGhToken: readToken,
+      listGhAccounts: ghAccounts,
+      fetchViewer: (lease) => github.getViewer(lease, { timeoutMs: viewerTimeoutMs }),
+      viewerTimeoutMs,
+      fingerprints,
+      settings,
+      secrets,
+      hasPriorState,
+      now: Date.now,
+      clientId: options?.clientId,
+      fetch: options?.fetch,
+      onRefreshNetworkError: (err) => connectivity.reportGitHubFailure(err),
+      serve,
+    });
+
+    github = createGitHub({
+      http,
+      account,
+      connectivity,
+      scope: identityScope,
+    });
+
+    return { account, github, http };
+  };
+
+  const { account, github, http } = buildIdentity("active", scope);
+  const identities = createIdentityContexts({
+    default: { account, github, scope },
+    pinned: (userId) => {
+      const pinnedScope = createDisposerScope();
+      const pinned = buildIdentity({ userId }, pinnedScope);
+      return { account: pinned.account, github: pinned.github, scope: pinnedScope };
+    },
   });
 
-  github = createGitHub({
-    http,
-    account,
-    connectivity,
-    scope,
-  });
-
-  return { github, connectivity, account, http, scope };
+  return { github, connectivity, account, http, scope, identities };
 };

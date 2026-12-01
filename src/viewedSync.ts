@@ -106,6 +106,8 @@ interface PrSyncState {
    * not reported as one.
    */
   owedTo: Principal | null;
+  /** Set by `forget`: the PR's chains stop at their next turn instead of pushing again. */
+  forgotten: boolean;
 }
 
 const CONCURRENCY = 3;
@@ -191,6 +193,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         reconciledEpoch: 0,
         reconciling: false,
         owedTo: null,
+        forgotten: false,
       };
       statesByKey.set(key, state);
     }
@@ -199,14 +202,20 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
 
   let slotGen = 0;
   let activePushes = 0;
-  const pushWaiters: { resolve: (gen: number) => void; reject: (err: Error) => void }[] = [];
+  const pushWaiters: {
+    state: PrSyncState;
+    resolve: (gen: number) => void;
+    reject: (err: Error) => void;
+  }[] = [];
 
-  const acquireSlot = (): Promise<number> => {
+  const acquireSlot = (state: PrSyncState): Promise<number> => {
     if (activePushes < CONCURRENCY) {
       activePushes++;
       return Promise.resolve(slotGen);
     }
-    const promise = new Promise<number>((resolve, reject) => pushWaiters.push({ resolve, reject }));
+    const promise = new Promise<number>((resolve, reject) =>
+      pushWaiters.push({ state, resolve, reject }),
+    );
     promise.catch(() => {});
     return promise;
   };
@@ -230,11 +239,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     push: ViewedPusher,
   ): Promise<void> => {
     for (;;) {
+      if (state.forgotten) return;
       const generation = pathState.generation;
       const intent = pathState.latest;
       const epoch = state.staleEpoch;
       const intentPrincipal = pathState.principal;
-      const slot = await acquireSlot();
+      const slot = await acquireSlot(state);
       try {
         if (account && options.github) {
           const ok = await withWriteLease(account, options.github, intentPrincipal, async (gh) => {
@@ -374,6 +384,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       } catch {
         // Unverifiable (gh offline/rate-limited): push anyway
       }
+      if (state.forgotten) return;
       if (headMatches) {
         settled = pushViewedChanges(key, pullRequestId, batch, batchOpts.push);
       } else {
@@ -514,6 +525,32 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     if (next !== null) for (const key of owed) stateFor(key).owedTo = next;
   };
 
+  /**
+   * Drops one PR's queued and in-flight pushes (it moved to another identity): their waiters
+   * reject with `AccountChangedError`, a push already sent settles, and its chain stops there.
+   * Other PRs' pushes are left alone.
+   */
+  const forget = (key: string): void => {
+    const state = statesByKey.get(key);
+    if (!state) return;
+    statesByKey.delete(key);
+    state.forgotten = true;
+    if (state.batchTimer) {
+      clearTimeout(state.batchTimer);
+      state.batchTimer = null;
+    }
+    state.batchDone?.reject(new AccountChangedError("account changed"));
+    state.batchDone = null;
+    state.inFlightDone?.reject(new AccountChangedError("account changed"));
+    state.inFlightDone = null;
+    for (let i = pushWaiters.length - 1; i >= 0; i--) {
+      const waiter = pushWaiters[i]!;
+      if (waiter.state !== state) continue;
+      pushWaiters.splice(i, 1);
+      waiter.reject(new AccountChangedError("account changed"));
+    }
+  };
+
   const resetForTests = (): void => {
     stop();
     statesByKey.clear();
@@ -550,6 +587,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     hasPendingUnmark,
     reconcileAfterRefresh,
     stop,
+    forget,
     recordConfirmed,
     resetForTests,
   };

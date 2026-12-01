@@ -117,6 +117,7 @@ void test("integration: in-process transport reaches loopback TLS server through
         profile,
         principal: { host, userId: "1", login: "test" },
         writable: true,
+        accountKey: "account-under-test",
         authorize: (url) => "mock-token",
       };
 

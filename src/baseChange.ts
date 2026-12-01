@@ -29,6 +29,23 @@ export interface BaseChangeDeps {
   scope: DisposerScope;
 }
 
+/** Which PR was merged from a branch name at an event: viewer-independent, so shared. */
+export const createMergedHeadCache = (deps: {
+  account: Account;
+  scope: DisposerScope;
+}): Cache<string, string> =>
+  createCache<string, string>(
+    {
+      name: "base-change-merged-head",
+      invalidation: { on: "shared" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1_000,
+    },
+    deps,
+    (k) => k,
+  );
+
 export const createBaseChangeDeps = (options: {
   github: GitHub;
   connectivity: connectivity.Connectivity;
@@ -57,17 +74,7 @@ export const createBaseChangeDeps = (options: {
     );
   const mergedHeadCache =
     options.mergedHeadCache ??
-    createCache<string, string>(
-      {
-        name: "base-change-merged-head",
-        invalidation: { on: "shared" },
-        okTtlMs: Infinity,
-        failureTtlMs: 0,
-        maxEntries: 1_000,
-      },
-      { account: options.account, scope: options.scope },
-      (k) => k,
-    );
+    createMergedHeadCache({ account: options.account, scope: options.scope });
   return {
     mergedHeadOf:
       options.mergedHeadOf ?? ((repo, refName, at) => gh.mergedHeadOf(repo, refName, at)),
@@ -140,18 +147,22 @@ const oldTipOf = async (
   const known = cache.peek(key);
   if (known !== undefined) return known.value;
   try {
-    const answer = await cache.get(key, async () => {
-      try {
-        const result = await deps.mergedHeadOf(repo, change.previousRefName, change.at);
-        if (result !== null) return { kind: "ok", value: result };
-        throw new Error("null");
-      } catch (err) {
-        if (isAccountError(err)) {
-          return { kind: "account", value: "" };
+    const answer = await cache.get(
+      key,
+      async () => {
+        try {
+          const result = await deps.mergedHeadOf(repo, change.previousRefName, change.at);
+          if (result !== null) return { kind: "ok", value: result };
+          throw new Error("null");
+        } catch (err) {
+          if (isAccountError(err)) {
+            return { kind: "account", value: "" };
+          }
+          throw err;
         }
-        throw err;
-      }
-    });
+      },
+      { account: deps.account },
+    );
     return answer.value !== "" ? answer.value : null;
   } catch {
     return null;

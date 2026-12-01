@@ -343,6 +343,7 @@ const main = async () => {
           github: context.github,
           connectivity: context.connectivity,
           account: context.account,
+          identities: context.identities,
         });
         installShutdownHandlers(server, () => {
           stopBackground();

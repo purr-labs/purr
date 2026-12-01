@@ -122,6 +122,7 @@ try {
     github: context.github,
     connectivity: context.connectivity,
     account: context.account,
+    identities: context.identities,
   });
 } catch (err) {
   await fatal(

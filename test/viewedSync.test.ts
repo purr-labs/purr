@@ -17,6 +17,7 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { ghIdentity } from "./helpers/accountFakes.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { AccountChangedError } from "../src/account/account.ts";
 
 /** Records every call; a set of `path`s configured to reject simulates gh failures. */
 const recordingPusher = (
@@ -1049,4 +1050,80 @@ void test("pushes dropped by an identity change are pushed by the next refresh f
   assert.equal(marks.length, 1, "the refresh pushes the owed mark");
   assert.equal(marks[0]?.generation, generationB, "pushed as B");
   assert.equal(gh.account.generation(), generationB);
+});
+
+void test("forget drops one PR's pushes only", async (t) => {
+  const sync = createViewedSync();
+  t.after(() => sync.stop());
+  const gate = Promise.withResolvers<void>();
+  const sent: [string, string, boolean][] = [];
+  const gated: ViewedPusher = async (pullRequestId, path, viewed) => {
+    sent.push([pullRequestId, path, viewed]);
+    await gate.promise;
+  };
+  // PR 1's push is in flight and already superseded: its chain would push again.
+  const inFlight = sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "a.ts", reviewed: true }],
+    gated,
+  );
+  void sync.pushViewedChanges("o/r#1", "PR_1", [{ path: "a.ts", reviewed: false }], gated);
+  // PR 2's pushes take the other two slots; PR 1's next push waits for one.
+  const other = sync.pushViewedChanges(
+    "o/r#2",
+    "PR_2",
+    [
+      { path: "x.ts", reviewed: true },
+      { path: "y.ts", reviewed: true },
+    ],
+    gated,
+  );
+  const waiting = sync.pushViewedChanges(
+    "o/r#1",
+    "PR_1",
+    [{ path: "b.ts", reviewed: true }],
+    gated,
+  );
+  // PR 1's first batch is verifying GitHub's head; its next is still in its debounce window.
+  const headRead = Promise.withResolvers<string>();
+  const verifying = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "d.ts", reviewed: true }], {
+    sessionHeadOid: "head",
+    fetchHeadOid: () => headRead.promise,
+    push: gated,
+    debounceMs: 0,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const buffered = sync.queueViewedChanges("o/r#1", "PR_1", [{ path: "c.ts", reviewed: true }], {
+    sessionHeadOid: "head",
+    fetchHeadOid: async () => "head",
+    push: gated,
+    debounceMs: 60_000,
+  });
+
+  sync.forget("o/r#1");
+
+  await assert.rejects(waiting, AccountChangedError);
+  await assert.rejects(verifying, AccountChangedError);
+  await assert.rejects(buffered, AccountChangedError);
+  headRead.resolve("head");
+  assert.deepEqual(sync.syncStatus("o/r#1"), {
+    pending: [],
+    failed: [],
+    staleSkipped: false,
+    staleEpoch: 0,
+  });
+  assert.deepEqual(sync.syncStatus("o/r#2").pending.toSorted(), ["x.ts", "y.ts"]);
+  gate.resolve();
+  await Promise.all([inFlight, other]);
+  assert.deepEqual(
+    sent,
+    [
+      ["PR_1", "a.ts", true],
+      ["PR_2", "x.ts", true],
+      ["PR_2", "y.ts", true],
+    ],
+    "PR 1 sent nothing after the in-flight push; PR 2 sent everything",
+  );
+  assert.deepEqual(sync.syncStatus("o/r#2").pending, []);
 });

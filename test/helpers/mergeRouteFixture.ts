@@ -26,7 +26,7 @@ import { tmpDir } from "./tmp.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity, defaultConnectivity } from "../../src/connectivity.ts";
-import { deriveMergeBox } from "../../src/mergeBox.ts";
+import { deriveMergeBox, stackRebasePin } from "../../src/mergeBox.ts";
 import type { MergeBoxWire } from "../../src/github.ts";
 import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
 import type { Account } from "../../src/account/account.ts";
@@ -211,6 +211,54 @@ export const boxJson = (
   lastBox = data as unknown as MergeBoxWire;
   return JSON.stringify({ data });
 };
+
+/** A three-layer stack whose bottom layer (this PR) is one behind trunk. */
+export const stackLayers = (head1: string) =>
+  [1, 2, 3].map((n) => ({
+    position: n,
+    pullRequest: {
+      id: n === 1 ? "PR_smoke1" : `PR_smoke${n}`,
+      number: n,
+      state: "OPEN",
+      isDraft: false,
+      mergeStateStatus: "CLEAN",
+      headRefOid: n === 1 ? head1 : String(n).repeat(40),
+      headRefName: `b${n}`,
+      baseRefName: n === 1 ? "main" : `b${n - 1}`,
+      headRef: { id: `REF_${n}`, name: `b${n}` },
+      mergeQueueEntry: null,
+    },
+  }));
+
+/** The merge box of `stackLayers`' bottom layer. */
+export const stackBox = (head1: string): string =>
+  boxJson(head1, {
+    pr: {
+      stackEntry: { position: 1 },
+      stack: { number: 99, size: 3, baseRefName: "main", entries: { nodes: stackLayers(head1) } },
+    },
+  });
+
+/** The rebase-stack pin of `stackLayers`. */
+export const stackPin = (head1: string): string =>
+  stackRebasePin(
+    stackLayers(head1).map(({ pullRequest: p }) => ({
+      number: p.number,
+      headRefOid: p.headRefOid,
+      baseRefName: p.baseRefName,
+    })),
+  );
+
+/** The `StackLinearity` answer for `stackLayers`: only the bottom layer is behind. */
+export const STACK_ONE_BEHIND = JSON.stringify({
+  data: {
+    repository: {
+      l0: { compare: { behindBy: 1 } },
+      l1: { compare: { behindBy: 0 } },
+      l2: { compare: { behindBy: 0 } },
+    },
+  },
+});
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 export const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;

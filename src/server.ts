@@ -86,6 +86,15 @@ import {
   type AddReviewThreadInput,
 } from "./github.ts";
 import {
+  createIdentityContexts,
+  createSessionBindings,
+  type IdentityContext,
+  sameIdentity,
+  type IdentityContexts,
+  type SessionIdentity,
+  UnknownIdentityError,
+} from "./identityContexts.ts";
+import {
   AccountChangedError,
   AuthAccountChangedError,
   SignedOutError,
@@ -160,6 +169,7 @@ import {
   parsePrRef,
   refKey,
   UnmanagedCloneError,
+  type BoundDeps,
   type PrRef,
   type SessionEntry,
   type ViewerRefreshOutcome,
@@ -200,7 +210,7 @@ import {
   type RabbitHoleDeps,
   type RabbitHoleRequest,
 } from "./rabbitHole.ts";
-import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
+import { createPoller, defaultIntervalMs, type PrStatus, type QueueObservation } from "./poller.ts";
 import type { ObservationHandle } from "./poller/types.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
 import { createMergeOpReconciler, type MergeOpReconciler } from "./mergeOpReconciler.ts";
@@ -2497,6 +2507,11 @@ export interface StartServerOptions {
   connectivity: Connectivity;
   /** Injected GitHub account */
   account?: Account;
+  /**
+   * Identity contexts whose default is `account`; omitted, the server builds them with no
+   * pinned factory (only the default identity).
+   */
+  identities?: IdentityContexts;
   /** Injected device flow manager */
   deviceFlow?: DeviceFlowManager;
 }
@@ -3300,8 +3315,26 @@ let reconcileEpoch = 0;
 let reconciles = new WeakMap<Session, Promise<boolean>>();
 let historyCompletedSessions = new WeakSet<Session>();
 
-export const resetReconciles = (newEpoch = reconcileEpoch + 1): void => {
-  reconcileEpoch = newEpoch;
+/** Deletes the keys `owns` selects from a per-PR controller map or set. */
+const deleteKeys = (
+  keyed: Map<string, unknown> | Set<string>,
+  owns: (key: string) => boolean,
+): void => {
+  for (const key of keyed.keys()) if (owns(key)) keyed.delete(key);
+};
+
+/** A new per-session store holding `from`'s entries for the `kept` sessions alone. */
+const keptFor = <V>(from: WeakMap<Session, V>, kept: Session[]): WeakMap<Session, V> => {
+  const next = new WeakMap<Session, V>();
+  for (const session of kept) {
+    if (from.has(session)) next.set(session, from.get(session)!);
+  }
+  return next;
+};
+
+/** Every reconcile in flight is abandoned; the next request reconciles again. The epoch only moves forward. */
+export const resetReconciles = (): void => {
+  reconcileEpoch += 1;
   reconciles = new WeakMap();
   historyCompletedSessions = new WeakSet();
 };
@@ -3435,11 +3468,11 @@ export const resolveShallowScopes = async (
   dir: string,
   publish: (event: ScopeBaselineChangedEvent) => void,
   onMoved: (session: Session) => void = () => {},
-  deps?: ScopeDeps,
+  depsOf?: (session: Session) => ScopeDeps,
 ): Promise<void> => {
   for (const session of sessions) {
     if (session.dir !== dir) continue;
-    if (await reconcileScopes(session, () => true, publish, deps)) onMoved(session);
+    if (await reconcileScopes(session, () => true, publish, depsOf?.(session))) onMoved(session);
   }
 };
 
@@ -3455,6 +3488,8 @@ const revParamsOf = (url: URL): string[] =>
 const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManager>();
 // oxlint-disable-next-line purr/no-adhoc-state -- registry: server poller test inspection registry
 const serverPollers = new WeakMap<Server, import("./poller.ts").Poller>();
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server identity contexts test inspection registry
+const serverIdentities = new WeakMap<Server, IdentityContexts>();
 
 /** Returns the SessionManager instance for a running server (for test use only). */
 export const sessionsOf = (server: Server): import("./sessions.ts").SessionManager | undefined =>
@@ -3470,6 +3505,41 @@ export type PurrServer = Server & {
 /** Returns the Poller instance for a running server (for test use only). */
 export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
   serverPollers.get(server);
+
+/** Returns the identity contexts a running server serves (for test use only). */
+export const identitiesOf = (server: Server): IdentityContexts | undefined =>
+  serverIdentities.get(server);
+
+/** A running server's session bindings, as tests drive them. */
+export interface SessionIdentitiesHook {
+  identityOf(ref: PrRef): SessionIdentity;
+  /** The binding alone (no viewer drop, no session drop): reproduces a race's outcome. */
+  bind(ref: PrRef, identity: SessionIdentity): void;
+  rebind(ref: PrRef, identity: SessionIdentity): Promise<void>;
+}
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server session bindings test inspection registry
+const serverSessionIdentities = new WeakMap<Server, SessionIdentitiesHook>();
+
+/** Returns a running server's session bindings (for test use only; production binds "default"). */
+export const sessionIdentitiesOf = (server: Server): SessionIdentitiesHook | undefined =>
+  serverSessionIdentities.get(server);
+
+/** A running server's per-PR controller state, keyed by `refKey` (or `refKey@commit`), as tests inspect it. */
+export interface ServerControllersHook {
+  boundedAckTokens: Map<string, string>;
+  lastCompletedFingerprints: Map<string, string>;
+  reviewRefreshFailing: Set<string>;
+  rollupRefreshFailing: Set<string>;
+  inFlightReviewRefreshes: Map<string, Promise<void>>;
+  /** Keyed by `owner/repo#n`: writes parked behind the PR's pending-review lock. */
+  pendingReviewWaiters: ReadonlyMap<string, ReadonlySet<unknown>>;
+}
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server controller test inspection registry
+const serverControllerHooks = new WeakMap<Server, ServerControllersHook>();
+
+/** Returns a running server's per-PR controller state (for test use only). */
+export const serverControllersOf = (server: Server): ServerControllersHook | undefined =>
+  serverControllerHooks.get(server);
 
 const runWithOp = async <T extends { committed: number }>(
   op: { ops: OperationRegistry; id: string } | undefined,
@@ -3565,12 +3635,12 @@ export const routeScopeOf = (req: { method?: string }, url: URL): RouteScope => 
  * Streaming responses (SSE events, NDJSON line history) commit their headers upfront,
  * so they are stamped once at initial writeHead.
  */
-const stampAccountRevision = (res: ServerResponse, acct: Account): void => {
-  res.setHeader("X-Purr-Account", acct.revision());
+const stampAccountRevision = (res: ServerResponse, accountOf: () => Account): void => {
+  res.setHeader("X-Purr-Account", accountOf().revision());
   const origWriteHead = res.writeHead.bind(res);
   // oxlint-disable-next-line typescript/no-explicit-any
   res.writeHead = function (this: ServerResponse, ...args: any[]) {
-    res.setHeader("X-Purr-Account", acct.revision());
+    res.setHeader("X-Purr-Account", accountOf().revision());
     return Reflect.apply(origWriteHead, this, args);
   } as typeof res.writeHead;
 };
@@ -3850,6 +3920,25 @@ export const triggerViewerRefresh = (
   );
 };
 
+/**
+ * The PR a per-PR controller key names. Keys are `refKey`, `prKeyOf` or the pending-review
+ * lock's `owner/repo#n`, or `refKey@commit`.
+ */
+const refOfControllerKey = (key: string): PrRef => refOfPrKey(key.split("@", 1)[0]!);
+
+/** A session-cache write as `account` is now: its principal and generation. */
+const cacheWriteContext = (
+  account: Account,
+  viewerStale: boolean,
+): sessionCache.SessionWriteContext => {
+  const state = account.state();
+  return {
+    principal: state.kind === "signed-in" ? state.principal : null,
+    generation: account.generation(),
+    viewerStale,
+  };
+};
+
 export const startServer = async ({
   initial,
   launchTarget,
@@ -3878,16 +3967,38 @@ export const startServer = async ({
   github: unadmittedRootGithub,
   connectivity,
   account: explicitAccount,
+  identities: explicitIdentities,
   deviceFlow: explicitDeviceFlow,
 }: StartServerOptions): Promise<PurrServer> => {
+  const account = explicitAccount ?? unadmittedRootGithub.account;
+  if (explicitIdentities && explicitIdentities.default.account !== account) {
+    throw new Error("identity contexts must be built over the server's account");
+  }
   const serverDisposerScope = createDisposerScope();
   if (unadmittedRootGithub.scope) {
     serverDisposerScope.add(() => unadmittedRootGithub.scope?.dispose());
   }
+  const identities =
+    explicitIdentities ??
+    createIdentityContexts({
+      default: { account, github: unadmittedRootGithub, scope: serverDisposerScope },
+    });
+  const bindings = createSessionBindings(identities);
+  /**
+   * `ref`'s context, or null when its identity was removed: the one place a removed
+   * identity is recognised. Each caller says what a removed identity means for it.
+   */
+  const contextOrNull = (ref: PrRef): IdentityContext | null => {
+    try {
+      return bindings.contextOf(ref);
+    } catch (error) {
+      if (error instanceof UnknownIdentityError) return null;
+      throw error;
+    }
+  };
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
-  const account = explicitAccount ?? unadmittedRootGithub.account;
   /** What Settings → Privacy shows: the heartbeat's payload, with this account's username. */
   const usagePayloadNow = (): UsagePayload =>
     getUsagePayload(process.env, accountIdentity(account));
@@ -3900,31 +4011,134 @@ export const startServer = async ({
     account,
     scope: serverDisposerScope,
   });
-  const pendingDiscards = dispatch.pendingDiscards;
-  const mergesInFlight = dispatch.mergesInFlight;
-  const { sharedReviews, viewerReviews } = dispatch;
-  const reviewCaches: ReviewCaches = { sharedReviews, viewerReviews };
-  const rememberReview = (ref: PrRef, payload: ReviewPayload): void => {
-    const { shared, viewer } = splitReviewPayload(payload);
-    sharedReviews.put(refKey(ref), { kind: "ok", value: shared });
-    viewerReviews.put(refKey(ref), { kind: "ok", value: viewer });
+  // Shared answers exist once, in the default dispatch's shared part; each identity context
+  // has its own viewer dispatch (spec §5.1).
+  const { shared: sharedDispatch } = dispatch;
+  const perIdentity = createWeakOwnerMemo((ctx: IdentityContext) => {
+    const identityDispatch = getOrCreateAppDispatch(ctx.github, connectivity, {
+      account: ctx.account,
+      scope: ctx.scope,
+      shared: sharedDispatch,
+    });
+    // The default context's dispatch is stopped with the server below; a pinned one also
+    // when its context retires.
+    if (identityDispatch !== dispatch) {
+      serverDisposerScope.add(() => identityDispatch.stop());
+      ctx.scope.add(() => identityDispatch.stop());
+    }
+    return {
+      dispatch: identityDispatch,
+      scopeDeps: createScopeDeps({ connectivity, account: ctx.account, scope: ctx.scope }),
+    };
+  });
+  /**
+   * The context a session belongs to: its account's, else the default (hand-built test
+   * sessions carry an account of their own; sessions the server builds always carry a context's).
+   */
+  const ctxOf = (session: Session): IdentityContext =>
+    identities.forAccount(session.account) ?? identities.default;
+  /** What a session is served as: its context, with that context's dispatch and scope deps. */
+  const servedAs = (session: Session) => {
+    const ctx = ctxOf(session);
+    return { ctx, ...perIdentity(ctx) };
   };
-  const viewedSyncInstance = dispatch.viewedSync;
-  const baseChangeDeps = dispatch.baseChangeDeps;
-  const scopeDeps = createScopeDeps({ connectivity, account, scope: serverDisposerScope });
+  /**
+   * Runs `run` on ctx's client. For a pinned ctx, throws AccountChangedError if its
+   * generation moved before `run` settled. For the default ctx it is `run(ctx.github)`:
+   * the poller's and reconciler's own currency already drop those answers silently.
+   */
+  const fencedAs = <T>(ctx: IdentityContext, run: (gh: GitHub) => Promise<T>): Promise<T> => {
+    if (ctx === identities.default) return run(ctx.github);
+    const generation = ctx.account.generation();
+    return run(ctx.github).then((value) => {
+      if (ctx.account.generation() !== generation) throw new AccountChangedError("account changed");
+      return value;
+    });
+  };
+  /**
+   * A write's lease is still current for the account of the session serving it: the
+   * identity it was admitted as (spec §8.3; admission refuses another identity's session).
+   */
+  const requireCurrent = ({ session }: Pick<SessionEntry, "session">, lease: Lease): void => {
+    if (!ctxOf(session).account.isCurrent(lease)) throw new AccountChangedError("account changed");
+  };
+
+  /**
+   * Attaches `attach` to every pinned context, those built already and those built later;
+   * what it returns runs when the context retires or the server closes. (The default
+   * context's attachments are made where they always were.)
+   */
+  const eachPinnedContext = (attach: (ctx: IdentityContext) => () => void): void => {
+    const attachTo = (ctx: IdentityContext): void => {
+      if (ctx === identities.default) return;
+      const detach = attach(ctx);
+      ctx.scope.add(detach);
+      serverDisposerScope.add(detach);
+    };
+    for (const ctx of identities.live()) attachTo(ctx);
+    serverDisposerScope.add(identities.onCreated(attachTo));
+  };
+  /** The open sessions served as `ctx`. */
+  const openEntriesOf = (ctx: IdentityContext): { ref: PrRef; entry: SessionEntry }[] =>
+    sessions.openRefs().flatMap((ref) => {
+      const entry = sessions.peekEntry(ref);
+      return entry && ctxOf(entry.session) === ctx ? [{ ref, entry }] : [];
+    });
+  /**
+   * Other contexts' open sessions. A per-session store the default's account change resets
+   * is replaced outright, as it always was (sessions no longer open included), keeping what
+   * these hold.
+   */
+  const openSessionsBesides = (ctx: IdentityContext): Session[] =>
+    sessions.openRefs().flatMap((ref) => {
+      const entry = sessions.peekEntry(ref);
+      return entry && ctxOf(entry.session) !== ctx ? [entry.session] : [];
+    });
+  /** The identity a per-PR controller key belongs to: its PR's binding. */
+  const identityOfKey = (key: string): SessionIdentity =>
+    bindings.identityOf(refOfControllerKey(key));
+  /** The scope deps a session's since/commit scopes resolve with: its identity's. */
+  const scopeDepsOf = (session: Session): ScopeDeps => servedAs(session).scopeDeps;
+  /** What a context supplies to a session bound to it. */
+  const boundDepsOf = (ctx: IdentityContext): BoundDeps => {
+    const { dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = perIdentity(ctx);
+    return {
+      account: ctx.account,
+      github: ctx.github,
+      viewedSync: ctxDispatch.viewedSync,
+      baseChangeDeps: ctxDispatch.baseChangeDeps,
+      scopeDeps: ctxScopeDeps,
+    };
+  };
+  const mergesInFlight = dispatch.mergesInFlight;
+  const { sharedReviews } = dispatch;
+  /** A PR's viewer review goes from every identity's cache. */
+  const forgetViewerReviews = (ref: PrRef): void => {
+    for (const ctx of identities.live())
+      perIdentity(ctx).dispatch.viewerReviews.delete(refKey(ref));
+  };
+  /** The shared part goes to the one shared cache; the viewer part to the session identity's. */
+  const rememberReview = (session: Session, ref: PrRef, payload: ReviewPayload): void => {
+    const { dispatch: reviews } = servedAs(session);
+    const { shared, viewer } = splitReviewPayload(payload);
+    reviews.sharedReviews.put(refKey(ref), { kind: "ok", value: shared });
+    reviews.viewerReviews.put(refKey(ref), { kind: "ok", value: viewer });
+  };
   const requireOnline = (): void => {
     if (!connectivity.isOnline()) throw new OfflineError();
   };
-  const getReviewPayload = (s: Session, reconcile = false) =>
-    reviewPayload(s, reconcile, {
-      github: unadmittedRootGithub,
+  const getReviewPayload = (s: Session, reconcile = false) => {
+    const { ctx, dispatch: served } = servedAs(s);
+    return reviewPayload(s, reconcile, {
+      github: ctx.github,
       connectivity,
-      reviews: reviewCaches,
-      pendingDiscards,
+      reviews: served,
+      pendingDiscards: served.pendingDiscards,
       mergeOutbox: false,
     });
+  };
   const getOfflineReviewPayload = (entry: SessionEntry) =>
-    offlineReviewPayload(entry.session, reviewCaches, entry.reviewPayload);
+    offlineReviewPayload(entry.session, servedAs(entry.session).dispatch, entry.reviewPayload);
   const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload) => {
     const state = (entry.session.account ?? account).state();
     return outbox.mergeOutbox(
@@ -4008,9 +4222,9 @@ export const startServer = async ({
       base: session.base,
       has: (oid: string): boolean => {
         if (session.pr.commits.some((commit) => commit.oid === oid)) return true;
-        scopeRevs ??= knownScopeRevs(session, scopeDeps);
+        scopeRevs ??= knownScopeRevs(session, scopeDepsOf(session));
         if (scopeRevs.has(oid)) return true;
-        resolvedScopes ??= resolvedScopesOf(session, scopeDeps);
+        resolvedScopes ??= resolvedScopesOf(session, scopeDepsOf(session));
         return resolvedScopes.some((r) => r.left === oid || r.right === oid);
       },
     };
@@ -4025,7 +4239,7 @@ export const startServer = async ({
     const priority: HighlightPriority =
       url.searchParams.get("priority") === "background" ? "background" : "foreground";
     if (session) {
-      await ensureScopeRevs(session, [rev], scopeDeps);
+      await ensureScopeRevs(session, [rev], scopeDepsOf(session));
       rememberSessionShapes(session);
     }
     let side: HighlightPayload | null | undefined;
@@ -4053,7 +4267,7 @@ export const startServer = async ({
       await ensureScopeRevs(
         session,
         rawSides.map((s) => s.rev),
-        scopeDeps,
+        scopeDepsOf(session),
       );
       rememberSessionShapes(session);
     }
@@ -4367,7 +4581,7 @@ export const startServer = async ({
       resolvedRev =
         (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
     } else {
-      await ensureScopeRevs(session, [rawRev], scopeDeps);
+      await ensureScopeRevs(session, [rawRev], scopeDepsOf(session));
       const prCommits = await prCommitRefsOf(session);
       if (
         isPrRev(
@@ -4464,7 +4678,7 @@ export const startServer = async ({
       resolvedRev =
         (await git.resolveRev(resolvedScopeValue.left, session.dir)) ?? resolvedScopeValue.left;
     } else {
-      await ensureScopeRevs(session, [rawRev], scopeDeps);
+      await ensureScopeRevs(session, [rawRev], scopeDepsOf(session));
       const prCommits = await prCommitRefsOf(session);
       if (
         isPrRev(
@@ -4753,18 +4967,14 @@ export const startServer = async ({
         ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
         ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
         ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
-        github: unadmittedRootGithub,
-        account,
         scope: serverDisposerScope,
         connectivity,
-        viewedSync: viewedSyncInstance,
-        baseChangeDeps,
-        scopeDeps,
+        boundTo: (ref) => boundDepsOf(bindings.contextOf(ref)),
       }),
     useSessionCache
       ? {
           load: (ref, ledger, acct) => {
-            const effectiveAccount = acct ?? account;
+            const effectiveAccount = acct ?? bindings.contextOf(ref).account;
             return sessionCache.loadSession(ref, ledger, effectiveAccount, {
               ...sessionCache.defaultSessionCacheDeps,
               owner: { scope: serverDisposerScope, account: effectiveAccount },
@@ -4775,46 +4985,45 @@ export const startServer = async ({
               ref,
               s,
               undefined,
-              account.host().host,
-              { ...sessionCache.defaultSessionCacheDeps, account },
+              s.account.host().host,
+              { ...sessionCache.defaultSessionCacheDeps, account: s.account },
               ctx,
             ),
-          delete: (ref) => sessionCache.deleteSession(ref, account.host().host),
+          // Every identity serves one host: a removed identity's binding still deletes.
+          delete: (ref) => sessionCache.deleteSession(ref, identities.default.account.host().host),
         }
       : undefined,
     owners,
-    {
-      github: unadmittedRootGithub,
+    (ref) => ({
+      ...boundDepsOf(bindings.contextOf(ref)),
       connectivity,
-      viewedSync: viewedSyncInstance,
-      baseChangeDeps,
-      scopeDeps,
-      account,
       scope: serverDisposerScope,
-    },
+    }),
     (ref, session, stillCurrent, refillChecks) =>
       onBackgroundRebuild?.(ref, session, stillCurrent, refillChecks),
   );
-  const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) =>
-    refreshViewerState(ref, entry, {
-      account,
+  const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) => {
+    const { ctx, dispatch: ctxDispatch, scopeDeps: ctxScopeDeps } = servedAs(entry.session);
+    return refreshViewerState(ref, entry, {
+      account: ctx.account,
       connectivity,
-      github: unadmittedRootGithub,
-      baseChangeDeps,
-      scopeDeps,
+      github: ctx.github,
+      baseChangeDeps: ctxDispatch.baseChangeDeps,
+      scopeDeps: ctxScopeDeps,
       serverDisposerScope,
       useSessionCache,
       sessions,
       getReviewPayload,
-      onReviewAdopted: (_session, payload) => rememberReview(ref, payload),
+      onReviewAdopted: (session, payload) => rememberReview(session, ref, payload),
     });
+  };
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
   const stopOwnerReleases = owners.onRelease((ledger) => {
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
     const ref: PrRef = { owner, repo, number: ledger.number };
     sessions.drop(ref);
-    viewerReviews.delete(refKey(ref));
+    forgetViewerReviews(ref);
   });
   const stopOwnerAcquires = owners.onAcquire((ledger) => {
     const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
@@ -4861,6 +5070,7 @@ export const startServer = async ({
     body: unknown,
     route: string,
   ): Promise<RequestScopes> => {
+    const { ctx, scopeDeps } = servedAs(session);
     try {
       if (await reconcileScopes(session, historyComplete, publishScopeChanged, scopeDeps))
         sessions.invalidateViews(ref);
@@ -4871,7 +5081,7 @@ export const startServer = async ({
       );
     }
     const params = routeScopeParams(route);
-    await ensureScopesForRequest(session, url, body, params, scopeDeps, unadmittedRootGithub);
+    await ensureScopesForRequest(session, url, body, params, scopeDeps, ctx.github);
     await ensureScopeRevs(session, revParamsOf(url), scopeDeps);
     // The changed-since signal maps each group into its since view, which
     // must be resolved before a handler reads the signal.
@@ -4894,7 +5104,7 @@ export const startServer = async ({
       dir,
       publishScopeChanged,
       onMoved,
-      scopeDeps,
+      scopeDepsOf,
     ).catch((error: unknown) => {
       console.error(
         `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -4943,15 +5153,30 @@ export const startServer = async ({
   let carryOverSeen = new WeakSet<Session>();
   /** Per clone, the carry-over queued or running there: one at a time per clone. */
   const carryOverLanes = new Map<string, Promise<void>>();
-  /** Per head and ref, tracks whether retryFetch was started in the current account generation. */
+  /** Per account, ref and head: the account generation a retryFetch was last started in. */
   const fetchRetried = new Map<string, number>();
 
+  /** An account change has its identity's sessions scanned again. */
+  const resetCarryOver = (ctx: IdentityContext): void => {
+    if (ctx === identities.default) {
+      const kept = openSessionsBesides(ctx).filter((session) => carryOverSeen.has(session));
+      carryOverSeen = new WeakSet<Session>(kept);
+      return;
+    }
+    for (const { entry } of openEntriesOf(ctx)) carryOverSeen.delete(entry.session);
+  };
   registerAccountScoped(account, serverDisposerScope, {
     name: "carry-over",
-    reset(_generation: number): void {
-      carryOverSeen = new WeakSet<Session>();
+    reset(): void {
+      resetCarryOver(identities.default);
     },
   });
+  eachPinnedContext((ctx) =>
+    registerAccountScoped(ctx.account, serverDisposerScope, {
+      name: "carry-over",
+      reset: () => resetCarryOver(ctx),
+    }),
+  );
 
   /** Whether `session` is still the one `ref` serves: a rebuild replaces it. */
   const isLiveSession = (ref: PrRef, session: Session): boolean =>
@@ -4990,8 +5215,9 @@ export const startServer = async ({
     if (session.commitsPaging) return;
     const plan = await planCarryOver(session, env);
     if (plan === null || session.commitsPaging || !isLiveSession(ref, session)) return;
+    const { account: ctxAccount } = ctxOf(session);
     const result = await applyCarryOver(session, plan, {
-      stillCurrent: () => account.generation() === gen,
+      stillCurrent: () => ctxAccount.generation() === gen,
     });
     if (!result.changed) return;
     pushImplicitViewed(session, ref, result.headChanges);
@@ -5013,13 +5239,14 @@ export const startServer = async ({
     carryOverSeen.add(session);
     const dir = session.dir;
     if (!dir) return;
-    const key = `${refKey(ref)}\u0000${session.head}`;
+    const { account: ctxAccount } = ctxOf(session);
+    const key = `${ctxAccount.key()}\u0000${refKey(ref)}\u0000${session.head}`;
     const online = connectivity.isOnline();
-    const retryFetch = online && fetchRetried.get(key) !== account.generation();
+    const retryFetch = online && fetchRetried.get(key) !== ctxAccount.generation();
     if (retryFetch) {
-      fetchRetried.set(key, account.generation());
+      fetchRetried.set(key, ctxAccount.generation());
     }
-    const gen = account.generation();
+    const gen = ctxAccount.generation();
     const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
       .then(async () => {
@@ -5070,12 +5297,13 @@ export const startServer = async ({
     stillCurrent: () => boolean,
     force = false,
   ): Promise<void> => {
-    const gen = account.generation();
+    const { account: ctxAccount, github: ctxGithub } = ctxOf(session);
+    const gen = ctxAccount.generation();
     // Every other commit: its rollup was read when the session was built, so a
     // run still going then (a previous head's CI, right after a push) would
     // never be seen. Re-read — one call — only while such a run exists.
     const oldChecks = session.commitChecks;
-    const currentChecks = review.validCommitChecks(session, account.generation());
+    const currentChecks = review.validCommitChecks(session, ctxAccount.generation());
     if (
       !force &&
       (session.commitChecksPaging ||
@@ -5085,10 +5313,7 @@ export const startServer = async ({
     }
     try {
       const oldMap = currentChecks;
-      const freshMap = await unadmittedRootGithub.commitChecksRollups(
-        session.repo,
-        session.pr.number,
-      );
+      const freshMap = await ctxGithub.commitChecksRollups(session.repo, session.pr.number);
       if (!stillCurrent() || session.commitChecks !== oldChecks) {
         return;
       }
@@ -5131,12 +5356,12 @@ export const startServer = async ({
     annotationRollupFor(commit, {
       polled: polledOverride ?? poller.checks(ref),
       isHead: commit === target.head,
-      ownRollup: review.validCommitChecks(target, account.generation())?.get(commit),
+      ownRollup: review.validCommitChecks(target, ctxOf(target).account.generation())?.get(commit),
       sessionHeadRollup: target.pr.statusCheckRollup,
     });
 
-  const fetchCommitAnnotations = async (repo: string, commit: string) => {
-    const { suites, drain } = await unadmittedRootGithub.checkAnnotationsFor(repo, commit);
+  const fetchCommitAnnotations = async (session: Session, commit: string) => {
+    const { suites, drain } = await ctxOf(session).github.checkAnnotationsFor(session.repo, commit);
     const firstPage = mapCheckSuites(commit, suites);
     if (!drain) return firstPage;
     return {
@@ -5146,14 +5371,15 @@ export const startServer = async ({
   };
   onBackgroundRebuild = (ref, session, stillCurrent, refillChecks = true) => {
     if (refillChecks) void refillCommitChecks(ref, session, stillCurrent, true);
+    const { ctx, dispatch: served, scopeDeps: servedScopeDeps } = servedAs(session);
     void (async () => {
       const installed = await review.refreshLastReviewAfterSwap(
         session,
         {
-          github: unadmittedRootGithub,
+          github: ctx.github,
           connectivity,
-          baseChangeDeps,
-          scopeDeps,
+          baseChangeDeps: served.baseChangeDeps,
+          scopeDeps: servedScopeDeps,
           scope: serverDisposerScope,
         },
         stillCurrent,
@@ -5168,14 +5394,14 @@ export const startServer = async ({
 
   const prefetchHead = createHeadPrefetch({
     sessionFor: (ref) => sessions.peek(ref),
-    generation: () => account.generation(),
+    generation: (session) => ctxOf(session).account.generation(),
     fetch: async (session, head, stillCurrent) => {
       await git.fetchPullRequest(
         { ...session.pr, headRefOid: head },
         {
           dir: session.dir,
           managed: session.clone?.managed ?? false,
-          account,
+          account: ctxOf(session).account,
           scope: serverDisposerScope,
           background: true,
           forceFetch: true,
@@ -5195,12 +5421,16 @@ export const startServer = async ({
     // §3.9): a running one holds the PR's MERGED transition; one that merged
     // recently with the same commit makes the transition the user's own.
     ownMergeState: (ref) => mergeService.ownMergeState(ref),
+    // Status and queue reads go as the identity each PR is bound to; the identity tier
+    // above stays on the default (a global consumer).
     fetchStatus: async (ref) => {
       const session = sessions.peek(ref);
-      const status = await unadmittedRootGithub.pullRequestStatusFor(
-        `${ref.owner}/${ref.repo}`,
-        ref.number,
-        session ? { expectedPrId: session.pr.id } : undefined,
+      const status = await fencedAs(bindings.contextOf(ref), (gh) =>
+        gh.pullRequestStatusFor(
+          `${ref.owner}/${ref.repo}`,
+          ref.number,
+          session ? { expectedPrId: session.pr.id } : undefined,
+        ),
       );
       return pollObservationFrom(status);
     },
@@ -5220,7 +5450,14 @@ export const startServer = async ({
 
       const session = sessions.peek(ref);
       if (session) {
-        const sessionStillCurrent = () => stillCurrent() && sessions.peek(ref) === session;
+        // What this poll reads for the session is stored only while its identity stays in the
+        // generation it began in (the poller's own currency follows the default's).
+        const { account: sessionAccount } = ctxOf(session);
+        const sessionGeneration = sessionAccount.generation();
+        const sessionStillCurrent = () =>
+          stillCurrent() &&
+          sessions.peek(ref) === session &&
+          sessionAccount.generation() === sessionGeneration;
         await refillCommitChecks(ref, session, sessionStillCurrent);
         if (stillCurrent()) {
           await sessions.retryCommitsDrain(ref);
@@ -5232,7 +5469,7 @@ export const startServer = async ({
         await annotationsCache.retryFailed(ref, {
           stillCurrent: sessionStillCurrent,
           checksForCommit: (commit) => checksForCommit(ref, session, commit, polledOverride),
-          fetcher: (commit) => fetchCommitAnnotations(session.repo, commit),
+          fetcher: (commit) => fetchCommitAnnotations(session, commit),
           onSettled: (commit) =>
             eventBroker.publishCheckAnnotationsUpdated({
               owner: ref.owner,
@@ -5247,10 +5484,45 @@ export const startServer = async ({
     },
     // The merge queue's state, for every watched PR in one batch per tick, and
     // whether each PR's effective target has a queue (async-merge spec §3.10).
-    fetchQueueStatus: (refs, signal) =>
-      unadmittedRootGithub.mergeQueueStatusFor(refs, signal === undefined ? {} : { signal }),
+    // One batch per identity, each keeping the input order: one identity's failed batch
+    // leaves only its own PRs unread, and the read fails only when every batch does.
+    fetchQueueStatus: async (refs, signal) => {
+      const options = signal === undefined ? {} : { signal };
+      const groups = new Map<IdentityContext, PrRef[]>();
+      let unbound: { error: unknown } | undefined;
+      for (const ref of refs) {
+        let ctx: IdentityContext;
+        try {
+          ctx = bindings.contextOf(ref);
+        } catch (error) {
+          // A removed identity's PR: unread, as a failed batch's PRs are.
+          unbound ??= { error };
+          continue;
+        }
+        const group = groups.get(ctx);
+        if (group) group.push(ref);
+        else groups.set(ctx, [ref]);
+      }
+      const settled = await Promise.allSettled([
+        ...[...groups].map(([ctx, group]) =>
+          fencedAs(ctx, (gh) => gh.mergeQueueStatusFor(group, options)),
+        ),
+        ...(unbound ? [Promise.reject(unbound.error)] : []),
+      ]);
+      const answers = new Map<string, QueueObservation>();
+      for (const result of settled) {
+        if (result.status === "fulfilled") {
+          for (const [key, status] of result.value) answers.set(key, status);
+        }
+      }
+      const fulfilled = settled.some((result) => result.status === "fulfilled");
+      if (!fulfilled && settled[0]?.status === "rejected") throw settled[0].reason;
+      return answers;
+    },
     queueExists: (ref, branch) =>
-      unadmittedRootGithub.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
+      fencedAs(bindings.contextOf(ref), (gh) =>
+        gh.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
+      ),
     onDiff: async (ref, stillCurrent) => {
       if (!stillCurrent()) return;
       // `GET status` compares `updatedAt` with the session's baseline, so this
@@ -5284,7 +5556,9 @@ export const startServer = async ({
       }
       if (entry.viewerStale) {
         if (!stillCurrent()) return;
-        triggerViewerRefresh(ref, entry, account, (r, e) => refreshViewerStateForEntry(r, e));
+        triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
+          refreshViewerStateForEntry(r, e),
+        );
       }
     },
   });
@@ -5295,10 +5569,16 @@ export const startServer = async ({
   const mergeOps = createMergeOpReconciler({
     store: mergeOpStore,
     watched: () => poller.watched(),
-    getResult: (target, uuid, timeoutMs) =>
-      unadmittedRootGithub.mergeAsyncResult(target, uuid, { timeoutMs }),
-    refreshLayers: (nodeIds, timeoutMs) =>
-      unadmittedRootGithub.mergeLayersFor(nodeIds, { timeoutMs }),
+    // An observation reads as the PR's current binding (not necessarily the identity that
+    // started the merge); the records themselves are shared files, fenced on the default.
+    getResult: async (observed, target, uuid, timeoutMs) =>
+      await fencedAs(bindings.contextOf(refOfPrKey(observed)), (gh) =>
+        gh.mergeAsyncResult(target, uuid, { timeoutMs }),
+      ),
+    refreshLayers: async (observed, nodeIds, timeoutMs) =>
+      await fencedAs(bindings.contextOf(refOfPrKey(observed)), (gh) =>
+        gh.mergeLayersFor(nodeIds, { timeoutMs }),
+      ),
     publish: (view) => {
       eventBroker.broadcast("merge-operation", view);
       // A settled own merge decides any MERGED transition the poller is holding.
@@ -5326,8 +5606,9 @@ export const startServer = async ({
     expectedRevision?: number,
   ): Promise<{ epoch: number; revision: number }> => {
     const ledger = session.ledger;
+    const { account: ctxAccount } = ctxOf(session);
     for (;;) {
-      if (account.generation() !== generation) throw new AccountChangedError("account changed");
+      if (ctxAccount.generation() !== generation) throw new AccountChangedError("account changed");
       if (expectedRevision !== undefined && ledger.revision !== expectedRevision) {
         return { epoch: ledger.epoch, revision: expectedRevision };
       }
@@ -5336,12 +5617,12 @@ export const startServer = async ({
         const result = await ledger.publish({
           expectCurrent: current,
           ...(expectedRevision !== undefined ? { expectRevision: expectedRevision } : {}),
-          stillCurrent: () => account.generation() === generation,
+          stillCurrent: () => ctxAccount.generation() === generation,
           install: () => {
             current.pr.body = body;
           },
         });
-        if (result.abandoned || account.generation() !== generation)
+        if (result.abandoned || ctxAccount.generation() !== generation)
           throw new AccountChangedError("account changed");
         if (result.moved) {
           if (expectedRevision !== undefined)
@@ -5351,20 +5632,14 @@ export const startServer = async ({
       }
       const stamp = { epoch: ledger.epoch, revision: ledger.revision };
       if (useSessionCache) {
-        const curState = account.state();
-        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
         const entry = sessions.peekEntry(ref);
         sessionCache.saveSession(
           ref,
           current,
           undefined,
-          account.host().host,
-          { ...sessionCache.defaultSessionCacheDeps, account },
-          {
-            principal: curPrincipal,
-            generation: account.generation(),
-            viewerStale: Boolean(entry?.viewerStale),
-          },
+          ctxAccount.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
+          cacheWriteContext(ctxAccount, Boolean(entry?.viewerStale)),
         );
       }
       return stamp;
@@ -5410,7 +5685,8 @@ export const startServer = async ({
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
-      const status = await unadmittedRootGithub.pullRequestStatusFor(
+      const reads = bindings.contextOf(ref).github;
+      const status = await reads.pullRequestStatusFor(
         `${ref.owner}/${ref.repo}`,
         ref.number,
         session ? { expectedPrId: session.pr.id } : undefined,
@@ -5434,7 +5710,10 @@ export const startServer = async ({
   const boundedAckTokens = new Map<string, string>();
   const acknowledgeOwnUpdateBounded = async (ref: PrRef): Promise<void> => {
     const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
-    const token = `${account.generation()}:${++nextAckSeq}`;
+    // A removed identity has nothing to acknowledge: the sequence alone keeps the token unique.
+    const ackAccount = contextOrNull(ref)?.account;
+    const tag = ackAccount ? `${ackAccount.key()}:${ackAccount.generation()}` : "";
+    const token = `${tag}:${++nextAckSeq}`;
     boundedAckTokens.set(key, token);
     let timedOut = false;
     const timeout = realDelay(mergeAckTimeoutMs).then(() => {
@@ -5459,6 +5738,7 @@ export const startServer = async ({
     const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
+      const reads = bindings.contextOf(ref).github;
       const target = `${ref.owner}/${ref.repo}`;
       const prOpts = session ? { expectedPrId: session.pr.id } : undefined;
       const started = now();
@@ -5468,7 +5748,7 @@ export const startServer = async ({
           : started + mergeAckTimeoutMs;
       let lastStatus: PullRequestStatus | null = null;
       while (true) {
-        lastStatus = await unadmittedRootGithub.pullRequestStatusFor(target, ref.number, prOpts);
+        lastStatus = await reads.pullRequestStatusFor(target, ref.number, prOpts);
         if (lastStatus.headRefOid !== fromOid) break;
         if (now() >= timeoutDeadline) break;
         await sleep(1000);
@@ -5489,20 +5769,25 @@ export const startServer = async ({
    * Reads only the branch tip, `headRefOidFor`, polling about once a second.
    */
   const waitForRefMove = async (
+    session: Session,
     refId: string,
     fromOid: string,
     deadline: number,
   ): Promise<string | null> => {
+    // The identity the cascade was admitted as, even if the PR's binding has moved since.
+    const ctx = ctxOf(session);
     const started = now();
     const timeoutDeadline = Math.min(deadline, started + mergeAckTimeoutMs);
     while (true) {
       try {
-        const currentOid = await unadmittedRootGithub.headRefOidFor(refId);
+        const currentOid = await ctx.github.headRefOidFor(refId);
         if (currentOid !== null && currentOid !== fromOid) return currentOid;
       } catch (error) {
-        // A changed account ends the cascade now; anything else is a missed
-        // read, and the next one may answer.
+        // A changed account ends the cascade now, and so does a removed identity (its
+        // context retired, like a ref bound to a removed user at admission); anything else
+        // is a missed read, and the next one may answer.
         if (error instanceof AccountChangedError) throw error;
+        if (!identities.isLive(ctx)) throw new AccountChangedError("account changed");
       }
       if (now() >= timeoutDeadline) return null;
       await sleep(1000);
@@ -5533,14 +5818,15 @@ export const startServer = async ({
     }
   };
 
-  const checksWriteStamp = (ref: PrRef, lease: Lease) => {
-    if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+  /** After a reviewer write: its lease is checked against the session it was admitted for. */
+  const checksWriteStamp = (ref: PrRef, session: Session, lease: Lease) => {
+    requireCurrent({ session }, lease);
     const handle = poller.beginObservation(ref);
     return { epoch: handle.epoch, revision: handle.seq };
   };
 
   mergeService = createMergeService({
-    github: unadmittedRootGithub,
+    githubFor: (ref) => bindings.contextOf(ref).github,
     poller,
     sessions,
     mergeOpStore,
@@ -5577,8 +5863,8 @@ export const startServer = async ({
     skipIfAlreadyPushed?: boolean,
   ): void => {
     if (changes.length === 0) return;
-    viewedSyncInstance
-      .queueViewedChanges(refKey(ref), session.pr.id, changes, {
+    servedAs(session)
+      .dispatch.viewedSync.queueViewedChanges(refKey(ref), session.pr.id, changes, {
         sessionHeadOid: session.pr.headRefOid,
         fetchHeadOid: () => poller.currentHeadOid(ref),
         ...(skipIfAlreadyPushed ? { skipIfAlreadyPushed } : {}),
@@ -5716,7 +6002,7 @@ export const startServer = async ({
   const mentionable = createMentionableProvider<Session>({
     key: (session) => `${session.repo}#${session.pr.number}`,
     participants: (s) => mentionParticipants(s, getReviewPayload),
-    remote: (session, query) => unadmittedRootGithub.listMentionableUsers(session.repo, query),
+    remote: (session, query) => ctxOf(session).github.listMentionableUsers(session.repo, query),
     // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
     // offered, since neither `mentionParticipants` (only sees bots that have
     // ALREADY acted on this PR) nor `listMentionableUsers` (GitHub's own
@@ -5724,6 +6010,7 @@ export const startServer = async ({
     // can ever surface one that hasn't. See `src/wellKnownBots.ts`.
     alwaysAvailable: loadWellKnownBots,
     account,
+    accountOf: (session) => ctxOf(session).account,
     scope: serverDisposerScope,
   });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
@@ -5825,10 +6112,16 @@ export const startServer = async ({
   }
   const pendingReviewWaiters = new Map<string, Set<ParkedLockWaiter>>();
   const pendingReviewLocks = new Map<string, Promise<unknown>>();
-  let reviewLockEpoch = 0;
+  /** Per account (`Account.key()`): bumped by its reset, so a write parked across it is refused. */
+  const reviewLockEpochs = new Map<string, number>();
 
   const withPendingReviewLock = <T>(key: string, run: () => Promise<T>): Promise<T> => {
-    const epochAtStart = reviewLockEpoch;
+    // A removed identity's write is refused: there is no account left to write as.
+    const lockCtx = contextOrNull(refOfPrKey(key));
+    if (!lockCtx) return Promise.reject(new UnknownIdentityError());
+    const epochKey = lockCtx.account.key();
+    const epochOf = (): number => reviewLockEpochs.get(epochKey) ?? 0;
+    const epochAtStart = epochOf();
     const previous = pendingReviewLocks.get(key) ?? Promise.resolve();
 
     let waiter: ParkedLockWaiter | undefined;
@@ -5852,7 +6145,7 @@ export const startServer = async ({
     });
 
     const next = gatePromise.then(() => {
-      if (reviewLockEpoch !== epochAtStart) {
+      if (epochOf() !== epochAtStart) {
         throw new AccountChangedError("Account changed while parked on pending review lock");
       }
       return run();
@@ -6090,7 +6383,8 @@ export const startServer = async ({
   }> => {
     const readSeq = nextReviewRevision(ref);
     const genAtStart = entry.reviewStaleGen;
-    const accountGenAtStart = account.generation();
+    const { account: ctxAccount } = ctxOf(entry.session);
+    const accountGenAtStart = ctxAccount.generation();
     const read = await getReviewPayload(entry.session, reconcile);
     const payload: ReviewPayload = read.offline
       ? getOfflineReviewPayload(entry)
@@ -6101,7 +6395,7 @@ export const startServer = async ({
         outcome: "superseded",
       };
     }
-    if (account.generation() !== accountGenAtStart || sessions.peekEntry(ref) !== entry) {
+    if (ctxAccount.generation() !== accountGenAtStart || sessions.peekEntry(ref) !== entry) {
       return {
         payload: read.offline ? payload : mergeReviewOutbox(entry, payload),
         outcome: "superseded",
@@ -6110,20 +6404,14 @@ export const startServer = async ({
     if (!payload.offline) {
       entry.reviewAdoptedSeq = readSeq;
       entry.reviewPayload = payload;
-      rememberReview(ref, payload);
+      rememberReview(entry.session, ref, payload);
       if (useSessionCache) {
-        const curState = account.state();
-        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
         sessionCache.saveReviewPayload(
           ref,
           payload,
-          account.host().host,
-          { ...sessionCache.defaultSessionCacheDeps, account },
-          {
-            principal: curPrincipal,
-            generation: account.generation(),
-            viewerStale: Boolean(entry.viewerStale),
-          },
+          ctxAccount.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
+          cacheWriteContext(ctxAccount, Boolean(entry.viewerStale)),
         );
       }
       if (entry.reviewStaleGen === genAtStart) {
@@ -6146,12 +6434,12 @@ export const startServer = async ({
     lease: Lease,
     reconcile = false,
   ): Promise<ReviewPayload> => {
-    if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+    requireCurrent(entry, lease);
     const current = sessions.peekEntry(ref) ?? entry;
     const stamp = acknowledgeReviewWrite(current, ref);
     try {
       const payload = await updateReviewPayload(current, ref, reconcile);
-      if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+      requireCurrent(entry, lease);
       return {
         ...payload,
         ackStamp: stamp,
@@ -6159,7 +6447,7 @@ export const startServer = async ({
       };
     } catch (error) {
       if (
-        !account.isCurrent(lease) ||
+        !ctxOf(entry.session).account.isCurrent(lease) ||
         error instanceof AccountChangedError ||
         error instanceof SignedOutError ||
         error instanceof DisposedError
@@ -6175,7 +6463,8 @@ export const startServer = async ({
     if (!connectivity.isOnline()) return;
     const key = refKey(ref);
     if (inFlightReviewRefreshes.has(key)) return;
-    const genAtStart = account.generation();
+    const { account: ctxAccount } = ctxOf(entry.session);
+    const genAtStart = ctxAccount.generation();
 
     let promise!: Promise<void>;
     promise = (async () => {
@@ -6195,7 +6484,7 @@ export const startServer = async ({
           }
           outcome = "failed";
         }
-        if (account.generation() !== genAtStart) {
+        if (ctxAccount.generation() !== genAtStart) {
           return;
         }
         if (outcome === "adopted" || outcome === "superseded") {
@@ -6215,7 +6504,7 @@ export const startServer = async ({
           }
         }
       } catch (error) {
-        if (account.generation() !== genAtStart) {
+        if (ctxAccount.generation() !== genAtStart) {
           return;
         }
         entry.reviewPayloadStale = true;
@@ -6235,105 +6524,165 @@ export const startServer = async ({
     inFlightReviewRefreshes.set(key, promise);
   };
 
+  /**
+   * An account change resets its identity's per-PR controllers, selected by binding so a PR
+   * no longer open is cleared too, and its open sessions' commit checks and older reviews.
+   */
+  const resetControllers = (ctx: IdentityContext): void => {
+    const owns = (key: string): boolean => sameIdentity(identityOfKey(key), ctx.identity);
+    const epochKey = ctx.account.key();
+    reviewLockEpochs.set(epochKey, (reviewLockEpochs.get(epochKey) ?? 0) + 1);
+    for (const [key, waiters] of pendingReviewWaiters) {
+      if (!owns(key)) continue;
+      for (const w of waiters) {
+        w.reject(new AccountChangedError("Account changed while parked on pending review lock"));
+      }
+    }
+    deleteKeys(pendingReviewWaiters, owns);
+    deleteKeys(pendingReviewLocks, owns);
+    if (ctx === identities.default) {
+      pendingResolution = null;
+      const others = openSessionsBesides(ctx);
+      olderReviewsInFlight = keptFor(olderReviewsInFlight, others);
+      olderReviewPagesFetched = keptFor(olderReviewPagesFetched, others);
+    } else {
+      for (const { entry } of openEntriesOf(ctx)) {
+        olderReviewsInFlight.delete(entry.session);
+        olderReviewPagesFetched.delete(entry.session);
+      }
+    }
+    deleteKeys(inFlightReviewRefreshes, owns);
+    deleteKeys(lastCompletedFingerprints, owns);
+    deleteKeys(rollupRefreshFailing, owns);
+    deleteKeys(reviewRefreshFailing, owns);
+    deleteKeys(boundedAckTokens, owns);
+    resetReconciles();
+    for (const { entry } of openEntriesOf(ctx)) {
+      entry.session.commitChecks = undefined;
+      entry.session.commitChecksGeneration = undefined;
+      entry.session.commitChecksCursor = undefined;
+      // Drains the switch abandoned never settle; the poller retries
+      // failed ones under the new account.
+      if (entry.session.commitChecksPaging === "loading") {
+        entry.session.commitChecksPaging = "failed";
+      }
+      if (entry.session.commitsPaging === "loading") entry.session.commitsPaging = "failed";
+    }
+  };
   registerAccountScoped(account, serverDisposerScope, {
     name: "serverControllers",
-    reset(gen) {
-      reviewLockEpoch = gen;
-      for (const waiters of pendingReviewWaiters.values()) {
-        for (const w of waiters) {
-          w.reject(new AccountChangedError("Account changed while parked on pending review lock"));
-        }
-      }
-      pendingReviewWaiters.clear();
-      pendingReviewLocks.clear();
-      pendingResolution = null;
-      olderReviewsInFlight = new WeakMap();
-      olderReviewPagesFetched = new WeakMap();
-      inFlightReviewRefreshes.clear();
-      lastCompletedFingerprints.clear();
-      rollupRefreshFailing.clear();
-      reviewRefreshFailing.clear();
-      boundedAckTokens.clear();
-      resetReconciles(gen);
-      for (const openRef of sessions.openRefs()) {
-        const entry = sessions.peekEntry(openRef);
-        if (entry) {
-          entry.session.commitChecks = undefined;
-          entry.session.commitChecksGeneration = undefined;
-          entry.session.commitChecksCursor = undefined;
-          // Drains the switch abandoned never settle; the poller retries
-          // failed ones under the new account.
-          if (entry.session.commitChecksPaging === "loading") {
-            entry.session.commitChecksPaging = "failed";
-          }
-          if (entry.session.commitsPaging === "loading") entry.session.commitsPaging = "failed";
-        }
-      }
-    },
+    reset: () => resetControllers(identities.default),
   });
+  eachPinnedContext((ctx) =>
+    registerAccountScoped(ctx.account, serverDisposerScope, {
+      name: "serverControllers",
+      reset: () => resetControllers(ctx),
+    }),
+  );
 
-  const initialAccountState = account.state();
-  let lastKnownPrincipal: Principal | null =
-    initialAccountState.kind === "signed-in" ? initialAccountState.principal : null;
+  let triggerReplay: ((ctx: IdentityContext) => void) | undefined;
 
-  let triggerReplay: (() => void) | undefined;
-
-  const stopAccountChanges = account.onChange(({ previous }) => {
-    if (previous !== null) {
-      lastKnownPrincipal = previous;
-    }
-
-    const curState = account.state();
-    if (curState.kind === "unverified") {
-      // Unverified permits reads; wait for candidate verification before deciding identity change vs rotation
-      return;
-    }
-
-    const effectiveNext = curState.kind === "signed-in" ? curState.principal : null;
-    const effectivePrevious = previous ?? lastKnownPrincipal;
-
-    if (effectiveNext !== null && account.canWrite() && connectivity.isOnline()) {
-      triggerReplay?.();
-    }
-
-    if (isSamePrincipal(effectivePrevious, effectiveNext)) {
-      // Rotation: keep caches and session state
-      lastKnownPrincipal = effectiveNext;
-      return;
-    }
-
-    lastKnownPrincipal = effectiveNext;
-
-    // Principal changed (different {host, userId}, or signed out)
+  /**
+   * Drops `ctx`'s viewer slices (a principal change): each of its open sessions' viewer
+   * state, then its pending discards and Viewed pushes.
+   */
+  const dropViewerSlices = (ctx: IdentityContext): void => {
+    const { dispatch: viewer } = perIdentity(ctx);
     // 1. Per open session: drop viewerLogin, lastReview, reviewCommits, reviewPayload, pending review
-    const openRefs = sessions.openRefs();
-    for (const ref of openRefs) {
-      const entry = sessions.peekEntry(ref);
-      if (!entry) continue;
+    for (const { ref, entry } of openEntriesOf(ctx)) {
       review.dropSessionViewerState(entry.session);
       entry.reviewPayload = undefined;
       entry.reviewPayloadStale = true;
       entry.viewerStale = true;
-      viewerReviews.delete(refKey(ref));
-      if (useSessionCache) {
-        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
-        sessionCache.invalidateReviewPayload(
-          ref,
-          account.host().host,
-          { ...sessionCache.defaultSessionCacheDeps, account },
-          {
-            principal: curPrincipal,
-            generation: account.generation(),
-            viewerStale: true,
-          },
-        );
-      }
+      viewer.viewerReviews.delete(refKey(ref));
     }
 
     // 5. Clear pending discards and cancel active viewed sync
-    pendingDiscards.clear();
-    viewedSyncInstance.stop();
-  });
+    viewer.pendingDiscards.clear();
+    viewer.viewedSync.stop();
+  };
+
+  /** Drops one PR's viewer slice from `ctx`: its viewer review, pending discards and Viewed pushes. */
+  const forgetViewerSlice = (ctx: IdentityContext, ref: PrRef): void => {
+    const { dispatch: viewer } = perIdentity(ctx);
+    viewer.viewerReviews.delete(refKey(ref));
+    viewer.pendingDiscards.delete(refKey(ref));
+    viewer.viewedSync.forget(refKey(ref));
+  };
+
+  /** Follows `ctx`'s principal: a change to another user, or a sign-out, drops its viewer slices. */
+  const watchPrincipal = (ctx: IdentityContext): (() => void) => {
+    const { account: ctxAccount } = ctx;
+    const initialAccountState = ctxAccount.state();
+    let lastKnownPrincipal: Principal | null =
+      initialAccountState.kind === "signed-in" ? initialAccountState.principal : null;
+
+    return ctxAccount.onChange(({ previous }) => {
+      if (previous !== null) {
+        lastKnownPrincipal = previous;
+      }
+
+      const curState = ctxAccount.state();
+      if (curState.kind === "unverified") {
+        // Unverified permits reads; wait for candidate verification before deciding identity change vs rotation
+        return;
+      }
+
+      const effectiveNext = curState.kind === "signed-in" ? curState.principal : null;
+      const effectivePrevious = previous ?? lastKnownPrincipal;
+
+      if (effectiveNext !== null && ctxAccount.canWrite() && connectivity.isOnline()) {
+        triggerReplay?.(ctx);
+      }
+
+      if (isSamePrincipal(effectivePrevious, effectiveNext)) {
+        // Rotation: keep caches and session state
+        lastKnownPrincipal = effectiveNext;
+        return;
+      }
+
+      lastKnownPrincipal = effectiveNext;
+
+      // Principal changed (different {host, userId}, or signed out)
+      dropViewerSlices(ctx);
+    });
+  };
+  const stopAccountChanges = watchPrincipal(identities.default);
+  eachPinnedContext(watchPrincipal);
+
+  // A removed user's context retires: its sessions lose their viewer slices and leave memory,
+  // so their next request answers 409 account-changed.
+  serverDisposerScope.add(
+    identities.onRetired((ctx) => {
+      dropViewerSlices(ctx);
+      // Its PRs' per-PR controllers too: a context already signed out retires with no
+      // generation move to reset them.
+      resetControllers(ctx);
+      for (const { ref } of openEntriesOf(ctx)) sessions.drop(ref);
+    }),
+  );
+
+  /**
+   * Binds `ref` to `identity`. An open session leaves memory after its viewer slice leaves
+   * its old context; the next open restores it from disk as the new identity (with that
+   * identity's viewer file) or builds it. Nothing is pushed into the new identity's Viewed
+   * flags (spec §5).
+   */
+  const rebind = async (ref: PrRef, identity: SessionIdentity): Promise<void> => {
+    await identities.contextFor(identity).account.ready;
+    // The PR's per-PR controllers belong to its old identity: they are not carried over.
+    const ofRef = (key: string): boolean => refKey(refOfControllerKey(key)) === refKey(ref);
+    deleteKeys(inFlightReviewRefreshes, ofRef);
+    deleteKeys(reviewRefreshFailing, ofRef);
+    deleteKeys(rollupRefreshFailing, ofRef);
+    deleteKeys(boundedAckTokens, ofRef);
+    deleteKeys(lastCompletedFingerprints, ofRef);
+    bindings.bind(ref, identity);
+    const entry = sessions.peekEntry(ref);
+    if (entry) forgetViewerSlice(ctxOf(entry.session), ref);
+    // Memory only: the disk session cache and every identity's viewer file stay.
+    sessions.drop(ref);
+  };
 
   /**
    * Runs one review write through the single write path, then the shared
@@ -6408,7 +6757,7 @@ export const startServer = async ({
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
-      review.commitChecksPayload(entry.session, account.generation()),
+      review.commitChecksPayload(entry.session, ctxOf(entry.session).account.generation()),
 
     "GET diff": async ({ session }, ref, url, body, scopes) => {
       const diff = await review.diffFor(session, {
@@ -6955,7 +7304,7 @@ export const startServer = async ({
     },
 
     "GET sync-status": (entry, ref): SyncStatusPayload =>
-      viewedSyncInstance.syncStatus(refKey(ref)),
+      servedAs(entry.session).dispatch.viewedSync.syncStatus(refKey(ref)),
 
     "GET review": async (entry, ref, url) => {
       const force = url.searchParams.get("refresh") === "1";
@@ -6968,7 +7317,7 @@ export const startServer = async ({
           entry.reviewPayload,
           key,
           undefined,
-          pendingDiscards,
+          servedAs(entry.session).dispatch.pendingDiscards,
         );
         const curState = (entry.session.account ?? account).state();
         const currentPrincipal = curState.kind === "signed-in" ? curState.principal : null;
@@ -7026,7 +7375,7 @@ export const startServer = async ({
         return acknowledgeAndReadReview(entry, ref, lease!);
       }
       if (!connectivity.isOnline()) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         return acceptIntoOutbox(entry, { kind: "comment", comment: input });
       }
       try {
@@ -7055,7 +7404,7 @@ export const startServer = async ({
       } catch (error) {
         // We only just found out we're offline: keep the comment anyway.
         if (isNetworkError(error)) {
-          if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+          requireCurrent(entry, lease!);
           return acceptIntoOutbox(entry, { kind: "comment", comment: input });
         }
         // The shared rule, in GitHub's words: no single comment while the
@@ -7074,7 +7423,7 @@ export const startServer = async ({
       // A local (unsynced) comment's edit is an outbox write — no GitHub
       // round-trip, so it works offline AND online (a kept syncError entry).
       if (outbox.isLocalId(id)) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         const updated = outbox.updateEntryBody(
           session.repo,
           session.pr.number,
@@ -7107,7 +7456,7 @@ export const startServer = async ({
       // Deleting a local comment (a stuck syncError entry included) just
       // removes it from the outbox — it never existed on GitHub.
       if (outbox.isLocalId(id)) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         if (
           !outbox.removeEntry(
             session.repo,
@@ -7140,7 +7489,7 @@ export const startServer = async ({
         throw new BadRequest("this comment hasn't synced to GitHub yet — reply once it has");
       }
       if (!connectivity.isOnline()) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
       }
       return withOwnMutation(ref, async () => {
@@ -7153,7 +7502,7 @@ export const startServer = async ({
           await gh!.replyToThread(threadId, text);
         } catch (error) {
           if (isNetworkError(error)) {
-            if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+            requireCurrent(entry, lease!);
             return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
           }
           throw error;
@@ -7307,7 +7656,7 @@ export const startServer = async ({
       // comments if they linger in reviewThreads for a beat (read-after-
       // write lag, observed live) — without this evidence, a later plain GET
       // racing another client's pending review must not strip anything.
-      recordPendingDiscard(prKey(session), undefined, pendingDiscards);
+      recordPendingDiscard(prKey(session), undefined, servedAs(session).dispatch.pendingDiscards);
       return acknowledgeAndReadReview(entry, ref, lease!, true);
     },
 
@@ -7315,7 +7664,7 @@ export const startServer = async ({
       const session = entry.session;
       const { body: text } = asConversationBody(body);
       if (!connectivity.isOnline()) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         return acceptIntoOutbox(entry, { kind: "conversation", body: text });
       }
       return withOwnMutation(ref, async () => {
@@ -7323,7 +7672,7 @@ export const startServer = async ({
           await gh!.addConversationComment(session.pr.id, text);
         } catch (error) {
           if (isNetworkError(error)) {
-            if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+            requireCurrent(entry, lease!);
             return acceptIntoOutbox(entry, { kind: "conversation", body: text });
           }
           throw error;
@@ -7339,7 +7688,7 @@ export const startServer = async ({
       // Local (unsynced) conversation comments edit in the outbox, same as
       // local review comments do in PATCH review/comments above.
       if (outbox.isLocalId(id)) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         const updated = outbox.updateEntryBody(
           session.repo,
           session.pr.number,
@@ -7368,7 +7717,7 @@ export const startServer = async ({
       const session = entry.session;
       const { id } = asCommentDeleteBody(body);
       if (outbox.isLocalId(id)) {
-        if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+        requireCurrent(entry, lease!);
         if (
           !outbox.removeEntry(
             session.repo,
@@ -7403,8 +7752,10 @@ export const startServer = async ({
     },
 
     "POST outbox/adopt": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
-      if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-      const curState = account.state();
+      requireCurrent(entry, lease!);
+      // Adopted entries become the session identity's: the one this write was admitted as.
+      const { account: ownerAccount } = ctxOf(entry.session);
+      const curState = ownerAccount.state();
       if (curState.kind !== "signed-in") {
         throw new AccountNotWritableError("account is not writable");
       }
@@ -7424,19 +7775,19 @@ export const startServer = async ({
       for (const e of matched) {
         if (!e.owner) {
           e.owner = {
-            host: account.host().host,
+            host: ownerAccount.host().host,
             userId: currentPrincipal.userId,
             login: currentPrincipal.login,
           };
         }
       }
       outbox.saveOutbox(outboxData, stateDir);
-      void runReplay();
+      void runReplayFor(ctxOf(entry.session));
       return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
     },
 
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
-      if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
+      requireCurrent(entry, lease!);
       const { entryIds } = asEntryIdsBody(body);
       const stateDir = hostStateDir(entry.session);
       for (const id of entryIds) {
@@ -7447,9 +7798,10 @@ export const startServer = async ({
 
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
       requireOnline();
-      const generation = account.generation();
+      const ctx = ctxOf(session);
+      const generation = ctx.account.generation();
       const revision = session.ledger.revision;
-      const body = await unadmittedRootGithub.getPullRequestBody(session.pr.id);
+      const body = await ctx.github.getPullRequestBody(session.pr.id);
       const stamp = await adoptDescription(session, ref, body, generation, revision);
       return { body, stamp };
     },
@@ -7470,7 +7822,8 @@ export const startServer = async ({
       gh,
     ): Promise<DescriptionPatchResult> => {
       const { body: text, base } = asDescriptionBody(body);
-      const generation = account.generation();
+      // The generation adoptDescription compares against: the session identity's.
+      const generation = ctxOf(session).account.generation();
       requireOnline();
       const current = await gh!.getPullRequestBody(session.pr.id);
       if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
@@ -7498,17 +7851,12 @@ export const startServer = async ({
       seedFingerprints(ref, refreshed.session);
       startCarryOver(ref, refreshed.session);
       if (useSessionCache) {
-        const curState = account.state();
-        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        const { account: ctxAccount } = ctxOf(refreshed.session);
         sessionCache.invalidateReviewPayload(
           ref,
-          account.host().host,
-          { ...sessionCache.defaultSessionCacheDeps, account },
-          {
-            principal: curPrincipal,
-            generation: account.generation(),
-            viewerStale: Boolean(refreshed.viewerStale),
-          },
+          ctxAccount.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account: ctxAccount },
+          cacheWriteContext(ctxAccount, Boolean(refreshed.viewerStale)),
         );
       }
       moveService.clearCache(refreshed.session.dir);
@@ -7525,14 +7873,15 @@ export const startServer = async ({
       // NEW head, fired off unawaited and failure-tolerant (a failure keeps
       // the flag, so the next refresh owes it again). Refreshes with no
       // stale-skip owed skip this entirely — it is not a per-refresh sync.
-      void viewedSyncInstance.reconcileAfterRefresh(refKey(ref), () =>
+      const { ctx: servedCtx, dispatch: served } = servedAs(refreshed.session);
+      void served.viewedSync.reconcileAfterRefresh(refKey(ref), () =>
         review.syncViewed(
           refreshed.session,
           {
-            github: unadmittedRootGithub,
+            github: servedCtx.github,
             connectivity,
-            viewedSync: viewedSyncInstance,
-            baseChangeDeps,
+            viewedSync: served.viewedSync,
+            baseChangeDeps: served.baseChangeDeps,
           },
           { waitForConfirmation: true },
         ),
@@ -7589,8 +7938,9 @@ export const startServer = async ({
 
       // One commit's own check runs and annotations, cached against the rollup
       // that describes that very commit (see `annotationRollupFor`).
+      const { account: ctxAccount } = ctxOf(session);
       const commitAnnotations = (commit: string) => {
-        const gen = account.generation();
+        const gen = ctxAccount.generation();
         const sessionKey = refKey(ref);
         const checks = checksForCommit(ref, session, commit);
         const fingerprint = computeCompletedRunsFingerprint(checks);
@@ -7599,7 +7949,7 @@ export const startServer = async ({
           commit,
           checks,
           stillCurrent: () => {
-            if (account.generation() !== gen) return false;
+            if (ctxAccount.generation() !== gen) return false;
             const current = sessions.peek ? sessions.peek(ref) : session;
             if (!current) return false;
             return (
@@ -7615,8 +7965,9 @@ export const startServer = async ({
             }),
           fetcher: () => {
             requireOnline();
-            return fetchCommitAnnotations(session.repo, commit);
+            return fetchCommitAnnotations(session, commit);
           },
+          account: ctxAccount,
         });
       };
 
@@ -7997,7 +8348,7 @@ export const startServer = async ({
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.requestReview(session.pr.id, login);
-        ackStamp = checksWriteStamp(ref, lease!);
+        ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref);
       });
       return { ...poller.checks(ref), ackStamp };
@@ -8029,7 +8380,7 @@ export const startServer = async ({
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.requestReview(session.pr.id, login);
-        ackStamp = checksWriteStamp(ref, lease!);
+        ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref);
       });
       return { ...poller.checks(ref), ackStamp };
@@ -8060,7 +8411,7 @@ export const startServer = async ({
           { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
           login,
         );
-        ackStamp = checksWriteStamp(ref, lease!);
+        ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref);
       });
       return { ...poller.checks(ref), ackStamp };
@@ -8083,7 +8434,7 @@ export const startServer = async ({
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.addAssignee(session.pr.id, login);
-        ackStamp = checksWriteStamp(ref, lease!);
+        ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref);
       });
       return { ...poller.checks(ref), ackStamp };
@@ -8106,7 +8457,7 @@ export const startServer = async ({
       let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.removeAssignee(session.pr.id, login);
-        ackStamp = checksWriteStamp(ref, lease!);
+        ackStamp = checksWriteStamp(ref, session, lease!);
         await acknowledgeOwnUpdate(ref);
       });
       return { ...poller.checks(ref), ackStamp };
@@ -8758,7 +9109,9 @@ export const startServer = async ({
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-    stampAccountRevision(res, account);
+    // A PR route answers as its bound identity (spec §8.3); everything else as the default.
+    let stampAccount = account;
+    stampAccountRevision(res, () => stampAccount);
     let url: URL;
     try {
       url = new URL(req.url ?? "/", "http://localhost");
@@ -8780,6 +9133,18 @@ export const startServer = async ({
       if (!res.writableEnded) abandoned.abort();
     });
     const scoped = parsePrPath(url.pathname);
+    // The identity a PR route is served as, resolved once. A ref bound to a removed user
+    // has none: the route answers account-changed, stamped as the default.
+    let servedCtx: IdentityContext | undefined;
+    let unservedError: unknown = null;
+    if (scoped) {
+      try {
+        servedCtx = bindings.contextOf(scoped.ref);
+        stampAccount = servedCtx.account;
+      } catch (error) {
+        unservedError = error;
+      }
+    }
     /**
      * The clone a LIVE session's `dir` points at can vanish out from under
      * it — evicted by this process's own janitor (past the grace floor,
@@ -8803,13 +9168,13 @@ export const startServer = async ({
       if (ref) {
         sessions.markGone(ref);
         sharedReviews.delete(refKey(ref));
-        viewerReviews.delete(refKey(ref));
+        forgetViewerReviews(ref);
       } else if (ownerRepo) {
         for (const openRef of sessions.openRefs()) {
           if (openRef.owner === ownerRepo.owner && openRef.repo === ownerRepo.repo) {
             sessions.markGone(openRef);
             sharedReviews.delete(refKey(openRef));
-            viewerReviews.delete(refKey(openRef));
+            forgetViewerReviews(openRef);
           }
         }
       }
@@ -8878,6 +9243,7 @@ export const startServer = async ({
       writeOpContext = { ledger, ops: ledger.ops, id: op };
     }
     try {
+      if (unservedError !== null) throw unservedError;
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       let body: unknown = null;
       if (hasBody) {
@@ -9550,7 +9916,9 @@ export const startServer = async ({
         seedFingerprints(ref, entry.session);
         startCarryOver(ref, entry.session);
         poller.touch(ref, statusBaseline(entry.session));
-        triggerViewerRefresh(ref, entry, account, (r, e) => refreshViewerStateForEntry(r, e));
+        triggerViewerRefresh(ref, entry, ctxOf(entry.session).account, (r, e) =>
+          refreshViewerStateForEntry(r, e),
+        );
         return entry;
       };
       const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
@@ -9652,8 +10020,16 @@ export const startServer = async ({
       const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
-        const admission = MUTATION_ROUTES.has(routeKey)
-          ? await admitMutation(account, unadmittedRootGithub, req)
+        // A write is admitted only as the PR's bound identity: its account, revision and
+        // client (spec §8.3).
+        let writeCtx: IdentityContext | undefined;
+        if (MUTATION_ROUTES.has(routeKey)) {
+          // Fails closed: a write with no identity to serve it is never admitted.
+          if (!servedCtx) throw new AccountChangedError("account changed");
+          writeCtx = servedCtx;
+        }
+        const admission = writeCtx
+          ? await admitMutation(writeCtx.account, writeCtx.github, req)
           : undefined;
         let entry: SessionEntry;
         let rebuiltEntry = false;
@@ -9669,6 +10045,11 @@ export const startServer = async ({
           } else {
             throw error;
           }
+        }
+        // The binding moved between admission and the open: the session that would serve
+        // the write is another identity's. Refused, never re-routed.
+        if (writeCtx && entry.session.account !== writeCtx.account) {
+          throw new AccountChangedError("session identity changed");
         }
         const reqSnapshotId = SNAPSHOT_BOUND_ROUTES.has(routeKey)
           ? url.searchParams.get("snapshot")
@@ -9718,6 +10099,10 @@ export const startServer = async ({
           )) ?? {
             ok: true,
           };
+          // The identity it was served as was removed while it ran: its answer is void.
+          if (servedCtx && !identities.isLive(servedCtx)) {
+            throw new AccountChangedError("account changed");
+          }
           if (reqSnapshotId !== null) {
             const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
             if (currentSnapshotId !== reqSnapshotId) {
@@ -9753,12 +10138,14 @@ export const startServer = async ({
       }
       const isPrRoute = Boolean(scoped);
       const scope = routeScopeOf(req, url);
-      const curState = account.state();
+      // A PR route's error names its bound identity, the one its response is stamped with.
+      const errorAccount = stampAccount;
+      const curState = errorAccount.state();
       const login =
         curState.kind === "signed-in"
           ? curState.principal.login
-          : (account.lastKnownPrincipal()?.login ?? undefined);
-      const accountHost = account.host().host;
+          : (errorAccount.lastKnownPrincipal()?.login ?? undefined);
+      const accountHost = errorAccount.host().host;
       const accountSource = curState.kind === "signed-in" ? curState.source : undefined;
 
       const resp = responseError(error, {
@@ -9936,14 +10323,15 @@ export const startServer = async ({
 
   // The reconnect replay: the moment any gh call flips the tracker back
   // online (in practice the poller's 60s probe), the outbox replays through
-  // the normal mutations — single-flighted inside `replayAllOutboxes`, so a
-  // burst of concurrent successes still replays exactly once.
-  const runReplay = async () => {
+  // the normal mutations — single-flighted per principal inside
+  // `replayAllOutboxes`, so a burst of concurrent successes still replays
+  // exactly once. Each identity replays the entries it owns, as itself.
+  const runReplayFor = async (ctx: IdentityContext) => {
     if (!connectivity.isOnline()) return;
-    await withWriteLease(account, unadmittedRootGithub, null, async (gh, lease) => {
+    await withWriteLease(ctx.account, ctx.github, null, async (gh, lease) => {
       const activeReplayDeps = makeReplayDeps(gh);
       await outbox.replayAllOutboxes(activeReplayDeps, {
-        stateDir: hostStateDir(),
+        stateDir: hostStateDir(ctx.account.host().host),
         currentPrincipal: lease.principal,
         onSyncResult: (res) => {
           dispatch.setLastSync(res);
@@ -9951,9 +10339,12 @@ export const startServer = async ({
       });
     });
   };
+  const runReplay = async () => {
+    await Promise.all(identities.live().map(runReplayFor));
+  };
 
-  triggerReplay = () => {
-    void runReplay();
+  triggerReplay = (ctx) => {
+    void runReplayFor(ctx);
   };
 
   const unsubscribeReplay = connectivity.onTransition((online) => {
@@ -10039,6 +10430,20 @@ export const startServer = async ({
   }
   serverSessions.set(server, sessions);
   serverPollers.set(server, poller);
+  serverIdentities.set(server, identities);
+  serverControllerHooks.set(server, {
+    boundedAckTokens,
+    lastCompletedFingerprints,
+    reviewRefreshFailing,
+    rollupRefreshFailing,
+    inFlightReviewRefreshes,
+    pendingReviewWaiters,
+  });
+  serverSessionIdentities.set(server, {
+    identityOf: (ref) => bindings.identityOf(ref),
+    bind: (ref, identity) => bindings.bind(ref, identity),
+    rebind,
+  });
   // The merge-operation reconciler, service, and in-flight set ride along so tests can drive them.
   return Object.assign(server, { mergeOps, mergeService, mergesInFlight });
 };

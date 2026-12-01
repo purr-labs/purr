@@ -655,9 +655,19 @@ let lastSync: OutboxSyncResult | null = null;
 
 export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
 
-/** Set of stores (canonical realpath paths) with an in-flight `replayAllOutboxes` run — the store-keyed single-flight guard. */
-// oxlint-disable-next-line purr/no-adhoc-state -- controller: active outbox replay stores guard
-const replayingStores = new Set<string>();
+/**
+ * In-flight `replayAllOutboxes` runs: per store (canonical realpath path), the principals
+ * (`host:userId`) whose run is running or queued — the single-flight guard.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: active outbox replay principals per store
+const replayingStores = new Map<string, Set<string>>();
+/**
+ * Per store, the last run's settlement. Two principals' runs on one store go one after the
+ * other: each rewrites the same outbox files, which single-flight per principal alone would
+ * let them do at once.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: per-store outbox replay serialization
+const storeTails = new Map<string, Promise<void>>();
 
 const canonicalStore = (dir: string): string => {
   try {
@@ -676,11 +686,15 @@ export interface ReplayAllOptions {
   onSyncResult?: (result: OutboxSyncResult) => void;
 }
 
+const principalKey = (principal: Principal | null): string =>
+  principal === null ? "" : `${principal.host}:${principal.userId}`;
+
 /**
- * Replays every PR's outbox, single-flight per store: the reconnect transition, the
- * startup sweep, and any overlapping trigger share one run — a comment must
- * never be dispatched twice because two triggers raced. Records the combined
- * outcome (unless nothing was queued) for `GET /api/connectivity`.
+ * Replays every PR's outbox for `options.currentPrincipal`, single-flight per store and
+ * principal: the reconnect transition, the startup sweep, and any overlapping trigger for
+ * the same principal share one run — a comment must never be dispatched twice because two
+ * triggers raced. Another principal's run on the same store waits for the running one.
+ * Records the combined outcome (unless nothing was queued) for `GET /api/connectivity`.
  */
 export const replayAllOutboxes = async (
   deps: ReplayDeps,
@@ -688,36 +702,56 @@ export const replayAllOutboxes = async (
 ): Promise<void> => {
   const store = options.stateDir ?? stateDir();
   const canonical = canonicalStore(store);
-  if (replayingStores.has(canonical)) return;
-  replayingStores.add(canonical);
+  const principal = principalKey(options.currentPrincipal);
+  const running = replayingStores.get(canonical) ?? new Set<string>();
+  if (running.has(principal)) return;
+  running.add(principal);
+  replayingStores.set(canonical, running);
+  const previous = storeTails.get(canonical);
+  const run = previous
+    ? previous.then(() => replayStore(deps, options, canonical))
+    : replayStore(deps, options, canonical);
+  const tail = run.catch(() => {});
+  storeTails.set(canonical, tail);
   try {
-    const outboxes = listOutboxes(canonical);
-    if (outboxes.length === 0) return;
-    let synced = 0;
-    let failed = 0;
-    let aborted = false;
-    for (const outbox of outboxes) {
-      const outcome = await replayOutbox(outbox, deps, options.currentPrincipal, canonical);
-      synced += outcome.synced;
-      failed += outcome.failed;
-      if (outcome.aborted) {
-        aborted = true;
-        break;
-      }
-    }
-    // An aborted run isn't a completed sync: the client would toast "Synced
-    // N" while the rest still waits. The next reconnect reports the whole story.
-    if (!aborted) {
-      const result: OutboxSyncResult = { synced, failed, at: new Date().toISOString() };
-      lastSync = result;
-      options.onSyncResult?.(result);
-    }
+    await run;
   } finally {
-    replayingStores.delete(canonical);
+    running.delete(principal);
+    if (running.size === 0) replayingStores.delete(canonical);
+    if (storeTails.get(canonical) === tail) storeTails.delete(canonical);
+  }
+};
+
+const replayStore = async (
+  deps: ReplayDeps,
+  options: ReplayAllOptions,
+  canonical: string,
+): Promise<void> => {
+  const outboxes = listOutboxes(canonical);
+  if (outboxes.length === 0) return;
+  let synced = 0;
+  let failed = 0;
+  let aborted = false;
+  for (const outbox of outboxes) {
+    const outcome = await replayOutbox(outbox, deps, options.currentPrincipal, canonical);
+    synced += outcome.synced;
+    failed += outcome.failed;
+    if (outcome.aborted) {
+      aborted = true;
+      break;
+    }
+  }
+  // An aborted run isn't a completed sync: the client would toast "Synced
+  // N" while the rest still waits. The next reconnect reports the whole story.
+  if (!aborted) {
+    const result: OutboxSyncResult = { synced, failed, at: new Date().toISOString() };
+    lastSync = result;
+    options.onSyncResult?.(result);
   }
 };
 /** Test-only: clears the replay bookkeeping between tests. */
 export const resetReplayForTests = (): void => {
   replayingStores.clear();
+  storeTails.clear();
   lastSync = null;
 };

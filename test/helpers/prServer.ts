@@ -5,16 +5,15 @@
 // which several other `*Route.test.ts` files duplicate the shape of.
 
 import type { TestContext } from "node:test";
-import type { Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpDir } from "./tmp.ts";
-import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
+import { fakeGitHub, githubFor, type FakeGitHub } from "./fakeGitHub.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
-import { startServer } from "../../src/server.ts";
+import { startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import type { Session } from "../../src/review.ts";
@@ -152,7 +151,7 @@ export const startPrServer = async (
   close: () => Promise<void>;
   refresh: (headOid: string, commits: { oid: string; headline: string }[]) => Promise<Response>;
   answerOpen: () => void;
-  server: Server;
+  server: PurrServer;
   ref: PrRef;
   gh: FakeGitHub;
 }> => {
@@ -184,7 +183,7 @@ export const startPrServer = async (
     const host = opts.account ? opts.account.host().host : "github.com";
     writeStateFile(storageRoot("state", host), "octo/smoke", 1, stateExtra);
   }
-  let server: Server;
+  let server: PurrServer;
   let closed: Promise<void> | null = null;
   const close = (): Promise<void> =>
     (closed ??= new Promise<void>((resolve) => server.close(() => resolve())));
@@ -202,9 +201,11 @@ export const startPrServer = async (
     initial: null,
     port: 0,
     open: false,
-    github: gh.github,
+    github:
+      opts.account && opts.account !== gh.github.account ? githubFor(gh, opts.account) : gh.github,
     connectivity: gh.connectivity,
     ...(opts.account ? { account: opts.account } : {}),
+    ...(!opts.account || opts.account === gh.account ? { identities: gh.identities } : {}),
     ...(opts.owners ? { owners: opts.owners } : {}),
     ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
     ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),

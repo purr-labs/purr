@@ -9,6 +9,7 @@ import type { ThemePref } from "@purr/api-types";
 import type { GitHub } from "./github.ts";
 import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
+import type { IdentityContexts } from "./identityContexts.ts";
 import { createDeepener } from "./deepen.ts";
 import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
@@ -33,6 +34,7 @@ export interface LaunchWebOptions {
   github: GitHub;
   connectivity: Connectivity;
   account?: Account;
+  identities?: IdentityContexts;
 }
 
 export interface LaunchedWeb {
@@ -97,6 +99,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     github,
     connectivity,
     account: options.account,
+    identities: options.identities,
   });
   server.on("close", () => {
     serverScope.dispose();

@@ -199,6 +199,52 @@ void test("mutation admission: an unconfirmed identity's mutation is refused 409
   assert.equal(reactions().length, 1);
 });
 
+void test("default-bound responses keep the default revision", async (t) => {
+  const gh = fakeGitHub(t, { others: [{ login: "hubot", userId: "U_hubot" }] });
+  const root = initRepo(t, "mutation-admit-default-stamp-");
+  const base = commitFile(root, "a", "a", "base");
+  const head = commitFile(root, "a", "b", "head");
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+  });
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+  assert.equal(opened.headers.get("x-purr-account"), gh.account.revision());
+
+  gh.respondWhen(
+    "addReaction",
+    JSON.stringify({ data: { addReaction: { reaction: { content: "THUMBS_UP" } } } }),
+  );
+  const res = await fetch(`${s.pr}/review/reactions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ subjectId: "S", content: "THUMBS_UP" }),
+  });
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(res.headers.get("x-purr-account"), gh.account.revision());
+  const reactions = gh
+    .requests()
+    .filter((x) => JSON.stringify(x.body ?? "").includes("addReaction"));
+  assert.deepEqual(
+    reactions.map((x) => x.login),
+    ["octocat"],
+    "the default identity posted it",
+  );
+
+  // A refused write is stamped as the default too.
+  const refused = await fetch(`${s.pr}/review/reactions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": "stale.1" },
+    body: JSON.stringify({ subjectId: "S", content: "THUMBS_UP" }),
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.headers.get("x-purr-account"), gh.account.revision());
+});
+
 void test("source-scan discipline: mutation handlers in server.ts do not reference unadmittedRootGithub", () => {
   const serverTs = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
 

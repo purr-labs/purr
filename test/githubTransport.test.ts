@@ -23,6 +23,7 @@ function makeMockLease(overrides?: Partial<Lease>): Lease {
     profile,
     principal: { host: "github.com", userId: "U_1", login: "octocat" },
     writable: true,
+    accountKey: "account-under-test",
     authorize: (url: string) => {
       try {
         const parsed = new URL(url);

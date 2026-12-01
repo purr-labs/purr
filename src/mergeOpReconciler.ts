@@ -32,8 +32,19 @@ export interface MergeOpReconcilerDeps {
   store: MergeOpStore;
   /** The PRs this process currently shows (the poller's watched set). */
   watched: () => { owner: string; repo: string; number: number }[];
-  getResult: (target: PrTarget, uuid: string, timeoutMs: number) => Promise<AsyncMergeResponse>;
-  refreshLayers: (nodeIds: string[], timeoutMs: number) => Promise<MergeLayerOutcome[]>;
+  /** Reads one merge's result; `prKey` names the PR whose identity reads it. */
+  getResult: (
+    prKey: string,
+    target: PrTarget,
+    uuid: string,
+    timeoutMs: number,
+  ) => Promise<AsyncMergeResponse>;
+  /** Reads a merge set's layers; `prKey` names the PR whose identity reads them. */
+  refreshLayers: (
+    prKey: string,
+    nodeIds: string[],
+    timeoutMs: number,
+  ) => Promise<MergeLayerOutcome[]>;
   publish: (view: MergeOperationView) => void;
   account: CacheAccount;
   scope: DisposerScope;
@@ -162,7 +173,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       pullRequestId: entry.nodeId,
     };
     try {
-      const response = await deps.getResult(target, uuid, timeoutMs);
+      const response = await deps.getResult(prKey, target, uuid, timeoutMs);
       if (response.httpStatus === 404) {
         candidate = { kind: "error", error: "not_found", observedAt };
       } else if (response.status === null) {
@@ -226,6 +237,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     const refreshedAt = new Date(now()).toISOString();
     try {
       const layers = await deps.refreshLayers(
+        prKey,
         files.claim.mergeSet.map((layer) => layer.nodeId),
         timeoutMs,
       );

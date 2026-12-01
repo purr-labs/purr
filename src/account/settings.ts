@@ -18,6 +18,11 @@ export interface StoredIdentity {
   source: Source;
   confirmed: boolean;
   addedAt: string; // ISO
+  /**
+   * ISO time the stored credential was last replaced, with a random suffix so two
+   * replacements never compare equal; absent on older entries.
+   */
+  credentialAt?: string;
 }
 
 export interface AccountSettingsData {
@@ -89,13 +94,15 @@ function isStoredIdentity(v: unknown): v is StoredIdentity {
   if (typeof v !== "object" || v === null) return false;
   const { userId, login, source, confirmed, addedAt } = v as Partial<Record<string, unknown>>;
   const ghAccount = "ghAccount" in v ? v.ghAccount : undefined;
+  const credentialAt = "credentialAt" in v ? v.credentialAt : undefined;
   return (
     typeof userId === "string" &&
     typeof login === "string" &&
     isValidSource(source) &&
     typeof confirmed === "boolean" &&
     typeof addedAt === "string" &&
-    (ghAccount === undefined || typeof ghAccount === "string")
+    (ghAccount === undefined || typeof ghAccount === "string") &&
+    (credentialAt === undefined || typeof credentialAt === "string")
   );
 }
 

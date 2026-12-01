@@ -543,3 +543,41 @@ void test("mentions: the author-only fallback is retried on the next request", a
   assert.equal(participantCalls, 2, "ok result must be cached");
   assert.deepEqual(res3.users, [{ login: "author" }, { login: "commenter" }]);
 });
+
+void test("mentionRemote gates a lookup on the account that fetched it", async () => {
+  let defaultGen = 1;
+  let fetchingGen = 1;
+  const defaultAccount: CacheAccount = {
+    generation: () => defaultGen,
+    registerScoped: () => () => {},
+  };
+  const fetching: CacheAccount = { generation: () => fetchingGen, registerScoped: () => () => {} };
+  let calls = 0;
+  let release!: (users: MentionableUser[]) => void;
+  const provider = makeMentionable({
+    key: (c) => c.key,
+    participants: async () => [],
+    remote: () => {
+      calls++;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    },
+    account: defaultAccount,
+    accountOf: () => fetching,
+  });
+
+  const moved = provider(ctx(), "q");
+  await Promise.resolve();
+  fetchingGen++;
+  release([{ login: "late" }]);
+  await moved;
+  const again = provider(ctx(), "q");
+  await Promise.resolve();
+  assert.equal(calls, 2, "the fetching account moved: the lookup was not stored");
+  defaultGen++;
+  release([{ login: "kept" }]);
+  await again;
+  assert.deepEqual((await provider(ctx(), "q")).users, [{ login: "kept" }]);
+  assert.equal(calls, 2, "the default account moving does not drop it");
+});

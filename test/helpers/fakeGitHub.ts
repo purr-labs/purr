@@ -6,6 +6,7 @@ import {
   type FakeGhOptions,
   type FakeAccount,
   type FakeAccountOptions,
+  type FakeRecordedRequest,
 } from "./fakeGitHubEngine.ts";
 import { createGitHub, type GitHub } from "../../src/github.ts";
 import { createDisposerScope } from "../../src/cache.ts";
@@ -14,6 +15,7 @@ import type { GitHubTransport } from "../../src/githubTransport.ts";
 import type { Account, Lease, Viewer } from "../../src/account/account.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
 import type { SettingsStore } from "../../src/account/settings.ts";
+import { createIdentityContexts, type IdentityContexts } from "../../src/identityContexts.ts";
 
 export type FakeGitHubOptions = FakeGhOptions & {
   connectivity?: Connectivity;
@@ -28,6 +30,8 @@ export type FakeGitHubOptions = FakeGhOptions & {
   fingerprintKnown?: boolean;
   ghListingSupported?: boolean;
   ghInstalled?: boolean;
+  /** Extra stored identities (see `FakeAccountOptions.others`), servable through `identities`. */
+  others?: FakeAccountOptions["others"];
 };
 
 export interface FakeGitHub extends FakeGh {
@@ -42,6 +46,10 @@ export interface FakeGitHub extends FakeGh {
     isCurrent?: (lease: Lease) => boolean;
   }) => GitHubTransport;
   fakeAccount: (opts?: FakeAccountOptions) => FakeAccount;
+  /** The default context over `account`/`github`; pinned ones built as production builds them. */
+  identities: IdentityContexts;
+  /** Every request sent as `login`. */
+  requestsAs: (login: string) => FakeRecordedRequest[];
 }
 
 /**
@@ -63,10 +71,28 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     fingerprintKnown: options.fingerprintKnown,
     ghListingSupported: options.ghListingSupported,
     ghInstalled: options.ghInstalled,
+    others: options.others,
   });
   const http = engine.httpTransport({ account });
   const scope = createDisposerScope();
   const github = createGitHub({ http, account, connectivity, scope });
+  const identities = createIdentityContexts({
+    default: { account, github, scope },
+    pinned: (userId) => {
+      const pinnedAccount = account.pinned(userId);
+      const pinnedScope = createDisposerScope();
+      return {
+        account: pinnedAccount,
+        github: createGitHub({
+          http: engine.httpTransport({ account: pinnedAccount }),
+          account: pinnedAccount,
+          connectivity,
+          scope: pinnedScope,
+        }),
+        scope: pinnedScope,
+      };
+    },
+  });
 
   t?.after(() => {
     scope.dispose();
@@ -89,5 +115,19 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     requests: engine.requests,
     httpTransport: engine.httpTransport,
     fakeAccount: engine.fakeAccount,
+    identities,
+    requestsAs: (login) => engine.requests().filter((r) => r.login === login),
   };
 };
+
+/**
+ * A client over `account` on `gh`'s engine, connectivity and scope: for a test that brings
+ * its own account. A client only serves its own account's leases.
+ */
+export const githubFor = (gh: FakeGitHub, account: Account): GitHub =>
+  createGitHub({
+    http: gh.engine.httpTransport({ account }),
+    account,
+    connectivity: gh.connectivity,
+    scope: gh.scope,
+  });

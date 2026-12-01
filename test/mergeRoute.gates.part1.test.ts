@@ -78,11 +78,11 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
 
 void test("mergeService routes all mergeBox reads through a single readBox seam", () => {
   const source = readFileSync(new URL("../src/mergeService.ts", import.meta.url).pathname, "utf-8");
-  const matches = [...source.matchAll(/deps\.github\.mergeBoxFor/g)];
+  const matches = [...source.matchAll(/\.mergeBoxFor\(/g)];
   assert.equal(
     matches.length,
     1,
-    `deps.github.mergeBoxFor must only be called once in mergeService.ts (inside readBox), found ${matches.length}`,
+    `mergeBoxFor must only be called once in mergeService.ts (inside readBox), found ${matches.length}`,
   );
   assert.match(
     source,

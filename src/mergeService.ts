@@ -392,7 +392,12 @@ export interface MergeServiceTimeouts {
 }
 
 export interface MergeServiceDeps {
-  github: GitHub;
+  /**
+   * The client a PR's reads go through: its bound identity's. Reads only — every write
+   * entry takes the client its write was admitted with, so a write never crosses a
+   * generation or an identity (AGENTS.md §6).
+   */
+  githubFor: (ref: PrRef) => GitHub;
   poller: Poller;
   sessions: SessionManager;
   mergeOpStore: MergeOpStore;
@@ -407,9 +412,15 @@ export interface MergeServiceDeps {
    */
   acknowledgeHeadMove: (ref: PrRef, fromOid: string, deadline?: number) => Promise<string | null>;
   /**
-   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4).
+   * Waits for a non-active stack layer's head to move after rebase (rebase-stack design §4),
+   * read as the identity of `session`, the PR session the cascade's write was admitted for.
    */
-  waitForRefMove: (refId: string, fromOid: string, deadline: number) => Promise<string | null>;
+  waitForRefMove: (
+    session: Session,
+    refId: string,
+    fromOid: string,
+    deadline: number,
+  ) => Promise<string | null>;
   /**
    * `acknowledgeOwnUpdate`, but never longer than `mergeAckTimeoutMs`: a merge's
    * own refresh must not hold its request (or its record) behind a status read
@@ -430,32 +441,32 @@ export interface MergeService {
     session: Session,
     ref: PrRef,
     body: unknown,
-    options?: { gh?: GitHub },
+    options: { gh: GitHub },
   ) => Promise<MergeResultPayload>;
   startAutoMerge: (
     session: Session,
     ref: PrRef,
     body: unknown,
-    options?: { gh?: GitHub },
+    options: { gh: GitHub },
   ) => Promise<EnableAutoMergeResultPayload>;
   cancel: <K extends CancelKind>(
     session: Session,
     ref: PrRef,
     kind: K,
-    options?: { gh?: GitHub },
+    options: { gh: GitHub },
   ) => Promise<CancelResultOf<K>>;
   ack: (ref: PrRef, body: unknown) => Promise<void>;
   updateBranch: (
     session: Session,
     ref: PrRef,
     body: unknown,
-    options?: { gh?: GitHub },
+    options: { gh: GitHub },
   ) => Promise<UpdateBranchResultPayload>;
   rebaseStack: (
     session: Session,
     ref: PrRef,
     body: unknown,
-    options?: { gh?: GitHub },
+    options: { gh: GitHub },
   ) => Promise<RebaseStackResultPayload>;
   ownMergeState: (ref: PrRef) => Promise<OwnMergeState | null>;
 }
@@ -476,7 +487,8 @@ export type CancelResult =
 export interface CancelHandler<T extends CancelResult = CancelResult> {
   refuse: (ctx: CancelContext) => MergeRefused | null;
   done: (ctx: CancelContext, deps: MergeServiceDeps) => T | null;
-  act: (ctx: CancelContext, deps: MergeServiceDeps) => Promise<T>;
+  /** `gh` is the client the cancel was admitted with: the mutation goes through it only. */
+  act: (ctx: CancelContext, deps: MergeServiceDeps, gh: GitHub) => Promise<T>;
 }
 
 export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = {
@@ -508,9 +520,9 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       }
       return null;
     },
-    act: async (ctx, deps) => {
+    act: async (ctx, deps, gh) => {
       const refId = headRefIdOf(ctx.wire)!;
-      const outcome = await deleteHeadRef(deps.github, refId);
+      const outcome = await deleteHeadRef(gh, refId);
       return {
         checks: deps.poller.checks(ctx.ref),
         branchDeleted: outcome.deleted,
@@ -548,9 +560,9 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       }
       return null;
     },
-    act: async (ctx, deps) => {
+    act: async (ctx, _deps, gh) => {
       const pullRequestId = pullRequestIdOf(ctx.wire) ?? ctx.session.pr.id;
-      await deps.github.disablePullRequestAutoMerge({ pullRequestId }).catch(rethrowAsMergeRefusal);
+      await gh.disablePullRequestAutoMerge({ pullRequestId }).catch(rethrowAsMergeRefusal);
       return { disabled: true };
     },
   },
@@ -573,9 +585,9 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       }
       return null;
     },
-    act: async (ctx, deps) => {
+    act: async (ctx, _deps, gh) => {
       const id = pullRequestIdOf(ctx.wire) ?? ctx.session.pr.id;
-      await deps.github.dequeuePullRequest({ id }).catch(rethrowAsMergeRefusal);
+      await gh.dequeuePullRequest({ id }).catch(rethrowAsMergeRefusal);
       return { dequeued: true };
     },
   },
@@ -635,17 +647,15 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     repo: string,
     number: number,
     base: string,
-    gh?: GitHub,
+    gh: GitHub,
     expectedPrId?: string,
   ): Promise<githubModule.MergeBoxWire> => {
-    const wire = gh
-      ? await gh.mergeBoxFor(repo, number, base, expectedPrId ? { expectedPrId } : undefined)
-      : await deps.github.mergeBoxFor(
-          repo,
-          number,
-          base,
-          expectedPrId ? { expectedPrId } : undefined,
-        );
+    const wire = await gh.mergeBoxFor(
+      repo,
+      number,
+      base,
+      expectedPrId ? { expectedPrId } : undefined,
+    );
     if (wire.repository !== null && wire.repository !== undefined) {
       const targetBranch = wire.effectiveTarget ?? wire.repository.pullRequest?.baseRefName ?? base;
       const exists = wire.repository.mergeQueue !== null;
@@ -658,7 +668,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     session: Session,
     ref: PrRef,
     input: { action: MergeStartAction; pin: string; expectedHeadOid: string; method?: MergeMethod },
-    gh: GitHub = deps.github,
+    gh: GitHub,
   ): Promise<{ box: MergeBoxPayload; wire: githubModule.MergeBoxWire }> => {
     const wire = await readBox(
       ref,
@@ -723,7 +733,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     ref: PrRef,
     gate: { box: MergeBoxPayload; wire: githubModule.MergeBoxWire },
     input: MergeRequestBody,
-    gh: GitHub = deps.github,
+    gh: GitHub,
   ): Promise<MergeResultPayload> => {
     const opsKey = prKeyOf(ref);
     const opId = deps.mergeOpStore.newOpId();
@@ -942,7 +952,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       gate: { box: MergeBoxPayload; wire: githubModule.MergeBoxWire },
       input: B,
     ) => Promise<T>,
-    gh: GitHub = deps.github,
+    gh: GitHub,
   ): Promise<T> => {
     if (deps.mergeDisabled()) throw new MergeDisabledError();
     deps.requireOnline();
@@ -957,6 +967,8 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     gh: GitHub;
     /** The PR whose box this is: its head is acknowledged into the poller. */
     ref: PrRef;
+    /** `ref`'s session, which the write was admitted for: other layers' waits read as it. */
+    session: Session;
     /** `headRefId` is only read for layers other than `ref`, whose wait watches the branch tip. */
     layer: { number: number; pullRequestId: string; headRefOid: string; headRefId: string | null };
     method: UpdateBranchMethod;
@@ -983,7 +995,12 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     const newOid =
       input.layer.number === input.ref.number
         ? await deps.acknowledgeHeadMove(input.ref, input.layer.headRefOid, input.deadline)
-        : await deps.waitForRefMove(input.layer.headRefId!, input.layer.headRefOid, input.deadline);
+        : await deps.waitForRefMove(
+            input.session,
+            input.layer.headRefId!,
+            input.layer.headRefOid,
+            input.deadline,
+          );
 
     if (newOid !== null) {
       return { outcome: "landed", headRefOid: newOid };
@@ -1003,16 +1020,17 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         return { box, boxError: { error: "You're offline", code: "offline" }, operations };
       }
       try {
+        const reads = deps.githubFor(ref);
         const wire = await readBox(
           ref,
           `${ref.owner}/${ref.repo}`,
           ref.number,
           baseGuess,
-          undefined,
+          reads,
           session?.pr.id,
         );
         if (stackRebaseCandidate(wire, { mergeDisabled: deps.mergeDisabled() })) {
-          wire.stackBehind = await readStackBehind(wire, `${ref.owner}/${ref.repo}`, deps.github);
+          wire.stackBehind = await readStackBehind(wire, `${ref.owner}/${ref.repo}`, reads);
         }
         const checks = deps.poller.checks(ref);
         box = deriveMergeBox(wire, checks, {
@@ -1055,10 +1073,10 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       session: Session,
       ref: PrRef,
       body: unknown,
-      options?: { gh?: GitHub },
+      options: { gh: GitHub },
     ): Promise<MergeResultPayload> => {
       const input = asMergeBody(body);
-      const gh = options?.gh ?? deps.github;
+      const { gh } = options;
       return await runStart(
         session,
         ref,
@@ -1072,9 +1090,9 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       session: Session,
       ref: PrRef,
       body: unknown,
-      options?: { gh?: GitHub },
+      options: { gh: GitHub },
     ): Promise<EnableAutoMergeResultPayload> => {
-      const gh = options?.gh ?? deps.github;
+      const { gh } = options;
       const input = asEnableAutoMergeBody(body);
       return await runStart(
         session,
@@ -1109,13 +1127,12 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       session: Session,
       ref: PrRef,
       kind: K,
-      options?: { gh?: GitHub },
+      options: { gh: GitHub },
     ): Promise<CancelResultOf<K>> => {
       if (deps.mergeDisabled()) throw new MergeDisabledError();
       deps.requireOnline();
 
-      const gh = options?.gh ?? deps.github;
-      const effectiveDeps = gh === deps.github ? deps : { ...deps, github: gh };
+      const { gh } = options;
 
       const wire = await readBox(
         ref,
@@ -1133,11 +1150,11 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       const refusal = handler.refuse(ctx);
       if (refusal !== null) throw refusal;
 
-      const done = handler.done(ctx, effectiveDeps);
+      const done = handler.done(ctx, deps);
       if (done !== null) return done;
 
       return await deps.withOwnMutation(ref, async () => {
-        const result = await handler.act(ctx, effectiveDeps);
+        const result = await handler.act(ctx, deps, gh);
         await deps.acknowledgeOwnUpdate(ref);
         return result;
       });
@@ -1147,7 +1164,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       session: Session,
       ref: PrRef,
       body: unknown,
-      options?: { gh?: GitHub },
+      options: { gh: GitHub },
     ): Promise<UpdateBranchResultPayload> => {
       const input = asUpdateBranchBody(body);
       if (deps.mergeDisabled()) throw new MergeDisabledError();
@@ -1157,7 +1174,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
         ref,
         "an update or merge of this pull request is already running",
         async () => {
-          const gh = options?.gh ?? deps.github;
+          const { gh } = options;
           const wire = await readBox(
             ref,
             session.repo,
@@ -1192,6 +1209,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             return await updateLayer({
               gh,
               ref,
+              session,
               layer: {
                 number: ref.number,
                 pullRequestId,
@@ -1216,13 +1234,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
       session: Session,
       ref: PrRef,
       body: unknown,
-      options?: { gh?: GitHub },
+      options: { gh: GitHub },
     ): Promise<RebaseStackResultPayload> => {
       const input = asRebaseStackBody(body);
       if (deps.mergeDisabled()) throw new MergeDisabledError();
       deps.requireOnline();
 
-      const gh = options?.gh ?? deps.github;
+      const { gh } = options;
       const wire = await readBox(
         ref,
         session.repo,
@@ -1291,6 +1309,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
                 layerResult = await updateLayer({
                   gh,
                   ref,
+                  session,
                   layer: {
                     number: layerNumber,
                     pullRequestId: layer.pullRequest.id!,

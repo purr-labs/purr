@@ -113,6 +113,27 @@ void test("the terminal fact is published before enrichment, then the enriched r
   assert.deepEqual(published.at(-1)?.layers, [{ number: 1, outcome: "merged" }]);
 });
 
+void test("result and layer reads name the PR they observe", async (t) => {
+  const root = tmpDir(t, "purr-merge-ops-");
+  const writer = createMergeOpStore(root);
+  const reads: string[] = [];
+  const { recon } = make(root, {
+    getResult: async (prKey) => {
+      reads.push(`result ${prKey}`);
+      return { httpStatus: 200, status: "merged" };
+    },
+    refreshLayers: async (prKey) => {
+      reads.push(`layers ${prKey}`);
+      return [{ number: 1, outcome: "merged" }];
+    },
+  });
+  const opId = writer.newOpId();
+  await writer.writeClaim("o/r#1", opId, claim({ stacked: true }));
+  await writer.writeSubmitted("o/r#1", opId, accepted);
+  await recon.runOnce();
+  assert.deepEqual(reads, ["result o/r#1", "layers o/r#1"]);
+});
+
 void test("a bottom-layer stack op (merge set of one) is enriched too", async (t) => {
   const root = tmpDir(t, "purr-merge-ops-");
   const writer = createMergeOpStore(root);
