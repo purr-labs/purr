@@ -1,6 +1,5 @@
 {
   "schemaVersion": 1,
-  "package": "@purr-labs/purr-grammars",
   "description": "Tree-sitter grammar and query build manifest for web-tree-sitter 0.27.1",
   "runtime": {
     "package": "web-tree-sitter",

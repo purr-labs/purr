@@ -705,66 +705,43 @@ void test("sustained stream of distinct snippets alongside blob highlights keeps
   );
 });
 
-const unresolvablePkg = (specifier: string): string => {
-  throw new Error(`cannot resolve ${specifier}`);
-};
-
-void test("grammars and runtime wasm resolution order: PURR_GRAMMARS_DIR -> bundled ./grammars -> @purr-labs/purr-grammars -> ../grammars/dist -> clear error", (t) => {
+void test("grammars and runtime wasm resolution order: PURR_GRAMMARS_DIR -> bundled ./grammars -> ../grammars/dist -> clear error", (t) => {
   const root = tmpDir(t, "purr-grammars-resolve-");
   const envDir = join(root, "env-grammars");
   const bundleRoot = join(root, "bundle");
   const bundledGrammars = join(bundleRoot, "grammars");
-  const pkgRoot = join(root, "pkg-grammars");
   const repoDistDir = join(root, "grammars", "dist");
   const fakeWorkerUrl = pathToFileURL(join(bundleRoot, "highlightWorker.mjs")).href;
 
   mkdirSync(envDir, { recursive: true });
   mkdirSync(bundledGrammars, { recursive: true });
-  mkdirSync(pkgRoot, { recursive: true });
   mkdirSync(repoDistDir, { recursive: true });
-  writeFileSync(join(pkgRoot, "package.json"), '{"name":"@purr-labs/purr-grammars"}');
 
-  // 1. PURR_GRAMMARS_DIR wins over bundled ./grammars, package resolution, and ../grammars/dist
+  // 1. PURR_GRAMMARS_DIR wins over bundled ./grammars and ../grammars/dist
   withEnv(t, { PURR_GRAMMARS_DIR: envDir });
-  assert.equal(
-    resolveGrammarsDir(fakeWorkerUrl, () => pathToFileURL(join(pkgRoot, "package.json")).href),
-    envDir,
-  );
+  assert.equal(resolveGrammarsDir(fakeWorkerUrl), envDir);
 
   // Non-existent PURR_GRAMMARS_DIR fails with a clear error naming the missing path
   withEnv(t, { PURR_GRAMMARS_DIR: join(root, "missing-env-dir") });
   assert.throws(() => resolveGrammarsDir(fakeWorkerUrl), /PURR_GRAMMARS_DIR does not exist/);
 
-  // 2. Without PURR_GRAMMARS_DIR, bundled ./grammars next to worker module wins over package resolution and ../grammars/dist
+  // 2. Without PURR_GRAMMARS_DIR, bundled ./grammars next to worker module wins over ../grammars/dist
   withEnv(t, { PURR_GRAMMARS_DIR: undefined });
-  assert.equal(
-    resolveGrammarsDir(fakeWorkerUrl, () => pathToFileURL(join(pkgRoot, "package.json")).href),
-    bundledGrammars,
-  );
+  assert.equal(resolveGrammarsDir(fakeWorkerUrl), bundledGrammars);
 
-  // 3. Without PURR_GRAMMARS_DIR or bundled ./grammars, @purr-labs/purr-grammars via import.meta.resolve wins over ../grammars/dist
+  // 3. Without PURR_GRAMMARS_DIR or bundled ./grammars, falls back to ../grammars/dist relative to the worker module (`bun run build:grammars` output)
   rmSync(bundledGrammars, { recursive: true, force: true });
-  const resolvePkgStub = (specifier: string): string => {
-    if (specifier === "@purr-labs/purr-grammars/package.json") {
-      return pathToFileURL(join(pkgRoot, "package.json")).href;
-    }
-    throw new Error(`cannot resolve ${specifier}`);
-  };
-  assert.equal(resolveGrammarsDir(fakeWorkerUrl, resolvePkgStub), pkgRoot);
-  assert.equal(testGrammarsDir(fakeWorkerUrl, resolvePkgStub), pkgRoot);
+  assert.equal(resolveGrammarsDir(fakeWorkerUrl), repoDistDir);
+  assert.equal(testGrammarsDir(fakeWorkerUrl), repoDistDir);
 
-  // 4. Without the package, falls back to ../grammars/dist relative to the worker module (`bun grammars/build.ts` default output)
-  assert.equal(resolveGrammarsDir(fakeWorkerUrl, unresolvablePkg), repoDistDir);
-  assert.equal(testGrammarsDir(fakeWorkerUrl, unresolvablePkg), repoDistDir);
-
-  // 5. When none is found, fails with a clear error naming how to fix it
+  // 4. When none is found, fails with a clear error naming how to fix it
   rmSync(repoDistDir, { recursive: true, force: true });
   assert.throws(
-    () => resolveGrammarsDir(fakeWorkerUrl, unresolvablePkg),
-    /install @purr-labs\/purr-grammars.*bun grammars\/build\.ts.*PURR_GRAMMARS_DIR/,
+    () => resolveGrammarsDir(fakeWorkerUrl),
+    /bun run build:grammars.*PURR_GRAMMARS_DIR/,
   );
 
-  // 6. Runtime wasm: bundled ./grammars/web-tree-sitter.wasm if present, else web-tree-sitter/web-tree-sitter.wasm
+  // 5. Runtime wasm: bundled ./grammars/web-tree-sitter.wasm if present, else web-tree-sitter/web-tree-sitter.wasm
   mkdirSync(bundledGrammars, { recursive: true });
   const bundledWasm = join(bundledGrammars, "web-tree-sitter.wasm");
   writeFileSync(bundledWasm, "wasm");

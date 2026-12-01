@@ -2,7 +2,6 @@
 // by tree-sitter WebAssembly grammars. See src/highlightService.ts and
 // src/highlight/engine.ts.
 import { existsSync } from "node:fs";
-import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
 
@@ -118,13 +117,9 @@ export type HighlightWorkerReply = HighlightResult | HighlightWarmedMessage;
  * Resolves the tree-sitter grammars directory in precedence order (§8):
  * 1. `PURR_GRAMMARS_DIR` environment variable;
  * 2. `./grammars` next to the worker module (desktop sidecar bundle);
- * 3. `@purr-labs/purr-grammars` resolved via `import.meta.resolve`;
- * 4. `../grammars/dist` relative to the worker module (`bun grammars/build.ts` output).
+ * 3. `../grammars/dist` relative to the worker module (`bun run build:grammars` output).
  */
-export const resolveGrammarsDir = (
-  moduleUrl: string = import.meta.url,
-  resolvePackage: (specifier: string) => string = (specifier) => import.meta.resolve(specifier),
-): string => {
+export const resolveGrammarsDir = (moduleUrl: string = import.meta.url): string => {
   const envDir = process.env.PURR_GRAMMARS_DIR?.trim();
   if (envDir) {
     if (!existsSync(envDir)) {
@@ -140,27 +135,13 @@ export const resolveGrammarsDir = (
     return bundledDir;
   }
 
-  for (const specifier of [
-    "@purr-labs/purr-grammars/package.json",
-    "@purr-labs/purr-grammars/manifest.json",
-    "@purr-labs/purr-grammars",
-  ]) {
-    try {
-      const resolved = fileURLToPath(resolvePackage(specifier));
-      const dir = specifier.endsWith(".json") ? dirname(resolved) : resolved;
-      if (existsSync(dir)) return dir;
-    } catch {
-      // Try next candidate.
-    }
-  }
-
   const repoDistDir = fileURLToPath(new URL("../grammars/dist", moduleUrl));
   if (existsSync(repoDistDir)) {
     return repoDistDir;
   }
 
   throw new Error(
-    "Unable to locate tree-sitter grammars: install @purr-labs/purr-grammars, run `bun grammars/build.ts`, or set PURR_GRAMMARS_DIR",
+    "Unable to locate tree-sitter grammars: run `bun run build:grammars` or set PURR_GRAMMARS_DIR",
   );
 };
 

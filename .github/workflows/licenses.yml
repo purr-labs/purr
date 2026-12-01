@@ -13,7 +13,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   licenses:
@@ -29,8 +28,6 @@ jobs:
         with:
           tool: cargo-about@0.9.3
       - run: bun install --frozen-lockfile --ignore-scripts
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ github.token }}
       - run: bun run codegen
       - run: bun grammars/build.ts --out grammars/dist
       - run: bun run build:web

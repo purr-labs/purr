@@ -1,6 +1,5 @@
-// Verification and sanity capture runner for built @purr-labs/purr-grammars outputs.
+// Verification and sanity capture runner for built tree-sitter grammar outputs.
 // Usage: bun grammars/verify.ts [outDir]
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -78,7 +77,6 @@ export interface SourceRepoEntry {
 
 export interface Manifest {
   schemaVersion: number;
-  package: string;
   description: string;
   runtime: {
     package: string;
@@ -130,29 +128,6 @@ const assertManifest: (v: unknown) => asserts v is Manifest = (v: unknown) => {
 export const parseManifestJson = (raw: string): Manifest => {
   const parsed: unknown = JSON.parse(raw);
   assertManifest(parsed);
-  return parsed;
-};
-
-export interface PackageJsonMeta {
-  name: string;
-  version: string;
-  files: string[];
-}
-
-const assertPackageJson: (v: unknown) => asserts v is PackageJsonMeta = (v: unknown) => {
-  if (
-    !isRecord(v) ||
-    typeof v.name !== "string" ||
-    typeof v.version !== "string" ||
-    !Array.isArray(v.files)
-  ) {
-    throw new Error("Invalid package.json structure");
-  }
-};
-
-export const parsePackageJson = (raw: string): PackageJsonMeta => {
-  const parsed: unknown = JSON.parse(raw);
-  assertPackageJson(parsed);
   return parsed;
 };
 
@@ -211,40 +186,9 @@ export const computeExpectedOutputFiles = (
   }
   expected.add("manifest.json");
   expected.add("build-inputs.json");
-  expected.add("package.json");
   expected.add("SHA256SUMS");
 
   return expected;
-};
-
-/**
- * Runs `npm pack --dry-run --json --ignore-scripts` on `outDir` and returns
- * the sorted list of relative file paths that npm would pack.
- */
-export const listNpmPackedFiles = (outDir: string): string[] => {
-  const packProc = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts", outDir], {
-    encoding: "utf8",
-  });
-  if (packProc.status !== 0) {
-    throw new Error(`npm pack --dry-run failed for ${outDir}: ${(packProc.stderr ?? "").trim()}`);
-  }
-  const packJson: unknown = JSON.parse(packProc.stdout ?? "");
-  if (
-    !Array.isArray(packJson) ||
-    packJson.length === 0 ||
-    !isRecord(packJson[0]) ||
-    !Array.isArray(packJson[0].files)
-  ) {
-    throw new Error("Unexpected npm pack --dry-run --json output structure");
-  }
-  const packedPaths: string[] = [];
-  for (const f of packJson[0].files) {
-    if (!isRecord(f) || typeof f.path !== "string") {
-      throw new Error("Invalid file entry in npm pack --dry-run --json output");
-    }
-    packedPaths.push(f.path);
-  }
-  return packedPaths.toSorted();
 };
 
 let parserInitialized = false;
@@ -1160,12 +1104,14 @@ export interface VerifySummary {
 
 /**
  * Verifies built outputs in `outDir`:
- * 1. Required licence texts exist and are non-empty for every grammar repo and query source repo.
- * 2. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.
- * 3. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI.
- * 4. Every highlights.scm and injections.scm compiles and contains zero unsupported predicates.
- * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens,
- *    shadowed JS/TS/TSX parameters are not captured as built-ins, and all 5 injection scenarios pass.
+ * 1. Exact expected file set matches `outDir` (no missing or unexpected files).
+ * 2. Required licence texts exist and are non-empty for every grammar repo and query source repo.
+ * 3. Output manifest.json, build-inputs.json, and SHA256SUMS exist and match actual file hashes.
+ * 4. Every grammar .wasm loads in web-tree-sitter 0.27.1 with a compatible ABI, and every
+ *    highlights.scm and injections.scm compiles with zero unsupported predicates.
+ * 5. Every grammar parses its sample without ERROR nodes and captures expected tokens, and
+ *    shadowed JS/TS/TSX parameters are not captured as built-ins.
+ * 6. All embedded language injection scenarios pass.
  */
 export const verifyGrammars = async (
   outDir: string,
@@ -1294,8 +1240,7 @@ export const verifyGrammars = async (
     typeof buildInputsRaw.files["Dockerfile"] !== "string" ||
     typeof buildInputsRaw.files["build.ts"] !== "string" ||
     typeof buildInputsRaw.files["verify.ts"] !== "string" ||
-    typeof buildInputsRaw.files["manifest.json"] !== "string" ||
-    typeof buildInputsRaw.files["package.json"] !== "string"
+    typeof buildInputsRaw.files["manifest.json"] !== "string"
   ) {
     throw new Error(
       "build-inputs.json is missing required provenance fields or embeds local image ID",
@@ -1345,21 +1290,7 @@ export const verifyGrammars = async (
     }
   }
 
-  // When verifying a full build, verify npm pack --dry-run --json --ignore-scripts matches expectedFiles
-  if (!only) {
-    const sortedPacked = listNpmPackedFiles(outDir);
-    const sortedExpected = Array.from(expectedFiles).toSorted();
-    if (
-      sortedPacked.length !== sortedExpected.length ||
-      sortedPacked.some((p, idx) => p !== sortedExpected[idx])
-    ) {
-      throw new Error(
-        `npm pack file list does not match expected output file set (packed: ${sortedPacked.length}, expected: ${sortedExpected.length})`,
-      );
-    }
-  }
-
-  // 3. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.1
+  // 4. Load grammars and compile + predicate-validate queries in web-tree-sitter 0.27.1
   await initParser();
   if (!quiet) {
     console.log(
@@ -1420,7 +1351,7 @@ export const verifyGrammars = async (
       loadedLanguages.set(g.id, { id: g.id, lang, query, injectionsQuery });
     }
 
-    // 4. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures
+    // 5. Parse sample snippet per grammar, assert no ERROR nodes, and verify expected captures
     const captureResultsByLang = new Map<string, ParseAndCaptureResult>();
     for (const g of entries) {
       const loaded = loadedLanguages.get(g.id)!;
@@ -1480,7 +1411,7 @@ export const verifyGrammars = async (
       }
     }
 
-    // 5. Verify embedded language injection scenarios
+    // 6. Verify embedded language injection scenarios
     let injectionCount = 0;
     if (!quiet) {
       console.log("\nVerifying embedded language injection scenarios:");

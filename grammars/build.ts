@@ -10,7 +10,6 @@ import {
   type Manifest,
   type OutputFileMeta,
   parseManifestJson,
-  parsePackageJson,
   type QueryRef,
   sha256Hex,
   verifyGrammars,
@@ -21,7 +20,6 @@ const DOCKER_PLATFORM = "linux/amd64";
 const HERE = import.meta.dirname;
 const MANIFEST_PATH = join(HERE, "manifest.json");
 const DOCKERFILE_PATH = join(HERE, "Dockerfile");
-const PACKAGE_JSON_PATH = join(HERE, "package.json");
 const BUILD_SCRIPT_PATH = join(HERE, "build.ts");
 const VERIFY_SCRIPT_PATH = join(HERE, "verify.ts");
 const DEFAULT_OUT_DIR = join(HERE, "dist");
@@ -488,13 +486,7 @@ export const buildOnce = async (
     writeFileSync(join(outDir, "manifest.json"), outputManifestContent, "utf8");
 
     // Write deterministic build-inputs.json (base image digest + verified toolchain sha256s + script/manifest hashes)
-    const pkgJsonRaw = readFileSync(PACKAGE_JSON_PATH, "utf8");
-    const pkgJson = parsePackageJson(pkgJsonRaw);
     const buildInputs = {
-      package: {
-        name: pkgJson.name,
-        version: pkgJson.version,
-      },
       dockerBaseImage: manifest.toolchain.dockerBaseImage,
       toolchain: {
         treeSitterCli: manifest.toolchain.treeSitterCli,
@@ -507,14 +499,10 @@ export const buildOnce = async (
         "build.ts": sha256Hex(readFileSync(BUILD_SCRIPT_PATH)),
         "verify.ts": sha256Hex(readFileSync(VERIFY_SCRIPT_PATH)),
         "manifest.json": sha256Hex(rawManifestText),
-        "package.json": sha256Hex(pkgJsonRaw),
       },
     };
     const buildInputsContent = `${JSON.stringify(buildInputs, null, 2)}\n`;
     writeFileSync(join(outDir, "build-inputs.json"), buildInputsContent, "utf8");
-
-    // Copy package.json into outDir so outDir is ready for npm publish
-    writeFileSync(join(outDir, "package.json"), pkgJsonRaw, "utf8");
 
     // Recursively enumerate outDir and write sorted SHA256SUMS for every file except SHA256SUMS itself
     const sortedPaths = listRelativeFiles(outDir).filter((relPath) => relPath !== "SHA256SUMS");

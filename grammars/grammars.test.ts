@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Language, Parser, Query } from "web-tree-sitter";
@@ -8,10 +16,8 @@ import {
   computeExpectedOutputFiles,
   extractPredicateCalls,
   initParser,
-  listNpmPackedFiles,
   listRelativeFiles,
   parseManifestJson,
-  parsePackageJson,
   sha256Hex,
   SUPPORTED_PREDICATE_OPERATORS,
   validateQueryAndPredicates,
@@ -20,7 +26,6 @@ import {
 
 const HERE = import.meta.dirname;
 const MANIFEST_PATH = join(HERE, "manifest.json");
-const PACKAGE_JSON_PATH = join(HERE, "package.json");
 const BUILD_DIR = process.env.PURR_GRAMMARS_BUILD_DIR
   ? resolve(process.env.PURR_GRAMMARS_BUILD_DIR)
   : null;
@@ -38,9 +43,8 @@ const expectAsyncThrow = async (fn: () => Promise<unknown>, pattern: RegExp): Pr
   expect(caught.message).toMatch(pattern);
 };
 
-describe("grammars manifest and package.json", () => {
+describe("grammars manifest", () => {
   const manifest = parseManifestJson(readFileSync(MANIFEST_PATH, "utf8"));
-  const pkgJson = parsePackageJson(readFileSync(PACKAGE_JSON_PATH, "utf8"));
 
   test("pins 30 grammars and 28 source repositories to 40-char commit SHAs", () => {
     const grammarEntries = Object.values(manifest.grammars);
@@ -66,14 +70,41 @@ describe("grammars manifest and package.json", () => {
     }
   });
 
-  test("package.json is @purr-labs/purr-grammars and limits files to exact package outputs", () => {
-    expect(pkgJson.name).toBe("@purr-labs/purr-grammars");
-    expect(pkgJson.version).toMatch(/^\d+\.\d+\.\d+$/);
+  test("computeExpectedOutputFiles returns the exact full 30-grammar output set without package.json", () => {
+    const expected = computeExpectedOutputFiles(manifest, null);
+    expect(expected.has("package.json")).toBe(false);
+    expect(expected.has("manifest.json")).toBe(true);
+    expect(expected.has("build-inputs.json")).toBe(true);
+    expect(expected.has("SHA256SUMS")).toBe(true);
 
-    const expectedFiles = Array.from(computeExpectedOutputFiles(manifest, null))
-      .filter((f) => f !== "package.json")
-      .toSorted();
-    expect([...pkgJson.files].toSorted()).toEqual(expectedFiles);
+    const grammars = Object.values(manifest.grammars);
+    const injectionsCount = grammars.filter((g) => g.injections.length > 0).length;
+    for (const g of grammars) {
+      expect(expected.has(`${g.id}/${g.id}.wasm`)).toBe(true);
+      expect(expected.has(`${g.id}/highlights.scm`)).toBe(true);
+      expect(expected.has(`${g.id}/injections.scm`)).toBe(g.injections.length > 0);
+      expect(expected.has(g.bundledLicensePath)).toBe(true);
+    }
+    for (const s of manifest.sources) {
+      expect(expected.has(s.bundledLicensePath)).toBe(true);
+    }
+
+    const expectedTotal = grammars.length * 2 + injectionsCount + manifest.sources.length + 3;
+    expect(expected.size).toBe(expectedTotal);
+  });
+
+  test("listRelativeFiles rejects symlinks inside an output directory", () => {
+    const tmpOut = mkdtempSync(join(tmpdir(), "purr-grammars-symlink-test-"));
+    try {
+      const target = join(tmpOut, "real.txt");
+      writeFileSync(target, "hello\n", "utf8");
+      symlinkSync(target, join(tmpOut, "link.txt"));
+      expect(() => listRelativeFiles(tmpOut)).toThrow(
+        /Unexpected non-file\/non-directory entry in output: link\.txt/,
+      );
+    } finally {
+      rmSync(tmpOut, { recursive: true, force: true });
+    }
   });
 });
 
@@ -120,8 +151,6 @@ describe("predicate extraction and query replacements", () => {
 });
 
 describe("web-tree-sitter build-output integration checks (requires PURR_GRAMMARS_BUILD_DIR)", () => {
-  const manifest = parseManifestJson(readFileSync(MANIFEST_PATH, "utf8"));
-
   test.skipIf(!BUILD_DIR)(
     "validates supported predicates and rejects unsupported predicates against built json.wasm",
     async () => {
@@ -235,7 +264,6 @@ describe("web-tree-sitter build-output integration checks (requires PURR_GRAMMAR
         cpSync(join(BUILD_DIR!, "typescript"), join(tmpOut, "typescript"), { recursive: true });
         cpSync(join(BUILD_DIR!, "manifest.json"), join(tmpOut, "manifest.json"));
         cpSync(join(BUILD_DIR!, "build-inputs.json"), join(tmpOut, "build-inputs.json"));
-        cpSync(join(BUILD_DIR!, "package.json"), join(tmpOut, "package.json"));
         cpSync(
           join(BUILD_DIR!, "LICENSES", "tree-sitter__tree-sitter-typescript.LICENSE"),
           join(tmpOut, "LICENSES", "tree-sitter__tree-sitter-typescript.LICENSE"),
@@ -312,15 +340,5 @@ describe("web-tree-sitter build-output integration checks (requires PURR_GRAMMAR
       }
     },
     60_000,
-  );
-
-  test.skipIf(!BUILD_DIR)(
-    "npm pack --dry-run --json --ignore-scripts matches the exact expected output file set",
-    () => {
-      const packedPaths = listNpmPackedFiles(BUILD_DIR!);
-      const expectedPaths = Array.from(computeExpectedOutputFiles(manifest, null)).toSorted();
-      expect(packedPaths).toEqual(expectedPaths);
-    },
-    30_000,
   );
 });
