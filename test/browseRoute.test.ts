@@ -357,7 +357,7 @@ void test("browse: an ok answer under account A is not served under B", async (t
   assert.equal(res1.rows[0]?.number, 1);
 
   // Switch to Bob
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -382,7 +382,7 @@ void test("browse: a signed-out answer is not served after sign-in", async (t) =
   const signedOut = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
   assert.equal(signedOut.remote.status, "error");
 
-  await gh.account.useGh();
+  await gh.account.useGh(null);
   const signedIn = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
   assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
   assert.equal(signedIn.rows.length, 1);

@@ -539,7 +539,7 @@ void test("scope: a fetched since R still publishes after an account switch at t
   };
   const work = recoverReviewed(session, "d".repeat(40), deps);
   await waiting.promise;
-  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await account.switchUser("tokenB", { id: "U_B", login: "bob" });
   account.advance(60000);
   await account.lease();
   release.resolve();
@@ -561,7 +561,7 @@ void test("scope: resolved entries survive an account switch and stay readable",
   const query = { kind: "commit" as const, oid: p2.merge };
   await ensureScope(session, query, deps);
   assert.ok(entryStateOf(session, query, deps));
-  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await account.switchUser("tokenB", { id: "U_B", login: "bob" });
   account.advance(60000);
   await account.lease();
   assert.ok(entryStateOf(session, query, deps));
@@ -592,7 +592,7 @@ void test("scope: a resolution in flight across an account switch still lands", 
   const query = { kind: "commit" as const, oid: p2.merge };
   const resolving = ensureScope(session, query, deps);
   await entered.promise;
-  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await account.switchUser("tokenB", { id: "U_B", login: "bob" });
   account.advance(60000);
   await account.lease();
   gate.resolve();

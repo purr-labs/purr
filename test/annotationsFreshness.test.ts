@@ -820,7 +820,7 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
   await gate.reached();
 
   // Switch account while re-read is in flight
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

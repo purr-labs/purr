@@ -16,7 +16,7 @@ import {
 } from "../../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
 import type { SecretStore } from "../../src/account/secrets.ts";
-import type { SettingsStore } from "../../src/account/settings.ts";
+import { createInMemorySettingsStore, type SettingsStore } from "../../src/account/settings.ts";
 import { isGitNetworkErrorText } from "../../src/git.ts";
 import {
   GitHubAbortError,
@@ -133,21 +133,7 @@ export interface FakeGitHubEngine extends FakeGh {
     account: Account;
     isCurrent?: (lease: Lease) => boolean;
   }) => GitHubTransport;
-  fakeAccount: (opts?: {
-    login?: string;
-    userId?: string;
-    host?: string;
-    token?: string;
-    ttlMs?: number;
-    secrets?: SecretStore;
-    settings?: SettingsStore;
-    fetchViewer?: (lease: Lease) => Promise<Viewer>;
-    clientId?: string;
-    fetch?: typeof fetch;
-  }) => Account & {
-    switchTo(token: string, viewer: Viewer): void;
-    advance(ms: number): void;
-  };
+  fakeAccount: (opts?: FakeAccountOptions) => FakeAccount;
   dispose: () => void;
 }
 
@@ -198,21 +184,42 @@ export class Gate {
   }
 }
 
-export const fakeAccount = (opts?: {
+export interface FakeAccountOptions {
   login?: string;
   userId?: string;
   host?: string;
   token?: string;
   ttlMs?: number;
   secrets?: SecretStore;
+  /** Replaces the default settings (one confirmed gh identity for `login`). */
   settings?: SettingsStore;
   fetchViewer?: (lease: Lease) => Promise<Viewer>;
   clientId?: string;
   fetch?: typeof fetch;
-}): Account & {
+  /** Boot like an install from before identities: settings `"auto"` and prior state on disk. */
+  legacyAuto?: boolean;
+  /** false: the initial token's fingerprint is not on record yet, so boot verifies it. */
+  fingerprintKnown?: boolean;
+  /** false: gh is too old to list its accounts (`gh auth status --json` is unknown). */
+  ghListingSupported?: boolean;
+  /** false: there is no `gh` on PATH at all. */
+  ghInstalled?: boolean;
+}
+
+export type FakeAccount = Account & {
+  /** gh side only: gh account `viewer.login` now holds `token` and becomes gh's active account. */
   switchTo(token: string, viewer: Viewer): void;
+  /** gh switches to the account and purr is told to use it (`useGh`): an identity change. */
+  switchUser(token: string, viewer: Viewer): Promise<void>;
+  /** gh forgets the account (`gh auth logout --user`). */
+  ghLogout(ghAccount: string): void;
   advance(ms: number): void;
-} => {
+  /** The settings file the account reads and writes. */
+  settings: SettingsStore;
+};
+
+/** gh-backed fake account. gh holds one token per account name; reads pinned with `--user` see that account's. */
+export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
   const host = opts?.host ?? "github.com";
   const login = opts?.login ?? "octocat";
   const userId = opts?.userId ?? "U_octocat";
@@ -220,12 +227,17 @@ export const fakeAccount = (opts?: {
   const ttlMs = opts?.ttlMs ?? 60_000;
 
   let currentTime = 1_000_000;
-  let activeToken: string | null = initialToken;
-  let activeViewer: Viewer = { id: userId, login };
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: gh's accounts by name
+  const ghTokens = new Map<string, string>([[login, initialToken]]);
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: who each token belongs to
+  const viewers = new Map<string, Viewer>([[initialToken, { id: userId, login }]]);
+  let ghActive: string | null = login;
+  let lastViewer: Viewer = { id: userId, login };
 
   const initialPrincipal: Principal = { host, userId, login };
+  // oxlint-disable-next-line purr/no-adhoc-state -- test fake: fingerprint store
   const store = new Map<string, Principal>();
-  store.set(fingerprint(initialToken), initialPrincipal);
+  if (opts?.fingerprintKnown !== false) store.set(fingerprint(initialToken), initialPrincipal);
 
   const fingerprints: FingerprintStore = {
     get(fp: string): Principal | null {
@@ -236,23 +248,77 @@ export const fakeAccount = (opts?: {
     },
   };
 
+  const settings =
+    opts?.settings ??
+    createInMemorySettingsStore(
+      opts?.legacyAuto
+        ? { mode: "auto" }
+        : {
+            mode: { source: "gh" },
+            activeUserId: userId,
+            identities: [
+              {
+                userId,
+                login,
+                ghAccount: login,
+                source: "gh",
+                confirmed: true,
+                addedAt: new Date(0).toISOString(),
+              },
+            ],
+          },
+    );
+
   const account = createAccount({
     host,
-    readGhToken: async () => activeToken,
-    fetchViewer: opts?.fetchViewer ?? (async () => activeViewer),
+    readGhToken: async (_host, ghAccount) => {
+      const name = ghAccount ?? ghActive;
+      return name === null ? null : (ghTokens.get(name) ?? null);
+    },
+    listGhAccounts: async () =>
+      opts?.ghInstalled === false
+        ? { accounts: [], supported: true, installed: false }
+        : opts?.ghListingSupported === false
+          ? { accounts: [], supported: false, installed: true }
+          : {
+              accounts: [...ghTokens.keys()].map((name) => ({ name, active: name === ghActive })),
+              supported: true,
+              installed: true,
+            },
+    fetchViewer:
+      opts?.fetchViewer ??
+      (async (lease) => {
+        const rest = lease.profile.rest;
+        const token = rest === null ? null : lease.authorize(rest);
+        return (token !== null ? viewers.get(token) : undefined) ?? lastViewer;
+      }),
     fingerprints,
     now: () => currentTime,
     ttlMs,
     secrets: opts?.secrets,
-    settings: opts?.settings,
+    settings,
+    hasPriorState: () => opts?.legacyAuto === true,
     clientId: opts?.clientId,
     fetch: opts?.fetch,
   });
 
+  const switchTo = (token: string, viewer: Viewer): void => {
+    ghTokens.set(viewer.login, token);
+    viewers.set(token, viewer);
+    ghActive = viewer.login;
+    lastViewer = viewer;
+  };
+
   return Object.assign(account, {
-    switchTo(token: string, viewer: Viewer): void {
-      activeToken = token;
-      activeViewer = viewer;
+    settings,
+    switchTo,
+    async switchUser(token: string, viewer: Viewer): Promise<void> {
+      switchTo(token, viewer);
+      await account.useGh(viewer.login);
+    },
+    ghLogout(ghAccount: string): void {
+      ghTokens.delete(ghAccount);
+      if (ghActive === ghAccount) ghActive = [...ghTokens.keys()][0] ?? null;
     },
     advance(ms: number): void {
       currentTime += ms;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   createAccount,
+  serializeCredential,
   AccountChangedError,
   SignedOutError,
   type Account,
@@ -17,8 +18,19 @@ import {
   fileFingerprintStore,
   type FingerprintStore,
 } from "../src/account/fingerprints.ts";
-import { readGhToken } from "../src/account/ghSource.ts";
-import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { listGhAccounts, readGhToken } from "../src/account/ghSource.ts";
+import {
+  createInMemorySettingsStore,
+  type AccountSettingsData,
+  type StoredIdentity,
+} from "../src/account/settings.ts";
+import { isUnauthorized } from "../src/githubErrors.ts";
+import {
+  createInMemorySecretStore,
+  ghIdentity,
+  identityHarness,
+  type IdentityHarness,
+} from "./helpers/accountFakes.ts";
 
 function createInMemoryFingerprintStore(): FingerprintStore {
   const store = new Map<string, Principal>();
@@ -35,6 +47,7 @@ function createInMemoryFingerprintStore(): FingerprintStore {
 void test("no gh token → signed-out(none); lease() rejects SignedOutError", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw new Error("should not be called");
@@ -56,6 +69,7 @@ void test("while signed-out(none), a TTL re-read that still returns null is a no
   let readCount = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => {
       readCount++;
       return null;
@@ -104,6 +118,7 @@ void test("seeded fingerprints file makes createAccount start signed-in with fix
   let fetchViewerCalls = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => {
       fetchViewerCalls++;
@@ -137,6 +152,7 @@ void test("known fingerprint → signed-in after ready, fetchViewer never called
   let fetchViewerCalls = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => {
       fetchViewerCalls++;
@@ -157,7 +173,7 @@ void test("known fingerprint → signed-in after ready, fetchViewer never called
 
   const lease = await account.lease();
   assert.equal(lease.kind, "current");
-  assert.equal(lease.writable, true);
+  assert.equal(lease.writable, false, "a legacy gh install starts unconfirmed (spec §13)");
   assert.deepEqual(lease.principal, knownPrincipal);
   assert.equal(account.isCurrent(lease), true);
 });
@@ -175,6 +191,7 @@ void test("unknown fingerprint → unverified, fetchViewer called once with cand
   let accountRef: Account | null = null;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async (lease) => {
       viewerCalls++;
@@ -220,6 +237,7 @@ void test("fetchViewer network error → unverified, canWrite() false; a lease()
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => {
       fetchAttempts++;
@@ -251,7 +269,7 @@ void test("fetchViewer network error → unverified, canWrite() false; a lease()
   assert.equal(fetchAttempts, 2, "should retry when >= 5s elapsed");
   assert.equal(account.canWrite(), true);
   assert.equal(recoveredLease.kind, "current");
-  assert.equal(recoveredLease.writable, true);
+  assert.equal(recoveredLease.writable, false, "a legacy gh install starts unconfirmed (spec §13)");
   assert.deepEqual(recoveredLease.principal, {
     host: "github.com",
     userId: "U_recovered",
@@ -270,6 +288,7 @@ void test("authorize: token for https://api.github.com/repos/o/r; null for evil 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => ({ id: "U_1", login: "alice" }),
     fingerprints: store,
@@ -303,6 +322,7 @@ void test("unverified lease vs signed-in lease vs candidate lease writable and k
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async (lease) => {
       capturedCandidateLease = lease;
@@ -323,7 +343,7 @@ void test("unverified lease vs signed-in lease vs candidate lease writable and k
   assert.equal(unverifiedLease.writable, false);
 });
 
-void test("after ttlMs, lease() re-reads gh; new token for different viewer → onChange with different userId, old lease isCurrent false", async () => {
+void test("after ttlMs, lease() re-reads gh; a known token of a different user → signed-out(mismatch), onChange(next: null), old lease isCurrent false (spec §6)", async () => {
   const store = createInMemoryFingerprintStore();
   let currentGhToken = "gho_alice_token";
   let clock = 1_000;
@@ -341,6 +361,7 @@ void test("after ttlMs, lease() re-reads gh; new token for different viewer → 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGhToken,
     fetchViewer: async () => ({ id: "U_unknown", login: "unknown" }),
     fingerprints: store,
@@ -371,22 +392,21 @@ void test("after ttlMs, lease() re-reads gh; new token for different viewer → 
   assert.equal(leaseBeforeTtl.principal?.userId, "U_alice");
   assert.equal(changes.length, 0);
 
-  // After TTL, lease() re-reads gh token lazily
+  // After TTL, lease() re-reads gh token lazily; the identity is pinned to alice.
   clock += 60_000; // now > 60s elapsed
-  const leaseAfterTtl = await account.lease();
-  assert.equal(leaseAfterTtl.principal?.userId, "U_bob");
+  await assert.rejects(account.lease(), SignedOutError);
+  const state = account.state();
+  assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
   assert.equal(account.isCurrent(initialLease), false, "initial lease must no longer be current");
-  assert.equal(account.isCurrent(leaseAfterTtl), true);
 
   assert.equal(changes.length, 1);
   const change1 = changes[0];
   assert.ok(change1);
   assert.equal(change1.previous?.userId, "U_alice");
-  assert.equal(change1.next?.userId, "U_bob");
-  assert.notEqual(change1.previous?.userId, change1.next?.userId);
+  assert.equal(change1.next, null);
 });
 
-void test("same viewer, new token → onChange with equal userId (rotation)", async () => {
+void test("same viewer, new token → rotation: the lease stays current and no onChange fires (spec §6)", async () => {
   const store = createInMemoryFingerprintStore();
   let currentGhToken = "gho_alice_v1";
   let clock = 1_000;
@@ -404,6 +424,7 @@ void test("same viewer, new token → onChange with equal userId (rotation)", as
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGhToken,
     fetchViewer: async () => ({ id: "U_alice", login: "alice" }),
     fingerprints: store,
@@ -428,15 +449,12 @@ void test("same viewer, new token → onChange with equal userId (rotation)", as
   clock += 61_000;
 
   const lease2 = await account.lease();
-  assert.equal(account.isCurrent(lease1), false);
+  assert.equal(account.isCurrent(lease1), true, "a rotation keeps leases in flight");
   assert.equal(account.isCurrent(lease2), true);
+  assert.equal(lease2.generation, lease1.generation);
+  assert.equal(lease1.authorize("https://api.github.com/graphql"), "gho_alice_v2");
 
-  assert.equal(changes.length, 1);
-  const rotChange = changes[0];
-  assert.ok(rotChange);
-  assert.equal(rotChange.previous?.userId, "U_alice");
-  assert.equal(rotChange.next?.userId, "U_alice");
-  assert.equal(rotChange.previous?.userId, rotChange.next?.userId);
+  assert.equal(changes.length, 0);
 });
 
 void test("reportUnauthorized(stale) no-op; reportUnauthorized(current) re-reads once; unchanged token → signed-out(rejected)", async () => {
@@ -452,6 +470,7 @@ void test("reportUnauthorized(stale) no-op; reportUnauthorized(current) re-reads
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => {
       ghTokenReadCalls++;
       return token;
@@ -502,6 +521,7 @@ void test("whenWritable resolves when signed-in; revision changes iff generation
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gho_deferred_token",
     fetchViewer: async () => {
       signalViewerCalled?.();
@@ -557,6 +577,7 @@ void test("retry verification for token A in flight, TTL re-read switches to B, 
   let attempt = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async (lease) => {
       attempt++;
@@ -639,6 +660,7 @@ void test("retry verification for token A in flight, TTL re-read returns null �
   let attempt = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => {
       attempt++;
@@ -699,6 +721,7 @@ void test("A's viewer answers 401 after the switch to B → B stays", async () =
   let attempt = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async (lease) => {
       attempt++;
@@ -765,6 +788,7 @@ void test("fingerprints.set failure is non-fatal: store whose set throws still e
   };
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gho_throwing_store_token",
     fetchViewer: async () => ({ id: "U_throw", login: "throw_user" }),
     fingerprints: store,
@@ -787,6 +811,7 @@ void test("two concurrent reportUnauthorized(sameLease) → generation bumped ex
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => ({ id: "U_alice", login: "alice" }),
     fingerprints: store,
@@ -818,6 +843,7 @@ void test("401 contract: {status:401} → signed-out(rejected); message containi
   // Case 1: numeric status === 401
   const account1 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "token_401",
     fetchViewer: async () => {
       throw { status: 401, message: "Unauthorized" };
@@ -831,6 +857,7 @@ void test("401 contract: {status:401} → signed-out(rejected); message containi
   // Case 2: Error whose message contains "401" but has no numeric status property
   const account2 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "token_not_status_401",
     fetchViewer: async () => {
       throw new Error("Received HTTP 401 from reverse proxy");
@@ -849,6 +876,7 @@ void test("authorize: profiles acme.ghe.com and git.corp.example accept valid en
 
   const accountGhe = createAccount({
     host: "acme.ghe.com",
+    hasPriorState: () => true,
     readGhToken: async () => tokenGhe,
     fetchViewer: async () => ({ id: "U_ghe", login: "ghe_user" }),
     fingerprints: store,
@@ -877,6 +905,7 @@ void test("authorize: profiles acme.ghe.com and git.corp.example accept valid en
 
   const accountGhes = createAccount({
     host: "git.corp.example",
+    hasPriorState: () => true,
     readGhToken: async () => tokenGhes,
     fetchViewer: async () => ({ id: "U_ghes", login: "ghes_user" }),
     fingerprints: store,
@@ -893,7 +922,7 @@ void test("authorize: profiles acme.ghe.com and git.corp.example accept valid en
   assert.equal(leaseGhes.authorize("https://u:p@git.corp.example/x"), null);
 });
 
-void test("signed-in → unverified emits onChange(next: null); pending whenWritable rejects with SignedOutError on sign-out", async () => {
+void test("an unknown gh token while signed in is a candidate: no onChange, and its 401 keeps the current token (spec §6)", async () => {
   const store = createInMemoryFingerprintStore();
   let currentGh = "gho_initial_token";
   let clock = 1_000;
@@ -911,6 +940,7 @@ void test("signed-in → unverified emits onChange(next: null); pending whenWrit
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => {
       viewerCalled?.();
@@ -938,30 +968,23 @@ void test("signed-in → unverified emits onChange(next: null); pending whenWrit
   // Switch to unknown token
   currentGh = "gho_unknown_switch";
   clock += 61_000;
-  void account.lease().catch(() => {});
+  const pending = account.lease();
 
   // Wait for fetchViewer to be called
   await viewerCalledPromise;
+  assert.equal(account.state().kind, "signed-in", "state is unchanged while the candidate runs");
+  assert.equal(changes.length, 0);
 
-  assert.equal(changes.length, 1);
-  const ch = changes[0];
-  assert.ok(ch);
-  assert.equal(ch.previous?.userId, "U_init");
-  assert.equal(ch.next, null);
-
-  // Register whenWritable waiter while unverified
-  let writableError: unknown = null;
-  void account.whenWritable().catch((err: unknown) => {
-    writableError = err;
-  });
-
-  // Verification rejects with 401 -> sign-out
+  // The candidate answers 401: it is rejected; the current token was not, so it stays.
   assert.ok(fetchReject);
   const rejectFn = fetchReject as (err: unknown) => void;
   rejectFn({ status: 401 });
-  await new Promise((r) => setImmediate(r));
+  const lease = await pending;
 
-  assert.ok(writableError instanceof SignedOutError);
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "gho_initial_token");
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(changes.length, 0);
+  assert.equal(account.generation(), 1);
 });
 
 void test("remember rejected token fingerprint; don't re-verify rejected token on TTL until it changes", async () => {
@@ -972,6 +995,7 @@ void test("remember rejected token fingerprint; don't re-verify rejected token o
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => token,
     fetchViewer: async () => {
       viewerCalls++;
@@ -1002,6 +1026,7 @@ void test("gh auth logout: TTL re-read returns null → signed-out(none), genera
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: store,
@@ -1076,6 +1101,7 @@ void test("A's viewer call hangs forever; switch to known B; lease() resolves pr
   let attempt = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => {
       attempt++;
@@ -1110,7 +1136,7 @@ void test("A's viewer call hangs forever; switch to known B; lease() resolves pr
   assert.equal(account.canWrite(), true);
 });
 
-void test("A → 401 rejected; switch to known B → signed-in B; switch back to A → signed-out(rejected), isCurrent(oldB) false, lease() rejects SignedOutError", async () => {
+void test("A → 401 rejected; switch to known B → signed-in B (and pinned to B); switch back to rejected A → B stays", async () => {
   const store = createInMemoryFingerprintStore();
   let currentGh = "gho_token_A";
   let clock = 1_000;
@@ -1122,6 +1148,7 @@ void test("A → 401 rejected; switch to known B → signed-in B; switch back to
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => {
       throw { status: 401 };
@@ -1152,25 +1179,21 @@ void test("A → 401 rejected; switch to known B → signed-in B; switch back to
     changes.push(c);
   });
 
-  // Switch back to previously rejected token A
+  // Switch back to previously rejected token A: B's identity keeps its own token.
   currentGh = "gho_token_A";
   clock += 61_000;
 
-  await assert.rejects(async () => {
-    await account.lease();
-  }, SignedOutError);
-
-  assert.deepEqual(account.state(), { kind: "signed-out", reason: "rejected" });
-  assert.equal(account.isCurrent(leaseB), false, "old lease for B must no longer be current");
-  assert.equal(changes.length, 1);
-  assert.equal(changes[0]?.previous?.userId, "U_B");
-  assert.equal(changes[0]?.next, null);
+  const again = await account.lease();
+  assert.equal(again.authorize("https://api.github.com/graphql"), "gho_token_B");
+  assert.equal(account.isCurrent(leaseB), true);
+  assert.equal(changes.length, 0);
 });
 
 void test("whenWritable() waiters registered before ready reject with SignedOutError when initial load ends signed-out", async () => {
   const store = createInMemoryFingerprintStore();
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw new Error("should not be called");
@@ -1190,12 +1213,16 @@ void test("whenWritable() waiters registered before ready reject with SignedOutE
   assert.ok(capturedError instanceof SignedOutError);
 });
 
-void test("readGhToken parses stdout or returns null on failure", async (t) => {
+void test("readGhToken parses stdout, pins with --user, or returns null on failure", async (t) => {
   const dir = tmpDir(t, "purr-stub-gh-");
   const stubGh = join(dir, "gh");
   const script = `#!/bin/sh
-if [ "$1" = "auth" ] && [ "$2" = "token" ] && [ "$3" = "--hostname" ] && [ "$4" = "valid.host" ]; then
+if [ "$*" = "auth token --hostname valid.host" ]; then
   printf 'gho_stub_token_123\\n'
+  exit 0
+fi
+if [ "$*" = "auth token --hostname valid.host --user alice" ]; then
+  printf 'gho_alice_token\\n'
   exit 0
 fi
 exit 1
@@ -1209,14 +1236,95 @@ exit 1
     process.env.PATH = prevPath;
   });
 
-  const token = await readGhToken("valid.host");
-  assert.equal(token, "gho_stub_token_123");
-
-  const nullToken = await readGhToken("invalid.host");
-  assert.equal(nullToken, null);
+  assert.equal(await readGhToken("valid.host", null), "gho_stub_token_123");
+  assert.equal(await readGhToken("valid.host", "alice"), "gho_alice_token");
+  assert.equal(await readGhToken("valid.host", "bob"), null);
+  assert.equal(await readGhToken("invalid.host", null), null);
 });
 
-void test("lease() awaiting verification that is superseded by sign-out rejects immediately with SignedOutError", async () => {
+void test("listGhAccounts reads gh's accounts for the host, and says when gh is too old to list", async (t) => {
+  const dir = tmpDir(t, "purr-stub-gh-status-");
+  const stubGh = join(dir, "gh");
+  const script = `#!/bin/sh
+if [ "$*" = "auth status --hostname two.host --json hosts" ]; then
+  printf '%s' '{"hosts":{"two.host":[{"login":"alice","active":false},{"login":"bob","active":true}]}}'
+  exit 0
+fi
+if [ "$*" = "auth status --hostname none.host --json hosts" ]; then
+  printf '%s' '{"hosts":{}}'
+  exit 0
+fi
+if [ "$*" = "auth status --hostname old.host --json hosts" ]; then
+  echo 'unknown flag: --json' >&2
+  exit 1
+fi
+exit 1
+`;
+  writeFileSync(stubGh, script, { mode: 0o755 });
+  chmodSync(stubGh, 0o755);
+
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${dir}:${prevPath ?? ""}`;
+  t.after(() => {
+    process.env.PATH = prevPath;
+  });
+
+  assert.deepEqual(await listGhAccounts("two.host"), {
+    accounts: [
+      { name: "alice", active: false },
+      { name: "bob", active: true },
+    ],
+    supported: true,
+    installed: true,
+  });
+  assert.deepEqual(await listGhAccounts("none.host"), {
+    accounts: [],
+    supported: true,
+    installed: true,
+  });
+  assert.deepEqual(await listGhAccounts("old.host"), {
+    accounts: [],
+    supported: false,
+    installed: true,
+  });
+});
+
+void test("listGhAccounts says when gh is not installed at all", async (t) => {
+  const empty = tmpDir(t, "purr-no-gh-");
+  const prevPath = process.env.PATH;
+  process.env.PATH = empty;
+  t.after(() => {
+    process.env.PATH = prevPath;
+  });
+
+  assert.deepEqual(await listGhAccounts("github.com"), {
+    accounts: [],
+    supported: true,
+    installed: false,
+  });
+});
+
+void test("listGhAccounts gives up on a gh that does not answer", async (t) => {
+  const dir = tmpDir(t, "purr-stub-gh-hang-");
+  const stubGh = join(dir, "gh");
+  writeFileSync(stubGh, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+  chmodSync(stubGh, 0o755);
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${dir}:${prevPath ?? ""}`;
+  t.after(() => {
+    process.env.PATH = prevPath;
+  });
+
+  const started = Date.now();
+  assert.deepEqual(await listGhAccounts("hang.host", { timeoutMs: 200 }), {
+    accounts: [],
+    supported: true,
+    installed: true,
+  });
+  assert.ok(Date.now() - started < 10_000, "bounded by the timeout");
+});
+
+void test("lease() awaiting a candidate that is superseded by sign-out rejects immediately with SignedOutError", async () => {
   const store = createInMemoryFingerprintStore();
   let currentToken: string | null = "gho_token_1";
   let clock = 1_000;
@@ -1229,6 +1337,7 @@ void test("lease() awaiting verification that is superseded by sign-out rejects 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentToken,
     fetchViewer: async () => {
       fetchViewerStarted?.();
@@ -1247,7 +1356,7 @@ void test("lease() awaiting verification that is superseded by sign-out rejects 
 
   const lease1Promise = account.lease();
   await fetchViewerPromise;
-  assert.equal(account.state().kind, "unverified");
+  assert.equal(account.state().kind, "signed-in", "a candidate leaves the state as it is");
 
   clock += 70_000;
   currentToken = null;
@@ -1269,7 +1378,7 @@ void test("lease() awaiting verification that is superseded by sign-out rejects 
   );
 });
 
-void test("lease() awaiting verification that is superseded by token change rejects immediately with AccountChangedError", async () => {
+void test("lease() awaiting a candidate that a known rotation supersedes resolves at once with the newer token", async () => {
   const store = createInMemoryFingerprintStore();
   let currentToken: string | null = "gho_token_1";
   let clock = 1_000;
@@ -1279,10 +1388,11 @@ void test("lease() awaiting verification that is superseded by token change reje
   });
 
   store.set(fingerprint("gho_token_1"), { host: "github.com", userId: "U1", login: "user1" });
-  store.set(fingerprint("gho_token_3"), { host: "github.com", userId: "U3", login: "user3" });
+  store.set(fingerprint("gho_token_3"), { host: "github.com", userId: "U1", login: "user1" });
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentToken,
     fetchViewer: async () => {
       fetchViewerStarted?.();
@@ -1301,28 +1411,26 @@ void test("lease() awaiting verification that is superseded by token change reje
 
   const lease1Promise = account.lease();
   await fetchViewerPromise;
-  assert.equal(account.state().kind, "unverified");
+  assert.equal(account.state().kind, "signed-in");
 
   clock += 70_000;
   currentToken = "gho_token_3";
 
   const lease2 = await account.lease();
   assert.equal(account.state().kind, "signed-in");
-  assert.equal(lease2.principal?.login, "user3");
+  assert.equal(lease2.authorize("https://api.github.com/graphql"), "gho_token_3");
 
-  const err1 = await Promise.race([
-    lease1Promise.catch((err: unknown) => err),
-    new Promise((_, reject) =>
+  const lease1 = await Promise.race([
+    lease1Promise,
+    new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error("timed out waiting for lease1")), 1000),
     ),
   ]);
-  assert.ok(
-    err1 instanceof AccountChangedError,
-    `expected AccountChangedError, got: ${String(err1)}`,
-  );
+  assert.equal(lease1.authorize("https://api.github.com/graphql"), "gho_token_3");
+  assert.equal(lease1.generation, lease2.generation);
 });
 
-void test("signed-in(U1) → unverified(T2) → T2 rejected fires onChange with previous:null, next:null at rejection", async () => {
+void test("a 401 for the current gh token, then a candidate that answers 401 too → signed-out(rejected) with onChange(previous: U1, next: null)", async () => {
   const store = createInMemoryFingerprintStore();
   let currentGh = "gho_initial_token";
   let clock = 1_000;
@@ -1340,6 +1448,7 @@ void test("signed-in(U1) → unverified(T2) → T2 rejected fires onChange with 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGh,
     fetchViewer: async () => {
       viewerCalled?.();
@@ -1364,33 +1473,25 @@ void test("signed-in(U1) → unverified(T2) → T2 rejected fires onChange with 
     changes.push(c);
   });
 
-  // Switch to unknown token T2
+  // GitHub refuses the current token; gh now holds an unknown T2.
+  const lease = await account.lease();
   currentGh = "gho_unknown_switch";
-  clock += 61_000;
-  void account.lease().catch(() => {});
+  const report = account.reportUnauthorized(lease, fingerprint("gho_initial_token"));
   await viewerCalledPromise;
+  assert.equal(changes.length, 0, "nothing changes while the candidate runs");
 
+  // T2 answers 401 too: the current token was refused as well, so purr signs out.
+  assert.ok(fetchReject);
+  const rejectFn = fetchReject as (err: unknown) => void;
+  rejectFn({ status: 401 });
+  assert.equal(await report, false);
+
+  // This notification allows server-level listeners (and budget.resetForGeneration) to reset caches.
+  assert.deepEqual(account.state(), { kind: "signed-out", reason: "rejected" });
   assert.equal(changes.length, 1);
   assert.equal(changes[0]?.previous?.userId, "U_init");
   assert.equal(changes[0]?.next, null);
   assert.equal(changes[0]?.generation, 2);
-
-  // Verification of T2 rejects with 401 -> transition to signed-out(rejected)
-  assert.ok(fetchReject);
-  const rejectFn = fetchReject as (err: unknown) => void;
-  rejectFn({ status: 401 });
-  await new Promise((r) => setImmediate(r));
-
-  // Must fire onChange once with { previous: null, next: null, generation: 3 }
-  // This notification allows server-level listeners (and budget.resetForGeneration) to reset caches.
-  assert.equal(
-    changes.length,
-    2,
-    "onChange must fire upon transition from unverified to signed-out(rejected)",
-  );
-  assert.equal(changes[1]?.previous, null);
-  assert.equal(changes[1]?.next, null);
-  assert.equal(changes[1]?.generation, 3);
 });
 
 void test("activate: cancellation scheduled between persistence and caller continuation leaves settings and secret unchanged", async () => {
@@ -1454,6 +1555,7 @@ void test("activate: snapshot read failure rejects activation before writing and
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1541,3 +1643,751 @@ void test("activate: snapshot read failure rejects activation before writing and
   assert.equal(secret, "old", "original secret must be preserved untouched");
   assert.equal(account.state().kind, "signed-out");
 });
+
+// ── Several identities, pinned sources, rotation for every source (spec §6) ──
+
+const API = "https://api.github.com/graphql";
+const viewerOf = (login: string): Viewer => ({ id: `U_${login}`, login });
+const activeFirst = (...ids: StoredIdentity[]): AccountSettingsData => ({
+  mode: { source: ids[0]!.source },
+  activeUserId: ids[0]!.userId,
+  identities: ids,
+});
+const tokenIdentity = (login: string, at = 1): StoredIdentity => ({
+  userId: `U_${login}`,
+  login,
+  source: "token",
+  confirmed: true,
+  addedAt: new Date(at).toISOString(),
+});
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+};
+const octocatOnGh = (f: Omit<IdentityHarness, "account">): void => {
+  f.gh.set("octocat", "tok_1");
+  f.ghActive.name = "octocat";
+  f.know("tok_1", "octocat");
+  f.viewers.set("tok_1", viewerOf("octocat"));
+};
+
+void test("gh rotation for the same user keeps the generation", async () => {
+  const h = identityHarness({ settings: activeFirst(ghIdentity("octocat")), seed: octocatOnGh });
+  await h.account.ready;
+  const gen = h.account.generation();
+  const changes: unknown[] = [];
+  h.account.onChange((c) => changes.push(c));
+
+  h.viewers.set("tok_2", viewerOf("octocat"));
+  h.gh.set("octocat", "tok_2");
+  h.advance(60_000);
+  const lease = await h.account.lease();
+
+  assert.equal(lease.authorize(API), "tok_2");
+  assert.equal(h.account.generation(), gen, "a rotation is not an account change");
+  assert.deepEqual(changes, []);
+  assert.equal(h.account.state().kind, "signed-in");
+});
+
+void test("rotation while the old token is revoked uses the new token", async () => {
+  const h = identityHarness({ settings: activeFirst(ghIdentity("octocat")), seed: octocatOnGh });
+  await h.account.ready;
+  h.viewers.delete("tok_1"); // revoked: the old token answers 401
+  h.viewers.set("tok_2", viewerOf("octocat"));
+  const gate = Promise.withResolvers<void>();
+  h.viewerHook.fn = async (token) => {
+    if (token === "tok_2") await gate.promise;
+  };
+
+  h.gh.set("octocat", "tok_2");
+  h.advance(60_000);
+  let settled = false;
+  const pending = h.account.lease().then((l) => {
+    settled = true;
+    return l;
+  });
+  await settle();
+  assert.equal(settled, false, "lease() waits for the candidate");
+
+  gate.resolve();
+  const lease = await pending;
+  assert.equal(lease.authorize(API), "tok_2", "the request carries the new token");
+  assert.equal(lease.generation, 1);
+});
+
+void test("a late 401 for the pre-rotation token is ignored", async () => {
+  const h = identityHarness({ settings: activeFirst(ghIdentity("octocat")), seed: octocatOnGh });
+  await h.account.ready;
+  const oldLease = await h.account.lease();
+  h.viewers.set("tok_2", viewerOf("octocat"));
+  h.gh.set("octocat", "tok_2");
+  h.advance(60_000);
+  await h.account.lease();
+  const reads = h.ghReads.length;
+
+  const retry = await h.account.reportUnauthorized(oldLease, fingerprint("tok_1"));
+
+  assert.equal(retry, false);
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal(h.account.generation(), 1);
+  assert.equal(h.ghReads.length, reads, "no re-read for a token that is no longer current");
+  assert.equal((await h.account.lease()).authorize(API), "tok_2");
+});
+
+void test("gh token for another user signs out with mismatch", async () => {
+  const h = identityHarness({ settings: activeFirst(ghIdentity("octocat")), seed: octocatOnGh });
+  await h.account.ready;
+  const changes: { next: Principal | null }[] = [];
+  h.account.onChange((c) => changes.push(c));
+
+  // e.g. GH_TOKEN now holds bob's token, which gh returns for any --user
+  h.viewers.set("tok_bob", viewerOf("bob"));
+  h.gh.set("octocat", "tok_bob");
+  h.advance(60_000);
+  await assert.rejects(h.account.lease(), SignedOutError);
+
+  const state = h.account.state();
+  assert.equal(state.kind, "signed-out");
+  assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
+  assert.match(state.kind === "signed-out" ? (state.error ?? "") : "", /@octocat/);
+  assert.match(state.kind === "signed-out" ? (state.error ?? "") : "", /@bob/);
+  assert.equal(h.account.generation(), 2);
+  assert.deepEqual(
+    changes.map((c) => c.next),
+    [null],
+  );
+  assert.equal(h.account.identityStatus("U_octocat"), "needs-sign-in");
+
+  // The other user's token is remembered: no re-verification on the next TTL.
+  h.advance(60_000);
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.equal(h.viewerCalls.filter((t) => t === "tok_bob").length, 1);
+  assert.equal(h.account.generation(), 2);
+});
+
+void test("gh switch no longer changes the pinned identity", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.gh.set("bob", "tok_bob");
+      f.know("tok_bob", "bob");
+    },
+  });
+  await h.account.ready;
+
+  h.ghActive.name = "bob"; // gh auth switch
+  h.advance(60_000);
+  const lease = await h.account.lease();
+
+  assert.equal(lease.authorize(API), "tok_1");
+  assert.equal(lease.principal?.login, "octocat");
+  assert.equal(h.account.generation(), 1);
+  assert.equal(h.ghReads.at(-1), "octocat", "reads are pinned to the identity's gh account");
+});
+
+void test("pinned read falls back to an unpinned token of the same user only", async () => {
+  const same = identityHarness({ settings: activeFirst(ghIdentity("octocat")), seed: octocatOnGh });
+  await same.account.ready;
+  same.ghPinning.supported = false; // an old gh: --user fails
+  same.viewers.set("tok_2", viewerOf("octocat"));
+  same.gh.set("octocat", "tok_2");
+  same.advance(60_000);
+  const lease = await same.account.lease();
+  assert.equal(lease.authorize(API), "tok_2", "the fallback token of the same user is used");
+  assert.deepEqual(same.ghReads.slice(-2), ["octocat", null]);
+  assert.equal(same.account.generation(), 1);
+
+  const other = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.gh.set("bob", "tok_bob");
+      f.viewers.set("tok_bob", viewerOf("bob"));
+    },
+  });
+  await other.account.ready;
+  other.ghPinning.supported = false;
+  other.ghActive.name = "bob";
+  other.advance(60_000);
+  await assert.rejects(other.account.lease(), SignedOutError);
+  const state = other.account.state();
+  assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
+});
+
+void test("activate adds a second identity and keeps the first", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.viewers.set("tok_bob_pat", viewerOf("bob"));
+    },
+  });
+  await h.account.ready;
+
+  const { principal, replaced } = await h.account.activate("token", "tok_bob_pat");
+
+  assert.equal(principal.login, "bob");
+  assert.equal(replaced, null);
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.source, i.confirmed]),
+    [
+      ["octocat", "gh", true],
+      ["bob", "token", true],
+    ],
+  );
+  assert.equal(h.settings.get().activeUserId, "U_bob");
+  assert.equal(h.secrets.data.get("github.com:U_bob"), "tok_bob_pat");
+  assert.equal(h.account.identityStatus("U_bob"), "active");
+  assert.equal(h.account.identityStatus("U_octocat"), "available");
+});
+
+void test("activateIdentity switches with one transition, and a failed activateIdentity stays on the current identity", async () => {
+  const bob: StoredIdentity = {
+    userId: "U_bob",
+    login: "bob",
+    source: "token",
+    confirmed: true,
+    addedAt: new Date(1).toISOString(),
+  };
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat"), bob),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.secrets.data.set("github.com:U_bob", "tok_bob_pat");
+      f.viewers.set("tok_bob_pat", viewerOf("bob"));
+    },
+  });
+  await h.account.ready;
+  const changes: { previous: Principal | null; next: Principal | null }[] = [];
+  h.account.onChange((c) => changes.push(c));
+
+  const principal = await h.account.activateIdentity("U_bob");
+  assert.equal(principal.login, "bob");
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0]?.previous?.login, "octocat");
+  assert.equal(changes[0]?.next?.login, "bob");
+  assert.equal(h.account.generation(), 2);
+  assert.equal((await h.account.lease()).authorize(API), "tok_bob_pat");
+
+  // octocat's gh token was revoked meanwhile: verification fails, nothing changes.
+  h.gh.set("octocat", "tok_dead");
+  await assert.rejects(h.account.activateIdentity("U_octocat"), (err: unknown) =>
+    isUnauthorized(err),
+  );
+  assert.equal(h.account.generation(), 2);
+  assert.equal(changes.length, 1);
+  assert.equal(h.settings.get().activeUserId, "U_bob");
+  assert.equal((await h.account.lease()).principal?.login, "bob");
+});
+
+void test("removeIdentity of the active one activates the next; when that fails verification purr signs out and lists it as needs-sign-in", async () => {
+  const h = identityHarness({
+    settings: activeFirst(
+      ghIdentity("octocat"),
+      tokenIdentity("carol", 1),
+      tokenIdentity("bob", 2),
+    ),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.viewers.set("tok_bob", viewerOf("bob"));
+      f.secrets.data.set("github.com:U_carol", "tok_carol"); // revoked: answers 401
+    },
+  });
+  await h.account.ready;
+
+  await h.account.removeIdentity("U_octocat");
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal((await h.account.lease()).principal?.login, "bob", "the most recently added");
+  assert.deepEqual(
+    h.account.identities().map((i) => i.login),
+    ["carol", "bob"],
+  );
+
+  await h.account.removeIdentity("U_bob");
+  const state = h.account.state();
+  assert.equal(state.kind, "signed-out");
+  assert.equal(state.kind === "signed-out" && state.reason, "rejected");
+  assert.deepEqual(
+    h.account.identities().map((i) => i.login),
+    ["carol"],
+  );
+  assert.equal(h.account.identityStatus("U_carol"), "needs-sign-in");
+  assert.equal(h.settings.get().activeUserId, "U_carol");
+});
+
+void test("removeIdentity deletes only the removed keychain entry", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat"), tokenIdentity("bob"), tokenIdentity("carol")),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.secrets.data.set("github.com:U_carol", "tok_carol");
+    },
+  });
+  await h.account.ready;
+
+  await h.account.removeIdentity("U_bob");
+
+  assert.deepEqual([...h.secrets.data.keys()], ["github.com:U_carol"]);
+  assert.deepEqual(
+    h.account.identities().map((i) => i.login),
+    ["octocat", "carol"],
+  );
+  assert.equal(h.account.generation(), 1, "removing an inactive identity changes nothing else");
+  assert.equal(h.account.state().kind, "signed-in");
+});
+
+void test("same user through another source is one identity and reports the replaced source", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.viewers.set("tok_pat", viewerOf("octocat"));
+    },
+  });
+  await h.account.ready;
+
+  const { replaced } = await h.account.activate("token", "tok_pat");
+
+  assert.equal(replaced?.source, "gh");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.userId, i.source]),
+    [["U_octocat", "token"]],
+  );
+});
+
+void test("confirm refuses a non-active userId", async () => {
+  const bob: StoredIdentity = {
+    userId: "U_bob",
+    login: "bob",
+    source: "token",
+    confirmed: true,
+    addedAt: new Date(1).toISOString(),
+  };
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat", { confirmed: false }), bob),
+    seed: octocatOnGh,
+  });
+  await h.account.ready;
+  assert.equal(h.account.confirmed(), false);
+
+  await assert.rejects(h.account.confirm("U_bob"), AccountChangedError);
+  assert.equal(h.account.confirmed(), false);
+
+  await h.account.confirm("U_octocat");
+  assert.equal(h.account.confirmed(), true);
+  assert.equal(h.account.generation(), 1, "confirming is not an account change");
+  assert.equal(h.account.identities()[0]?.confirmed, true);
+});
+
+void test("whenConfirmed resolves on confirm and rejects on a principal change", async () => {
+  const bob: StoredIdentity = {
+    userId: "U_bob",
+    login: "bob",
+    source: "token",
+    confirmed: true,
+    addedAt: new Date(1).toISOString(),
+  };
+  const setup = () =>
+    identityHarness({
+      settings: activeFirst(ghIdentity("octocat", { confirmed: false }), bob),
+      seed: (f) => {
+        octocatOnGh(f);
+        f.secrets.data.set("github.com:U_bob", "tok_bob");
+        f.viewers.set("tok_bob", viewerOf("bob"));
+      },
+    });
+
+  const a = setup();
+  await a.account.ready;
+  const waiting = a.account.whenConfirmed();
+  await a.account.confirm("U_octocat");
+  await waiting;
+
+  const b = setup();
+  await b.account.ready;
+  const rejected = assert.rejects(b.account.whenConfirmed(), AccountChangedError);
+  await b.account.activateIdentity("U_bob");
+  await rejected;
+});
+
+void test("canWrite stays true while unconfirmed", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat", { confirmed: false })),
+    seed: octocatOnGh,
+  });
+  await h.account.ready;
+
+  assert.equal(h.account.canWrite(), true, "the read path's contract: signed in");
+  await h.account.whenWritable();
+  assert.equal(h.account.confirmed(), false);
+  const lease = await h.account.lease();
+  assert.equal(lease.principal?.login, "octocat");
+  assert.equal(lease.writable, false, "writes wait for confirmation");
+});
+
+// ── Fix round 1 ──
+
+void test("an unknown fallback token is not served before it is verified (boot, offline)", async () => {
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      f.ghPinning.supported = false; // --user fails: the read falls back to gh's active account
+      f.gh.set("bob", "tok_unknown");
+      f.ghActive.name = "bob";
+      f.viewerHook.fn = async () => {
+        throw new Error("network down: dial tcp: i/o timeout");
+      };
+    },
+  });
+  await h.account.ready;
+
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.notEqual(h.account.state().kind, "unverified");
+  assert.equal(h.account.state().kind, "signed-out");
+
+  // Still offline 5 s later: retried, still not served.
+  h.advance(5_000);
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.ok(h.viewerCalls.length >= 2, "the verification is retried on a later lease");
+
+  // Online: it turns out to be octocat's token, so it is used.
+  h.viewerHook.fn = null;
+  h.viewers.set("tok_unknown", viewerOf("octocat"));
+  h.advance(5_000);
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize(API), "tok_unknown");
+  assert.equal(lease.principal?.login, "octocat");
+});
+
+void test("an unknown fallback token for the next identity is not served when removal happens offline", async () => {
+  const h = identityHarness({
+    settings: activeFirst(tokenIdentity("bob", 2), ghIdentity("octocat")),
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.know("tok_bob", "bob");
+      f.ghPinning.supported = false;
+      f.gh.set("carol", "tok_unknown");
+      f.ghActive.name = "carol";
+      f.viewerHook.fn = async (token) => {
+        if (token === "tok_unknown") throw new Error("network down: dial tcp: i/o timeout");
+      };
+    },
+  });
+  await h.account.ready;
+  assert.equal(h.account.state().kind, "signed-in");
+
+  await h.account.removeIdentity("U_bob");
+
+  assert.equal(h.account.state().kind, "signed-out");
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.equal(h.settings.get().activeUserId, "U_octocat");
+  assert.equal(h.account.identityStatus("U_octocat"), "needs-sign-in");
+});
+
+void test("offline removal falls back to an expired app identity unverified, not rejected", async () => {
+  const app: StoredIdentity = {
+    userId: "U_carol",
+    login: "carol",
+    source: "app",
+    confirmed: true,
+    addedAt: new Date(1).toISOString(),
+  };
+  const h = identityHarness({
+    settings: activeFirst(tokenIdentity("bob", 2), app),
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.know("tok_bob", "bob");
+      f.secrets.data.set(
+        "github.com:U_carol",
+        serializeCredential({
+          accessToken: "tok_carol_expired",
+          refreshToken: "ref_carol",
+          expiresAt: 1, // long expired: activating it needs a refresh
+          clientId: "client_purr",
+        }),
+      );
+    },
+    fetch: async () => {
+      throw new TypeError("fetch failed"); // offline: the refresh cannot reach GitHub
+    },
+  });
+  await h.account.ready;
+
+  await h.account.removeIdentity("U_bob");
+
+  const state = h.account.state();
+  assert.notEqual(state.kind === "signed-out" && state.reason, "rejected");
+  assert.equal(state.kind, "unverified");
+  assert.equal(h.settings.get().activeUserId, "U_carol");
+});
+
+void test("activateIdentity drops a pending candidate, so its mismatch cannot fail the switch", async () => {
+  const bob = tokenIdentity("bob");
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat"), bob),
+    seed: (f) => {
+      octocatOnGh(f);
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.viewers.set("tok_bob", viewerOf("bob"));
+      f.viewers.set("tok_other", viewerOf("mallory"));
+    },
+  });
+  await h.account.ready;
+
+  // A TTL re-read makes a candidate that will turn out to be another user.
+  const candidateGate = Promise.withResolvers<void>();
+  h.viewerHook.fn = async (token) => {
+    if (token === "tok_other") await candidateGate.promise;
+    if (token === "tok_bob") {
+      // The candidate answers while the switch is verifying bob.
+      candidateGate.resolve();
+      for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+    }
+  };
+  h.gh.set("octocat", "tok_other");
+  h.advance(60_000);
+  const pendingLease = h.account.lease().catch(() => null);
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+
+  const principal = await h.account.activateIdentity("U_bob");
+  assert.equal(principal.login, "bob");
+  await pendingLease;
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal((await h.account.lease()).principal?.login, "bob");
+});
+
+// ── Fix round 2 ──
+
+void test("an online boot waits for an unknown fallback token's check before ready", async () => {
+  const answer = Promise.withResolvers<void>();
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat")),
+    seed: (f) => {
+      f.ghPinning.supported = false; // the read falls back to gh's active account
+      f.gh.set("work", "tok_unknown");
+      f.ghActive.name = "work";
+      f.viewers.set("tok_unknown", viewerOf("octocat"));
+      f.viewerHook.fn = async () => {
+        await answer.promise; // slow but reachable GitHub
+      };
+    },
+  });
+  let ready = false;
+  void h.account.ready.then(() => {
+    ready = true;
+  });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(ready, false, "ready does not resolve as signed out before GitHub answers");
+
+  answer.resolve();
+  await h.account.ready;
+  const state = h.account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "octocat");
+  assert.equal(h.account.generation(), 1, "the boot check is part of boot: no new generation");
+  assert.equal(h.account.identityStatus("U_octocat"), "active");
+});
+
+void test("a failed activateIdentity keeps a signed-out identity's fallback check alive", async () => {
+  const bob = tokenIdentity("bob");
+  const h = identityHarness({
+    settings: activeFirst(ghIdentity("octocat"), bob),
+    seed: (f) => {
+      f.ghPinning.supported = false;
+      f.gh.set("work", "tok_unknown");
+      f.ghActive.name = "work";
+      f.viewerHook.fn = async () => {
+        throw new Error("network down: dial tcp: i/o timeout");
+      };
+      // bob has no saved credential: activating bob fails.
+    },
+  });
+  await h.account.ready;
+  assert.equal(h.account.state().kind, "signed-out");
+
+  await assert.rejects(h.account.activateIdentity("U_bob"));
+
+  // GitHub comes back: the next lease re-checks the fallback token at once, without
+  // waiting for a TTL re-read.
+  h.viewerHook.fn = null;
+  h.viewers.set("tok_unknown", viewerOf("octocat"));
+  h.advance(5_000);
+  const reads = h.ghReads.length;
+  const lease = await h.account.lease();
+  assert.equal(lease.principal?.login, "octocat");
+  assert.equal(h.ghReads.length, reads, "no gh re-read was needed");
+});
+
+// ── Two purr processes, one settings store (final review C1) ──
+
+/**
+ * Two accounts over one settings file, one keychain and one fingerprint file, as two purr
+ * processes share them. gh holds a token per account name.
+ */
+const twoProcesses = () => {
+  let time = 1_000_000;
+  const settings = createInMemorySettingsStore({ mode: "signed-out" });
+  const secrets = createInMemorySecretStore();
+  const fingerprints = createInMemoryFingerprintStore();
+  const gh = new Map<string, string>([
+    ["u1", "T1"],
+    ["u2", "T2"],
+  ]);
+  const viewers = new Map<string, Viewer>([
+    ["T1", viewerOf("u1")],
+    ["T2", viewerOf("u2")],
+  ]);
+  const make = (): Account =>
+    createAccount({
+      host: "github.com",
+      readGhToken: async (_host, name) => gh.get(name ?? "u1") ?? null,
+      listGhAccounts: async () => ({
+        supported: true,
+        installed: true,
+        accounts: [
+          { name: "u1", active: true },
+          { name: "u2", active: false },
+        ],
+      }),
+      fetchViewer: async (lease) => {
+        const viewer = viewers.get(lease.authorize(API) ?? "");
+        if (!viewer) throw Object.assign(new Error("Bad credentials"), { status: 401 });
+        return viewer;
+      },
+      fingerprints,
+      now: () => time,
+      settings,
+      secrets,
+    });
+  return {
+    settings,
+    secrets,
+    make,
+    advance: (ms: number) => {
+      time += ms;
+    },
+  };
+};
+
+/** Marks every stored identity unconfirmed, as a migrated legacy install leaves them. */
+const unconfirmAll = (settings: ReturnType<typeof twoProcesses>["settings"]): void => {
+  const saved = settings.get();
+  settings.set({
+    ...saved,
+    identities: (saved.identities ?? []).map((i) => ({ ...i, confirmed: false })),
+  });
+};
+
+for (const first of ["gh", "token"] as const) {
+  void test(`another process switching to another user is an account change here, never a rotation (${first})`, async () => {
+    const p = twoProcesses();
+    const a = p.make();
+    await a.ready;
+    if (first === "gh") await a.useGh("u1");
+    else await a.activate("token", "T1");
+    unconfirmAll(p.settings);
+    const before = await a.lease();
+    assert.equal(before.authorize(API), "T1");
+    assert.equal(before.writable, false);
+    const gen = a.generation();
+    const changes: { previous: Principal | null; next: Principal | null }[] = [];
+    a.onChange((c) => changes.push(c));
+
+    const b = p.make();
+    await b.ready;
+    await b.useGh("u2");
+    p.advance(61_000);
+
+    // Until this process follows, nothing of u2's is read as u1's.
+    assert.equal(a.confirmed(), false, "u2's confirmed flag is not u1's");
+
+    const after = await a.lease();
+    assert.notEqual(a.generation(), gen, "a new generation");
+    assert.equal(a.isCurrent(before), false, "the old lease is fenced");
+    assert.equal(before.authorize(API), null, "the old lease never carries u2's token");
+    assert.equal(after.principal?.login, "u2", "the lease names the user its token is for");
+    assert.equal(after.authorize(API), "T2");
+    const state = a.state();
+    assert.equal(state.kind === "signed-in" && state.principal.login, "u2");
+    assert.equal(changes[0]?.previous?.login, "u1");
+    assert.equal(changes.at(-1)?.next?.login, "u2");
+  });
+}
+
+void test("another process switching to a token identity is followed here too (non-gh entry)", async () => {
+  const p = twoProcesses();
+  const a = p.make();
+  await a.ready;
+  await a.useGh("u1");
+  const before = await a.lease();
+
+  const b = p.make();
+  await b.ready;
+  await b.activate("token", "T2");
+
+  const after = await a.lease();
+  assert.equal(a.isCurrent(before), false);
+  assert.equal(before.authorize(API), null);
+  assert.equal(after.principal?.login, "u2");
+  assert.equal(after.authorize(API), "T2");
+});
+
+void test("another process signing out signs this one out with reason none", async () => {
+  const p = twoProcesses();
+  const a = p.make();
+  await a.ready;
+  await a.activate("token", "T1");
+  const before = await a.lease();
+
+  const b = p.make();
+  await b.ready;
+  await b.signOut();
+
+  await assert.rejects(a.lease(), SignedOutError);
+  assert.deepEqual(a.state(), { kind: "signed-out", reason: "none" });
+  assert.equal(a.isCurrent(before), false);
+  assert.equal(before.authorize(API), null);
+});
+
+void test("a 401 after another process switched follows the switch: no retry, no mismatch", async () => {
+  const p = twoProcesses();
+  const a = p.make();
+  await a.ready;
+  await a.useGh("u1");
+  const before = await a.lease();
+
+  const b = p.make();
+  await b.ready;
+  await b.useGh("u2");
+
+  const retry = await a.reportUnauthorized(before, fingerprint("T1"));
+  assert.equal(retry, false, "never retried across generations");
+  assert.equal(a.isCurrent(before), false);
+  const state = a.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "u2");
+});
+
+for (const observe of ["lease", "confirmed"] as const) {
+  void test(`a confirmation made in another process wakes this process's waiters (${observe})`, async () => {
+    const p = twoProcesses();
+    const a = p.make();
+    await a.ready;
+    await a.useGh("u1");
+    unconfirmAll(p.settings);
+    let woken = false;
+    const waiting = a.whenConfirmed().then(() => {
+      woken = true;
+    });
+
+    const b = p.make();
+    await b.ready;
+    await b.confirm("U_u1");
+
+    if (observe === "lease") await a.lease();
+    else assert.equal(a.confirmed(), true);
+    await settle();
+    assert.equal(woken, true, "the parked waiter resolves once the confirmation is seen");
+    await waiting;
+  });
+}

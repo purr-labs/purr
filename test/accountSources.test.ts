@@ -246,6 +246,7 @@ void test("activate('token', T) validates with a candidate lease while other req
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "old_gh_token",
     fetchViewer: async (lease: Lease) => {
       if (lease.kind === "candidate") {
@@ -278,11 +279,15 @@ void test("activate('token', T) validates with a candidate lease while other req
   assert.equal(account.isCurrent(concurrentLease), true);
   assert.equal(account.isCurrent(oldLease), true);
   assert.equal(account.state().kind, "signed-in");
-  assert.deepEqual(account.mode(), "auto");
+  assert.deepEqual(
+    settingsStore.get().mode,
+    { source: "gh" },
+    "the legacy install migrated to its gh identity",
+  );
 
   // Resolve viewer query for the candidate
   resolveViewer!({ id: "U_new", login: "new_user" });
-  const principal = await activatePromise;
+  const { principal } = await activatePromise;
 
   assert.equal(principal.userId, "U_new");
   assert.equal(principal.login, "new_user");
@@ -298,7 +303,7 @@ void test("activate('token', T) validates with a candidate lease while other req
     source: "token",
     principal,
   });
-  assert.deepEqual(account.mode(), { source: "token" });
+  assert.deepEqual(settingsStore.get().mode, { source: "token" });
 
   const newLease = await account.lease();
   assert.equal(newLease.principal?.login, "new_user");
@@ -349,7 +354,7 @@ void test("activate: failure leaves the account untouched (state, generation, re
   assert.deepEqual(account.state(), stateBefore, "state untouched");
   assert.equal(account.generation(), genBefore, "generation untouched");
   assert.equal(account.revision(), revBefore, "revision untouched");
-  assert.deepEqual(account.mode(), "auto", "mode untouched");
+  assert.deepEqual(settingsStore.get().mode, "auto", "mode untouched");
   assert.equal(fakeSecrets.data.size, 0, "nothing stored in secrets");
 });
 
@@ -476,7 +481,7 @@ void test("signOut() → signed-out(user) and startup does not pick gh until use
   // Call signOut()
   await account1.signOut();
   assert.deepEqual(account1.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account1.mode(), "signed-out");
+  assert.equal(settingsStore1.get().mode, "signed-out");
   assert.equal(await secretStore.get("github.com:U_alice"), null, "purr credential deleted");
 
   // Startup 2: new account pointing to same settings file
@@ -496,22 +501,22 @@ void test("signOut() → signed-out(user) and startup does not pick gh until use
   });
 
   await account2.ready;
-  assert.equal(ghReadCount, 1, "checked gh for availability");
+  assert.equal(ghReadCount, 0, "boot reads nothing from gh after a sign-out");
   assert.deepEqual(account2.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account2.mode(), "signed-out");
+  assert.equal(settingsStore2.get().mode, "signed-out");
   await assert.rejects(async () => {
     await account2.lease();
   }, SignedOutError);
 
   // Now explicitly call useGh()
-  const ghPrincipal = await account2.useGh();
+  const { principal: ghPrincipal } = await account2.useGh(null);
   assert.equal(ghPrincipal.login, "alice");
   assert.deepEqual(account2.state(), {
     kind: "signed-in",
     source: "gh",
     principal: ghPrincipal,
   });
-  assert.deepEqual(account2.mode(), { source: "gh" });
+  assert.deepEqual(settingsStore2.get().mode, { source: "gh" });
 
   // Startup 3: startup now honors gh
   const settingsStore3 = fileSettingsStore(settingsFile);
@@ -527,7 +532,7 @@ void test("signOut() → signed-out(user) and startup does not pick gh until use
 
   await account3.ready;
   assert.equal(account3.state().kind, "signed-in");
-  assert.deepEqual(account3.mode(), { source: "gh" });
+  assert.deepEqual(settingsStore3.get().mode, { source: "gh" });
 });
 
 void test("secret service unavailable → file store mode 0600, credentialStorage:'file'", async (t) => {
@@ -572,6 +577,7 @@ void test("secret service unavailable → file store mode 0600, credentialStorag
 void test("useGh() when readGhToken returns null throws SignedOutError without changing account", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_none", login: "none" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -582,7 +588,7 @@ void test("useGh() when readGhToken returns null throws SignedOutError without c
   assert.equal(account.state().kind, "signed-out");
 
   await assert.rejects(async () => {
-    await account.useGh();
+    await account.useGh(null);
   }, SignedOutError);
 
   assert.equal(account.state().kind, "signed-out");
@@ -786,7 +792,7 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
 
   await account.ready;
   assert.deepEqual(account.state(), { kind: "unverified", source: "token" });
-  assert.deepEqual(account.mode(), { source: "token" });
+  assert.deepEqual(settingsStore.get().mode, { source: "token" });
 
   // Advance time past TTL
   currentTime += 70_000;
@@ -794,13 +800,13 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
   // lease() triggers TTL check — under { source: "token" }, it MUST NOT adopt gh
   const lease = await account.lease();
   assert.deepEqual(account.state(), { kind: "unverified", source: "token" });
-  assert.deepEqual(account.mode(), { source: "token" });
+  assert.deepEqual(settingsStore.get().mode, { source: "token" });
   assert.equal(
     lease.authorize("https://api.github.com/graphql"),
     "purr_token_offline",
     "must return the purr token, never the gh token",
   );
-  assert.equal(ghReadCount, 1, "gh was only checked for initial ghAvailable, never for token TTL");
+  assert.equal(ghReadCount, 0, "a token identity never reads gh, at boot or on TTL");
 });
 
 void test("persisted mode {source: 'token'} does not fall back to gh after TTL: token 401 rejected", async (t) => {
@@ -842,7 +848,7 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
   // Report 401 Unauthorized on the current lease
   await account.reportUnauthorized(lease, fingerprint("alice_purr_token"));
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "rejected" });
-  assert.deepEqual(account.mode(), { source: "token" });
+  assert.deepEqual(settingsStore.get().mode, { source: "token" });
 
   // Advance time past TTL
   currentTime += 70_000;
@@ -853,8 +859,8 @@ void test("persisted mode {source: 'token'} does not fall back to gh after TTL: 
   }, SignedOutError);
 
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "rejected" });
-  assert.deepEqual(account.mode(), { source: "token" });
-  assert.equal(ghReadCount, 1, "gh was only checked for initial ghAvailable, never for token TTL");
+  assert.deepEqual(settingsStore.get().mode, { source: "token" });
+  assert.equal(ghReadCount, 0, "a token identity never reads gh, at boot or on TTL");
 });
 
 void test("activate race: signOut during activate aborts activation with AccountChangedError and stores nothing", async (t) => {
@@ -903,7 +909,7 @@ void test("activate race: signOut during activate aborts activation with Account
   // While activate is awaiting viewer, signOut runs
   await account.signOut();
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account.mode(), "signed-out");
+  assert.equal(settingsStore.get().mode, "signed-out");
 
   // Now viewer query resolves
   resolveViewer!({ id: "U_cand", login: "cand_user" });
@@ -917,7 +923,7 @@ void test("activate race: signOut during activate aborts activation with Account
   assert.equal(await secretStore.get("github.com:U_cand"), null);
   // Account must remain signed-out
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account.mode(), "signed-out");
+  assert.equal(settingsStore.get().mode, "signed-out");
 });
 
 void test("activate race: two concurrent activates resolve sequentially and second aborts with AccountChangedError", async (t) => {
@@ -966,7 +972,7 @@ void test("activate race: two concurrent activates resolve sequentially and seco
 
   // Resolve A first -> generation bumps to 2
   resolveViewerA!({ id: "U_A", login: "user_A" });
-  const princA = await actA;
+  const { principal: princA } = await actA;
   assert.equal(princA.login, "user_A");
   assert.equal(await secretStore.get("github.com:U_A"), "token_A");
 
@@ -986,7 +992,7 @@ void test("activate race: two concurrent activates resolve sequentially and seco
   });
 });
 
-void test("activate race: gh TTL switch during activate aborts activation with AccountChangedError", async (t) => {
+void test("activate race: a gh TTL mismatch during activate aborts activation with AccountChangedError", async (t) => {
   const tmp = tmpDir(t, "purr-race-ttl-");
   const fakeSecrets = createFakeBunSecrets();
   const fallbackPath = join(tmp, "credentials.json");
@@ -1020,6 +1026,7 @@ void test("activate race: gh TTL switch during activate aborts activation with A
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => ghToken,
     fetchViewer: async (lease: Lease) => {
       if (lease.kind === "candidate") {
@@ -1044,9 +1051,8 @@ void test("activate race: gh TTL switch during activate aborts activation with A
   currentTime += 70_000;
   ghToken = "gh_token_2";
 
-  // lease() triggers TTL check and bumps generation
-  const newLease = await account.lease();
-  assert.equal(newLease.principal?.login, "gh2");
+  // lease() triggers TTL check: gh now answers for another user → mismatch, generation bumps
+  await assert.rejects(account.lease(), SignedOutError);
 
   // Now resolve candidate viewer
   resolveViewerCand!({ id: "U_cand", login: "cand_user" });
@@ -1058,10 +1064,9 @@ void test("activate race: gh TTL switch during activate aborts activation with A
 
   // Candidate secret must NOT be stored
   assert.equal(await secretStore.get("github.com:U_cand"), null);
-  // Account remains on gh2
+  // Account remains signed out with the mismatch
   const finalState = account.state();
-  assert.equal(finalState.kind, "signed-in");
-  assert.equal(finalState.principal.login, "gh2");
+  assert.equal(finalState.kind === "signed-out" && finalState.reason, "mismatch");
 });
 
 void test("createSecretStore falls back to file store when Bun.secrets is absent without TypeError", async (t) => {
@@ -1194,12 +1199,12 @@ void test("useGh race: signOut during useGh aborts with AccountChangedError and 
   isInitial = false;
 
   // Start useGh
-  const useGhPromise = account.useGh();
+  const useGhPromise = account.useGh(null);
 
   // While useGh is awaiting viewer, signOut runs
   await account.signOut();
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account.mode(), "signed-out");
+  assert.equal(settingsStore.get().mode, "signed-out");
 
   // Now viewer query resolves
   resolveViewer!({ id: "U_gh", login: "gh_user" });
@@ -1211,7 +1216,7 @@ void test("useGh race: signOut during useGh aborts with AccountChangedError and 
 
   // Account remains signed out
   assert.deepEqual(account.state(), { kind: "signed-out", reason: "user" });
-  assert.equal(account.mode(), "signed-out");
+  assert.equal(settingsStore.get().mode, "signed-out");
 });
 
 void test("createSecretStore.exclusive picks lock path by store kind at call time and userStateDir ignores PURR_STATE_DIR", async (t) => {

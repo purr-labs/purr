@@ -22,10 +22,11 @@ const SIGNED_IN_AUTH: AuthPayload = {
   source: "app",
   host: "github.com",
   login: "octocat",
-  ghAvailable: false,
   credentialStorage: null,
   device: null,
   appAvailable: true,
+  identities: [],
+  confirmed: true,
 };
 
 const SIGNED_OUT_AUTH: AuthPayload = {
@@ -35,10 +36,11 @@ const SIGNED_OUT_AUTH: AuthPayload = {
   source: null,
   host: "github.com",
   login: null,
-  ghAvailable: false,
   credentialStorage: null,
   device: null,
   appAvailable: true,
+  identities: [],
+  confirmed: true,
 };
 
 const makeClient = (auth: AuthPayload = SIGNED_IN_AUTH): QueryClient => {

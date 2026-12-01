@@ -7,11 +7,11 @@ import {
   type DefaultError,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import type { AuthPayload } from "@purr/api-types";
+import type { AuthPayload, GhAccountsPayload } from "@purr/api-types";
 import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
 import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
-import { authKey } from "./keys.ts";
+import { authKey, ghAccountsKey } from "./keys.ts";
 
 export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<typeof authKey>> =>
   defineQuery({
@@ -32,6 +32,27 @@ export const useAuth = (): UseQueryResult<AuthPayload> => {
   useAccountRevision();
   return useQuery(authQuery());
 };
+
+/** The active identity's login while signed in, else null: what write rows name as "as @login". */
+export const useActingLogin = (): string | null => {
+  const auth = useAuth().data;
+  return auth?.state === "signed-in" ? auth.login : null;
+};
+
+/** gh's own accounts for the host: what "Use GitHub CLI" offers as choices. */
+export const ghAccountsQuery = (): QueryDef<
+  GhAccountsPayload,
+  DefaultError,
+  ReturnType<typeof ghAccountsKey>
+> =>
+  defineQuery({
+    class: "on-demand",
+    account: "viewer",
+    queryKey: ghAccountsKey(),
+    staleTime: 0,
+    retry: false,
+    queryFn: ({ signal }) => api<GhAccountsPayload>("/api/auth/gh-accounts", { signal }),
+  });
 
 /** Authentication writes share one scope so their server-side order is preserved. */
 export function useAuthMutation<T>(

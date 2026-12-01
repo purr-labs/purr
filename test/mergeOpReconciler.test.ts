@@ -338,7 +338,7 @@ void test("merge reconciler re-arms periodic scheduling across account reset", a
   assert.ok(beforeReset >= 1, "reconciler should have ticked");
 
   // Account reset happens
-  account.switchTo("token_new", { id: "U_new", login: "newuser" });
+  await account.switchUser("token_new", { id: "U_new", login: "newuser" });
   account.advance(60_000);
   await account.lease();
 

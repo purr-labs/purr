@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
 
 void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
@@ -27,7 +29,7 @@ void test("mutation admission: switch source to B, advance TTL, POST reaction wi
   assert.equal(stateA.kind, "signed-in");
 
   // Switch source to B and advance past TTL (60s)
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60_001);
 
   let remoteWriteAttempted = false;
@@ -123,7 +125,7 @@ void test("mutation admission: account switch discovered between read and write 
   await gate.reached();
 
   // Switch account to B and discover the switch via lease (e.g. background poll or concurrent request)
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60_001);
   await gh.account.lease();
 
@@ -143,6 +145,58 @@ void test("mutation admission: account switch discovered between read and write 
         JSON.stringify(x.body).includes("submitPullRequestReview"),
     );
   assert.equal(submitRequests.length, 0, "no submit mutation dispatched as B");
+});
+
+void test("mutation admission: an unconfirmed identity's mutation is refused 409 account-unconfirmed before any request, and goes through after confirm", async (t) => {
+  const gh = fakeGitHub(t, {
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat", { confirmed: false })],
+    }),
+  });
+  const root = initRepo(t, "mutation-admit-unconfirmed-");
+  const base = commitFile(root, "a", "a", "base");
+  const head = commitFile(root, "a", "b", "head");
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+  });
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+  gh.respondWhen(
+    "addReaction",
+    JSON.stringify({ data: { addReaction: { reaction: { content: "THUMBS_UP" } } } }),
+  );
+  const react = () =>
+    fetch(`${s.pr}/review/reactions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ subjectId: "S", content: "THUMBS_UP" }),
+    });
+  const reactions = () =>
+    gh.requests().filter((x) => JSON.stringify(x.body ?? "").includes("addReaction"));
+
+  const before = gh.requests().length;
+  const refused = await react();
+  assert.equal(refused.status, 409);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  assert.equal(((await refused.json()) as Record<string, unknown>)["code"], "account-unconfirmed");
+  assert.equal(gh.requests().length, before, "refused before the lease sends anything");
+
+  const confirmed = await fetch(`${new URL(s.pr).origin}/api/auth/confirm`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ userId: "U_octocat" }),
+  });
+  assert.equal(confirmed.status, 200, await confirmed.text());
+
+  const res = await react();
+  assert.equal(res.status, 200, await res.text());
+  assert.equal(reactions().length, 1);
 });
 
 void test("source-scan discipline: mutation handlers in server.ts do not reference unadmittedRootGithub", () => {

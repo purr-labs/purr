@@ -671,7 +671,7 @@ void test("404 on PR route returns not-found-or-inaccessible code, current login
 void test("404 on PR route returns not-found-or-inaccessible code and copy without login when no login is known", async (t) => {
   setupTestRepo(t, "purr-err-404-no-login-");
   const gh = fakeGitHub(t);
-  gh.account.switchTo("token_anonymous", { id: "", login: "" });
+  await gh.account.switchUser("token_anonymous", { id: "U_anonymous", login: "" });
   gh.respondWhen("PurrPullRequest", {
     status: 404,
     body: { message: "Not Found" },

@@ -4,6 +4,8 @@ import {
   type FakeGh,
   type FakeGitHubEngine,
   type FakeGhOptions,
+  type FakeAccount,
+  type FakeAccountOptions,
 } from "./fakeGitHubEngine.ts";
 import { createGitHub, type GitHub } from "../../src/github.ts";
 import { createDisposerScope } from "../../src/cache.ts";
@@ -22,37 +24,24 @@ export type FakeGitHubOptions = FakeGhOptions & {
   fetchViewer?: (lease: Lease) => Promise<Viewer>;
   clientId?: string;
   fetch?: typeof fetch;
+  legacyAuto?: boolean;
+  fingerprintKnown?: boolean;
+  ghListingSupported?: boolean;
+  ghInstalled?: boolean;
 };
 
 export interface FakeGitHub extends FakeGh {
   github: GitHub;
   connectivity: Connectivity;
   engine: FakeGitHubEngine;
-  account: Account & {
-    switchTo(token: string, viewer: Viewer): void;
-    advance(ms: number): void;
-  };
+  account: FakeAccount;
   scope: import("../../src/cache.ts").DisposerScope;
   http: GitHubTransport;
   httpTransport: (opts: {
     account: Account;
     isCurrent?: (lease: Lease) => boolean;
   }) => GitHubTransport;
-  fakeAccount: (opts?: {
-    login?: string;
-    userId?: string;
-    host?: string;
-    token?: string;
-    ttlMs?: number;
-    secrets?: SecretStore;
-    settings?: SettingsStore;
-    fetchViewer?: (lease: Lease) => Promise<Viewer>;
-    clientId?: string;
-    fetch?: typeof fetch;
-  }) => Account & {
-    switchTo(token: string, viewer: Viewer): void;
-    advance(ms: number): void;
-  };
+  fakeAccount: (opts?: FakeAccountOptions) => FakeAccount;
 }
 
 /**
@@ -70,6 +59,10 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     fetchViewer: options.fetchViewer,
     clientId: options.clientId,
     fetch: options.fetch,
+    legacyAuto: options.legacyAuto,
+    fingerprintKnown: options.fingerprintKnown,
+    ghListingSupported: options.ghListingSupported,
+    ghInstalled: options.ghInstalled,
   });
   const http = engine.httpTransport({ account });
   const scope = createDisposerScope();

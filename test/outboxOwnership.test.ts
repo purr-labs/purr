@@ -446,7 +446,7 @@ void test("an owned entry is dispatched when the account transitions to signed-i
   // Account initially signed in as user2
   const gh = fakeGitHub(t);
   const account = gh.account;
-  account.switchTo("token_user2", { id: "U_user2", login: "user2" });
+  await account.switchUser("token_user2", { id: "U_user2", login: "user2" });
   await account.lease();
 
   const server = await startPrServer(t, {
@@ -481,7 +481,7 @@ void test("an owned entry is dispatched when the account transitions to signed-i
   );
 
   // Switch account to user1: user1's entry should replay, user2's should remain held
-  account.switchTo("token_user1", { id: "U_user1", login: "user1" });
+  await account.switchUser("token_user1", { id: "U_user1", login: "user1" });
   account.advance(120_000); // trigger TTL check on next lease/poll
   await account.lease();
 
@@ -539,7 +539,7 @@ void test("reconnect replay: offline draft owned by A is held when reconnect dis
   );
 
   // Credential source changes to B and TTL expires while offline
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60_001);
 
   // Network recovers, triggering runReplay()

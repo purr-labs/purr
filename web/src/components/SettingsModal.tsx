@@ -31,7 +31,7 @@ import {
   useUi,
 } from "../store.ts";
 import { SettingsAbout } from "./SettingsAbout.tsx";
-import { SettingsAccount } from "./SettingsAccount.tsx";
+import { SettingsIdentities } from "./SettingsIdentities.tsx";
 import { SettingsPrivacy } from "./SettingsPrivacy.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
@@ -259,7 +259,7 @@ export const SettingsModal = (): ReactNode => {
         </Button>
       </SheetHead>
       <Stack gap="6" css={{ paddingInline: "6" }}>
-        <SettingsAccount />
+        <SettingsIdentities />
         <Stack gap="4">
           <div role="heading" aria-level={3} className={sectionTitleClass}>
             Theme

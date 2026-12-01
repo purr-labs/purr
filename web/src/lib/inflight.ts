@@ -352,3 +352,5 @@ export const authDeviceStartKey = "auth:device-start";
 export const authDeviceCancelKey = "auth:device-cancel";
 export const authTokenKey = "auth:token";
 export const authSignOutKey = "auth:sign-out";
+export const authIdentityKey = (op: "activate" | "remove", userId: string): string =>
+  `auth:identity:${op}:${userId}`;

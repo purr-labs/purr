@@ -70,6 +70,7 @@ void test("startup with an unknown token through the REAL fetchGitHubTransport (
 
   const context = createGitHubContext({
     host: "github.com",
+    hasPriorState: () => true, // an install from before identities: gh is read at boot
     readGhToken: async () => "gho_unknown_real_token_12345",
     fetch: stubFetch,
     fingerprints,
@@ -146,7 +147,7 @@ void test("withLease(l) methods dispatch with generation l.generation and check 
   assert.equal(gh.requests().length, 1);
 
   // Switch account so lease1 becomes stale
-  gh.account.switchTo("token_gen2", { id: "U_gen2", login: "gen2user" });
+  await gh.account.switchUser("token_gen2", { id: "U_gen2", login: "gen2user" });
   gh.account.advance(60_000);
   const lease2 = await gh.account.lease();
   assert.ok(lease2.generation > lease1.generation);
@@ -180,7 +181,7 @@ void test("cachedRepo survives an account change", async (t) => {
   assert.equal(await gh.github.currentRepo(), "octo/r");
   assert.equal(gh.requests().length, 1);
 
-  gh.account.switchTo("token_other", { id: "U_other", login: "other" });
+  await gh.account.switchUser("token_other", { id: "U_other", login: "other" });
   gh.account.advance(60_000);
   await gh.account.lease();
   assert.equal(await gh.github.currentRepo(), "octo/r");
@@ -197,6 +198,7 @@ void test("with verification failing (network), a foreground comment request ans
 
   const unverifiedAccount = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "token_unverified",
     fetchViewer: async () => {
       throw new GitHubNetworkError("network failure connecting to github");
@@ -314,7 +316,7 @@ void test("a gated test switches the fake account between getPendingReview and t
   assert.equal(gh.requests()[0]?.generation, 1);
 
   // Switch the account while in flight
-  gh.account.switchTo("token_switched_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_switched_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -347,7 +349,7 @@ void test("AccountChangedError from mergeAsync → route answers 409 account-cha
   await gate.reached();
 
   // Switch account so the lease captured by startMerge becomes stale before mergeAsync dispatches
-  gh.account.switchTo("token_switched_merge", { id: "U_switched", login: "switched" });
+  await gh.account.switchUser("token_switched_merge", { id: "U_switched", login: "switched" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -393,6 +395,7 @@ void test("black-holed network during viewer verification times out and leaves a
 
   const context = createGitHubContext({
     host: "github.com",
+    hasPriorState: () => true, // an install from before identities: gh is read at boot
     readGhToken: async () => "token_hanging",
     fetch: hangingFetch,
     fingerprints,

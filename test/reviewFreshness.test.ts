@@ -180,7 +180,7 @@ void test("new-account hooks do not wait for a hung old-account chain", async (t
   p.track(ref, base);
   await p.pollNow(ref);
   assert.equal(calls, 1);
-  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60001);
   await gh.account.lease();
   await p.pollNow(ref);
@@ -596,7 +596,7 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
   const acctEntry = await acctSessions.open(serverAcct.ref);
   await gateAcct.reached();
   // Switch account while Viewed import is in flight
-  ghAcct.account.switchTo("token_alice_2", { id: "U_alice2", login: "alice2" });
+  await ghAcct.account.switchUser("token_alice_2", { id: "U_alice2", login: "alice2" });
   ghAcct.account.advance(61_000);
   await ghAcct.account.lease();
   gateAcct.release();
@@ -610,7 +610,7 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
 
   // 4. Mismatched principal restore under bob: viewer-stale restore does NOT import Viewed until refreshViewerState publishes
   const ghBob = fakeGitHub(t);
-  ghBob.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await ghBob.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   await ghBob.account.lease();
   mockReviewQueries(ghBob, "bob");
   ghBob.respondAlways(
@@ -879,9 +879,8 @@ void test("a rebuild after an account generation change awaits the last-review l
   server.answerOpen();
   const sessions = sessionsOf(server.server)!;
   await sessions.open(server.ref);
-  gh.account.switchTo("new-token", { id: "U_octocat", login: "octocat" });
-  gh.account.advance(61_000);
-  await gh.account.lease();
+  // A generation change is a change of user (a same-user rotation keeps the generation, spec §6).
+  await gh.account.switchUser("new-token", { id: "U_bob", login: "bob" });
   server.answerOpen();
   const gate = gh.respondWhenGated(
     "viewer{login}",

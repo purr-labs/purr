@@ -597,7 +597,7 @@ void test("tier: account reset clears records and an old batch cannot publish", 
   assert.ok(pendingHolder.current, "gate was reached");
 
   // Trigger account reset
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -636,7 +636,7 @@ void test("tier: old identity rejection cannot repopulate backoff after account 
   });
   t.after(() => p.stop());
   const old = p.identityTier.ensure([refA], "route").catch(() => {});
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
   assert.equal(p.identityTier.nextAttemptAt(refA), null);
@@ -670,7 +670,7 @@ void test("tier: status paused in onPoll cannot repopulate records after account
   p.track(refA, baselineStatusA);
   const old = p.pollNow(refA).catch(() => {});
   await entered.promise;
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
   assert.equal(p.statusRecord(refA), null);
@@ -776,7 +776,7 @@ void test("transport: per-alias error must override partially populated identity
 });
 
 async function switchAccount(gh: ReturnType<typeof fakeGitHub>) {
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
 }
@@ -1148,7 +1148,7 @@ void test("tier: account reset releases waiters on an old hung identity batch", 
       settled = true;
     },
   );
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60_000);
   await gh.account.lease();
   for (let i = 0; i < 10; i++) await Promise.resolve();

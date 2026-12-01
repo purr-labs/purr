@@ -23,6 +23,8 @@ import type { Server } from "node:http";
 import { startServer } from "../src/server.ts";
 import { createGitHubContext } from "../src/github.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { Principal } from "../src/account/account.ts";
 import { createMergeOpStore } from "../src/mergeOps.ts";
@@ -202,6 +204,11 @@ const createTestGitHubContext = (opts: {
 
   return createGitHubContext({
     readGhToken: async () => token,
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    }),
     fingerprints,
     fetch: inProcessFetch,
   });

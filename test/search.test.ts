@@ -1093,7 +1093,7 @@ void test("recents: an ok answer under account A is not served under B", async (
   assert.equal(res1[0]?.number, 1);
 
   // Switch account to Bob
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1129,7 +1129,7 @@ void test("recents: a signed-out answer is not served after sign-in", async (t) 
   await account.signOut();
   await assert.rejects(recents());
 
-  await account.useGh();
+  await account.useGh(null);
   const res = await recents();
   assert.equal(res[0]?.number, 2, "signed out failure must not outlive sign-in");
 });
@@ -1556,7 +1556,7 @@ void test("search: a signed-out error is not served after sign-in", async (t) =>
   const callsAtFirst = remoteCalls;
   assert.ok(callsAtFirst >= 1, "made remote calls while signed out");
 
-  await account.useGh();
+  await account.useGh(null);
   const second = await search({ query: "theme", scope: PURR });
   assert.equal(second.remote.status, "ok");
   assert.ok(
@@ -1593,7 +1593,7 @@ void test("search: an ok answer under A is not served under B", async (t) => {
   assert.equal(resA.prs[0]?.title, "PR by alice");
 
   // Switch to Bob
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1636,7 +1636,7 @@ void test("search: a rate-limited answer from one account is not served after a 
   const callsAtLimit = searchCalls;
 
   shouldRateLimit = false;
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1681,7 +1681,7 @@ void test(
 
     const bravoPromise = search({ query: "bravo", scope: GLOBAL });
 
-    account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     account.advance(60_000);
     await account.lease();
 
@@ -1744,7 +1744,7 @@ void test("search: a drain started before a reset cannot dequeue from the queue 
   await new Promise((resolve) => setImmediate(resolve));
 
   // Account switch: resets queues and advances epoch
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1800,7 +1800,7 @@ void test("old rate-limit rejection must not exhaust current generation budget",
   });
   const p = search({ query: "", scope: GLOBAL });
   await new Promise((r) => setImmediate(r));
-  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await account.switchUser("tokenB", { id: "U_B", login: "bob" });
   account.advance(60_000);
   await account.lease();
   reject(

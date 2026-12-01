@@ -635,7 +635,7 @@ void test("signing back in re-asks GitHub instead of serving the signed-out answ
   const signedOut = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
   assert.equal(signedOut.remote.status, "error");
 
-  await gh.account.useGh();
+  await gh.account.useGh(null);
   const signedIn = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
   assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
   assert.equal(signedIn.identities["octo/purr#7"]?.stack?.number, 314);
@@ -657,7 +657,7 @@ void test("a different user never gets the previous user's cached answer", async
   await fetch(url(base, ["octo/purr#7"]));
   assert.equal(identityRequests(gh).length, 1);
 
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -771,7 +771,7 @@ void test("after an account change the backoff is cleared and the open lease kep
   assert.equal(identityRequests(gh).length, 1);
 
   // Switch account to Account 2
-  gh.account.switchTo("token_user2", { id: "U_user2", login: "user2" });
+  await gh.account.switchUser("token_user2", { id: "U_user2", login: "user2" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -1039,7 +1039,7 @@ void test("scheduled identity fetch cancelled by account reset produces no unhan
   t.after(() => p.stop());
   p.noteOpen([probeRefA]);
   await entered.promise;
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60000);
   await gh.account.lease();
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1105,7 +1105,7 @@ void test("account reset re-arms observation for surviving open leases", async (
   });
   t.after(() => p.stop());
   p.noteOpen([probeRefA]);
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60000);
   await gh.account.lease();
   assert.equal(p.isOpen(probeRefA), true);

@@ -1215,7 +1215,7 @@ void test("eviction: maxEntries = 0 evicts settled entries immediately while ret
 // Real account integration & Registry tests
 // -----------------------------------------------------------------------------
 
-void test("real account: a cached failure misses after a same-user rotation", async () => {
+void test("real account: a cached failure survives a same-user rotation (spec §6) and misses after a change of user", async () => {
   let currentTime = 1000;
   const now = () => currentTime;
   const scope = createDisposerScope();
@@ -1248,12 +1248,14 @@ void test("real account: a cached failure misses after a same-user rotation", as
   assert.equal(loadCount, 1);
   assert.equal(cache.peek("query")?.value, "rate-limited");
 
-  // Same-user rotation: switch token, advance past TTL, lease
+  // Same-user rotation: a rotation keeps caches (spec §6)
   account.switchTo("token_alice_rotated", { id: "U_alice", login: "alice" });
   account.advance(100_000);
   await account.lease();
+  assert.equal(cache.peek("query")?.value, "rate-limited");
 
-  // Cached failure must now miss
+  // A change of user starts a new generation: the cached failure misses
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   assert.equal(cache.peek("query"), undefined);
 
   const a2 = await cache.get("query", async () => {
@@ -1296,7 +1298,7 @@ void test("real account: an ok answer under A is not served under B", async () =
   assert.equal(cache.peek("pr-info")?.value, "data-for-alice");
 
   // Switch account to Bob
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(100_000);
   await account.lease();
 
@@ -1332,7 +1334,7 @@ void test("registry: every registered entry resets inside the transition, before
   });
 
   // Switch account to trigger transition with notification
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(100_000);
   await account.lease();
 
@@ -1357,6 +1359,7 @@ void test("registry: every registered entry resets inside the transition, before
 
   const signedOutAccount = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGhToken,
     fetchViewer: async () => {
       // Pause verification using a deterministic gate (no arbitrary sleep)
@@ -1429,10 +1432,8 @@ void test("registry: registering before account.ready does not reset during boot
   // Boot transition must NOT call reset:
   assert.deepEqual(resetGenerations, [], "boot transition must not call reset");
 
-  // Subsequent transition MUST call reset:
-  account.switchTo("token_alice_2", { id: "U_alice", login: "alice" });
-  account.advance(100_000);
-  await account.lease();
+  // Subsequent transition MUST call reset (a change of user; a rotation is no transition):
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
 
   const gens: number[] = resetGenerations;
   assert.ok(gens.length > 0, "subsequent transition calls reset");
@@ -1468,9 +1469,7 @@ void test("registry: a throwing reset is logged and does not stop other resets o
       },
     });
 
-    account.switchTo("token_alice_2", { id: "U_alice", login: "alice" });
-    account.advance(100_000);
-    await account.lease();
+    await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
 
     // Reset ran for survivor despite thrower throwing
     assert.equal(secondResetGen, account.generation());
@@ -1645,9 +1644,7 @@ void test("dispose(): a disposed cache no longer resets; scope.dispose() dispose
   unregCacheScoped();
 
   // Transition account
-  account.switchTo("token_alice_2", { id: "U_alice", login: "alice" });
-  account.advance(100_000);
-  await account.lease();
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
 
   // customScoped was reset, but cache was disposed (cacheResetCount remains 0)
   assert.equal(cacheResetCount, 0);
@@ -1659,9 +1656,7 @@ void test("dispose(): a disposed cache no longer resets; scope.dispose() dispose
   scope.dispose();
 
   // Transition account again
-  account.switchTo("token_alice_3", { id: "U_alice", login: "alice" });
-  account.advance(100_000);
-  await account.lease();
+  await account.switchUser("token_carol", { id: "U_carol", login: "carol" });
 
   // customScoped was disposed by scope.dispose(), so resetCount does not increment
   assert.equal(resetCount, countBeforeScopeDispose);

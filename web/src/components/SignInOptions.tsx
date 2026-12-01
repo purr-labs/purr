@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
+import type { DeviceCodeResponsePayload, SignInPayload } from "@purr/api-types";
+import { useQuery } from "@tanstack/react-query";
 import { css } from "styled-system/css";
 import { visuallyHidden } from "styled-system/patterns";
-import { Button, HStack, Stack } from "@/ui";
+import { Button, HStack, Stack, Wrap } from "@/ui";
 import { post, send, ApiError } from "../api.ts";
 import { useAuth } from "../queries.ts";
-import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { ghAccountsQuery, useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
+import { toastIfReplaced } from "../lib/identitySource.ts";
 import {
   authDeviceCancelKey,
   authDeviceStartKey,
@@ -131,12 +133,13 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     () => send("DELETE", "/api/auth/device"),
     (previous) => ({ ...previous, device: null }),
   );
+  const ghAccountRef = useRef<string | undefined>(undefined);
   const signInGh = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/gh"),
+    () => post<SignInPayload>("/api/auth/gh", { ghAccount: ghAccountRef.current }),
     (_previous, data) => data,
   );
   const signInToken = useAuthMutation(
-    () => post<AuthPayload>("/api/auth/token", { token: tokenRef.current }),
+    () => post<SignInPayload>("/api/auth/token", { token: tokenRef.current }),
     (_previous, data) => data,
   );
   const {
@@ -146,6 +149,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
   } = useKeychainRetry({ onSuccess });
   const authQueryResult = useAuth();
   const auth = authQueryResult.data;
+  const ghAccounts = useQuery(ghAccountsQuery());
 
   const [deviceCodeData, setDeviceCodeData] = useState<DeviceCodeResponsePayload | null>(null);
   const [copied, setCopied] = useState(false);
@@ -199,6 +203,11 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     if (device?.state === "done") {
       if (startedFlowIdRef.current && device.flowId === startedFlowIdRef.current) {
         setStatusAnnouncement("Signed in successfully.");
+        toastIfReplaced({
+          login: auth?.login ?? null,
+          source: auth?.source ?? null,
+          replaced: device.replaced,
+        });
         onSuccess?.();
       }
     } else if (device?.state === "denied") {
@@ -208,7 +217,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     } else if (device?.state === "failed") {
       setStatusAnnouncement("Device authorization failed.");
     }
-  }, [device?.state, device?.flowId, onSuccess]);
+  }, [device?.state, device?.flowId, device?.replaced, auth?.login, auth?.source, onSuccess]);
 
   const handleStartDevice = async (): Promise<void> => {
     setDeviceError(null);
@@ -261,11 +270,12 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     }
   };
 
-  const handleUseGh = async (): Promise<void> => {
+  const handleUseGh = async (ghAccount?: string): Promise<void> => {
     setCliError(null);
     try {
       await runExclusive(authGhKey, async () => {
-        await signInGh.mutateAsync();
+        ghAccountRef.current = ghAccount;
+        toastIfReplaced(await signInGh.mutateAsync());
         onSuccess?.();
       });
     } catch (err) {
@@ -286,7 +296,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
       await runExclusive(authTokenKey, async () => {
         tokenRef.current = token;
         try {
-          await signInToken.mutateAsync();
+          toastIfReplaced(await signInToken.mutateAsync());
         } finally {
           tokenRef.current = "";
         }
@@ -516,25 +526,50 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
           Enterprise Server and with orgs that already allow the CLI.
         </div>
 
-        <HStack gap="4">
-          <Button
-            variant="default"
-            disabled={!auth?.ghAvailable}
-            aria-busy={cliBusy || undefined}
-            onClick={() => void handleUseGh()}
-          >
-            <ButtonProgress busy={cliBusy} idleLabel="Use GitHub CLI" busyLabel="Connecting…" />
-          </Button>
-        </HStack>
-
-        {!auth?.ghAvailable && (
+        {ghAccounts.data === undefined ? (
+          ghAccounts.isError && (
+            <div className={hintClass}>Could not list GitHub CLI's accounts.</div>
+          )
+        ) : !ghAccounts.data.installed ? (
           <div className={hintClass}>
-            GitHub CLI is not installed or not signed in for this host.{" "}
+            GitHub CLI is not installed.{" "}
             <a href="https://cli.github.com" target="_blank" rel="noreferrer" className={linkClass}>
               Install GitHub CLI
             </a>
           </div>
+        ) : ghAccounts.data.supported ? (
+          ghAccounts.data.accounts.length === 0 ? (
+            <div className={hintClass}>GitHub CLI isn't signed in for {auth?.host}.</div>
+          ) : (
+            <Wrap gap="4">
+              {ghAccounts.data.accounts.map((account) => (
+                <Button
+                  key={account.name}
+                  variant="default"
+                  aria-busy={cliBusy || undefined}
+                  onClick={() => void handleUseGh(account.name)}
+                >
+                  <ButtonProgress
+                    busy={cliBusy}
+                    idleLabel={`Use GitHub CLI as @${account.name}`}
+                    busyLabel="Connecting…"
+                  />
+                </Button>
+              ))}
+            </Wrap>
+          )
+        ) : (
+          <HStack gap="4">
+            <Button
+              variant="default"
+              aria-busy={cliBusy || undefined}
+              onClick={() => void handleUseGh()}
+            >
+              <ButtonProgress busy={cliBusy} idleLabel="Use GitHub CLI" busyLabel="Connecting…" />
+            </Button>
+          </HStack>
         )}
+
         {cliError && (
           <div className={errorClass} role="alert">
             {cliError}

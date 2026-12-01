@@ -42,7 +42,7 @@ void test("concurrent A/B FILE comments: B does its own pending-review lookup an
   const reqA = post();
   await gate.reached();
 
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 
@@ -118,7 +118,7 @@ void test("concurrent A/B review submission: B does its own pending-review looku
   const reqA = submit();
   await gate.reached();
 
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 
@@ -201,7 +201,7 @@ void test("parked pendingReviewLocks waiters are rejected with AccountChangedErr
   const req2 = post();
 
   // Reset/switch account while req2 is parked
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 

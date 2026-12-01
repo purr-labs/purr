@@ -95,6 +95,7 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { CloudOffIcon } from "./OfflineIndicator.tsx";
 import { ButtonProgress, LoadingLine, SkeletonRows } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 import { SuggestionAnchorProvider } from "./SuggestionDiff.tsx";
 
 const inboxRecipe = sva({
@@ -621,6 +622,7 @@ const InboxReplyBox = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        <ActingAs />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
         <Button onClick={cancel} disabled={busy}>
           {deleted ? "Dismiss" : "Cancel"}

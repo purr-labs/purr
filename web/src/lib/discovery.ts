@@ -203,6 +203,15 @@ export interface ReleaseHighlight {
 
 export const RELEASES: readonly ReleaseHighlight[] = [
   {
+    id: "release-github-identities",
+    version: "0.2.1",
+    date: "Nov 2026",
+    title: "Several GitHub identities",
+    description:
+      "Keep more than one GitHub identity in Settings and switch between them. purr now asks before using GitHub CLI's sign-in.",
+    shortcutIds: ["global.settings"],
+  },
+  {
     id: "release-rabbit-hole",
     version: "0.2.1",
     date: "Nov 2026",

@@ -296,7 +296,9 @@ describe("queries account revision protocol", () => {
       expect(getAccountRevision()).toBe(revA);
 
       // 2. Switch the server's fake account to B, advance clock past TTL (NO manual lease call!)
-      gh.account.switchTo("token_switched_bob", { id: "U_bob", login: "bob" });
+      // The user changes identity (purr told to use gh's account bob); a bare
+      // `gh auth switch` no longer changes purr's identity (spec §6).
+      await gh.account.switchUser("token_switched_bob", { id: "U_bob", login: "bob" });
       gh.account.advance(65_000);
 
       // 3. Advance fake timers so the poll fires on queryClient past browse cache TTL

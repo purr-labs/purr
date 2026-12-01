@@ -496,7 +496,7 @@ void test("base-change isCurrent follows a later generation switch", async (t) =
     deps,
   );
   assert.equal(answer.isCurrent(), true);
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   assert.equal(answer.isCurrent(), false);
@@ -529,7 +529,7 @@ void test("base-change-merged-head survives an account change and a sign-out", a
   const first = mergedHeadOfCalls;
   assert.ok(first >= 1, "the loader ran");
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   await run();

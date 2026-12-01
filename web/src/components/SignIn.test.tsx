@@ -36,10 +36,11 @@ describe("SignIn", () => {
       source: null,
       host: "github.com",
       login: null,
-      ghAvailable: true,
       credentialStorage: null,
       device: null,
       appAvailable: true,
+      identities: [],
+      confirmed: true,
       ...authData,
     };
     queryClient.setQueryData(authKey(), fullAuth);
@@ -89,19 +90,6 @@ describe("SignIn", () => {
     expect(screen.queryByRole("heading", { name: "Sign in with GitHub" })).toBeNull();
     expect(screen.getByRole("heading", { name: "Use GitHub CLI" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "Use a personal access token" })).toBeDefined();
-  });
-
-  it("disables 'Use GitHub CLI' with reason and install link when ghAvailable is false", () => {
-    renderSignIn({ ghAvailable: false });
-
-    const btn = screen.getByRole("button", { name: "Use GitHub CLI" });
-    expect(btn.hasAttribute("disabled")).toBe(true);
-
-    expect(
-      screen.getByText(/GitHub CLI is not installed or not signed in for this host\./),
-    ).toBeDefined();
-    const link = screen.getByRole("link", { name: "Install GitHub CLI" });
-    expect(link.getAttribute("href")).toBe("https://cli.github.com");
   });
 
   it("starts device flow, shows code with copy button, link, and Cancel button", async () => {
@@ -299,10 +287,11 @@ describe("SignIn", () => {
       source: "token",
       host: "github.com",
       login: "new_token_user",
-      ghAvailable: true,
       credentialStorage: "keychain",
       device: null,
       appAvailable: true,
+      identities: [],
+      confirmed: true,
     };
 
     globalThis.fetch = vi.fn().mockImplementation((input: unknown, init?: RequestInit) => {

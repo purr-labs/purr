@@ -51,6 +51,7 @@ void test("boot read refused for source 'app' does not retry until manual retry"
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -186,6 +187,7 @@ void test("no stored entry stays signed out with no error and no retries", async
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -257,6 +259,7 @@ void test("same boot-refusal test for source 'token'", async (t) => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -338,6 +341,7 @@ void test("non-darwin platform copy", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -406,6 +410,7 @@ void test("denied save during rotation latches and is resolved by POST /api/auth
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -547,6 +552,7 @@ const unsavedUnderLatch = async (t: TestContext, respond: (rotation: number) => 
   let rotation = 1;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),

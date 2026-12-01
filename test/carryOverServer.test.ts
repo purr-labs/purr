@@ -178,7 +178,7 @@ void test(
     assert.equal(readCarryOvers().length, 2, "repeated reads in G1 do not run carry-over again");
 
     // 3. Reset account to G2 on the same session:
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
 

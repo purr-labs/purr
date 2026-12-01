@@ -40,6 +40,13 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { checksKey, mergeBoxKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi } from "../store.ts";
+
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
+
 import type {
   MergeBoxPayload,
   MergeOperationView,
@@ -1975,5 +1982,26 @@ describe("the merge queue in the box (async-merge §4.7)", () => {
       );
       expect(startButton().classList.contains("merge-start")).toBe(false);
     });
+  });
+});
+
+describe("merge confirm row names the identity", () => {
+  afterEach(() => {
+    acting.login = null;
+  });
+
+  it("captions the confirm row 'as @jane' only after step 1", () => {
+    acting.login = "jane";
+    renderBox();
+    expect(screen.queryByText("as @jane")).toBeNull();
+    fireEvent.click(startButton());
+    const row = confirmButton()!.parentElement!;
+    expect(within(row).getByText("as @jane")).toBeTruthy();
+  });
+
+  it("has no caption while signed out", () => {
+    renderBox();
+    fireEvent.click(startButton());
+    expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });

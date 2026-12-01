@@ -47,6 +47,7 @@ import {
 import { commentSnippet, pendingComments, type PendingComment } from "../lib/threads.ts";
 import { eventBlockedReason } from "../lib/selfReview.ts";
 import { useReview, useSession } from "../queries.ts";
+import { useActingLogin } from "../queries/auth.ts";
 import { clearDrafts, toast, useUi } from "../store.ts";
 import { Button, IconButton } from "../ui/Button/Button.tsx";
 import { Chip, Pill } from "../ui/Chip/Chip.tsx";
@@ -67,6 +68,7 @@ export const reviewBarRecipe = sva({
     "sheet",
     "drawerHead",
     "drawerTitle",
+    "drawerTitleText",
     "drawerActions",
     "drawerSubmitRow",
     "drawerDiscardRow",
@@ -120,6 +122,13 @@ export const reviewBarRecipe = sva({
       display: "inline-flex",
       alignItems: "center",
       gap: "3",
+      minWidth: "[0]",
+    },
+    drawerTitleText: {
+      minWidth: "[0]",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
     },
     drawerActions: {
       paddingTop: "1",
@@ -571,6 +580,7 @@ export const ReviewBar = (): ReactNode => {
   const query = useReview();
   const review = query.data;
   const session = useSession().data;
+  const actingLogin = useActingLogin();
 
   useLayoutEffect(() => {
     if (open) flushActiveDrafts();
@@ -720,7 +730,12 @@ export const ReviewBar = (): ReactNode => {
     >
       <div className={reviewBarClasses.drawerHead}>
         <strong className={reviewBarClasses.drawerTitle}>
-          Submit review
+          <span
+            className={reviewBarClasses.drawerTitleText}
+            title={actingLogin === null ? undefined : `@${actingLogin}`}
+          >
+            {actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`}
+          </span>
           {pendingCount > 0 && (
             <Tooltip content="Unsubmitted review comments">
               <Pill>{pendingCount}</Pill>
@@ -741,7 +756,7 @@ export const ReviewBar = (): ReactNode => {
           {review.heldOutbox.map((group, idx) => {
             const isLegacy = group.owner === null;
             const text = isLegacy
-              ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${session?.viewerLogin ?? "me"}, or discard`
+              ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${actingLogin ?? "me"}, or discard`
               : `${plural(group.count, "comment", "comments")} queued as @${group.owner?.login} — sign in as @${group.owner?.login} to send ${group.count === 1 ? "it" : "them"}, or discard`;
             return (
               <div key={idx} className={reviewBarClasses.heldOutboxItem}>
@@ -753,7 +768,7 @@ export const ReviewBar = (): ReactNode => {
                       size="sm"
                       onClick={() => void adoptOutbox(group.entryIds, pr ?? undefined)}
                     >
-                      Post as @{session?.viewerLogin ?? "me"}
+                      Post as @{actingLogin ?? "me"}
                     </Button>
                   )}
                   <Button

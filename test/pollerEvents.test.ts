@@ -538,7 +538,7 @@ void test("account reset cancels held transitions before their timer can publish
   p.track(refA, baselineStatusA);
   await p.pollNow(refA);
   assert.equal(p.activity(refA).events.length, 0);
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60000);
   await gh.account.lease();
   p.observe(p.beginObservation(refA), "status", { kind: "ok", value: baselineStatusA });
@@ -601,7 +601,7 @@ void test("old-account queue response cannot append into the reset event ring", 
   t.mock.timers.tick(1000);
   for (let i = 0; i < 20; i++) await Promise.resolve();
   assert.equal(calls, 2);
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60000);
   await gh.account.lease();
   p.observe(p.beginObservation(ref), "status", { kind: "ok", value: base });
@@ -641,7 +641,7 @@ void test("pending queue-target answer cannot repopulate after account reset", a
   t.mock.timers.tick(1000);
   for (let i = 0; i < 20; i++) await Promise.resolve();
   assert.equal(calls, 1);
-  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
   gh.account.advance(60000);
   await gh.account.lease();
   assert.equal(p.queueTarget(ref), null);

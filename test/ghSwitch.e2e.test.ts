@@ -13,7 +13,7 @@ import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 // oxlint-disable-next-line no-unnecessary-type-parameters, typescript/no-unsafe-type-assertion -- test-side trust boundary for server JSON responses
 const jsonOf = async <T = unknown>(res: Response): Promise<T> => (await res.json()) as T;
 
-void test("gh auth switch mid-session discovered by normal web GET: switches token, holds outbox, clears old review, rejects stale revision, accepts new revision", async (t) => {
+void test("an identity switch mid-session, seen by a normal web GET: switches token, holds outbox, clears old review, rejects stale revision, accepts new revision", async (t) => {
   const repoDir = initRepo(t, "purr-ghswitch-get-");
   const { oid: baseOid } = commitFile(repoDir, "file.txt", "line 1\nline 2\n", "base commit");
   const { oid: headOid } = commitFile(
@@ -165,8 +165,8 @@ void test("gh auth switch mid-session discovered by normal web GET: switches tok
   assert.equal(diskOutbox.entries.length, 1);
   assert.equal(diskOutbox.entries[0]?.owner?.login, "user1");
 
-  // Step 3: Token switches to B, advance clock past TTL (60s)
-  account.switchTo("token_B", { id: "U_user2", login: "user2" });
+  // Step 3: purr switches to user2's gh account (a gh auth switch alone changes nothing, spec §6)
+  await account.switchUser("token_B", { id: "U_user2", login: "user2" });
   account.advance(65_000);
 
   gh.respondAlways(
@@ -314,7 +314,7 @@ void test("gh auth switch mid-session discovered by normal web GET: switches tok
   await server.close();
 });
 
-void test("gh auth switch mid-session discovered by poller tick: switches token, holds outbox, clears old review, rejects stale revision, accepts new revision", async (t) => {
+void test("an identity switch mid-session, seen by a poller tick: switches token, holds outbox, clears old review, rejects stale revision, accepts new revision", async (t) => {
   const prevInterval = process.env.PURR_POLL_INTERVAL_MS;
   process.env.PURR_POLL_INTERVAL_MS = "20";
   t.after(() => {
@@ -445,8 +445,8 @@ void test("gh auth switch mid-session discovered by poller tick: switches token,
   });
   assert.equal(queueRes.status, 200);
 
-  // Step 3: Token switches to B, advance clock past TTL
-  account.switchTo("token_B", { id: "U_user2", login: "user2" });
+  // Step 3: purr switches to user2's gh account (a gh auth switch alone changes nothing, spec §6)
+  await account.switchUser("token_B", { id: "U_user2", login: "user2" });
   account.advance(65_000);
 
   // Poller status response for PR

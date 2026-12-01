@@ -109,7 +109,7 @@ void test("commitChecks from G1 are not served after a switch to G2", async (t) 
   assert.equal(body1.checks[c1].overall, "success");
 
   // Switch account to Bob (generation advances to G2)
-  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -204,7 +204,7 @@ void test("attachCommitChecks: preserves previous generation on failed or offlin
 
   // 4. In-flight generation change preserves previousGeneration
   gh.github.commitChecksRollups = mockRollups(async () => {
-    gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+    await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return new Map([["c1", []]]);
@@ -291,7 +291,7 @@ void test("poller refills commitChecks across generation change or when untagged
   assert.equal(rollupsCalls, 0, "poller must not fetch settled checks for current generation");
 
   // Switch account: generation changes from G1 to G2
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -399,7 +399,7 @@ void test("checks are fetched again after generation invalidation via pollNow", 
   ]);
   session.commitChecksGeneration = gh.account.generation();
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -433,7 +433,7 @@ void test("failed fetch does not relabel unknown-generation previous checks", as
   const session = sessionsOf(s.server)!.peek(s.ref)!;
   const old = new Map([[head, [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }]]]);
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

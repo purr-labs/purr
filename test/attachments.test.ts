@@ -366,7 +366,7 @@ void test("uploadUserAttachmentAsync: repository lookup in-flight does not cross
     }));
   await gate.reached();
 
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   const leaseB = await gh.account.lease();
   const bClient = gh.github.withLease(leaseB);
@@ -393,9 +393,9 @@ void test("uploadUserAttachmentAsync: repository lookup in-flight does not cross
   const repoLookups = gh
     .requests()
     .filter((r) => r.endpoint === "rest" && r.path === "/repos/octo/widgets");
-  assert.equal(repoLookups.length, 2, "B must perform its own repository lookup at generation 3");
+  assert.equal(repoLookups.length, 2, "B must perform its own repository lookup at generation 2");
   assert.equal(repoLookups[0]?.generation, 1);
-  assert.equal(repoLookups[1]?.generation, 3);
+  assert.equal(repoLookups[1]?.generation, 2);
 });
 
 void test("uploadUserAttachmentAsync errors when no URL comes back, leaving temp dir unchanged", async (t) => {
@@ -914,6 +914,7 @@ void test("the asset-proxy route with signed-out account proxies github.com atta
   const gh = fakeGitHub(t);
   const signedOutAccount = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw new Error("should not be called");
@@ -1290,7 +1291,7 @@ void test("repositoryIds survives an account change and a sign-out", async (t) =
   const upload = { repo: "octo/shared", name: "a.png", contentType: "image/png", bytes: PNG };
   await gh.github.uploadUserAttachmentAsync(upload);
 
-  gh.account.switchTo("token_other", { id: "U_other", login: "other" });
+  await gh.account.switchUser("token_other", { id: "U_other", login: "other" });
   gh.account.advance(60_000);
   await gh.account.lease();
   await gh.github.uploadUserAttachmentAsync(upload);

@@ -92,6 +92,7 @@ import {
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 
 const mergeBoxRecipe = sva({
   slots: [
@@ -1412,6 +1413,7 @@ export const MergeBox = (): ReactNode => {
                     </Button>
                     <span className={splitClasses.target}>{view.targetLine}</span>
                     {view.stackMergeNumbers !== null && <span>{view.stackMergeNumbers}</span>}
+                    <ActingAs />
                     {/* Confirm is the LAST button in the box (§4.6). */}
                     <button
                       type="button"

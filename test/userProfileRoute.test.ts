@@ -133,7 +133,7 @@ void test("userProfile route serves a cached profile across an account change", 
   assert.equal(user1.name, "User 1");
   const requestsAfterFirst = gh.requests().length;
 
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -169,7 +169,7 @@ void test("userProfile: a signed-out answer is not served after sign-in", async 
   const res1 = await fetch(`${base}/api/user/testuser`);
   assert.notEqual(res1.status, 200);
 
-  await gh.account.useGh();
+  await gh.account.useGh(null);
   const res2 = await fetch(`${base}/api/user/testuser`);
   assert.equal(res2.status, 200, "signed-out error must not outlive sign-in");
 });

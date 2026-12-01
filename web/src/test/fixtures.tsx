@@ -6,6 +6,7 @@ import { LucideProvider } from "lucide-react";
 import { expect, vi } from "vitest";
 import { queryClient } from "../queryClient.ts";
 import type {
+  AuthPayload,
   CheckAnnotationsPayload,
   CheckStatusPayload,
   ChecksRollupPayload,
@@ -247,6 +248,22 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
     ...overrides,
   };
 };
+
+/** A signed-in GitHub identity whose credential source is confirmed: what `GET /api/auth` answers once set up. */
+export const makeAuth = (overrides: Partial<AuthPayload> = {}): AuthPayload => ({
+  revision: "rev.1",
+  state: "signed-in",
+  reason: null,
+  source: "gh",
+  host: "github.com",
+  login: "octocat",
+  credentialStorage: null,
+  device: null,
+  appAvailable: true,
+  identities: [{ userId: "1", login: "octocat", source: "gh", status: "active", confirmed: true }],
+  confirmed: true,
+  ...overrides,
+});
 
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => {
   const commits = overrides.commits ?? [makeCommit()];

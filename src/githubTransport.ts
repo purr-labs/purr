@@ -10,6 +10,14 @@ export class AccountNotWritableError extends Error {
   }
 }
 
+/** A write refused because the signed-in identity's credential source is not confirmed yet. */
+export class AccountUnconfirmedError extends AccountNotWritableError {
+  constructor(message = "account is not confirmed") {
+    super(message);
+    this.name = "AccountUnconfirmedError";
+  }
+}
+
 export type GitHubRequest = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   endpoint: "rest" | "graphql" | "uploads";
@@ -42,6 +50,10 @@ export const validateDispatch = (
   isCurrent: (l: Lease) => boolean,
 ): void => {
   if (request.write && !lease.writable) {
+    // A current lease with a principal is unwritable only while its identity is unconfirmed.
+    if (lease.kind === "current" && lease.principal !== null) {
+      throw new AccountUnconfirmedError("Account is not confirmed");
+    }
     throw new AccountNotWritableError("Account is not writable");
   }
 

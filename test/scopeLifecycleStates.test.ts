@@ -196,7 +196,7 @@ void test("a since R the old account could not fetch is fetched again once the a
   assert.equal((await ensureScope(session, since, deps)).reason, "fetch", "same account: cooldown");
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the test session's account is a fake
   const account = session.account as unknown as ReturnType<typeof fakeAccount>;
-  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await account.switchUser("tokenB", { id: "U_B", login: "bob" });
   account.advance(60000);
   await account.lease();
   await ensureScope(session, since, deps);

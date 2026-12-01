@@ -593,33 +593,52 @@ void test("fakeAccount: starts signed-in synchronously after ready without calli
   assert.equal(lease.kind, "current");
 });
 
-void test("fakeAccount: switchTo updates token and viewer on TTL re-read via advance", async () => {
+void test("fakeAccount: switchTo changes gh only; a TTL re-read rotates the same user's token and keeps the pinned identity", async () => {
   const account = fakeAccount();
   await account.ready;
 
   const initialLease = await account.lease();
-  assert.equal(account.isCurrent(initialLease), true);
-
   const initialGen = account.generation();
 
+  // gh auth switch to bob: the identity is pinned to octocat's gh account.
   account.switchTo("token_bob", { id: "U_bob", login: "bob" });
-  // Before advancing, TTL check doesn't run
-  const leaseSame = await account.lease();
-  assert.equal(leaseSame.generation, initialGen);
-
-  // Advance by 60s
   account.advance(60_000);
-  const newLease = await account.lease();
-  assert.ok(newLease.generation > initialGen);
-  assert.equal(account.isCurrent(initialLease), false);
-  assert.equal(account.isCurrent(newLease), true);
+  const sameUser = await account.lease();
+  assert.equal(sameUser.principal?.login, "octocat");
+  assert.equal(sameUser.generation, initialGen);
 
-  const state = account.state();
-  assert.equal(state.kind, "signed-in");
-  if (state.kind === "signed-in") {
-    assert.equal(state.principal.login, "bob");
-    assert.equal(state.principal.userId, "U_bob");
-  }
+  // octocat's gh token rotates: same generation, new token.
+  account.switchTo("token_octocat_2", { id: "U_octocat", login: "octocat" });
+  account.advance(60_000);
+  const rotated = await account.lease();
+  assert.equal(rotated.generation, initialGen);
+  assert.equal(account.isCurrent(initialLease), true);
+  assert.equal(rotated.authorize("https://api.github.com/graphql"), "token_octocat_2");
+});
+
+void test("fakeAccount: switchUser changes the identity (gh switch, then useGh)", async () => {
+  const account = fakeAccount();
+  await account.ready;
+  const initialLease = await account.lease();
+
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
+
+  const newLease = await account.lease();
+  assert.ok(newLease.generation > initialLease.generation);
+  assert.equal(account.isCurrent(initialLease), false);
+  assert.equal(newLease.principal?.login, "bob");
+  assert.equal(newLease.authorize("https://api.github.com/graphql"), "token_bob");
+});
+
+void test("fakeAccount: legacyAuto boots unconfirmed from gh's active account", async () => {
+  const account = fakeAccount({ legacyAuto: true });
+  await account.ready;
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(account.confirmed(), false);
+  assert.deepEqual(
+    account.identities().map((i) => [i.login, i.source, i.confirmed]),
+    [["octocat", "gh", false]],
+  );
 });
 
 void test("dispatch validation: fake httpTransport and fetchGitHubTransport agree on rejection rules", async (t) => {

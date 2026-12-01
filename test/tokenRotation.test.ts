@@ -63,6 +63,7 @@ void test("device flow with expiring tokens stores the full credential; without 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_app_user", login: "app_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -133,6 +134,7 @@ void test("device flow with expiring tokens stores the full credential; without 
   const settingsLegacy = createInMemorySettingsStore({ mode: "auto" });
   const accountLegacy = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_legacy_user", login: "legacy_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -230,6 +232,7 @@ void test("a token near expiry is refreshed before the request; the request uses
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -294,6 +297,7 @@ void test("the new pair is persisted, and the old refresh token is never sent ag
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -364,6 +368,7 @@ void test("two concurrent requests trigger exactly one refresh", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -421,6 +426,7 @@ void test("two concurrent requests receiving 401 trigger exactly one refresh and
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -513,6 +519,7 @@ void test("a 401 with a current token triggers one refresh and one retry, never 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -602,6 +609,7 @@ void test("a 401 with a current token triggers one refresh and one retry, never 
 
   const account2 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -690,6 +698,7 @@ void test("bad_refresh_token / expired refresh token â†’ signed out, credential 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -756,6 +765,7 @@ void test("a refresh does not change the account generation/revision", async () 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -828,6 +838,7 @@ void test("the refresh request's URL is exactly the fixed access-token URL; redi
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -869,6 +880,7 @@ void test("a legacy stored credential (access token only) loads and works", asyn
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_legacy", login: "legacy_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -912,6 +924,7 @@ void test("401 write regression: Alice's POST gets 401 and gh switches to Bob â†
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentCliToken,
     fetchViewer: async () => {
       throw new Error("not called since fingerprinted");
@@ -985,9 +998,10 @@ void test("401 write regression: Alice's POST gets 401 and gh switches to Bob â†
   assert.equal(dispatchedRequests[0]?.token, "alice_token");
   assert.equal(dispatchedRequests[0]?.path, "/repos/owner/repo/issues/1/comments");
 
-  // Account did switch to Bob for future operations
-  assert.equal(account.lastKnownPrincipal()?.login, "bob");
-  assert.ok(account.generation() > initialGen, "Generation changed upon principal switch");
+  // gh now answers for Bob: the identity stays pinned to Alice and needs sign-in (spec Â§6)
+  const state = account.state();
+  assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
+  assert.ok(account.generation() > initialGen, "Generation changed upon the mismatch");
 });
 
 void test("boot: missing fingerprint + expired access token + valid refresh token + viewer 401 for old token â†’ refreshes once and ends signed in", async () => {
@@ -1047,6 +1061,7 @@ void test("boot: missing fingerprint + expired access token + valid refresh toke
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer,
     fingerprints,
@@ -1123,6 +1138,7 @@ void test("persistence failure after remote rotation keeps the rotated token, su
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1187,6 +1203,7 @@ void test("refresh error responses map to fixed messages and never echo arbitrar
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1226,6 +1243,7 @@ void test("boot retries a transient refresh failure on a later lease", async () 
   let calls = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1264,6 +1282,7 @@ void test("boot retries the first failed save on a later lease after SAVE_RETRY_
   };
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1295,6 +1314,7 @@ void test("switching to gh after failed app persistence keeps gh identity and cr
   const fingerprints = createInMemoryFingerprintStore();
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gh-bob",
     fetchViewer: async (lease) =>
       lease.authorize("https://api.github.com") === "gh-bob"
@@ -1315,7 +1335,7 @@ void test("switching to gh after failed app persistence keeps gh identity and cr
   const oldLease = await account.lease();
   assert.equal(await account.reportUnauthorized(oldLease, fingerprint("old")), true);
   secrets.set = originalSet;
-  await account.useGh();
+  await account.useGh(null);
   const lease = await account.lease();
   assert.equal(lease.authorize("https://api.github.com"), "gh-bob");
   assert.equal(lease.principal?.userId, "bob");
@@ -1332,6 +1352,7 @@ void test("account switch between successful app refresh and retry lease prevent
   );
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gh-bob",
     fetchViewer: async (lease) =>
       lease.authorize("https://api.github.com") === "gh-bob"
@@ -1348,7 +1369,7 @@ void test("account switch between successful app refresh and retry lease prevent
   const originalReport = account.reportUnauthorized.bind(account);
   account.reportUnauthorized = async (lease, sentFingerprint, opts) => {
     const refreshed = await originalReport(lease, sentFingerprint, opts);
-    await account.useGh();
+    await account.useGh(null);
     return refreshed;
   };
   let requests = 0;
@@ -1439,6 +1460,7 @@ void test("boot storage failure allows the server to start signed in with warnin
   };
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gh-bob",
     fetchViewer: async (lease) =>
       lease.authorize("https://api.github.com") === "gh-bob"
@@ -1502,6 +1524,7 @@ void test("failed gh settings write preserves the app identity and refresh capab
   );
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "gh-bob",
     fetchViewer: async (lease) =>
       lease.authorize("https://api.github.com") === "gh-bob"
@@ -1520,7 +1543,7 @@ void test("failed gh settings write preserves the app identity and refresh capab
   settings.set = () => {
     throw new Error("settings failed");
   };
-  await assert.rejects(account.useGh(), /settings failed/);
+  await assert.rejects(account.useGh(null), /settings failed/);
   assert.equal(account.revision(), revision);
   assert.equal(account.lastKnownPrincipal()?.userId, "alice");
   assert.equal(await account.reportUnauthorized(lease, fingerprint("old")), true);
@@ -1535,6 +1558,7 @@ void test("failed sign-out settings write preserves the app credential on disk a
   await secrets.set("github.com:alice", stored);
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "alice", login: "alice" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1643,6 +1667,7 @@ void test("permanent refresh errors end the session with copy", async () => {
     let refreshCount = 0;
     const account = createAccount({
       host: "github.com",
+      hasPriorState: () => true,
       readGhToken: async () => null,
       fetchViewer: async () => ({ id: "U_1", login: "user1" }),
       fingerprints: createInMemoryFingerprintStore(),
@@ -1703,6 +1728,7 @@ void test("a dead refresh token says the sign-in expired", async () => {
     let refreshCount = 0;
     const account = createAccount({
       host: "github.com",
+      hasPriorState: () => true,
       readGhToken: async () => null,
       fetchViewer: async () => ({ id: "U_1", login: "user1" }),
       fingerprints: createInMemoryFingerprintStore(),
@@ -1784,6 +1810,7 @@ void test("5xx, 429 and non-JSON are transient", async () => {
 
     const account = createAccount({
       host: "github.com",
+      hasPriorState: () => true,
       readGhToken: async () => null,
       fetchViewer: async () => ({ id: "U_1", login: "user1" }),
       fingerprints: createInMemoryFingerprintStore(),
@@ -1830,6 +1857,7 @@ void test("a local clock past refresh expiry still asks GitHub", async () => {
   let refreshCalls = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1919,6 +1947,7 @@ void test("two processes across one expiry refresh once and both stay signed in"
 
   const accountA = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1930,6 +1959,7 @@ void test("two processes across one expiry refresh once and both stay signed in"
   });
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2006,6 +2036,7 @@ void test("a process holding a rotated-away pair adopts the stored one on 401", 
 
   const accountA = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2017,6 +2048,7 @@ void test("a process holding a rotated-away pair adopts the stored one on 401", 
   });
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2100,6 +2132,7 @@ void test("an adopted pair that is itself expiring is refreshed in the same lock
   const refreshTokensSent: string[] = [];
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2177,6 +2210,7 @@ void test("bad_refresh_token never deletes another process's pair", async () => 
 
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2242,6 +2276,7 @@ void test("signed out elsewhere: a refresh finds the entry gone and does not res
 
   const accountA = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2253,6 +2288,7 @@ void test("signed out elsewhere: a refresh finds the entry gone and does not res
   });
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2305,6 +2341,7 @@ void test("a missing entry without a sign-out is restored, not treated as elsewh
   await secrets.set("github.com:U_1", serializeCredential(p1));
   const accountA = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2340,6 +2377,7 @@ void test("a missing entry without a sign-out is restored, not treated as elsewh
   await secrets.set("github.com:U_1", serializeCredential(p0));
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2402,6 +2440,7 @@ void test("clearAndSignOutRejected deletes nothing by settings' activeUserId", a
   // Account B boots as U_1 (unverified because viewer check hasn't resolved or signed-in)
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw new Error("viewer offline at boot");
@@ -2420,12 +2459,13 @@ void test("clearAndSignOutRejected deletes nothing by settings' activeUserId", a
   // Another process switches settings to U_2
   sharedSettings.set({ mode: { source: "app" }, activeUserId: "U_2" });
 
-  // B's U_1 credential is refused (401)
+  // B's U_1 credential is refused (401): B follows the switch made elsewhere (no identity
+  // entry names U_2, so it is signed out) and retries nothing.
   const retried = await accountB.reportUnauthorized(leaseB, fingerprint("legacy_tok_u1"));
   assert.equal(retried, false);
-  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "rejected" });
+  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "none" });
 
-  // U_2's entry (and U_1's entry) must be untouched by clearAndSignOutRejected
+  // U_2's entry (and U_1's entry) must be untouched
   assert.notEqual(await secrets.get("github.com:U_2"), null, "U_2 entry must be untouched");
   assert.equal(await secrets.get("github.com:U_1"), "legacy_tok_u1");
 });
@@ -2483,6 +2523,7 @@ void test("an unsaved pair with the old pair still stored refreshes with its own
   const sentRefreshTokens: string[] = [];
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2551,6 +2592,7 @@ void test("the save retries at most once a minute and clears the warning", async
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2638,6 +2680,7 @@ void test("an unsaved pair follows a sign-out elsewhere and survives while the o
 
   const account1 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2683,6 +2726,7 @@ void test("an unsaved pair follows a sign-out elsewhere and survives while the o
   let step2 = 0;
   const account2 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2740,6 +2784,7 @@ void test("an early refresh never delays or fails a lease", async () => {
   let fetchCalled = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2802,6 +2847,7 @@ void test("an offline early refresh is retried at most every 30 s", async () => 
   let refreshRequests = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2854,6 +2900,7 @@ void test("wakes past expiry offline, then reconnects", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2923,6 +2970,7 @@ void test("lock busy is not reported as offline", async (t) => {
   let networkErrorCalled = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2998,6 +3046,7 @@ void test("a refresh that resolves after a sign-out publishes nothing", async ()
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints,
@@ -3060,6 +3109,7 @@ void test("expired app credential with a refused store signs out with reason key
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -3142,6 +3192,7 @@ void test("early background refresh with a refused store does not sign out while
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -3267,6 +3318,7 @@ void test("a save retry that cannot get the lock never rejects", async () => {
   );
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -3338,6 +3390,7 @@ void test("a sign-out then sign-in as another user elsewhere is not undone", asy
 
   const accountA = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       if (lease.authorize("https://api.github.com/graphql") === "tok_u2") {
@@ -3354,6 +3407,7 @@ void test("a sign-out then sign-in as another user elsewhere is not undone", asy
   });
   const accountB = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -3374,7 +3428,13 @@ void test("a sign-out then sign-in as another user elsewhere is not undone", asy
     clientId: "client_purr",
   };
   await accountA.activate("app", credU2);
-  assert.deepEqual(sharedSettings.get(), { mode: { source: "app" }, activeUserId: "U_2" });
+  const shared = sharedSettings.get();
+  assert.deepEqual(shared.mode, { source: "app" });
+  assert.equal(shared.activeUserId, "U_2");
+  assert.deepEqual(
+    shared.identities?.map((i) => i.userId),
+    ["U_2"],
+  );
   assert.equal(await secrets.get("github.com:U_1"), null);
 
   // Process B (still holding U_1) reaches expiry -> signs out "elsewhere", sends no refresh, U_1 stays absent, U_2 untouched
@@ -3396,7 +3456,7 @@ const viewerByTokenUser = async (lease: Lease) =>
     ? { id: "U_1", login: "user1" }
     : { id: "U_2", login: "user2" };
 
-void test("two processes signed in as different users keep separate credentials across a refresh", async () => {
+void test("a process follows another process's switch; each user's credential stays in its own entry across a refresh", async () => {
   const timer = createFakeTimerController(1_000_000);
   const secrets = createInMemorySecretStore();
   const sharedSettings = createInMemorySettingsStore({ mode: "auto" });
@@ -3419,6 +3479,7 @@ void test("two processes signed in as different users keep separate credentials 
   const makeProcess = () =>
     createAccount({
       host: "github.com",
+      hasPriorState: () => true,
       readGhToken: async () => null,
       fetchViewer: viewerByTokenUser,
       fingerprints: createInMemoryFingerprintStore(),
@@ -3447,17 +3508,24 @@ void test("two processes signed in as different users keep separate credentials 
   });
   assert.equal(sharedSettings.get().activeUserId, "U_2");
 
-  // Both reach expiry and refresh: each with its own refresh token, into its own entry.
+  // One active identity per host: A follows B's switch with a transition, never serving
+  // U_2's token as U_1's.
+  const genA = accountA.generation();
+  const followed = await accountA.lease();
+  assert.notEqual(accountA.generation(), genA);
+  assert.equal(followed.principal?.userId, "U_2");
+
+  // Both reach expiry and refresh U_2's pair once between them; U_1's entry is untouched.
   await timer.advance(3600 * 1000);
   const [leaseA, leaseB] = await Promise.all([accountA.lease(), accountB.lease()]);
-  assert.equal(leaseA.authorize("https://api.github.com/graphql"), "tok_u1_rotated");
+  assert.equal(leaseA.authorize("https://api.github.com/graphql"), "tok_u2_rotated");
   assert.equal(leaseB.authorize("https://api.github.com/graphql"), "tok_u2_rotated");
-  assert.deepEqual(refreshedWith.toSorted(), ["ref_u1", "ref_u2"]);
+  assert.deepEqual(refreshedWith, ["ref_u2"]);
   assert.equal(accountA.state().kind, "signed-in");
   assert.equal(accountB.state().kind, "signed-in");
   assert.equal(
     parseStoredCredential((await secrets.get("github.com:U_1"))!).refreshToken,
-    "ref_u1_rotated",
+    "ref_u1",
   );
   assert.equal(
     parseStoredCredential((await secrets.get("github.com:U_2"))!).refreshToken,
@@ -3482,6 +3550,7 @@ void test("a refused credential whose delete fails still signs out with copy", a
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),

@@ -413,19 +413,23 @@ describe("what wins the active tab", () => {
       expect(store.useUi.getState().routeSettled).toBe(false);
 
       const { App } = await import("./App.tsx");
-      const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
+      const { emptyReview, makeAuth, makeSession } = await import("./test/fixtures.tsx");
       const { recentPrsKey, reviewKey } = await import("./queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
       client.setQueryData(recentPrsKey(), { prs: [] });
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
+      // `/api/auth` gets a real auth payload: the identity banner reads its
+      // `identities` list, which a session body does not have.
       vi.stubGlobal(
         "fetch",
         vi.fn((path: string, options?: RequestInit) =>
           path === "/api/boot"
             ? bootAnswer(options?.signal)
-            : Promise.resolve(new Response(JSON.stringify(makeSession()))),
+            : Promise.resolve(
+                new Response(JSON.stringify(path === "/api/auth" ? makeAuth() : makeSession())),
+              ),
         ),
       );
       render(
@@ -492,7 +496,7 @@ describe("what wins the active tab", () => {
     expect(store.useUi.getState().routeSettled).toBe(false);
 
     const { App } = await import("./App.tsx");
-    const { makeSession } = await import("./test/fixtures.tsx");
+    const { makeAuth, makeSession } = await import("./test/fixtures.tsx");
     const { recentPrsKey, reviewKey } = await import("./queries.ts");
     const { emptyReview } = await import("./test/fixtures.tsx");
 
@@ -512,7 +516,9 @@ describe("what wins the active tab", () => {
             new Response(JSON.stringify({ initialPr: prC, currentRepo: null })),
           );
         }
-        return Promise.resolve(new Response(JSON.stringify(makeSession())));
+        return Promise.resolve(
+          new Response(JSON.stringify(path === "/api/auth" ? makeAuth() : makeSession())),
+        );
       }),
     );
     render(

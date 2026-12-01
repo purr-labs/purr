@@ -99,6 +99,13 @@ interface PrSyncState {
   reconciledEpoch: number;
   /** True while a reconciliation is in flight, so a second refresh can't double-fire it. */
   reconciling: boolean;
+  /**
+   * Set when a direct switch to another signed-in identity dropped this PR's pushes (spec
+   * §5: "Choose another" drops the deferred pushes): the identity the next refresh's
+   * `syncViewed` is owed to. Unlike a stale skip, the PR did not change upstream, so it is
+   * not reported as one.
+   */
+  owedTo: Principal | null;
 }
 
 const CONCURRENCY = 3;
@@ -138,6 +145,23 @@ export interface ViewedSyncOptions {
 
 const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
 
+/** A post-refresh reconciliation is owed: a stale skip, or pushes an identity switch dropped. */
+const owesReconcile = (state: PrSyncState): boolean => isStale(state) || state.owedTo !== null;
+
+/**
+ * Whether a switch to the signed-in identity `next` leaves `state` owing it a Viewed sync:
+ * it dropped intents queued for a known, different identity, or `next` is already owed one.
+ * `stop()` never asks on a sign-out, so whoever signs in later gets no bulk push (spec §5).
+ */
+const owedOnSwitch = (state: PrSyncState, next: Principal): boolean => {
+  if (state.owedTo !== null) return isSamePrincipal(state.owedTo, next);
+  const dropped = [
+    ...[...state.pending].map((path) => state.paths.get(path)?.principal ?? null),
+    ...[...state.buffered.values()].map((item) => item.principal),
+  ];
+  return dropped.some((owner) => owner !== null && !isSamePrincipal(owner, next));
+};
+
 export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   const account = options.account ?? options.github?.account;
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: viewed sync state by PR key
@@ -166,6 +190,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         staleEpoch: 0,
         reconciledEpoch: 0,
         reconciling: false,
+        owedTo: null,
       };
       statesByKey.set(key, state);
     }
@@ -422,7 +447,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
 
   const needsReconcile = (key: string): boolean => {
     const state = statesByKey.get(key);
-    return state ? isStale(state) : false;
+    return state ? owesReconcile(state) : false;
   };
 
   const hasPendingUnmark = (key: string, path: string): boolean => {
@@ -434,17 +459,22 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     return false;
   };
 
+  /** `reconcile` answering `skipped` sent nothing (no writable lease), so everything stays owed. */
   const reconcileAfterRefresh = async (
     key: string,
-    reconcile: () => Promise<void>,
+    reconcile: () => Promise<{ skipped?: boolean } | void>,
   ): Promise<void> => {
     const state = statesByKey.get(key);
-    if (!state || !isStale(state) || state.reconciling) return;
+    if (!state || !owesReconcile(state) || state.reconciling) return;
     const epoch = state.staleEpoch;
     state.reconciling = true;
     try {
-      await reconcile();
-      state.reconciledEpoch = Math.max(state.reconciledEpoch, epoch);
+      const result = await reconcile();
+      if (!result?.skipped) {
+        state.reconciledEpoch = Math.max(state.reconciledEpoch, epoch);
+        // Only `stop()` sets it, on a fresh state, so no newer drop can be lost here.
+        state.owedTo = null;
+      }
     } catch {
       // Everything stays owed
     } finally {
@@ -452,9 +482,20 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     }
   };
 
+  /**
+   * Drops every queued and in-flight push (an account change: the old identity's lease can
+   * no longer send them). On a direct switch to another identity, a PR whose pushes were
+   * dropped owes the next refresh a Viewed sync for that identity; its marks stay in local
+   * reading progress (spec §5). Runs twice per change (the scoped reset, then the server's
+   * onChange); the second run keeps what the first marked.
+   */
   const stop = (): void => {
     slotGen++;
-    for (const state of statesByKey.values()) {
+    const st = account?.state();
+    const next = st?.kind === "signed-in" ? st.principal : null;
+    const owed: string[] = [];
+    for (const [key, state] of statesByKey) {
+      if (next !== null && owedOnSwitch(state, next)) owed.push(key);
       if (state.batchTimer) {
         clearTimeout(state.batchTimer);
         state.batchTimer = null;
@@ -470,6 +511,12 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     pushWaiters.length = 0;
     statesByKey.clear();
     activePushes = 0;
+    if (next !== null) for (const key of owed) stateFor(key).owedTo = next;
+  };
+
+  const resetForTests = (): void => {
+    stop();
+    statesByKey.clear();
   };
 
   if (account && options.scope) {
@@ -504,7 +551,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     reconcileAfterRefresh,
     stop,
     recordConfirmed,
-    resetForTests: stop,
+    resetForTests,
   };
 };
 
@@ -533,12 +580,14 @@ export const needsReconcile = (key: string): boolean => defaultViewedSync.needsR
 export const hasPendingUnmark = (key: string, path: string): boolean =>
   defaultViewedSync.hasPendingUnmark(key, path);
 
-export const reconcileAfterRefresh = (key: string, reconcile: () => Promise<void>): Promise<void> =>
-  defaultViewedSync.reconcileAfterRefresh(key, reconcile);
+export const reconcileAfterRefresh = (
+  key: string,
+  reconcile: () => Promise<{ skipped?: boolean } | void>,
+): Promise<void> => defaultViewedSync.reconcileAfterRefresh(key, reconcile);
 
 export const stop = (): void => defaultViewedSync.stop();
 
 export const recordConfirmed = (key: string, path: string, viewed: boolean): void =>
   defaultViewedSync.recordConfirmed(key, path, viewed);
 
-export const resetForTests = stop;
+export const resetForTests = (): void => defaultViewedSync.resetForTests();

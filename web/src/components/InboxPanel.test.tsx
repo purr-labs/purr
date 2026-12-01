@@ -21,6 +21,12 @@ import { queryClient } from "../queryClient.ts";
 import { lineDraftKey, replyDraftKey, setInboxCursor, useUi } from "../store.ts";
 import { InboxPanel } from "./InboxPanel.tsx";
 
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
+
 const threads = () => [
   makeThread({
     id: "T_a",
@@ -1269,5 +1275,27 @@ describe("InboxPanel button focus & resolve Undo toast", () => {
       expect(fetchSpy.mock.calls.some(([url]) => url.includes("/review/unresolve"))).toBe(true);
       expect(useUi.getState().inboxCursor).toBe("T_a");
     });
+  });
+});
+
+describe("InboxPanel names the identity", () => {
+  afterEach(() => {
+    acting.login = null;
+  });
+
+  it("captions the reply box and the thread's reply row 'as @jane'", () => {
+    acting.login = "jane";
+    openInbox({ inboxCursor: "T_a" });
+    const actions = document.querySelector<HTMLElement>("[data-thread-actions]")!;
+    expect(within(actions).getAllByText("as @jane")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const row = screen.getByRole("button", { name: "Reply & resolve" }).parentElement!;
+    expect(within(row).getAllByText("as @jane")).toHaveLength(1);
+  });
+
+  it("has no caption while signed out", () => {
+    openInbox({ inboxCursor: "T_a" });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });

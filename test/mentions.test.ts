@@ -458,7 +458,7 @@ void test("mentionRemote survives an account change and a sign-out", async (t) =
   assert.equal(hasCandidate(await provider(ctx(), "cand")), true);
   assert.equal(calls, 1);
 
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
   assert.equal(hasCandidate(await provider(ctx(), "cand")), true);
@@ -494,7 +494,7 @@ void test("mentions: a signed-out answer is not served after sign-in", async (t)
   const res1 = await provider(ctx(), "cand");
   assert.ok(res1.error);
 
-  await account.useGh();
+  await account.useGh(null);
   const res2 = await provider(ctx(), "cand");
   assert.equal(res2.error, undefined);
   assert.equal(remoteCalled, true);

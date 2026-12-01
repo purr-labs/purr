@@ -42,6 +42,8 @@ import { emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { withEnv } from "./helpers/env.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 
 let currentGh: FakeGitHub;
 beforeEach((t) => {
@@ -1436,4 +1438,46 @@ void test("rebuild uses the build's side-read decision", async () => {
   await manager.open(REF);
   await manager.rebuild(REF);
   assert.equal(backgroundCalls, 1);
+});
+
+void test("opening a PR with legacy local drafts does not wait for confirmation", async (t) => {
+  const repoDir = initRepo(t, "purr-drafts-unconfirmed-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  // A gh install from before identities, offline at boot: unverified and unconfirmed.
+  const gh = fakeGitHub(t, {
+    legacyAuto: true,
+    fingerprintKnown: false,
+    fetchViewer: async () => {
+      throw new GitHubNetworkError("network down");
+    },
+  });
+  await gh.account.ready;
+  assert.equal(gh.account.state().kind, "unverified");
+  assert.equal(gh.account.confirmed(), false);
+
+  const drafts = [{ id: "d1", path: "file.txt", line: 2, side: "RIGHT", body: "old draft" }];
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+    state: { drafts, reviewBody: "saved body" },
+  });
+  server.answerOpen();
+
+  const res = await Promise.race([
+    fetch(`${server.pr}/session`),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("the open waited for confirmation")), 5_000),
+    ),
+  ]);
+  assert.equal(res.status, 200);
+  const legacy = store.legacyLocalDrafts(store.load("octo/smoke", 1));
+  assert.equal(legacy?.drafts.length, 1, "the drafts stay local until the source is confirmed");
+  assert.equal(
+    gh.requests().filter((r) => /addPullRequestReview/.test(JSON.stringify(r.body))).length,
+    0,
+  );
 });

@@ -8,6 +8,8 @@ import { createDeepener, type DeepenSpawn } from "../src/deepen.ts";
 import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { createInMemorySecretStore, ghIdentity } from "./helpers/accountFakes.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { addEntry, loadOutbox, resetReplayForTests } from "../src/outbox.ts";
 import { createConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { startServer } from "../src/server.ts";
@@ -28,6 +30,7 @@ const useTempStateDir = (t: TestContext): string => {
 void test("signed-out → pollers issue no requests", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw new Error("should not be called");
@@ -79,6 +82,7 @@ void test("unverified → reads run, writes wait", async (t) => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => "token_candidate",
     fetchViewer: async () => viewerPromise,
     fingerprints: { get: () => null, set: () => {} },
@@ -245,22 +249,37 @@ void test("a 401 never triggers replay", async (t) => {
 });
 
 void test("viewedSync.drive drops intent when switched to a different principal across unverified", async () => {
-  let token = "token_a";
   let resolveViewerB!: (v: { id: string; login: string }) => void;
   const viewerBPromise = new Promise<{ id: string; login: string }>((r) => {
     resolveViewerB = r;
   });
-  let time = 1_000_000;
+  let viewerBCalls = 0;
+  const secrets = createInMemorySecretStore();
+  secrets.data.set("github.com:U_user_b", "token_b");
+  const settings = createInMemorySettingsStore({
+    mode: { source: "gh" },
+    activeUserId: "U_user_a",
+    identities: [
+      ghIdentity("user_a"),
+      { userId: "U_user_b", login: "user_b", source: "token", confirmed: true, addedAt: "1" },
+    ],
+  });
 
   const account = createAccount({
     host: "github.com",
-    readGhToken: async () => token,
-    fetchViewer: async () => {
+    readGhToken: async () => "token_a",
+    fetchViewer: async (lease) => {
+      const token = lease.authorize("https://api.github.com/graphql");
       if (token === "token_a") return { id: "U_user_a", login: "user_a" };
+      viewerBCalls++;
+      // Offline while user_a disconnects; GitHub answers later.
+      if (viewerBCalls === 1) throw new GitHubNetworkError("network down");
       return viewerBPromise;
     },
     fingerprints: { get: () => null, set: () => {} },
-    now: () => time,
+    settings,
+    secrets,
+    now: () => 1_000_000,
   });
 
   await account.ready;
@@ -269,14 +288,10 @@ void test("viewedSync.drive drops intent when switched to a different principal 
   let pushed = false;
   const vs = createViewedSync({ account });
 
-  // Switch to Token B: triggers unverified
-  token = "token_b";
-  time += 100_000;
-  const leasePromise = account.lease();
-
-  // Wait for account to enter unverified
-  await new Promise((r) => setTimeout(r, 20));
+  // Disconnecting user_a while offline: user_b becomes active, unverified
+  await account.removeIdentity("U_user_a");
   assert.equal(account.state().kind, "unverified");
+  const leasePromise = account.lease();
 
   // Queue intent while unverified (captures lastKnownPrincipal = user_a)
   void vs.pushViewedChanges(
@@ -315,6 +330,7 @@ void test("deepen waits while signed out (no anonymous fetch); resumes on sign-i
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => activeToken,
     fetchViewer: async () => activeViewer,
     fingerprints: { get: () => null, set: () => {} },

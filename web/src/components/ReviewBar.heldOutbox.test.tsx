@@ -1,11 +1,21 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { screen, fireEvent, waitFor } from "@testing-library/react";
 import { ReviewBar } from "./ReviewBar.tsx";
 import { makeReview, makeSession, renderWithData, resetUi, fixtureRef } from "../test/fixtures.tsx";
 
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
+
 describe("ReviewBar heldOutbox", () => {
   beforeEach(() => {
     resetUi({ drawerOpen: true, pr: fixtureRef });
+    acting.login = "octocat";
+  });
+  afterEach(() => {
+    acting.login = null;
   });
 
   it("web shows both exact copy strings with the right counts", () => {
@@ -143,5 +153,17 @@ describe("ReviewBar heldOutbox", () => {
         }),
       );
     });
+  });
+
+  it("names the acting identity, not the session's viewer, on Post as", () => {
+    acting.login = "jane";
+    const review = makeReview({
+      heldOutbox: [{ owner: null, count: 1, entryIds: ["entry_1"] }],
+    });
+    renderWithData(<ReviewBar />, { review, session: makeSession({ viewerLogin: "octocat" }) });
+    expect(screen.getByRole("button", { name: "Post as @jane" })).toBeTruthy();
+    expect(
+      screen.getByText("1 comment was queued before purr's update — post it as @jane, or discard"),
+    ).toBeTruthy();
   });
 });

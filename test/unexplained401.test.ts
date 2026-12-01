@@ -19,6 +19,8 @@ import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
   createInMemorySecretStore,
+  ghIdentity,
+  identityHarness,
 } from "./helpers/accountFakes.ts";
 
 void test("a 401 on the retry after a refresh keeps the session and its generation", async () => {
@@ -50,6 +52,7 @@ void test("a 401 on the retry after a refresh keeps the session and its generati
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       viewerRecheckCount++;
@@ -203,6 +206,7 @@ void test("a persistent 401 after a refresh signs out without deleting", async (
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       viewerRecheckCalls++;
@@ -315,6 +319,7 @@ void test("a viewer 401 at verification tries one refresh first", async () => {
   let refreshCount = 0;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       const tok = lease.authorize("https://api.github.com/graphql");
@@ -371,6 +376,7 @@ void test("a viewer 401 at verification tries one refresh first", async () => {
   let refreshCount2 = 0;
   const account2 = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       throw { status: 401, message: "Bad credentials" };
@@ -432,6 +438,7 @@ void test("a re-check that fails on the network re-arms on the next 401", async 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       viewerAttempts++;
@@ -498,4 +505,143 @@ void test("a re-check that fails on the network re-arms on the next 401", async 
     reason: "rejected",
     error: "purr's GitHub sign-in stopped working. Sign in again.",
   });
+});
+
+// ── gh: a 401 names the token it was sent with (sentFingerprint) ──
+
+const ghOctocat = () =>
+  identityHarness({
+    settings: {
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    },
+    seed: (f) => {
+      f.gh.set("octocat", "tok_1");
+      f.know("tok_1", "octocat");
+      f.viewers.set("tok_1", { id: "U_octocat", login: "octocat" });
+    },
+  });
+
+const respond401 = (lease: Lease, token: string | null): GitHubResponse => ({
+  status: 401,
+  headers: new Headers(),
+  body: JSON.stringify({ message: "Bad credentials" }),
+  generation: lease.generation,
+  authFingerprint: token ? fingerprint(token) : null,
+});
+
+const respond200 = (lease: Lease, token: string | null): GitHubResponse => ({
+  status: 200,
+  headers: new Headers(),
+  body: JSON.stringify({ ok: true }),
+  generation: lease.generation,
+  authFingerprint: token ? fingerprint(token) : null,
+});
+
+void test("gh: a 401 for a token that rotated away while the request was in flight is ignored", async () => {
+  const h = ghOctocat();
+  await h.account.ready;
+  h.viewers.set("tok_2", { id: "U_octocat", login: "octocat" });
+  const gh = createGitHub({
+    account: h.account,
+    connectivity: createConnectivity(),
+    scope: createDisposerScope(),
+    http: async (lease) => {
+      const token = lease.authorize("https://api.github.com/rest");
+      if (token === "tok_1") {
+        // gh rotates octocat's token, and the old one is refused, while this request is out.
+        h.gh.set("octocat", "tok_2");
+        h.advance(60_000);
+        await h.account.lease();
+        return respond401(lease, token);
+      }
+      return respond200(lease, token);
+    },
+  });
+
+  const lease = await h.account.lease();
+  await assert.rejects(
+    gh.rest(lease, { method: "GET", endpoint: "rest", path: "/user", write: false }),
+  );
+
+  assert.equal(h.account.state().kind, "signed-in", "the late 401 does not sign out");
+  assert.equal(h.account.generation(), 1);
+  assert.equal((await h.account.lease()).authorize("https://api.github.com/rest"), "tok_2");
+});
+
+void test("gh: a 401 for the current token while a rotated token is being verified waits for it", async () => {
+  const h = ghOctocat();
+  await h.account.ready;
+  const lease = await h.account.lease();
+  const verifying = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  h.viewers.set("tok_2", { id: "U_octocat", login: "octocat" });
+  h.viewerHook.fn = async (token) => {
+    if (token !== "tok_2") return;
+    verifying.resolve();
+    await release.promise;
+  };
+
+  // A TTL re-read starts the candidate; its lease waits for it.
+  h.gh.set("octocat", "tok_2");
+  h.advance(60_000);
+  const pendingLease = h.account.lease();
+  await verifying.promise;
+
+  // The old token is refused meanwhile: the report waits for the candidate instead of signing out.
+  let reported = false;
+  const report = h.account.reportUnauthorized(lease, fingerprint("tok_1")).then((r) => {
+    reported = true;
+    return r;
+  });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(reported, false, "the report waits for the candidate");
+  assert.equal(h.account.state().kind, "signed-in");
+
+  release.resolve();
+  assert.equal(await report, false);
+  await pendingLease;
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal(h.account.generation(), 1);
+  assert.equal((await h.account.lease()).authorize("https://api.github.com/rest"), "tok_2");
+});
+
+void test("gh: a 401 for the current token with nothing newer from gh signs out (rejected)", async () => {
+  const h = ghOctocat();
+  await h.account.ready;
+  const lease = await h.account.lease();
+
+  assert.equal(await h.account.reportUnauthorized(lease, fingerprint("tok_1")), false);
+
+  assert.deepEqual(h.account.state(), { kind: "signed-out", reason: "rejected" });
+  assert.equal(h.account.identityStatus("U_octocat"), "needs-sign-in");
+});
+
+void test("gh: a report that waits on a candidate does not refuse the current token itself", async () => {
+  const h = ghOctocat();
+  await h.account.ready;
+  const lease = await h.account.lease();
+  const verifying = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  h.viewerHook.fn = async (token) => {
+    if (token !== "tok_2") return;
+    verifying.resolve();
+    await release.promise;
+  };
+
+  // tok_2 is not a valid token (no viewer): the candidate will answer 401.
+  h.gh.set("octocat", "tok_2");
+  h.advance(60_000);
+  const pendingLease = h.account.lease();
+  await verifying.promise;
+  const report = h.account.reportUnauthorized(lease, fingerprint("tok_1"));
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  release.resolve();
+
+  assert.equal(await report, false);
+  await pendingLease;
+  // The report awaited the candidate instead of rejecting: only the candidate was refused.
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.equal((await h.account.lease()).authorize("https://api.github.com/rest"), "tok_1");
 });

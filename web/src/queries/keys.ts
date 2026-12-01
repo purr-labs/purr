@@ -1518,6 +1518,8 @@ export const bootKey = () => accountKey(["global", "boot"] as const);
 
 export const authKey = () => accountKey(["global", "auth"] as const);
 
+export const ghAccountsKey = () => accountKey(["global", "gh-accounts"] as const);
+
 export const recentPrsKey = () => accountKey(["global", "recent-prs"] as const);
 
 export const prSearchKey = (scope: string, query: string) =>

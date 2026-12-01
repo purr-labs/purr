@@ -975,7 +975,7 @@ void test("fetchQueue: checks isCurrent(lease) after admission right before spaw
   });
 
   // Switch account while task is queued
-  account.switchTo("tok2", { id: "U_bob", login: "bob" });
+  await account.switchUser("tok2", { id: "U_bob", login: "bob" });
   account.advance(100_000); // advance past TTL
   await account.lease(); // triggers re-read and bumps generation
 
@@ -1319,7 +1319,7 @@ void test("M2: checkCurrency immediately before EACH spawn rejects with AccountC
   assert.ok(head);
 
   // Now switch account before step 2
-  account.switchTo("tok_step2", { id: "U_bob", login: "bob" });
+  await account.switchUser("tok_step2", { id: "U_bob", login: "bob" });
   account.advance(100_000);
   await account.lease(); // advances generation
 
@@ -1706,7 +1706,7 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
   assert.equal(req1.auth, `Basic ${expectedToken1}`);
 
   // Switch account:
-  account.switchTo("token_account_two", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_account_two", { id: "U_bob", login: "bob" });
   account.advance(100_000);
   await account.lease(); // advances generation
 
@@ -1751,7 +1751,7 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
   });
 
   // Switch account while in flight
-  account.switchTo("token_account_three", { id: "U_charlie", login: "charlie" });
+  await account.switchUser("token_account_three", { id: "U_charlie", login: "charlie" });
   account.advance(100_000);
   await account.lease();
 

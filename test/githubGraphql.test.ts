@@ -143,7 +143,7 @@ void test("searchPrs dedupe map is keyed by generation so a call under g+1 is no
 
   // Switch account / advance generation
   gh.account.advance(60_001);
-  gh.account.switchTo("token_new", { id: "U_new", login: "newuser" });
+  await gh.account.switchUser("token_new", { id: "U_new", login: "newuser" });
   const g2Lease = await gh.account.lease();
   assert.ok(g2Lease.generation > g1Lease.generation);
 
@@ -343,7 +343,7 @@ void test("generation fence: after a principal switch, a late response from the 
 
   // Switch account: generation bumps to 2, account.onChange calls budget.resetForGeneration(2)
   gh.account.advance(60_001);
-  gh.account.switchTo("token_user2", { id: "U_2", login: "user2" });
+  await gh.account.switchUser("token_user2", { id: "U_2", login: "user2" });
   const lease2 = await gh.account.lease();
   assert.ok(lease2.generation > lease1.generation);
   assert.equal(gh.github.budget.snapshot("graphql").remaining, null);

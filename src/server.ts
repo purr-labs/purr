@@ -93,12 +93,13 @@ import {
   type Account,
   type Lease,
   type Principal,
+  type StoredIdentity,
 } from "./account/account.ts";
 import { createDeviceFlow, type DeviceFlowManager } from "./account/deviceFlow.ts";
 import { PURR_OAUTH_CLIENT_ID } from "@purr/constants";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { SecretStoreError } from "./account/secrets.ts";
-import { AccountNotWritableError } from "./githubTransport.ts";
+import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
 import {
   GitHubNetworkError,
   isMissingBodyQuirk,
@@ -251,6 +252,9 @@ import type {
   AttachmentPayload,
   AttachmentRequest,
   AuthPayload,
+  GhAccountsPayload,
+  IdentityPayload,
+  SignInPayload,
   BlamePayload,
   DefinitionPayload,
   LineBeforePayload,
@@ -2588,6 +2592,22 @@ const asOpenBody = (body: unknown): OpenBody => {
   return { ref: requireString(body.ref, "ref") };
 };
 
+/** `{ ghAccount?: string }`; an absent body is `{}`. */
+const asGhBody = (body: unknown): { ghAccount?: string } => {
+  if (body === undefined || body === null) return {};
+  if (!isRecord(body) || (body.ghAccount !== undefined && typeof body.ghAccount !== "string")) {
+    throw new BadRequest("expected { ghAccount?: string }", "invalid-body");
+  }
+  return body.ghAccount === undefined ? {} : { ghAccount: body.ghAccount };
+};
+
+const asUserIdBody = (body: unknown): { userId: string } => {
+  if (!isRecord(body) || typeof body.userId !== "string" || body.userId === "") {
+    throw new BadRequest("expected { userId: string }", "invalid-body");
+  }
+  return { userId: body.userId };
+};
+
 const asTokenBody = (body: unknown): { token: string } => {
   if (!isRecord(body) || typeof body.token !== "string") {
     throw new BadRequest("expected { token: string }", "invalid-body");
@@ -3496,6 +3516,11 @@ export const admitMutation = async (
   }
   const lease = await acct.lease();
   checkRevision(acct, revision);
+  // Spec §13: nothing posts on an unconfirmed source; reads are untouched. The transport's
+  // rule: a current lease with a principal is unwritable only while unconfirmed.
+  if (lease.kind === "current" && lease.principal !== null && !lease.writable) {
+    throw new AccountUnconfirmedError("account is not confirmed");
+  }
   if (!lease.writable) {
     throw new AccountNotWritableError("account is not writable");
   }
@@ -3550,14 +3575,25 @@ const stampAccountRevision = (res: ServerResponse, acct: Account): void => {
   } as typeof res.writeHead;
 };
 
+const identitiesPayload = (acct: Account): IdentityPayload[] =>
+  acct.identities().map((identity) => ({
+    userId: identity.userId,
+    login: identity.login,
+    source: identity.source,
+    status: acct.identityStatus(identity.userId),
+    confirmed: identity.confirmed,
+  }));
+
 const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
   const state = acct.state();
   const revision = acct.revision();
   const host = acct.host().host;
-  const ghAvailable = acct.ghAvailable();
   const credentialStorage = acct.credentialStorage();
   const device = df ? df.snapshot() : null;
   const appAvailable = df ? df.appAvailable() : false;
+  const identities = identitiesPayload(acct);
+  // Signed out, nothing can be written, so there is nothing to confirm.
+  const confirmed = state.kind === "signed-out" || acct.confirmed();
   if (state.kind === "signed-in") {
     return {
       revision,
@@ -3568,10 +3604,11 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       source: state.source,
       host: state.principal.host,
       login: state.principal.login,
-      ghAvailable,
       credentialStorage,
       device,
       appAvailable,
+      identities,
+      confirmed,
     };
   }
   if (state.kind === "unverified") {
@@ -3582,10 +3619,11 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       source: state.source,
       host,
       login: null,
-      ghAvailable,
       credentialStorage,
       device,
       appAvailable,
+      identities,
+      confirmed,
     };
   }
   return {
@@ -3597,12 +3635,32 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
     source: null,
     host,
     login: null,
-    ghAvailable,
     credentialStorage,
     device,
     appAvailable,
+    identities,
+    confirmed,
   };
 };
+
+/** What every auth route answers for a changed account or a busy credential lock. */
+const authRouteError = (err: unknown): unknown => {
+  if (err instanceof AccountChangedError) return new AuthAccountChangedError();
+  if (err instanceof CredentialLockBusyError) {
+    return new BadRequest("Another purr is updating your sign-in. Try again.", "lock-busy");
+  }
+  return err;
+};
+
+/** A sign-in route's answer: the auth payload plus the source of the identity it replaced. */
+const signInPayload = (
+  acct: Account,
+  df: DeviceFlowManager | undefined,
+  replaced: StoredIdentity | null,
+): SignInPayload => ({
+  ...authPayload(acct, df),
+  replaced: replaced === null ? null : { source: replaced.source },
+});
 
 const acknowledgeReviewWrite = (entry: SessionEntry, ref: PrRef) => {
   const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(ref) };
@@ -7467,14 +7525,18 @@ export const startServer = async ({
       // NEW head, fired off unawaited and failure-tolerant (a failure keeps
       // the flag, so the next refresh owes it again). Refreshes with no
       // stale-skip owed skip this entirely — it is not a per-refresh sync.
-      void viewedSyncInstance.reconcileAfterRefresh(refKey(ref), async () => {
-        await review.syncViewed(refreshed.session, {
-          github: unadmittedRootGithub,
-          connectivity,
-          viewedSync: viewedSyncInstance,
-          baseChangeDeps,
-        });
-      });
+      void viewedSyncInstance.reconcileAfterRefresh(refKey(ref), () =>
+        review.syncViewed(
+          refreshed.session,
+          {
+            github: unadmittedRootGithub,
+            connectivity,
+            viewedSync: viewedSyncInstance,
+            baseChangeDeps,
+          },
+          { waitForConfirmation: true },
+        ),
+      );
       const refreshedShapes = await review.commitShapes(refreshed.session);
       await marks.prepareUntilStable(refreshed.session, () =>
         marks.prefetchLineMaps(
@@ -8204,10 +8266,7 @@ export const startServer = async ({
         if (p) await p;
         return authPayload(account, deviceFlow);
       } catch (err: unknown) {
-        if (err instanceof AccountChangedError) {
-          throw new AuthAccountChangedError();
-        }
-        throw err;
+        throw authRouteError(err);
       }
     },
 
@@ -8227,42 +8286,71 @@ export const startServer = async ({
       return { ok: true };
     },
 
-    "POST /api/auth/gh": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+    "GET /api/auth/gh-accounts": async (_url, _body, _signal, req): Promise<GhAccountsPayload> => {
       rejectStaleRevision(account, req);
+      const listed = await account.ghAccounts();
+      return {
+        supported: listed.supported,
+        installed: listed.installed,
+        accounts: listed.accounts.map(({ name, active }) => ({ name, active })),
+      };
+    },
+
+    "POST /api/auth/gh": async (_url, body, _signal, req): Promise<SignInPayload> => {
+      rejectStaleRevision(account, req);
+      const { ghAccount } = asGhBody(body);
+      // AGENTS.md §6: a `--user` value is only ever a name gh itself listed.
+      const listed = await account.ghAccounts();
+      if (!listed.installed) {
+        throw new BadRequest("GitHub CLI is not installed", "gh-unavailable");
+      }
+      let pinned: string | null = null;
+      if (listed.supported) {
+        if (listed.accounts.length === 0) {
+          throw new BadRequest(
+            `GitHub CLI is not signed in to ${account.host().host}`,
+            "gh-unavailable",
+          );
+        }
+        const match = listed.accounts.find((a) => a.name === ghAccount);
+        if (!match) {
+          throw new BadRequest("GitHub CLI has no account by that name", "gh-account-unknown");
+        }
+        pinned = match.name;
+      } else if (ghAccount !== undefined) {
+        throw new BadRequest(
+          "This GitHub CLI can't list its accounts, so purr can only use its active one",
+          "gh-account-unknown",
+        );
+      }
       try {
-        await account.useGh();
+        const { replaced } = await account.useGh(pinned);
         const p = startPendingResolution();
         if (p) await p;
-        return authPayload(account, deviceFlow);
+        return signInPayload(account, deviceFlow, replaced);
       } catch (err: unknown) {
-        if (err instanceof AccountChangedError) {
-          throw new AuthAccountChangedError();
-        }
         if (err instanceof SignedOutError) {
           throw new BadRequest(err.message, "gh-unavailable");
         }
-        throw err;
+        if (isUnauthorized(err)) {
+          throw new BadRequest("GitHub didn't accept GitHub CLI's token.", "bad-credentials");
+        }
+        throw authRouteError(err);
       }
     },
 
-    "POST /api/auth/token": async (_url, body, _signal, req): Promise<AuthPayload> => {
+    "POST /api/auth/token": async (_url, body, _signal, req): Promise<SignInPayload> => {
       rejectStaleRevision(account, req);
       const token = asTokenBody(body).token.trim();
       if (!token) {
         throw new BadRequest("Token is required", "token-required");
       }
       try {
-        await account.activate("token", token);
+        const { replaced } = await account.activate("token", token);
         const p = startPendingResolution();
         if (p) await p;
-        return authPayload(account, deviceFlow);
+        return signInPayload(account, deviceFlow, replaced);
       } catch (err: unknown) {
-        if (err instanceof AccountChangedError) {
-          throw new AuthAccountChangedError();
-        }
-        if (err instanceof CredentialLockBusyError) {
-          throw new BadRequest("Another purr is updating your sign-in. Try again.", "lock-busy");
-        }
         if (err instanceof SecretStoreError) {
           throw new BadRequest(
             "The system keychain refused to store the credential.",
@@ -8272,20 +8360,81 @@ export const startServer = async ({
         if (isUnauthorized(err)) {
           throw new BadRequest("GitHub didn't accept that token.", "bad-credentials");
         }
-        throw err;
+        throw authRouteError(err);
       }
     },
 
+    "POST /api/auth/identities/activate": async (
+      _url,
+      body,
+      _signal,
+      req,
+    ): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      const { userId } = asUserIdBody(body);
+      const entry = account.identities().find((i) => i.userId === userId);
+      try {
+        await account.activateIdentity(userId);
+        const p = startPendingResolution();
+        if (p) await p;
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        if (err instanceof SecretStoreError) {
+          throw new BadRequest(
+            "The system keychain refused to open the saved sign-in.",
+            "keychain-refused",
+          );
+        }
+        if (isUnauthorized(err)) {
+          throw new BadRequest(
+            `GitHub no longer accepts the saved sign-in for @${entry?.login ?? userId}.`,
+            "bad-credentials",
+          );
+        }
+        if (err instanceof SignedOutError) {
+          // gh has no sign-in for that account, or purr has no saved credential for it.
+          throw new BadRequest(
+            err.message,
+            entry?.source === "gh" ? "gh-unavailable" : "bad-credentials",
+          );
+        }
+        throw authRouteError(err);
+      }
+    },
+
+    "POST /api/auth/identities/remove": async (_url, body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      const { userId } = asUserIdBody(body);
+      try {
+        await account.removeIdentity(userId);
+        const p = startPendingResolution();
+        if (p) await p;
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        throw authRouteError(err);
+      }
+    },
+
+    /** "Keep" on the source notice (spec §13): the active identity only, no new generation. */
+    "POST /api/auth/confirm": async (_url, body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      const { userId } = asUserIdBody(body);
+      try {
+        await account.confirm(userId);
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        throw authRouteError(err);
+      }
+    },
+
+    /** Removes the active identity; the next one, if any, becomes active. */
     "POST /api/auth/sign-out": async (_url, _body, _signal, req): Promise<AuthPayload> => {
       rejectStaleRevision(account, req);
       try {
         await account.signOut();
         return authPayload(account, deviceFlow);
       } catch (err: unknown) {
-        if (err instanceof AccountChangedError) {
-          throw new AuthAccountChangedError();
-        }
-        throw err;
+        throw authRouteError(err);
       }
     },
 

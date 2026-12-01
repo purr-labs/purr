@@ -78,7 +78,6 @@ describe("useBoot", () => {
               source: null,
               host: "github.com",
               login: null,
-              ghAvailable: false,
               credentialStorage: null,
               device: null,
               appAvailable: true,

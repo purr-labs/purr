@@ -21,6 +21,11 @@ import { reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { ReviewBar, reviewBarRecipe } from "./ReviewBar.tsx";
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
 
 /**
  * A fetch stub answering any review MUTATION with an empty review payload —
@@ -927,5 +932,28 @@ describe("ReviewBar", () => {
       minWidth: "[0]",
       overflowWrap: "anywhere",
     });
+  });
+});
+
+describe("ReviewBar acting identity", () => {
+  beforeEach(() => {
+    resetUi({ drawerOpen: true });
+    acting.login = null;
+  });
+  afterEach(() => {
+    acting.login = null;
+    queryClient.clear();
+  });
+
+  it("titles the drawer with the identity the review is submitted as", () => {
+    acting.login = "jane";
+    renderWithData(<ReviewBar />);
+    expect(screen.getByText("Submit review as @jane")).toBeTruthy();
+  });
+
+  it("titles the drawer plainly while signed out", () => {
+    renderWithData(<ReviewBar />);
+    expect(screen.getByText("Submit review")).toBeTruthy();
+    expect(screen.queryByText(/Submit review as/)).toBeNull();
   });
 });

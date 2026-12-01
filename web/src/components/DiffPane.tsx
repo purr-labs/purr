@@ -843,6 +843,7 @@ import { MoveComparison } from "./MoveComparison.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { ButtonProgress, Spinner } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 import {
   SuggestionAnchorProvider,
   SuggestionBody,
@@ -1985,6 +1986,7 @@ const ReplyBox = ({
         onCancel={cancel}
       />
       <HStack gap="4" justify="end" className={wrapRowClass}>
+        <ActingAs />
         {deleted && <Button onClick={copyLiveDraft}>Copy reply</Button>}
         <Button onClick={cancel}>{deleted ? "Dismiss" : "Cancel"}</Button>
         <Button
@@ -2940,6 +2942,7 @@ export const Composer = ({
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <ActingAs />
         <Button onClick={cancelComposer} disabled={busy}>
           Cancel
         </Button>
@@ -3148,6 +3151,7 @@ export const FileComposer = ({
         </div>
       )}
       <HStack gap="4" justify="end" className={cx(wrapRowClass, cardBtnRowClass)}>
+        <ActingAs />
         <Button onClick={cancelFileComposer} disabled={busy}>
           Cancel
         </Button>

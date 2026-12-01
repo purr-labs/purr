@@ -3,11 +3,19 @@ import { hostProfile, type HostProfile } from "./hostProfile.ts";
 import { fingerprint, type FingerprintStore } from "./fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "./secrets.ts";
 import {
+  activeIdentity,
   createInMemorySettingsStore,
+  nextAfter,
+  setActive,
   sourceOf,
+  upsertIdentity,
+  withoutIdentity,
   type AccountMode,
+  type AccountSettingsData,
   type SettingsStore,
+  type StoredIdentity,
 } from "./settings.ts";
+import type { GhAccountList } from "./ghSource.ts";
 import { isUnauthorized } from "../githubErrors.ts";
 import {
   createAppCredential,
@@ -21,7 +29,7 @@ import {
   type AppCredential,
 } from "./appCredential.ts";
 
-export type { AccountMode, SettingsStore };
+export type { AccountMode, SettingsStore, StoredIdentity };
 export type Source = "gh" | "app" | "token";
 export type Principal = { host: string; userId: string; login: string };
 export type Viewer = { id: string; login: string };
@@ -39,11 +47,10 @@ export const isSamePrincipal = (
   b: Principal | null | undefined,
 ): boolean => Boolean(a && b && a.host === b.host && a.userId === b.userId);
 
-export const isGhMode = (mode: AccountMode): boolean => sourceOf(mode) === "gh";
 export type AccountState =
   | {
       kind: "signed-out";
-      reason: "none" | "user" | "rejected" | "keychain";
+      reason: "none" | "user" | "rejected" | "keychain" | "mismatch";
       error?: string;
       keychainRetry?: true;
     }
@@ -64,7 +71,7 @@ export interface Lease {
   readonly source?: Source;
   readonly profile: HostProfile;
   readonly principal: Principal | null;
-  readonly writable: boolean; // captured: true only for a current lease of a signed-in account
+  readonly writable: boolean; // captured: true only for a current lease of a signed-in, confirmed account
   authorize(url: string): string | null; // union of the profile's destinations; endpoint confinement is the transport's
 }
 
@@ -89,6 +96,32 @@ export class SignedOutError extends Error {
   }
 }
 
+/** A credential that answers for another GitHub user than the identity it was read for. */
+export class IdentityMismatchError extends Error {
+  readonly expectedLogin: string;
+  readonly actualLogin: string;
+  constructor(expectedLogin: string, actualLogin: string) {
+    super(mismatchCopy(expectedLogin, actualLogin));
+    this.name = "IdentityMismatchError";
+    this.expectedLogin = expectedLogin;
+    this.actualLogin = actualLogin;
+  }
+}
+
+/** GitHub refused this credential before (a remembered 401); `status` lets `isUnauthorized` see it. */
+export class CredentialRejectedError extends Error {
+  readonly status = 401;
+  constructor(message = "GitHub refused this sign-in") {
+    super(message);
+    this.name = "CredentialRejectedError";
+  }
+}
+
+export const mismatchCopy = (expectedLogin: string, actualLogin: string): string =>
+  `purr was given a GitHub sign-in for @${actualLogin}, not @${expectedLogin}. Sign in again as @${expectedLogin}, or add @${actualLogin} as another identity.`;
+
+export type IdentityStatus = "active" | "available" | "needs-sign-in";
+
 export interface AccountScoped {
   name: string;
   reset(generation: number): void;
@@ -109,7 +142,6 @@ export interface Account {
     sentFingerprint: string | null,
     opts?: { allowRefresh?: boolean },
   ): Promise<boolean>;
-  ghAvailable(): boolean;
   lastKnownPrincipal(): Principal | null;
   onChange(
     listener: (c: {
@@ -119,14 +151,31 @@ export interface Account {
     }) => void,
   ): () => void;
   registerScoped(entry: AccountScoped): () => void;
-  useGh(): Promise<Principal>;
+  identities(): StoredIdentity[];
+  /** Status for Settings: the active identity is "needs-sign-in" whenever the account is signed out (any reason, including none). */
+  identityStatus(userId: string): IdentityStatus;
+  /** false while the active identity is unconfirmed, and from boot while settings are in a legacy gh mode not yet migrated */
+  confirmed(): boolean;
+  /** resolves when the active identity becomes confirmed; rejects SignedOutError on sign-out, AccountChangedError on a principal change */
+  whenConfirmed(): Promise<void>;
+  /** refuses (AccountChangedError) unless userId is active; no generation bump */
+  confirm(userId: string): Promise<void>;
+  /** verifies the stored credential first; transitions only on success, otherwise stays and throws */
+  activateIdentity(userId: string): Promise<Principal>;
+  removeIdentity(userId: string): Promise<void>;
+  /** gh's accounts for this host, through the injected lister; unsupported when none is wired. */
+  ghAccounts(): Promise<GhAccountList>;
+  /** `ghAccount` must come from `ghAccounts()`; null only when listing is unsupported (gh's active account) */
+  useGh(
+    ghAccount: string | null,
+  ): Promise<{ principal: Principal; replaced: StoredIdentity | null }>;
   activate(
     source: "app" | "token",
     tokenOrCredential: string | AppCredential,
     opts?: { expectedGeneration?: number; signal?: AbortSignal },
-  ): Promise<Principal>;
+  ): Promise<{ principal: Principal; replaced: StoredIdentity | null }>;
+  /** removeIdentity(active); with no active identity, signs out */
   signOut(): Promise<void>;
-  mode(): "auto" | { source: Source } | "signed-out";
   credentialStorage(): "keychain" | "file" | null;
   retryKeychain(): Promise<void>;
 }
@@ -179,15 +228,45 @@ function authorizeUrl(token: string, profile: HostProfile, url: string): string 
   return null;
 }
 
+type GhRead = { token: string; pinnedFallback: boolean };
+
+/** Settings without `activeUserId` (an absent key, not `undefined`). */
+const withoutActive = (data: AccountSettingsData): AccountSettingsData => {
+  const next: AccountSettingsData = { mode: data.mode };
+  if (data.identities !== undefined) next.identities = data.identities;
+  return next;
+};
+
+/** The active identity's entry; none while signed out. */
+const activeIn = (saved: AccountSettingsData): StoredIdentity | null =>
+  saved.mode === "signed-out" ? null : activeIdentity(saved);
+
+/**
+ * Settings from before identities that name gh as the source: {source:"gh"} as an older
+ * useGh() wrote it, or "auto" from an install with prior state. A fresh install ("auto",
+ * nothing on disk) is not one: it reads nothing from gh.
+ */
+const isLegacyGhMode = (saved: AccountSettingsData, hasPriorState: () => boolean): boolean =>
+  activeIn(saved) === null &&
+  sourceOf(saved.mode) === "gh" &&
+  (saved.mode !== "auto" || (saved.identities === undefined && hasPriorState()));
+
 export const createAccount = (deps: {
   host: string;
-  readGhToken: (host: string) => Promise<string | null>;
+  /** One gh read; `ghAccount` pins it (`--user`), null reads gh's active account. */
+  readGhToken: (host: string, ghAccount: string | null) => Promise<string | null>;
+  /** gh's accounts for the host; used to name the gh account a legacy install migrates to. */
+  listGhAccounts?: (host: string) => Promise<GhAccountList>;
   fetchViewer: (lease: Lease) => Promise<Viewer>;
   fingerprints: FingerprintStore;
   now: () => number;
   ttlMs?: number;
   settings?: SettingsStore;
   secrets?: SecretStore;
+  /** Prior purr state exists on disk: a bare "auto" is then a legacy gh install, not a fresh one. */
+  hasPriorState?: () => boolean;
+  /** Upper bound on how long a lease waits for a rotated token's verification. */
+  viewerTimeoutMs?: number;
   clientId?: string;
   fetch?: typeof fetch;
   onRefreshNetworkError?: (err: RefreshTransientError) => void;
@@ -195,6 +274,7 @@ export const createAccount = (deps: {
 }): Account => {
   const profile = hostProfile(deps.host);
   const ttlMs = deps.ttlMs ?? 60_000;
+  const viewerTimeoutMs = deps.viewerTimeoutMs ?? 10_000;
   const bootNonce = randomUUID();
   const customFetch = deps.fetch ?? globalThis.fetch;
   const platform = deps.platform ?? process.platform;
@@ -202,6 +282,7 @@ export const createAccount = (deps: {
   const refusedAgainCopy = keychainRefusalCopy(platform, { again: true });
 
   const settingsStore = deps.settings ?? createInMemorySettingsStore({ mode: "auto" });
+  const hasPriorState = deps.hasPriorState ?? (() => false);
   let inMemoryChain: Promise<void> = Promise.resolve();
   const inMemorySecrets: SecretStore = {
     kind: "keychain",
@@ -233,9 +314,21 @@ export const createAccount = (deps: {
   let lastRejectedToken: string | null = null;
   let refreshedThenRefusedToken: string | null = null;
   let refreshedDuringVerifyToken: string | null = null;
-  let ghAvailable = false;
+  // Another user's token while a mismatch is pending: not re-verified on every TTL.
+  let mismatchToken: string | null = null;
+  // Settings are in a legacy gh mode ("auto" with prior state, or {source:"gh"}) not yet
+  // migrated to a pinned identity. gh is read unpinned until the first verified principal.
+  let legacyGh = isLegacyGhMode(settingsStore.get(), hasPriorState);
+  // A legacy app/token install whose identity entry is not written yet.
+  let legacyExplicit: { source: "app" | "token"; userId: string } | null = null;
   // The user's last Try again was refused too; any state change clears it.
   let refusedAgain = false;
+  // `ready` has resolved: transitions from here on are seen by callers.
+  let booted = false;
+  // The user this process's state and token are for (signed in, or unverified with a known
+  // expected user); null while signed out. Settings are shared with other purr processes, so
+  // the stored active identity can differ from it until this process follows the change.
+  let servedUserId: string | null = null;
 
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: rejected auth fingerprints
   const rejectedFingerprints = new Set<string>();
@@ -247,6 +340,11 @@ export const createAccount = (deps: {
     (c: { previous: Principal | null; next: Principal | null; generation: number }) => void
   >();
   let writableWaiters: { resolve: () => void; reject: (err: Error) => void }[] = [];
+  let confirmWaiters: {
+    principal: Principal | null;
+    resolve: () => void;
+    reject: (err: Error) => void;
+  }[] = [];
 
   let stepQueue: Promise<void> = Promise.resolve();
 
@@ -285,19 +383,105 @@ export const createAccount = (deps: {
     }
   }
 
+  function activeEntry(): StoredIdentity | null {
+    return activeIn(settingsStore.get());
+  }
+
+  /** The user id a newly read credential must answer for, when one is known. */
+  function expectedUserId(): string | null {
+    return activeEntry()?.userId ?? legacyExplicit?.userId ?? null;
+  }
+
+  function confirmedIn(saved: AccountSettingsData): boolean {
+    if (legacyGh) return false;
+    const entry = activeIn(saved);
+    if (entry === null) return true;
+    // Another process made another identity active: its flag says nothing about this one.
+    if (servedUserId !== null && entry.userId !== servedUserId) return false;
+    return entry.confirmed;
+  }
+
+  /**
+   * The stored active identity is no longer the one this process serves: another purr
+   * process switched, added or signed out. Never a rotation: a token is only ever served
+   * for the principal it was verified for.
+   */
+  function changedElsewhere(saved: AccountSettingsData): boolean {
+    if (legacyGh || servedUserId === null || state.kind === "signed-out") return false;
+    const entry = activeIn(saved);
+    if (entry === null) {
+      // A legacy app/token install whose entry is not written yet still serves its user.
+      return !(
+        legacyExplicit?.userId === servedUserId &&
+        saved.mode !== "signed-out" &&
+        saved.activeUserId === servedUserId
+      );
+    }
+    return entry.userId !== servedUserId || entry.source !== state.source;
+  }
+
+  /** Follows an account change made elsewhere with full transitions: signed out, then the new active identity loaded. */
+  async function followElsewhere(): Promise<void> {
+    appCredential = null;
+    transition({ kind: "signed-out", reason: "none" }, null);
+    lastReadTime = deps.now();
+    const entry = activeEntry();
+    if (entry === null) return;
+    if (entry.source === "gh") {
+      await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry);
+    } else {
+      await loadStoredAppCredential();
+    }
+  }
+
+  function isConfirmed(): boolean {
+    return confirmedIn(settingsStore.get());
+  }
+
+  function settleConfirmWaiters(next: AccountState): void {
+    if (confirmWaiters.length === 0) return;
+    if (next.kind === "signed-out") {
+      const waiters = confirmWaiters;
+      confirmWaiters = [];
+      for (const w of waiters) w.reject(new SignedOutError("Account signed out"));
+      return;
+    }
+    if (next.kind !== "signed-in") return;
+    const confirmed = isConfirmed();
+    const keep: typeof confirmWaiters = [];
+    for (const w of confirmWaiters) {
+      if (w.principal !== null && !isSamePrincipal(w.principal, next.principal)) {
+        w.reject(new AccountChangedError("Account changed"));
+      } else if (confirmed) {
+        w.resolve();
+      } else {
+        keep.push(w);
+      }
+    }
+    confirmWaiters = keep;
+  }
+
+  function resolveConfirmWaitersIfConfirmed(): void {
+    if (!isConfirmed()) return;
+    const waiters = confirmWaiters;
+    confirmWaiters = [];
+    for (const w of waiters) w.resolve();
+  }
+
   function makeLease(
     kind: "current" | "candidate",
     token: string,
     principal: Principal | null,
     gen = currentGeneration,
   ): Lease {
+    const saved = settingsStore.get();
     const lease: Lease = {
       kind,
       generation: gen,
-      source: sourceOf(settingsStore.get().mode) ?? undefined,
+      source: sourceOf(saved.mode) ?? undefined,
       profile,
       principal,
-      writable: kind === "current" && principal !== null,
+      writable: kind === "current" && principal !== null && confirmedIn(saved),
       authorize(url: string) {
         const activeToken = kind === "current" ? (isCurrent(lease) ? currentToken : null) : token;
         if (!activeToken) return null;
@@ -320,6 +504,143 @@ export const createAccount = (deps: {
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight unauthorized reporting
   const inFlightReportUnauthorizedByGen = new Map<number, Promise<boolean>>();
 
+  /**
+   * A new token for the signed-in identity whose fingerprint is unknown: verified with a
+   * candidate lease while state, generation and the current token stay as they are.
+   */
+  interface Candidate {
+    readonly token: string;
+    readonly fp: string;
+    readonly gen: number;
+    readonly base: string | null; // currentToken when the candidate arrived
+    readonly userId: string; // the identity it must answer for
+    // A signed-out candidate (an unknown fallback token) signs in only once verified.
+    readonly signedIn: boolean;
+    // Started by boot: settled before `ready`, it settles as part of boot (no new generation).
+    readonly boot: boolean;
+    readonly dropped: PromiseWithResolvers<void>;
+    flight: Promise<void> | null; // set while a verification runs
+    retryAt: number;
+  }
+
+  let candidate: Candidate | null = null;
+
+  function dropCandidate(): void {
+    const c = candidate;
+    if (!c) return;
+    candidate = null;
+    c.dropped.resolve();
+  }
+
+  function candidateHolds(c: Candidate): boolean {
+    return (
+      candidate === c &&
+      currentGeneration === c.gen &&
+      currentToken === c.base &&
+      (c.signedIn ? state.kind === "signed-in" : state.kind === "signed-out")
+    );
+  }
+
+  function launchCandidate(c: Candidate): void {
+    const run = runCandidate(c).finally(() => {
+      c.flight = null;
+    });
+    c.flight = Promise.race([run, c.dropped.promise]);
+  }
+
+  /** `retryAt`: already tried (and failed transiently); the first try waits until then. */
+  function startCandidate(
+    token: string,
+    userId: string,
+    opts?: { retryAt?: number; boot?: boolean },
+  ): void {
+    if (candidate?.token === token) return; // already pending (or waiting out its retry)
+    dropCandidate();
+    const c: Candidate = {
+      token,
+      fp: fingerprint(token),
+      gen: currentGeneration,
+      base: currentToken,
+      userId,
+      signedIn: state.kind === "signed-in",
+      boot: opts?.boot === true,
+      dropped: Promise.withResolvers<void>(),
+      flight: null,
+      retryAt: opts?.retryAt ?? 0,
+    };
+    candidate = c;
+    if (opts?.retryAt === undefined) launchCandidate(c);
+  }
+
+  async function runCandidate(c: Candidate): Promise<void> {
+    const candidateLease = makeLease("candidate", c.token, null, c.gen);
+    let viewer: Viewer;
+    try {
+      viewer = await deps.fetchViewer(candidateLease);
+    } catch (err: unknown) {
+      if (!candidateHolds(c)) return;
+      if (isUnauthorized(err)) {
+        candidate = null;
+        rejectedFingerprints.add(c.fp);
+        if (!c.signedIn) {
+          lastRejectedToken = c.token;
+          if (state.kind !== "signed-out" || state.reason !== "rejected") {
+            transition({ kind: "signed-out", reason: "rejected" }, null, bootPart(c));
+          }
+          return;
+        }
+        // The current token stays only if it is not itself rejected.
+        if (currentToken !== null && rejectedFingerprints.has(fingerprint(currentToken))) {
+          lastRejectedToken = currentToken;
+          appCredential = null;
+          transition({ kind: "signed-out", reason: "rejected" }, null);
+        }
+        return;
+      }
+      // Transient: keep the current token; the next lease retries after 5 s.
+      c.retryAt = deps.now() + 5_000;
+      return;
+    }
+    if (!candidateHolds(c)) return;
+    candidate = null;
+    const principal: Principal = { host: profile.host, userId: viewer.id, login: viewer.login };
+    try {
+      deps.fingerprints.set(c.fp, principal);
+    } catch {
+      // persistence failure ignored
+    }
+    if (viewer.id === c.userId) {
+      if (!c.signedIn) {
+        transition({ kind: "signed-in", source: "gh", principal }, c.token, bootPart(c));
+        return;
+      }
+      currentToken = c.token; // rotation: same user, no transition
+      return;
+    }
+    signOutMismatch(principal, c.token, c.signedIn ? undefined : bootPart(c));
+  }
+
+  /** A boot candidate that settles before `ready` resolves is still part of boot. */
+  function bootPart(c: Candidate): { boot: boolean } | undefined {
+    return c.boot && !booted ? { boot: true } : undefined;
+  }
+
+  /** Waits for a running candidate, bounded by the viewer timeout. */
+  async function awaitCandidate(): Promise<void> {
+    const c = candidate;
+    if (!c?.flight || c.gen !== currentGeneration) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, viewerTimeoutMs);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([c.flight, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   function clearInFlightVerification(nextState?: AccountState, nextToken?: string | null): void {
     if (!inFlightVerification) return;
     const current = inFlightVerification;
@@ -336,11 +657,17 @@ export const createAccount = (deps: {
     }
   }
 
-  function startVerification(source: Source, token: string, gen: number, fp: string): void {
+  function startVerification(
+    source: Source,
+    token: string,
+    gen: number,
+    fp: string,
+    expected: string | null,
+  ): void {
     const waiters = new Set<{ resolve: () => void; reject: (err: Error) => void }>();
     let settled = false;
 
-    const verifyPromise = verifyCandidate(source, token, gen, fp);
+    const verifyPromise = verifyCandidate(source, token, gen, fp, expected);
 
     const record: InFlightVerification = {
       promise: verifyPromise,
@@ -395,6 +722,8 @@ export const createAccount = (deps: {
   // Rule: boot (runInitialLoad) initializes state at generation 1 without bumping generation or notifying listeners.
   function transition(next: AccountState, token: string | null, opts?: { boot?: boolean }): void {
     refusedAgain = false;
+    mismatchToken = null;
+    dropCandidate();
     clearInFlightVerification(next, token);
 
     const previous = lastPrincipal;
@@ -413,6 +742,13 @@ export const createAccount = (deps: {
       refreshedDuringVerifyToken = null;
     }
 
+    servedUserId =
+      next.kind === "signed-in"
+        ? next.principal.userId
+        : next.kind === "unverified"
+          ? expectedUserId()
+          : null;
+
     let nextPrincipal: Principal | null = null;
     if (next.kind === "signed-in") {
       nextPrincipal = next.principal;
@@ -426,6 +762,7 @@ export const createAccount = (deps: {
         rejectWritableWaiters();
       }
     }
+    settleConfirmWaiters(next);
 
     if (!isBoot) {
       for (const scoped of scopedEntries) {
@@ -446,11 +783,28 @@ export const createAccount = (deps: {
     }
   }
 
+  /** Signed out because the source answered for another user; that token is remembered. */
+  function signOutMismatch(other: Principal, token: string, opts?: { boot?: boolean }): void {
+    if (state.kind === "signed-out" && state.reason === "mismatch") {
+      mismatchToken = token;
+      return;
+    }
+    const expected = activeEntry()?.login ?? lastKnown?.login ?? other.login;
+    appCredential = null;
+    transition(
+      { kind: "signed-out", reason: "mismatch", error: mismatchCopy(expected, other.login) },
+      null,
+      opts,
+    );
+    mismatchToken = token;
+  }
+
   async function verifyCandidate(
     source: Source,
     token: string,
     gen: number,
     fp: string,
+    expected: string | null,
   ): Promise<void> {
     const candidateLease = makeLease("candidate", token, null, gen);
 
@@ -467,14 +821,18 @@ export const createAccount = (deps: {
         userId: viewer.id,
         login: viewer.login,
       };
-      transition({ kind: "signed-in", source, principal }, token);
-
-      // I1: persistence failure is non-fatal; apply state transition first
+      // I1: persistence failure is non-fatal
       try {
         deps.fingerprints.set(fp, principal);
       } catch {
         // persistence failure ignored
       }
+      if (expected !== null && principal.userId !== expected) {
+        signOutMismatch(principal, token);
+        return;
+      }
+      transition({ kind: "signed-in", source, principal }, token);
+      await settleLegacy();
     } catch (err: unknown) {
       // C1 check after await
       if (currentToken !== token || currentGeneration !== gen) {
@@ -516,7 +874,7 @@ export const createAccount = (deps: {
               ) {
                 inFlightVerification.token = currentToken;
               }
-              await verifyCandidate(source, currentToken, gen, fingerprint(currentToken));
+              await verifyCandidate(source, currentToken, gen, fingerprint(currentToken), expected);
               return;
             }
           }
@@ -534,7 +892,125 @@ export const createAccount = (deps: {
     }
   }
 
-  async function handleTokenTransition(newToken: string | null): Promise<void> {
+  // The legacy identity entry being written; `ready` waits for it.
+  const legacyWrite: { current: Promise<void> | null } = { current: null };
+
+  /** Writes the identity entry a legacy install was missing, once its principal is known. */
+  async function settleLegacy(): Promise<void> {
+    if (state.kind !== "signed-in") return;
+    const principal = state.principal;
+    const write = legacyGh
+      ? completeLegacyGh(principal)
+      : legacyExplicit
+        ? completeLegacyExplicit(principal)
+        : null;
+    if (!write) return;
+    legacyWrite.current = write;
+    try {
+      await write;
+    } finally {
+      if (legacyWrite.current === write) legacyWrite.current = null;
+    }
+  }
+
+  /**
+   * Records a legacy gh install's identity under the login. gh's own spelling of the account
+   * name is looked up afterwards, off the boot path: `gh auth status` checks tokens online.
+   */
+  async function completeLegacyGh(principal: Principal): Promise<void> {
+    const holds = (): boolean =>
+      legacyGh && state.kind === "signed-in" && isSamePrincipal(state.principal, principal);
+    if (!holds()) return;
+    let ghAccount = principal.login;
+    try {
+      const written = await secretStore.exclusive(async () => {
+        // The state may have moved while this waited for the lock.
+        if (!holds()) return false;
+        const saved = settingsStore.get();
+        const existing = saved.identities?.find((i) => i.userId === principal.userId);
+        if (existing?.source === "gh" && existing.ghAccount !== undefined) {
+          ghAccount = existing.ghAccount;
+        }
+        const { data } = upsertIdentity(saved, {
+          userId: principal.userId,
+          login: principal.login,
+          ghAccount,
+          source: "gh",
+          confirmed: existing?.source === "gh" ? existing.confirmed : false,
+          addedAt: new Date(deps.now()).toISOString(),
+        });
+        settingsStore.set(setActive(data, principal.userId));
+        return true;
+      });
+      if (!written) return;
+      legacyGh = false;
+    } catch (error) {
+      // Stays in the legacy mode; the next TTL check tries again.
+      console.error("purr: could not record the GitHub CLI identity:", error);
+      return;
+    }
+    if (ghAccount === principal.login) void nameLegacyGhAccount(principal);
+  }
+
+  /** Replaces a migrated entry's login-as-name with gh's own spelling, when gh lists one. */
+  async function nameLegacyGhAccount(principal: Principal): Promise<void> {
+    let name: string | undefined;
+    try {
+      const listed = await deps.listGhAccounts?.(profile.host);
+      name = listed?.accounts.find(
+        (a) => a.name.toLowerCase() === principal.login.toLowerCase(),
+      )?.name;
+    } catch {
+      return; // the login names the gh account
+    }
+    if (name === undefined || name === principal.login) return;
+    const ghAccount = name;
+    try {
+      await secretStore.exclusive(async () => {
+        const saved = settingsStore.get();
+        const entry = saved.identities?.find((i) => i.userId === principal.userId);
+        // Only the entry the migration wrote, still unnamed.
+        if (entry?.source !== "gh" || entry.ghAccount !== principal.login) return;
+        settingsStore.set(upsertIdentity(saved, { ...entry, ghAccount }).data);
+      });
+    } catch (error) {
+      console.error("purr: could not record GitHub CLI's account name:", error);
+    }
+  }
+
+  async function completeLegacyExplicit(principal: Principal): Promise<void> {
+    const pending = legacyExplicit;
+    if (!pending || pending.userId !== principal.userId) return;
+    try {
+      await secretStore.exclusive(async () => {
+        const saved = settingsStore.get();
+        if (saved.identities?.some((i) => i.userId === principal.userId)) return;
+        const { data } = upsertIdentity(saved, {
+          userId: principal.userId,
+          login: principal.login,
+          source: pending.source,
+          confirmed: true,
+          addedAt: new Date(deps.now()).toISOString(),
+        });
+        settingsStore.set(setActive(data, principal.userId));
+      });
+      if (legacyExplicit === pending) legacyExplicit = null;
+    } catch (error) {
+      console.error("purr: could not record the GitHub identity:", error);
+    }
+  }
+
+  /** gh read for a pinned identity: when the pinned read fails, one unpinned read, marked. */
+  async function readGhPinned(ghAccount: string | null): Promise<GhRead | null> {
+    const pinned = await deps.readGhToken(profile.host, ghAccount);
+    if (pinned !== null) return { token: pinned, pinnedFallback: false };
+    if (ghAccount === null) return null;
+    const unpinned = await deps.readGhToken(profile.host, null);
+    return unpinned === null ? null : { token: unpinned, pinnedFallback: true };
+  }
+
+  /** Legacy (pre-identity) gh: follows gh's active account until the first verified principal. */
+  async function handleLegacyGhToken(newToken: string | null): Promise<void> {
     appCredential = null;
     if (!newToken) {
       transition({ kind: "signed-out", reason: "none" }, null);
@@ -551,19 +1027,79 @@ export const createAccount = (deps: {
     const known = deps.fingerprints.get(fp);
     if (known) {
       transition({ kind: "signed-in", source: "gh", principal: known }, newToken);
+      await settleLegacy();
       return;
     }
 
     // Unknown token: transition to unverified and emit onChange(next: null) if was signed in (M1)
     transition({ kind: "unverified", source: "gh" }, newToken);
-    startVerification("gh", newToken, currentGeneration, fp);
+    startVerification("gh", newToken, currentGeneration, fp, null);
   }
 
-  const readGhToken = async (host: string): Promise<string | null> => {
-    const token = await deps.readGhToken(host);
-    ghAvailable = token !== null;
-    return token;
-  };
+  /** A gh read for the active, pinned gh identity. */
+  async function handleGhRead(
+    read: GhRead | null,
+    entry: StoredIdentity,
+    opts?: { boot?: boolean },
+  ): Promise<void> {
+    if (read === null) {
+      if (state.kind === "signed-out" && state.reason === "none") return;
+      transition({ kind: "signed-out", reason: "none" }, null, opts);
+      return;
+    }
+    const { token } = read;
+    if (token === currentToken) return;
+    if (state.kind === "signed-out" && state.reason === "mismatch" && token === mismatchToken) {
+      return;
+    }
+    const fp = fingerprint(token);
+    if (rejectedFingerprints.has(fp)) {
+      const currentRejected =
+        currentToken !== null && rejectedFingerprints.has(fingerprint(currentToken));
+      if (state.kind === "signed-in" && !currentRejected) return; // the current token stays
+      if (
+        state.kind === "signed-out" &&
+        state.reason === "rejected" &&
+        lastRejectedToken === token
+      ) {
+        return;
+      }
+      lastRejectedToken = token;
+      transition({ kind: "signed-out", reason: "rejected" }, null, opts);
+      return;
+    }
+    const known = deps.fingerprints.get(fp);
+    // Signed in, a token must answer for the served principal; otherwise for the entry.
+    const expected = state.kind === "signed-in" ? state.principal.userId : entry.userId;
+    if (known) {
+      if (known.userId !== expected) {
+        signOutMismatch(known, token, opts);
+        return;
+      }
+      if (state.kind === "signed-in") {
+        dropCandidate();
+        currentToken = token; // rotation to a token already known for this user
+        return;
+      }
+      transition({ kind: "signed-in", source: "gh", principal: known }, token, opts);
+      return;
+    }
+    if (state.kind === "signed-in") {
+      startCandidate(token, state.principal.userId);
+      return;
+    }
+    if (read.pinnedFallback) {
+      // gh's active account, not the pinned one: nothing is served with it until GitHub
+      // confirms it is this identity's user. Signed out meanwhile; leases wait for it.
+      if (state.kind !== "signed-out") {
+        transition({ kind: "signed-out", reason: "none" }, null, opts);
+      }
+      startCandidate(token, entry.userId, { boot: opts?.boot === true });
+      return;
+    }
+    transition({ kind: "unverified", source: "gh" }, token, opts);
+    startVerification("gh", token, currentGeneration, fp, entry.userId);
+  }
 
   function makeAppCredential(userId: string, initial: AppCredential) {
     return createAppCredential({
@@ -591,7 +1127,8 @@ export const createAccount = (deps: {
       transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
       return;
     }
-    const keyName = `${profile.host}:${saved.activeUserId}`;
+    const expected = saved.activeUserId;
+    const keyName = `${profile.host}:${expected}`;
     let stored: string | null = null;
     try {
       stored = await secretStore.get(keyName);
@@ -616,7 +1153,7 @@ export const createAccount = (deps: {
 
     let token = stored;
     if (source === "app") {
-      appCredential = makeAppCredential(saved.activeUserId, parseStoredCredential(stored));
+      appCredential = makeAppCredential(expected, parseStoredCredential(stored));
       token = appCredential.current();
       transition({ kind: "unverified", source }, token, { boot });
       try {
@@ -631,12 +1168,16 @@ export const createAccount = (deps: {
     const fp = fingerprint(token);
     const known = deps.fingerprints.get(fp);
     if (known) {
+      if (known.userId !== expected) {
+        signOutMismatch(known, token, { boot });
+        return;
+      }
       transition({ kind: "signed-in", source, principal: known }, token, { boot });
       return;
     }
 
     transition({ kind: "unverified", source }, token, { boot });
-    startVerification(source, token, currentGeneration, fp);
+    startVerification(source, token, currentGeneration, fp, expected);
   }
 
   async function retryKeychain(): Promise<void> {
@@ -647,6 +1188,7 @@ export const createAccount = (deps: {
         await loadStoredAppCredential();
         // A refused read leaves the state as it was (no transition).
         refusedAgain = state.kind === "signed-out" && state.reason === "keychain";
+        await settleLegacy();
         return;
       }
       if (state.kind === "signed-in" && appCredential?.unsaved()) {
@@ -667,23 +1209,38 @@ export const createAccount = (deps: {
   async function runInitialLoad(): Promise<void> {
     lastReadTime = deps.now();
     const saved = settingsStore.get();
+    const entry = activeIn(saved);
+    legacyGh = isLegacyGhMode(saved, hasPriorState);
+
+    if (entry) {
+      // Settings with identities: load the active identity's credential.
+      if (entry.source === "gh") {
+        await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry, { boot: true });
+      } else {
+        await loadStoredAppCredential({ boot: true });
+      }
+      return;
+    }
+
     const source = sourceOf(saved.mode);
-
-    // Check gh token to know ghAvailable
-    const ghTok = await readGhToken(profile.host);
-
     if (saved.mode === "signed-out" || source === null) {
       transition({ kind: "signed-out", reason: "user" }, null, { boot: true });
       return;
     }
 
     if (source === "app" || source === "token") {
+      // Legacy explicit sign-in: confirmed, and recorded as an identity once its user is known.
+      if (saved.activeUserId) legacyExplicit = { source, userId: saved.activeUserId };
       await loadStoredAppCredential({ boot: true });
+      await settleLegacy();
       return;
     }
 
-    // Default: source === "gh" ("auto" or { source: "gh" })
-    const token = ghTok;
+    if (!legacyGh) {
+      transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
+      return;
+    }
+    const token = await deps.readGhToken(profile.host, null);
     if (!token) {
       transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
       return;
@@ -693,23 +1250,38 @@ export const createAccount = (deps: {
     const known = deps.fingerprints.get(fp);
     if (known) {
       transition({ kind: "signed-in", source: "gh", principal: known }, token, { boot: true });
+      await settleLegacy();
       return;
     }
 
     transition({ kind: "unverified", source: "gh" }, token, { boot: true });
-    startVerification("gh", token, currentGeneration, fp);
+    startVerification("gh", token, currentGeneration, fp, null);
   }
 
   async function runTtlCheck(): Promise<void> {
-    const currentMode = settingsStore.get().mode;
-    if (!isGhMode(currentMode)) {
+    const saved = settingsStore.get();
+    if (changedElsewhere(saved)) {
+      await followElsewhere();
+      return;
+    }
+    const entry = legacyGh ? null : activeIn(saved);
+    if (!legacyGh && entry?.source !== "gh") {
       return;
     }
     if (deps.now() - lastReadTime < ttlMs) {
       return;
     }
     lastReadTime = deps.now();
-    const newToken = await readGhToken(profile.host);
+
+    if (entry) {
+      await handleGhRead(await readGhPinned(entry.ghAccount ?? null), entry);
+      return;
+    }
+
+    // Legacy gh mode, not migrated yet: gh's active account, unpinned.
+    if (state.kind === "signed-in") await settleLegacy();
+    if (!legacyGh) return;
+    const newToken = await deps.readGhToken(profile.host, null);
     if (newToken === currentToken && currentToken !== null) {
       return;
     }
@@ -724,10 +1296,14 @@ export const createAccount = (deps: {
     ) {
       return;
     }
-    await handleTokenTransition(newToken);
+    await handleLegacyGhToken(newToken);
   }
 
   async function runRetryCheck(): Promise<void> {
+    const c = candidate;
+    if (c && c.flight === null && c.gen === currentGeneration && deps.now() >= c.retryAt) {
+      launchCandidate(c);
+    }
     if (state.kind !== "unverified" || !currentToken) {
       return;
     }
@@ -737,7 +1313,13 @@ export const createAccount = (deps: {
     if (inFlightVerification !== null) {
       return;
     }
-    startVerification(state.source, currentToken, currentGeneration, fingerprint(currentToken));
+    startVerification(
+      state.source,
+      currentToken,
+      currentGeneration,
+      fingerprint(currentToken),
+      legacyGh ? null : expectedUserId(),
+    );
   }
 
   async function recheckViewer(token: string, gen: number): Promise<void> {
@@ -829,13 +1411,27 @@ export const createAccount = (deps: {
     }
   }
 
+  function rejectCurrent(): void {
+    if (currentToken) {
+      rejectedFingerprints.add(fingerprint(currentToken));
+      lastRejectedToken = currentToken;
+    }
+    transition({ kind: "signed-out", reason: "rejected" }, null);
+  }
+
   async function runReportUnauthorized(
     lease: Lease,
     sentFingerprint: string | null,
     opts?: { allowRefresh?: boolean },
   ): Promise<boolean> {
     if (!isCurrent(lease)) return false;
-    const currentMode = settingsStore.get().mode;
+    const saved = settingsStore.get();
+    if (changedElsewhere(saved)) {
+      // A 401 for the identity another process replaced: follow the change, never retry.
+      await followElsewhere();
+      return false;
+    }
+    const currentMode = saved.mode;
 
     if (sourceOf(currentMode) === "app") {
       if (
@@ -870,29 +1466,43 @@ export const createAccount = (deps: {
       return await refreshAppToken();
     }
 
-    if (!isGhMode(currentMode)) {
-      if (currentToken) {
-        rejectedFingerprints.add(fingerprint(currentToken));
-        lastRejectedToken = currentToken;
+    if (legacyGh) {
+      lastReadTime = deps.now();
+      const newToken = await deps.readGhToken(profile.host, null);
+      if (!isCurrent(lease)) return false;
+      if (newToken === currentToken) {
+        rejectCurrent();
+        return false;
       }
-      transition({ kind: "signed-out", reason: "rejected" }, null);
+      await handleLegacyGhToken(newToken);
+      return false; // gh mode never retries requests
+    }
+
+    const entry = activeEntry();
+    if (entry?.source !== "gh") {
+      rejectCurrent();
       return false;
     }
 
+    // A 401 for a token that is no longer current (it rotated) says nothing about this one.
+    if (currentToken === null || sentFingerprint !== fingerprint(currentToken)) {
+      return false;
+    }
+    if (candidate?.flight) {
+      await awaitCandidate();
+      return false;
+    }
+    // This token was refused; it stays only until a verified rotation replaces it.
+    rejectedFingerprints.add(fingerprint(currentToken));
     lastReadTime = deps.now();
-    const newToken = await readGhToken(profile.host);
+    const read = await readGhPinned(entry.ghAccount ?? null);
     if (!isCurrent(lease)) return false;
-
-    if (newToken === currentToken) {
-      if (currentToken) {
-        rejectedFingerprints.add(fingerprint(currentToken));
-        lastRejectedToken = currentToken;
-      }
-      transition({ kind: "signed-out", reason: "rejected" }, null);
+    if (read !== null && read.token === currentToken) {
+      rejectCurrent();
       return false;
     }
-
-    await handleTokenTransition(newToken);
+    await handleGhRead(read, entry);
+    await awaitCandidate();
     return false; // gh mode never retries requests
   }
 
@@ -910,6 +1520,11 @@ export const createAccount = (deps: {
     } catch {
       // Boot verification failure is non-fatal for ready
     }
+    // An unknown fallback token is checked before the first state is served (bounded).
+    await awaitCandidate();
+    // A verified legacy install records its identity entry before ready resolves.
+    if (legacyWrite.current) await legacyWrite.current;
+    booted = true;
   })();
 
   const isCurrent = (lease: Lease): boolean => {
@@ -959,11 +1574,21 @@ export const createAccount = (deps: {
     });
   }
 
+  async function deleteKeyBestEffort(userId: string): Promise<void> {
+    try {
+      await secretStore.exclusive(async () => {
+        await secretStore.delete(`${profile.host}:${userId}`);
+      });
+    } catch {
+      // best effort deletion
+    }
+  }
+
   async function activate(
     source: "app" | "token",
     tokenOrCredential: string | AppCredential,
     opts?: { expectedGeneration?: number; signal?: AbortSignal },
-  ): Promise<Principal> {
+  ): Promise<{ principal: Principal; replaced: StoredIdentity | null }> {
     secretStore.allowAgain();
     await ready;
     const credential: AppCredential =
@@ -974,7 +1599,8 @@ export const createAccount = (deps: {
     const candidateGen = currentGeneration;
     const targetGen = opts?.expectedGeneration ?? candidateGen;
     const signal = opts?.signal;
-    return await verifyThen(
+    const out: { replaced: StoredIdentity | null } = { replaced: null };
+    const activated = await verifyThen(
       source,
       token,
       candidateGen,
@@ -1011,11 +1637,21 @@ export const createAccount = (deps: {
             throw new AccountChangedError("Account changed during activation");
           }
           try {
-            settingsStore.set({ mode: { source }, activeUserId: principal.userId });
+            const upserted = upsertIdentity(settingsStore.get(), {
+              userId: principal.userId,
+              login: principal.login,
+              source,
+              confirmed: true,
+              addedAt: new Date(deps.now()).toISOString(),
+            });
+            settingsStore.set(setActive(upserted.data, principal.userId));
+            out.replaced = upserted.replaced;
           } catch (settingsErr) {
             await undo();
             throw settingsErr;
           }
+          legacyGh = false;
+          legacyExplicit = null;
           appCredential = source === "app" ? makeAppCredential(principal.userId, credential) : null;
           transition({ kind: "signed-in", source, principal }, token);
         });
@@ -1024,60 +1660,357 @@ export const createAccount = (deps: {
       opts?.expectedGeneration,
       opts?.signal,
     );
+    return { principal: activated, replaced: out.replaced };
   }
 
-  async function signOut(): Promise<void> {
-    secretStore.allowAgain();
-    await ready;
-    await enqueueStep(async () => {
-      const current = state;
-      const saved = settingsStore.get();
-      let userIdToDelete: string | null = null;
-      if (
-        current.kind === "signed-in" &&
-        (current.source === "app" || current.source === "token")
-      ) {
-        userIdToDelete = current.principal.userId;
-      } else if (saved.activeUserId) {
-        userIdToDelete = saved.activeUserId;
-      }
-
-      settingsStore.set({ mode: "signed-out" });
-      appCredential = null;
-      transition({ kind: "signed-out", reason: "user" }, null);
-
-      if (userIdToDelete) {
-        const keyName = `${profile.host}:${userIdToDelete}`;
-        try {
-          await secretStore.exclusive(async () => {
-            await secretStore.delete(keyName);
-          });
-        } catch {
-          // best effort deletion
-        }
-      }
-    });
-  }
-
-  async function useGh(): Promise<Principal> {
+  async function useGh(
+    ghAccount: string | null,
+  ): Promise<{ principal: Principal; replaced: StoredIdentity | null }> {
     await ready;
     const candidateGen = currentGeneration;
-    const token = await readGhToken(profile.host);
-    if (!token) {
-      throw new SignedOutError(`Not signed in to GitHub CLI for host ${profile.host}`);
+    const read = await readGhPinned(ghAccount);
+    if (!read) {
+      throw new SignedOutError(
+        ghAccount === null
+          ? `Not signed in to GitHub CLI for host ${profile.host}`
+          : `GitHub CLI has no sign-in for ${ghAccount} on ${profile.host}`,
+      );
     }
 
-    return await verifyThen(
+    const out: { replaced: StoredIdentity | null } = { replaced: null };
+    const chosen = await verifyThen(
       "gh",
-      token,
+      read.token,
       candidateGen,
-      (principal) => {
-        settingsStore.set({ mode: { source: "gh" } });
+      async (principal, token) => {
+        if (ghAccount !== null && principal.login.toLowerCase() !== ghAccount.toLowerCase()) {
+          throw new IdentityMismatchError(ghAccount, principal.login);
+        }
+        await secretStore.exclusive(async () => {
+          const upserted = upsertIdentity(settingsStore.get(), {
+            userId: principal.userId,
+            login: principal.login,
+            ghAccount: ghAccount ?? principal.login,
+            source: "gh",
+            confirmed: true,
+            addedAt: new Date(deps.now()).toISOString(),
+          });
+          settingsStore.set(setActive(upserted.data, principal.userId));
+          out.replaced = upserted.replaced;
+        });
+        legacyGh = false;
+        legacyExplicit = null;
         appCredential = null;
         transition({ kind: "signed-in", source: "gh", principal }, token);
       },
       "Account changed during useGh",
     );
+    if (out.replaced !== null && out.replaced.source !== "gh") {
+      // gh now serves this user; purr's own copy of the old credential is no longer used.
+      await deleteKeyBestEffort(chosen.userId);
+    }
+    return { principal: chosen, replaced: out.replaced };
+  }
+
+  type Loaded = {
+    token: string;
+    credential: ReturnType<typeof createAppCredential> | null;
+    /** An unpinned gh read: the token may belong to another user. */
+    fallback: boolean;
+    /** An expired app credential whose refresh failed on the network. */
+    stale: boolean;
+  };
+
+  /**
+   * Reads an identity's credential without touching the active one. With `tolerateOffline`,
+   * an expired app credential whose refresh cannot reach GitHub is returned `stale`.
+   */
+  async function loadCredential(
+    entry: StoredIdentity,
+    opts?: { tolerateOffline?: boolean },
+  ): Promise<Loaded> {
+    if (entry.source === "gh") {
+      const read = await readGhPinned(entry.ghAccount ?? null);
+      if (!read) {
+        throw new SignedOutError(
+          `GitHub CLI has no sign-in for ${entry.ghAccount ?? entry.login} on ${profile.host}`,
+        );
+      }
+      return { token: read.token, credential: null, fallback: read.pinnedFallback, stale: false };
+    }
+    const stored = await secretStore.get(`${profile.host}:${entry.userId}`);
+    if (!stored) throw new SignedOutError(`purr has no saved sign-in for @${entry.login}`);
+    if (entry.source === "token") {
+      return { token: stored, credential: null, fallback: false, stale: false };
+    }
+    const credential = makeAppCredential(entry.userId, parseStoredCredential(stored));
+    if (credential.expired()) {
+      try {
+        await credential.refresh();
+      } catch (err) {
+        if (!(opts?.tolerateOffline && err instanceof RefreshTransientError)) throw err;
+        return { token: credential.current(), credential, fallback: false, stale: true };
+      }
+    }
+    return { token: credential.current(), credential, fallback: false, stale: false };
+  }
+
+  /** Confirms a credential answers for `entry`'s user: by a known fingerprint, else the viewer. */
+  async function verifyCredential(entry: StoredIdentity, token: string): Promise<Principal> {
+    const fp = fingerprint(token);
+    if (rejectedFingerprints.has(fp)) throw new CredentialRejectedError();
+    const known = deps.fingerprints.get(fp);
+    if (known) {
+      if (known.userId !== entry.userId) throw new IdentityMismatchError(entry.login, known.login);
+      return known;
+    }
+    let viewer: Viewer;
+    try {
+      viewer = await deps.fetchViewer(makeLease("candidate", token, null, currentGeneration));
+    } catch (err) {
+      if (isUnauthorized(err)) rejectedFingerprints.add(fp);
+      throw err;
+    }
+    const principal: Principal = { host: profile.host, userId: viewer.id, login: viewer.login };
+    try {
+      deps.fingerprints.set(fp, principal);
+    } catch {
+      // ignore
+    }
+    if (principal.userId !== entry.userId) {
+      throw new IdentityMismatchError(entry.login, principal.login);
+    }
+    return principal;
+  }
+
+  /** Edits the settings file under the cross-process credential lock. */
+  async function persistSettings(
+    edit: (saved: AccountSettingsData) => AccountSettingsData,
+  ): Promise<void> {
+    await secretStore.exclusive(async () => {
+      settingsStore.set(edit(settingsStore.get()));
+    });
+  }
+
+  /** Writes settings that decide the active identity: a legacy mode is then settled. */
+  async function persistActive(
+    edit: (saved: AccountSettingsData) => AccountSettingsData,
+  ): Promise<void> {
+    await persistSettings(edit);
+    legacyGh = false;
+    legacyExplicit = null;
+  }
+
+  /**
+   * Settings for removing the active identity. Its app credential is detached first, so a
+   * refresh already holding the credential lock publishes nothing for it; a failed write
+   * puts it back.
+   */
+  async function persistRemoval(
+    edit: (saved: AccountSettingsData) => AccountSettingsData,
+  ): Promise<void> {
+    const detached = appCredential;
+    const gen = currentGeneration;
+    appCredential = null;
+    try {
+      await persistActive(edit);
+    } catch (err) {
+      if (currentGeneration === gen && appCredential === null) appCredential = detached;
+      throw err;
+    }
+  }
+
+  async function activateIdentity(userId: string): Promise<Principal> {
+    secretStore.allowAgain();
+    await ready;
+    const entry = settingsStore.get().identities?.find((i) => i.userId === userId);
+    if (!entry) throw new AccountChangedError("That identity is no longer listed");
+    if (state.kind === "signed-in" && state.principal.userId === userId) {
+      if (activeEntry()?.userId === userId) return state.principal;
+    }
+    // A pending candidate's outcome must not change the generation under this switch.
+    const parked = candidate;
+    dropCandidate();
+    const candidateGen = currentGeneration;
+    // A failed switch keeps a signed-out identity's fallback check: it is retried at once.
+    const unpark = (): void => {
+      if (parked && !parked.signedIn && candidate === null && currentGeneration === parked.gen) {
+        startCandidate(parked.token, parked.userId, { retryAt: deps.now() });
+      }
+    };
+    let loaded: Loaded;
+    let principal: Principal;
+    try {
+      loaded = await loadCredential(entry);
+      principal = await verifyCredential(entry, loaded.token);
+    } catch (err) {
+      unpark();
+      throw err;
+    }
+    return await enqueueStep(async () => {
+      if (currentGeneration !== candidateGen) {
+        throw new AccountChangedError("Account changed while switching identity");
+      }
+      await persistActive((saved) => {
+        const current = saved.identities?.find((i) => i.userId === userId);
+        if (!current) throw new AccountChangedError("That identity is no longer listed");
+        return setActive(
+          upsertIdentity(saved, { ...current, login: principal.login }).data,
+          userId,
+        );
+      });
+      appCredential = loaded.credential;
+      transition({ kind: "signed-in", source: entry.source, principal }, loaded.token);
+      return principal;
+    });
+  }
+
+  type NextOutcome =
+    | { kind: "verified"; loaded: Loaded; principal: Principal }
+    | { kind: "unverified"; loaded: Loaded }
+    // An unknown fallback token GitHub could not check yet: signed out until it is.
+    | { kind: "pending"; loaded: Loaded }
+    | { kind: "failed"; state: AccountState };
+
+  async function prepareNext(next: StoredIdentity): Promise<NextOutcome> {
+    let loaded: Loaded;
+    try {
+      loaded = await loadCredential(next, { tolerateOffline: true });
+    } catch (err) {
+      if (err instanceof SecretStoreError) {
+        return { kind: "failed", state: { kind: "signed-out", reason: "keychain", error: copy } };
+      }
+      if (err instanceof SignedOutError) {
+        return { kind: "failed", state: { kind: "signed-out", reason: "none" } };
+      }
+      return {
+        kind: "failed",
+        state: {
+          kind: "signed-out",
+          reason: "rejected",
+          ...(err instanceof CredentialNeedsSignIn && err.reason !== "elsewhere"
+            ? { error: signInCopy(err.reason) }
+            : {}),
+        },
+      };
+    }
+    // Offline refresh: unverified, as at boot; verification refreshes once GitHub answers.
+    if (loaded.stale) return { kind: "unverified", loaded };
+    try {
+      return { kind: "verified", loaded, principal: await verifyCredential(next, loaded.token) };
+    } catch (err) {
+      if (err instanceof IdentityMismatchError) {
+        return {
+          kind: "failed",
+          state: { kind: "signed-out", reason: "mismatch", error: err.message },
+        };
+      }
+      if (isUnauthorized(err)) {
+        return { kind: "failed", state: { kind: "signed-out", reason: "rejected" } };
+      }
+      if (loaded.fallback) return { kind: "pending", loaded };
+      // Offline: it becomes active unverified, as at boot, and is verified when GitHub answers.
+      return { kind: "unverified", loaded };
+    }
+  }
+
+  async function removeIdentity(userId: string): Promise<void> {
+    secretStore.allowAgain();
+    await ready;
+    const saved = settingsStore.get();
+    const entry = saved.identities?.find((i) => i.userId === userId) ?? null;
+    const isActive = saved.mode !== "signed-out" && saved.activeUserId === userId;
+
+    if (!isActive) {
+      if (!entry) return;
+      await enqueueStep(async () => {
+        await persistSettings((cur) => withoutIdentity(cur, userId));
+        if (entry.source !== "gh") await deleteKeyBestEffort(userId);
+      });
+      return;
+    }
+
+    const next = nextAfter(saved, userId);
+    const gen = currentGeneration;
+    dropCandidate();
+    const outcome = next ? await prepareNext(next) : null;
+    await enqueueStep(async () => {
+      dropCandidate();
+      if (currentGeneration !== gen) {
+        throw new AccountChangedError("Account changed while disconnecting");
+      }
+      await persistRemoval((cur) => {
+        const rest = withoutIdentity(cur, userId);
+        return next ? setActive(rest, next.userId) : { ...withoutActive(rest), mode: "signed-out" };
+      });
+      if (!next || !outcome) {
+        appCredential = null;
+        transition({ kind: "signed-out", reason: "user" }, null);
+      } else if (outcome.kind === "verified") {
+        appCredential = outcome.loaded.credential;
+        transition(
+          { kind: "signed-in", source: next.source, principal: outcome.principal },
+          outcome.loaded.token,
+        );
+      } else if (outcome.kind === "unverified") {
+        const token = outcome.loaded.token;
+        appCredential = outcome.loaded.credential;
+        transition({ kind: "unverified", source: next.source }, token);
+        startVerification(next.source, token, currentGeneration, fingerprint(token), next.userId);
+      } else if (outcome.kind === "pending") {
+        appCredential = null;
+        transition({ kind: "signed-out", reason: "none" }, null);
+        startCandidate(outcome.loaded.token, next.userId, { retryAt: deps.now() + 5_000 });
+      } else {
+        appCredential = null;
+        transition(outcome.state, null);
+      }
+      // gh's own login is never touched.
+      const removedSource = entry?.source ?? sourceOf(saved.mode);
+      if (removedSource === "app" || removedSource === "token") {
+        await deleteKeyBestEffort(userId);
+      }
+    });
+  }
+
+  async function signOut(): Promise<void> {
+    secretStore.allowAgain();
+    await ready;
+    const entry = activeEntry();
+    if (entry) {
+      await removeIdentity(entry.userId);
+      return;
+    }
+    // No active identity entry (a legacy install, or already signed out).
+    await enqueueStep(async () => {
+      const cur = settingsStore.get();
+      const legacySource = sourceOf(cur.mode);
+      const listed = cur.identities?.some((i) => i.userId === cur.activeUserId) === true;
+      const legacyKey =
+        (legacySource === "app" || legacySource === "token") && cur.activeUserId && !listed
+          ? cur.activeUserId
+          : null;
+      await persistRemoval((s) => ({ ...withoutActive(s), mode: "signed-out" }));
+      appCredential = null;
+      transition({ kind: "signed-out", reason: "user" }, null);
+      if (legacyKey) await deleteKeyBestEffort(legacyKey);
+    });
+  }
+
+  async function confirm(userId: string): Promise<void> {
+    await ready;
+    await enqueueStep(async () => {
+      await secretStore.exclusive(async () => {
+        const saved = settingsStore.get();
+        const entry = activeIn(saved);
+        if (!entry || entry.userId !== userId) {
+          throw new AccountChangedError("That identity is no longer active");
+        }
+        if (entry.confirmed) return;
+        settingsStore.set(upsertIdentity(saved, { ...entry, confirmed: true }).data);
+      });
+    });
+    resolveConfirmWaitersIfConfirmed();
   }
 
   return {
@@ -1105,9 +2038,6 @@ export const createAccount = (deps: {
     revision(): string {
       return `${bootNonce}.${currentGeneration}`;
     },
-    ghAvailable(): boolean {
-      return ghAvailable;
-    },
     lastKnownPrincipal(): Principal | null {
       return state.kind === "signed-in" ? state.principal : lastKnown;
     },
@@ -1133,6 +2063,10 @@ export const createAccount = (deps: {
         await runTtlCheck();
         await runRetryCheck();
       });
+      // Another process may have confirmed: settings are shared, waiters are not.
+      resolveConfirmWaitersIfConfirmed();
+      // A rotated token being verified: requests wait for it rather than send the old one.
+      await awaitCandidate();
 
       if (currentState().kind === "signed-out") {
         throw new SignedOutError("Account is signed out");
@@ -1209,13 +2143,43 @@ export const createAccount = (deps: {
         scopedEntries.delete(entry);
       };
     },
+    identities(): StoredIdentity[] {
+      return settingsStore.get().identities ?? [];
+    },
+    identityStatus(userId: string): IdentityStatus {
+      const saved = settingsStore.get();
+      if (saved.mode !== "signed-out" && saved.activeUserId === userId) {
+        return state.kind === "signed-out" ? "needs-sign-in" : "active";
+      }
+      return "available";
+    },
+    confirmed(): boolean {
+      // A confirmation from another process is seen here first: wake what waits for it.
+      resolveConfirmWaitersIfConfirmed();
+      return isConfirmed();
+    },
+    whenConfirmed(): Promise<void> {
+      if (isConfirmed()) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        confirmWaiters.push({ principal: lastPrincipal, resolve, reject });
+      });
+    },
+    confirm,
+    async ghAccounts(): Promise<GhAccountList> {
+      return (
+        (await deps.listGhAccounts?.(profile.host)) ?? {
+          accounts: [],
+          supported: false,
+          installed: true,
+        }
+      );
+    },
+    activateIdentity,
+    removeIdentity,
     activate,
     signOut,
     useGh,
     retryKeychain,
-    mode(): "auto" | { source: Source } | "signed-out" {
-      return settingsStore.get().mode;
-    },
     credentialStorage(): "keychain" | "file" | null {
       const src = sourceOf(settingsStore.get().mode);
       if (state.kind === "signed-in" || state.kind === "unverified") {

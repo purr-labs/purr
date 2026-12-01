@@ -31,6 +31,7 @@ import { Composer, FileComposer, useComposerDraft } from "./DiffPane.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 
 const draftSurfaceRecipe = sva({
   slots: ["card", "header", "discardBtn"],
@@ -207,6 +208,7 @@ const ReplySurfaceDraftEditor = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        <ActingAs />
         <Button onClick={cancel} disabled={busy}>
           Cancel
         </Button>
@@ -411,6 +413,7 @@ const ConversationSurfaceDraftEditor = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        <ActingAs />
         <Button onClick={cancel} disabled={busy}>
           Cancel
         </Button>

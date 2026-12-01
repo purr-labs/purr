@@ -37,6 +37,12 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { ReviewBar } from "./ReviewBar.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
+
 const makeDiffPayload = (filePath: string) =>
   diffAt(queryClient, "head", {
     files: [
@@ -820,5 +826,67 @@ describe("Draft comment indicators, recovery, submit gate, and persistence", () 
     // Deleting the last draft while inboxFilter === "drafts" resets inboxFilter to "unresolved"
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete draft" }));
     await waitFor(() => expect(useUi.getState().inboxFilter).toBe("unresolved"));
+  });
+});
+
+const openAllEditors = (dialog: HTMLElement): void => {
+  for (const button of within(dialog).getAllByRole("button", { name: /^Edit draft on/ })) {
+    fireEvent.click(button);
+  }
+};
+
+describe("draft surface editors in the review bar name the identity", () => {
+  afterEach(() => {
+    acting.login = null;
+  });
+
+  const openDraftEditors = (): HTMLElement => {
+    const session = seedPrWorkspace();
+    const thread = makeThread({
+      id: "T_surface",
+      path: "src/widget.ts",
+      line: 8,
+      comments: [
+        makeComment({ id: "C_surface", body: "Original", pending: true, viewerCanUpdate: true }),
+      ],
+    });
+    resetUi({
+      drawerOpen: true,
+      scope: "head",
+      path: "src/widget.ts",
+      drafts: {
+        [conversationDraftKey()]: "A conversation draft",
+        [replyDraftKey("T_surface")]: "A reply draft",
+        [editDraftKey("C_surface")]: "An edit draft",
+      },
+    });
+    renderWithData(<ReviewBar />, {
+      session: { ...session, pr: { ...session.pr, author: "octocat" } },
+      review: makeReview({ pending: { id: "PRR_1", body: "" }, threads: [thread] }),
+    });
+    return screen.getByRole("dialog", { name: "Review" });
+  };
+
+  it("captions the reply and conversation editors, and not the edit editor", () => {
+    acting.login = "jane";
+    const dialog = openDraftEditors();
+    openAllEditors(dialog);
+    // Each editor's own action row: the reply and conversation drafts create
+    // content and are captioned; the edit draft changes existing content.
+    const rowOf = (name: string): HTMLElement => {
+      const button = within(dialog)
+        .getAllByRole("button", { name })
+        .find((candidate) => within(candidate.parentElement!).queryByText("Cancel"));
+      return button!.parentElement!;
+    };
+    expect(within(rowOf("Reply")).getAllByText("as @jane")).toHaveLength(1);
+    expect(within(rowOf("Comment")).getAllByText("as @jane")).toHaveLength(1);
+    expect(within(rowOf("Save")).queryByText(/^as @/)).toBeNull();
+  });
+
+  it("has no caption on any editor while signed out", () => {
+    const dialog = openDraftEditors();
+    openAllEditors(dialog);
+    expect(within(dialog).queryByText(/^as @/)).toBeNull();
   });
 });

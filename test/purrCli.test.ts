@@ -284,7 +284,11 @@ void test("signed-out start with PR URL target -> after useGh, boot/initialPr yi
   assert.equal(boot1.initialPr, null);
 
   // 2. Sign in with gh
-  const ghAuthRes = await fetch(`${base}/api/auth/gh`, { method: "POST" });
+  const ghAuthRes = await fetch(`${base}/api/auth/gh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ghAccount: "octocat" }),
+  });
   assert.equal(ghAuthRes.status, 200);
 
   // 3. Second boot: initialPr is resolved to PR 42
@@ -312,6 +316,14 @@ void test("purr list when unverified does NOT print the signed-out copy", (t) =>
     "origin",
     "https://127.0.0.1:59999/octo/smoke.git",
   ]);
+  // An install from before identities that chose gh: it reads gh at boot (a fresh
+  // install would read nothing and print the signed-out copy).
+  const stateDirectory = tmpDir(t, "purr-state-");
+  mkdirSync(join(stateDirectory, "127.0.0.1:59999"), { recursive: true });
+  writeFileSync(
+    join(stateDirectory, "127.0.0.1:59999", "settings.json"),
+    JSON.stringify({ mode: { source: "gh" } }),
+  );
 
   let error: { status?: number; stdout?: Buffer | string; stderr?: Buffer | string } | undefined;
   try {
@@ -320,7 +332,7 @@ void test("purr list when unverified does NOT print the signed-out copy", (t) =>
       env: {
         ...process.env,
         PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-        PURR_STATE_DIR: tmpDir(t, "purr-state-"),
+        PURR_STATE_DIR: stateDirectory,
         PURR_CACHE_DIR: tmpDir(t, "purr-cache-"),
         GH_HOST: "127.0.0.1:59999",
       },
@@ -752,7 +764,7 @@ void test("device-flow/external sign in: boot awaits pending target resolution",
   const base = `http://127.0.0.1:${addr.port}`;
 
   // External / background sign-in switches account without hitting an auth route
-  await gh.account.useGh();
+  await gh.account.useGh(null);
 
   // Boot must await the resolution and return the PR
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion

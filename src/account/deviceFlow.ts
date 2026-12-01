@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceCodeResponsePayload, DeviceFlowState } from "@purr/api-types";
-import { AccountChangedError, type Account, type AppCredential } from "./account.ts";
+import {
+  AccountChangedError,
+  isSamePrincipal,
+  type Account,
+  type AppCredential,
+  type Source,
+} from "./account.ts";
 import { isAppAvailable, PURR_OAUTH_SCOPES, TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
 import {
   GITHUB_ACCESS_TOKEN_URL,
@@ -13,6 +19,8 @@ import { BadRequest } from "../scope.ts";
 export interface DeviceAuthSnapshot {
   flowId: string;
   state: DeviceFlowState;
+  /** Set once done, when the sign-in took the place of the same user's identity from another source. */
+  replaced?: { source: Source };
 }
 
 export interface DeviceFlowManager {
@@ -98,6 +106,7 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
     state: DeviceFlowState;
     startGen: number;
     abortController: AbortController;
+    replaced: Source | null;
   } | null = null;
   let activatingFlowId: string | null = null;
 
@@ -109,7 +118,9 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
     return isAppAvailable(account.host().host, getEffectiveClientId());
   }
 
-  const unsubscribe = account.onChange(() => {
+  const unsubscribe = account.onChange(({ previous, next }) => {
+    // Only a change of principal ends a pending sign-in; a rotation keeps it.
+    if (isSamePrincipal(previous, next)) return;
     if (activatingFlowId !== null && activatingFlowId === activeFlow?.flowId) return;
     if (activeFlow) {
       if (activeFlow.state !== "done") {
@@ -127,7 +138,12 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
     initialIntervalSec: number;
     expiresAt: number;
     signal: AbortSignal;
-    flowRef: { flowId: string; state: DeviceFlowState; startGen: number };
+    flowRef: {
+      flowId: string;
+      state: DeviceFlowState;
+      startGen: number;
+      replaced: Source | null;
+    };
   }): Promise<void> {
     let intervalMs = opts.initialIntervalSec * 1000;
 
@@ -222,11 +238,12 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
 
         try {
           activatingFlowId = opts.flowId;
-          await account.activate("app", credential, {
+          const { replaced } = await account.activate("app", credential, {
             expectedGeneration: opts.startGen,
             signal: opts.signal,
           });
           if (activeFlow?.flowId === opts.flowId) {
+            opts.flowRef.replaced = replaced?.source ?? null;
             opts.flowRef.state = "done";
           }
         } catch (err: unknown) {
@@ -322,6 +339,7 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
         state: "pending" as DeviceFlowState,
         startGen,
         abortController,
+        replaced: null as Source | null,
       };
       activeFlow = registered;
 
@@ -477,6 +495,7 @@ export const createDeviceFlow = (deps: DeviceFlowDeps): DeviceFlowManager => {
       return {
         flowId: activeFlow.flowId,
         state: activeFlow.state,
+        ...(activeFlow.replaced !== null ? { replaced: { source: activeFlow.replaced } } : {}),
       };
     },
     dispose(): void {

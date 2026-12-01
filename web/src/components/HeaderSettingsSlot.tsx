@@ -125,7 +125,10 @@ export const HeaderSettingsSlot = (): ReactNode => {
         </button>
       </Tooltip>
       <Tooltip
-        content={withShortcut("Settings — GitHub account, theme, color vision", "global.settings")}
+        content={withShortcut(
+          "Settings — GitHub identities, theme, color vision",
+          "global.settings",
+        )}
       >
         <button
           type="button"

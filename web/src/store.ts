@@ -714,6 +714,13 @@ export interface UiState extends PrSnapshot {
   sessionsMenuOpen: boolean;
   /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
   sinceNotice: { prKey: string; only: readonly string[] | null } | null;
+  /**
+   * The first write's source confirmation (spec §13), or null: every write
+   * refused with 409 `account-unconfirmed` awaits this ONE promise, and the
+   * dialog that settles it renders while it is set. A custom mechanism
+   * (AGENTS.md §7): see `awaitIdentityConfirmation` for why.
+   */
+  pendingConfirmation: PendingConfirmation | null;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
@@ -1090,6 +1097,7 @@ export const useUi = create<UiState>(() => ({
   searchPrefill: null,
   sessionsMenuOpen: false,
   sinceNotice: null,
+  pendingConfirmation: null,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
@@ -2948,6 +2956,46 @@ export const showAllSince = (): void => {
 /** Closes the changed-since-review panel. */
 export const closeSinceNotice = (): void => {
   if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
+};
+
+/** The shared answer to "keep this credential source?": true for Keep, false otherwise. */
+export interface PendingConfirmation {
+  readonly promise: Promise<boolean>;
+  readonly settle: (confirmed: boolean) => void;
+}
+
+/**
+ * Opens the source confirmation dialog (spec §13) and resolves with the
+ * user's answer: true once Keep has confirmed the source on the server,
+ * false for Choose another, a close, or an account change. Concurrent
+ * writes share the one pending promise, so one dialog answers them all.
+ *
+ * The confirmation dialog registers this as `api()`'s unconfirmed-write
+ * handler (`setUnconfirmedWriteHandler`) while it is mounted.
+ *
+ * A custom mechanism (AGENTS.md §7): the gate must sit at the single
+ * request choke point (`api()`), because the server refuses EVERY write
+ * until the source is confirmed. TanStack Query's `retry` cannot wait for
+ * a user's answer, and gating each of the 20+ mutation call sites with
+ * their own `onError` would duplicate the same dialog wiring in each.
+ */
+export const awaitIdentityConfirmation = (): Promise<boolean> => {
+  const pending = useUi.getState().pendingConfirmation;
+  if (pending !== null) return pending.promise;
+  let settle!: (confirmed: boolean) => void;
+  const promise = new Promise<boolean>((resolve) => {
+    settle = resolve;
+  });
+  useUi.setState({ pendingConfirmation: { promise, settle } });
+  return promise;
+};
+
+/** Answers the pending source confirmation, if any, and closes its dialog. */
+export const settleIdentityConfirmation = (confirmed: boolean): void => {
+  const pending = useUi.getState().pendingConfirmation;
+  if (pending === null) return;
+  useUi.setState({ pendingConfirmation: null });
+  pending.settle(confirmed);
 };
 
 /**

@@ -1,0 +1,402 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SignedOutError, type Viewer } from "../src/account/account.ts";
+import type { StoredIdentity } from "../src/account/settings.ts";
+import { createDisposerScope } from "../src/cache.ts";
+import { createConnectivity } from "../src/connectivity.ts";
+import { createGitHub } from "../src/github.ts";
+import { AccountUnconfirmedError } from "../src/githubTransport.ts";
+import { addEntry, loadOutbox, replayOutbox, type ReplayDeps } from "../src/outbox.ts";
+import { withWriteLease } from "../src/writeLease.ts";
+import { fingerprint } from "../src/account/fingerprints.ts";
+import type { GhAccountList } from "../src/account/ghSource.ts";
+import { ghIdentity, identityHarness } from "./helpers/accountFakes.ts";
+import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+
+// Boot and migration rows (spec §13): what each settings shape loads, and
+// which identity entry it leaves behind.
+
+const viewerOf = (login: string): Viewer => ({ id: `U_${login}`, login });
+const tokenIdentity = (login: string): StoredIdentity => ({
+  userId: `U_${login}`,
+  login,
+  source: "token",
+  confirmed: true,
+  addedAt: new Date(1).toISOString(),
+});
+
+void test("settings with identities load the active identity's credential", async () => {
+  const token = identityHarness({
+    settings: {
+      mode: { source: "token" },
+      activeUserId: "U_bob",
+      identities: [ghIdentity("octocat"), tokenIdentity("bob")],
+    },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_bob", "tok_bob");
+      f.know("tok_bob", "bob");
+    },
+  });
+  await token.account.ready;
+  const state = token.account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "bob");
+  assert.equal(state.kind === "signed-in" && state.source, "token");
+  assert.deepEqual(token.ghReads, [], "gh is not read for a token identity");
+
+  const gh = identityHarness({
+    settings: {
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat"), tokenIdentity("bob")],
+    },
+    seed: (f) => {
+      f.gh.set("octocat", "tok_octo");
+      f.gh.set("bob", "tok_bob_gh");
+      f.ghActive.name = "bob";
+      f.know("tok_octo", "octocat");
+    },
+  });
+  await gh.account.ready;
+  assert.equal((await gh.account.lease()).principal?.login, "octocat");
+  assert.deepEqual(gh.ghReads, ["octocat"], "the gh read is pinned to the identity");
+});
+
+void test("a legacy app or token file with activeUserId loads from the keychain and records a confirmed identity from the fingerprint principal", async () => {
+  const h = identityHarness({
+    settings: { mode: { source: "token" }, activeUserId: "U_jane" },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_jane", "tok_jane");
+      f.know("tok_jane", "jane");
+    },
+  });
+  await h.account.ready;
+
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.deepEqual(h.viewerCalls, [], "the login comes from the fingerprint principal");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.userId, i.login, i.source, i.confirmed]),
+    [["U_jane", "jane", "token", true]],
+  );
+  assert.equal(h.settings.get().activeUserId, "U_jane");
+  assert.equal(h.account.confirmed(), true, "an explicit sign-in starts confirmed");
+});
+
+void test("a legacy token with an unknown fingerprint is verified and takes its login from GitHub", async () => {
+  const h = identityHarness({
+    settings: { mode: { source: "token" }, activeUserId: "U_jane" },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_jane", "tok_jane");
+      f.viewers.set("tok_jane", viewerOf("jane"));
+    },
+  });
+  await h.account.ready;
+
+  assert.deepEqual(h.viewerCalls, ["tok_jane"]);
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.userId, i.login, i.confirmed]),
+    [["U_jane", "jane", true]],
+  );
+  assert.equal((await h.account.lease()).writable, true);
+});
+
+void test("activeUserId without its identity entry (a filtered entry) loads from the keychain and records it", async () => {
+  const h = identityHarness({
+    settings: { mode: { source: "token" }, activeUserId: "U_jane", identities: [] },
+    seed: (f) => {
+      f.secrets.data.set("github.com:U_jane", "tok_jane");
+      f.know("tok_jane", "jane");
+    },
+  });
+  await h.account.ready;
+
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.deepEqual(
+    h.account.identities().map((i) => i.userId),
+    ["U_jane"],
+  );
+});
+
+void test('a legacy {source:"gh"} file reads gh unpinned once, records an unconfirmed identity pinned to gh\'s account name, and reads pinned from then on', async () => {
+  const h = identityHarness({
+    settings: { mode: { source: "gh" } },
+    seed: (f) => {
+      f.gh.set("Jane", "tok_jane"); // gh's own spelling of the account name
+      f.ghActive.name = "Jane";
+      f.viewers.set("tok_jane", viewerOf("jane"));
+    },
+  });
+  await h.account.ready;
+
+  assert.equal(h.account.state().kind, "signed-in");
+  assert.deepEqual(h.ghReads, [null], "the legacy read is unpinned");
+  assert.deepEqual(h.account.identities(), [
+    {
+      userId: "U_jane",
+      login: "jane",
+      ghAccount: "Jane",
+      source: "gh",
+      confirmed: false,
+      addedAt: new Date(1_000_000).toISOString(),
+    },
+  ]);
+  assert.equal(h.settings.get().activeUserId, "U_jane");
+  assert.equal(h.account.confirmed(), false);
+
+  h.advance(60_000);
+  await h.account.lease();
+  assert.deepEqual(h.ghReads, [null, "Jane"], "after migration, reads are pinned");
+});
+
+void test("legacy auto boots offline from the fingerprint principal", async () => {
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.know("tok_jane", "jane");
+      f.viewerHook.fn = async () => {
+        throw new Error("network down: dial tcp: i/o timeout");
+      };
+    },
+  });
+  await h.account.ready;
+
+  const lease = await h.account.lease();
+  assert.equal(lease.principal?.login, "jane");
+  assert.equal(lease.writable, false, "unconfirmed: reads work, writes wait");
+  assert.deepEqual(h.viewerCalls, [], "offline: no viewer fetch was needed");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.ghAccount, i.source, i.confirmed]),
+    [["jane", "jane", "gh", false]],
+  );
+});
+
+void test("legacy auto with an unknown fingerprint verifies, and names the gh account by the login when gh does not list it", async () => {
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("work", "tok_jane"); // e.g. GH_TOKEN: gh lists no account named jane
+      f.ghActive.name = "work";
+      f.viewers.set("tok_jane", viewerOf("jane"));
+    },
+  });
+  await h.account.ready;
+
+  assert.deepEqual(h.viewerCalls, ["tok_jane"]);
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
+    [["jane", "jane", false]],
+  );
+  assert.equal(h.account.confirmed(), false);
+});
+
+void test("a fresh install reads nothing from gh, even after the TTL", async () => {
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: false,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.know("tok_jane", "jane");
+    },
+  });
+  await h.account.ready;
+  assert.deepEqual(h.account.state(), { kind: "signed-out", reason: "none" });
+
+  h.advance(120_000);
+  await assert.rejects(h.account.lease(), SignedOutError);
+  assert.deepEqual(h.ghReads, [], "purr never picks a source silently");
+  assert.deepEqual(h.account.identities(), []);
+  assert.equal(h.account.confirmed(), true, "nothing is waiting for a confirmation");
+});
+
+void test("a signed-out file has no identities and reads nothing", async () => {
+  const h = identityHarness({
+    settings: { mode: "signed-out" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+    },
+  });
+  await h.account.ready;
+
+  assert.deepEqual(h.account.state(), { kind: "signed-out", reason: "user" });
+  assert.deepEqual(h.account.identities(), []);
+  assert.deepEqual(h.ghReads, []);
+});
+
+void test("a legacy boot with an unknown fingerprint sends no queued outbox entry before confirm", async (t) => {
+  const dir = tmpDir(t, "purr-migration-outbox-");
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.viewers.set("tok_jane", viewerOf("jane"));
+    },
+  });
+  await h.account.ready;
+  assert.equal(h.account.state().kind, "signed-in");
+
+  const engine = createFakeGitHubEngine();
+  t.after(() => engine.dispose());
+  engine.respondAlways(
+    "addComment(",
+    JSON.stringify({ data: { addComment: { commentEdge: { node: { id: "C1" } } } } }),
+  );
+  const github = createGitHub({
+    http: engine.httpTransport({ account: h.account }),
+    account: h.account,
+    connectivity: createConnectivity(),
+    scope: createDisposerScope(),
+  });
+  const jane = { host: "github.com", userId: "U_jane", login: "jane" };
+  addEntry("octo/smoke", 1, "PR_1", { kind: "conversation", body: "queued offline" }, jane, dir);
+
+  const sent = (): number =>
+    engine.requests().filter((r) => JSON.stringify(r.body ?? "").includes("addComment(")).length;
+  // The server's reconnect replay, as `runReplay` does it.
+  const replay = async (): Promise<void> => {
+    await withWriteLease(h.account, github, null, async (gh, lease) => {
+      const deps: ReplayDeps = {
+        addReviewComment: async () => {
+          throw new Error("unexpected");
+        },
+        addSingleComment: async () => {
+          throw new Error("unexpected");
+        },
+        replyToThread: async () => {
+          throw new Error("unexpected");
+        },
+        addConversationComment: (subjectId, body) => gh.addConversationComment(subjectId, body),
+      };
+      const box = loadOutbox("octo/smoke", 1, dir);
+      assert.ok(box);
+      await replayOutbox(box, deps, lease.principal, dir);
+    });
+  };
+
+  // Background writes wait for confirmation rather than fail.
+  const waiting = replay();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sent(), 0, "nothing posts on an unconfirmed credential");
+  assert.equal(loadOutbox("octo/smoke", 1, dir)?.entries.length, 1);
+
+  // A write that bypasses admission is refused by the transport, as unconfirmed.
+  const direct = github.withLease(await h.account.lease());
+  await assert.rejects(direct.addConversationComment("PR_1", "bypass"), AccountUnconfirmedError);
+  assert.equal(sent(), 0);
+
+  await h.account.confirm("U_jane");
+  await waiting;
+  assert.equal(sent(), 1, "after confirm the waiting replay sends the queued entry");
+  assert.equal(loadOutbox("octo/smoke", 1, dir)?.entries.length ?? 0, 0);
+});
+
+void test("a legacy gh install is unconfirmed from construction, before boot finishes", async () => {
+  const auto = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.know("tok_jane", "jane");
+    },
+  });
+  assert.equal(
+    auto.account.confirmed(),
+    false,
+    "no window where a legacy install reads as confirmed",
+  );
+  const explicitGh = identityHarness({ settings: { mode: { source: "gh" } } });
+  assert.equal(explicitGh.account.confirmed(), false);
+  const fresh = identityHarness({ settings: { mode: "auto" }, hasPriorState: false });
+  assert.equal(fresh.account.confirmed(), true);
+  await Promise.all([auto.account.ready, explicitGh.account.ready, fresh.account.ready]);
+  assert.equal(auto.account.confirmed(), false);
+});
+
+void test("a legacy entry is not written for a principal the state left while it waited for the lock", async () => {
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    seed: (f) => {
+      f.gh.set("jane", "tok_jane");
+      f.ghActive.name = "jane";
+      f.viewerHook.fn = async () => {
+        throw new Error("network down: dial tcp: i/o timeout");
+      };
+    },
+  });
+  await h.account.ready;
+  assert.equal(h.account.state().kind, "unverified");
+
+  // Another purr holds the credential lock.
+  const lock = Promise.withResolvers<void>();
+  const exclusive = h.secrets.exclusive.bind(h.secrets);
+  h.secrets.exclusive = <T>(fn: () => Promise<T>): Promise<T> =>
+    exclusive(async () => {
+      await lock.promise;
+      return await fn();
+    });
+
+  // GitHub answers: jane is verified, and her entry waits for the lock.
+  h.viewerHook.fn = null;
+  h.viewers.set("tok_jane", viewerOf("jane"));
+  h.advance(5_000);
+  const lease = await h.account.lease();
+  assert.equal(lease.principal?.login, "jane");
+
+  // Meanwhile gh switches to bob, and a 401 makes purr follow it.
+  h.gh.set("bob", "tok_bob");
+  h.ghActive.name = "bob";
+  h.know("tok_bob", "bob");
+  const report = h.account.reportUnauthorized(lease, fingerprint("tok_jane"));
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  const moved = h.account.state();
+  assert.equal(moved.kind === "signed-in" && moved.principal.login, "bob");
+
+  lock.resolve();
+  await report;
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+
+  assert.equal(h.settings.get().activeUserId, "U_bob", "the entry follows the state");
+  assert.deepEqual(
+    h.account.identities().map((i) => i.login),
+    ["bob"],
+  );
+});
+
+void test("a gh account lister that hangs does not hold up boot; gh's spelling is recorded once it answers", async () => {
+  const listed = Promise.withResolvers<GhAccountList>();
+  const h = identityHarness({
+    settings: { mode: "auto" },
+    hasPriorState: true,
+    listGhAccounts: () => listed.promise, // `gh auth status` stalled on the network
+    seed: (f) => {
+      f.gh.set("Jane", "tok_jane");
+      f.ghActive.name = "Jane";
+      f.know("tok_jane", "jane");
+    },
+  });
+  await h.account.ready;
+
+  assert.equal((await h.account.lease()).principal?.login, "jane", "leases are served");
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
+    [["jane", "jane", false]],
+    "recorded under the login until gh answers",
+  );
+
+  listed.resolve({ supported: true, installed: true, accounts: [{ name: "Jane", active: true }] });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(
+    h.account.identities().map((i) => [i.login, i.ghAccount, i.confirmed]),
+    [["jane", "Jane", false]],
+  );
+});

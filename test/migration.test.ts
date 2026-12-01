@@ -270,7 +270,7 @@ void test("an account change during a body-only migration keeps the saved review
   const state = load("octo/widgets", 7);
   const migrating = migrateLocalDrafts(sessionFor(state, gh));
   await gate.reached();
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60_001);
   await gh.account.lease();
   gate.release();

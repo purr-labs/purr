@@ -25,6 +25,7 @@ import { saveDraft, toast } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 export const commentControlsRecipe = sva({
@@ -475,6 +476,7 @@ export const ThreadActions = ({
           </Tooltip>
         )
       )}
+      {!local && <ActingAs />}
     </div>
   );
 };

@@ -1786,6 +1786,8 @@ export interface UndoResult {
 export interface SyncViewedResult {
   pushed: number;
   total: number;
+  /** No writable lease ran (signed out, identity changed): nothing was compared or sent. */
+  skipped?: true;
 }
 
 /**
@@ -2242,6 +2244,8 @@ export type DeviceFlowState = "pending" | "denied" | "expired" | "done" | "faile
 export interface DeviceAuthPayload {
   flowId: string;
   state: DeviceFlowState;
+  /** Set once "done", when the sign-in took the place of the same user's identity from another source. */
+  replaced?: { source: "gh" | "app" | "token" };
 }
 
 export interface DeviceCodeResponsePayload {
@@ -2249,6 +2253,15 @@ export interface DeviceCodeResponsePayload {
   userCode: string;
   verificationUri: string;
   expiresIn: number;
+}
+
+/** One stored identity as Settings lists it. */
+export interface IdentityPayload {
+  userId: string;
+  login: string;
+  source: "gh" | "app" | "token";
+  status: "active" | "available" | "needs-sign-in";
+  confirmed: boolean;
 }
 
 /**
@@ -2264,17 +2277,37 @@ export interface DeviceCodeResponsePayload {
 export interface AuthPayload {
   revision: string;
   state: "signed-out" | "unverified" | "signed-in";
-  reason: "none" | "user" | "rejected" | "keychain" | null;
+  reason: "none" | "user" | "rejected" | "keychain" | "mismatch" | null;
   error?: string;
   warning?: string;
   keychainRetry?: true;
   source: "gh" | "app" | "token" | null;
   host: string;
   login: string | null;
-  ghAvailable: boolean;
   credentialStorage: "keychain" | "file" | null;
   device: DeviceAuthPayload | null;
   appAvailable: boolean;
+  identities: IdentityPayload[];
+  /** The active identity's source is confirmed (spec §13); true when signed out. */
+  confirmed: boolean;
+}
+
+/**
+ * A sign-in route's answer (`POST /api/auth/gh`, `POST /api/auth/token`):
+ * `replaced` names the source of the stored identity the sign-in took the
+ * place of (the same user, signed in through another source), else null.
+ */
+export interface SignInPayload extends AuthPayload {
+  replaced?: { source: "gh" | "app" | "token" } | null;
+}
+
+/** The GET /api/auth/gh-accounts response: gh's own accounts for the host. */
+export interface GhAccountsPayload {
+  /** false: this gh cannot list its accounts, so only its active account can be used. */
+  supported: boolean;
+  /** false: there is no GitHub CLI to use (not installed). */
+  installed: boolean;
+  accounts: { name: string; active: boolean }[];
 }
 
 export interface BootPayload extends Partial<AuthPayload> {

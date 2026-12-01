@@ -191,8 +191,9 @@ describe("live indicators, authentication, checks, activity, and identity querie
       source: null,
       host: "github.com",
       credentialStorage: null,
-      ghAvailable: true,
       appAvailable: true,
+      identities: [],
+      confirmed: true,
       device: null,
     };
     client.setQueryData(authQuery().queryKey, oldAuth);
@@ -237,8 +238,9 @@ describe("live indicators, authentication, checks, activity, and identity querie
         source: null,
         host: "github.com",
         credentialStorage: null,
-        ghAvailable: true,
         appAvailable: true,
+        identities: [],
+        confirmed: true,
         device: null,
       };
       renderClient.setQueryData(authQuery().queryKey, auth);

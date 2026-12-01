@@ -248,7 +248,7 @@ void test("userProfile survives an account change and a sign-out", async (t) => 
   await provider("octocat");
   assert.equal(calls, 1);
 
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
   await provider("octocat");

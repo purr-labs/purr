@@ -4,7 +4,7 @@ import { retryThreadPlacement } from "../actions.ts";
 import { dependencyItem } from "../test/dependencyFixtures.tsx";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { activityQuery } from "./activity.ts";
-import { authQuery } from "./auth.ts";
+import { authQuery, ghAccountsQuery } from "./auth.ts";
 import { fileBlameQuery, repoFileBlameQuery } from "./blame.ts";
 import { prBlobQuery, repoBlobQuery } from "./blob.ts";
 import { bootQuery } from "./boot.ts";
@@ -326,6 +326,7 @@ const rows: PolicyRow[] = [
   { name: "usageQuery", def: usageQuery() },
   { name: "cloneQuery", def: cloneQuery("octo/purr") },
   { name: "authQuery", def: authQuery() },
+  { name: "ghAccountsQuery", def: ghAccountsQuery() },
   { name: "bootQuery", def: bootQuery() },
   { name: "recentPrsQuery", def: recentPrsQuery() },
   { name: "prSearchQuery", def: prSearchQuery("needle", "involves") },

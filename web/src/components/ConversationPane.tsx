@@ -67,6 +67,7 @@ import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { CommentDiscussionIcon } from "./icons.tsx";
 import { MergeBox } from "./MergeBox.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
+import { ActingAs } from "./ActingAs.tsx";
 import {
   conversationCommentKey,
   editCommentKey,
@@ -1174,6 +1175,7 @@ const ConversationReply = ({
         }}
       />
       <Wrap gap="4" justify="end" align="center">
+        <ActingAs />
         <Button
           variant="ghost"
           data-reply-discard=""

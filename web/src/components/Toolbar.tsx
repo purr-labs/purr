@@ -59,6 +59,7 @@ import { PrDetailsPopover } from "./PrDetailsPopover.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
+import { useActingLogin } from "../queries/auth.ts";
 import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { shortcutText, withShortcut } from "../lib/shortcuts.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
@@ -532,6 +533,15 @@ const finderTriggerCodeClass = css({
   color: "text",
 });
 
+const reviewAsClass = css({
+  display: "inline-block",
+  maxWidth: "[9rem]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  minWidth: "[0]",
+});
+
 const draftPillClass = css({
   display: "inline-flex",
   alignItems: "center",
@@ -753,6 +763,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
 
   const boot = useBoot(false).data;
   const auth = useAuth().data;
+  const actingLogin = useActingLogin();
   const host =
     (activeRef && "host" in activeRef && typeof activeRef.host === "string"
       ? activeRef.host
@@ -1348,7 +1359,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </Tooltip>
 
         {/* Review primary + pending pill (⌘↵) */}
-        <Tooltip content={withShortcut("Submit review", "pr.openReviewBar")}>
+        <Tooltip
+          content={withShortcut(
+            actingLogin === null ? "Submit review" : `Submit review as @${actingLogin}`,
+            "pr.openReviewBar",
+          )}
+        >
           <button
             type="button"
             className={toolbarBtnRecipe({ primary: true })}
@@ -1358,6 +1374,12 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             }}
           >
             Review
+            {actingLogin !== null && (
+              <>
+                {" "}
+                <span className={reviewAsClass}>as @{actingLogin}</span>
+              </>
+            )}
             {pendingCount > 0 && (
               <Tooltip content="Unsubmitted pending comments">
                 <Pill count={pendingCount} />

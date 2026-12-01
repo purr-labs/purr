@@ -106,7 +106,7 @@ void test("AccountChangedError before the PUT settles the claim as refused with 
   const mergePromise = postJson(`${pr}/merge`, mergeBody(headOid));
   await gate.reached();
 
-  gh.account.switchTo("token_switched_merge", { id: "U_switched", login: "switched" });
+  await gh.account.switchUser("token_switched_merge", { id: "U_switched", login: "switched" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -147,7 +147,10 @@ void test("a PUT dispatched at g answering after a switch still records its dura
   const mergePromise = postJson(`${pr}/merge`, mergeBody(headOid));
   await gate.reached();
 
-  gh.account.switchTo("token_switched_post_put", { id: "U_switched_post", login: "switched_post" });
+  await gh.account.switchUser("token_switched_post_put", {
+    id: "U_switched_post",
+    login: "switched_post",
+  });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -269,7 +272,7 @@ void test("startAutoMerge: account change while waiting for gate read fails with
   const autoMergePromise = postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
   await gate.reached();
 
-  gh.account.switchTo("token_switched_auto_merge", { id: "U_switched", login: "switched" });
+  await gh.account.switchUser("token_switched_auto_merge", { id: "U_switched", login: "switched" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

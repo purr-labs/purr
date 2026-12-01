@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 
@@ -11,7 +12,7 @@ import {
   type Lease,
   type Viewer,
 } from "./account/account.ts";
-import { readGhToken } from "./account/ghSource.ts";
+import { listGhAccounts, readGhToken, type GhAccountList } from "./account/ghSource.ts";
 import { fileFingerprintStore, type FingerprintStore } from "./account/fingerprints.ts";
 import {
   createSecretStore,
@@ -6043,7 +6044,10 @@ export type GitHub = ReturnType<typeof createGitHub>;
 export interface CreateGitHubContextOptions {
   host?: string;
   scope?: DisposerScope;
-  readGhToken?: (host: string) => Promise<string | null>;
+  readGhToken?: (host: string, ghAccount: string | null) => Promise<string | null>;
+  listGhAccounts?: (host: string) => Promise<GhAccountList>;
+  /** Prior state on disk; defaults to whether the state dir holds `fingerprints.json`. */
+  hasPriorState?: () => boolean;
   fetch?: typeof fetch;
   fingerprints?: FingerprintStore;
   settings?: SettingsStore;
@@ -6065,9 +6069,8 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
   const host = options?.host ?? "github.com";
   const connectivity = options?.connectivity ?? createConnectivity();
   const scope = options?.scope ? options.scope : createDisposerScope();
-  const fingerprints =
-    options?.fingerprints ??
-    fileFingerprintStore(join(storageRoot("state", host), "fingerprints.json"));
+  const fingerprintsPath = join(storageRoot("state", host), "fingerprints.json");
+  const fingerprints = options?.fingerprints ?? fileFingerprintStore(fingerprintsPath);
   const settings =
     options?.settings ?? fileSettingsStore(join(storageRoot("state", host), "settings.json"));
   const secrets =
@@ -6090,14 +6093,17 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
     version: pkg.version,
   });
 
+  const viewerTimeoutMs = options?.viewerTimeoutMs ?? 10_000;
   account = createAccount({
     host,
     readGhToken: readToken,
-    fetchViewer: (lease) =>
-      github.getViewer(lease, { timeoutMs: options?.viewerTimeoutMs ?? 10_000 }),
+    listGhAccounts: options?.listGhAccounts ?? listGhAccounts,
+    fetchViewer: (lease) => github.getViewer(lease, { timeoutMs: viewerTimeoutMs }),
+    viewerTimeoutMs,
     fingerprints,
     settings,
     secrets,
+    hasPriorState: options?.hasPriorState ?? (() => existsSync(fingerprintsPath)),
     now: Date.now,
     clientId: options?.clientId,
     fetch: options?.fetch,

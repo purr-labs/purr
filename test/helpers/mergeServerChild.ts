@@ -13,6 +13,8 @@ import { basename, dirname, join } from "node:path";
 import { startServer } from "../../src/server.ts";
 import { createGitHubContext } from "../../src/github.ts";
 import { fingerprint } from "../../src/account/fingerprints.ts";
+import { createInMemorySettingsStore } from "../../src/account/settings.ts";
+import { ghIdentity } from "./accountFakes.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
 
 const [mode = "", barrier = "", offsetArg = "0"] = process.argv.slice(2);
@@ -211,6 +213,11 @@ const childFetch: typeof fetch = async (url, init) => {
 };
 const ghCtx = createGitHubContext({
   readGhToken: async () => token,
+  settings: createInMemorySettingsStore({
+    mode: { source: "gh" },
+    activeUserId: "U_octocat",
+    identities: [ghIdentity("octocat")],
+  }),
   fingerprints,
   fetch: childFetch,
 });

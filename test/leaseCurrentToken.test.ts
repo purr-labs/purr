@@ -36,6 +36,7 @@ void test("a lease taken before a rotation authorizes the rotated token", async 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -97,6 +98,7 @@ void test("a candidate lease keeps its token across a rotation", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       if (!bootCandidateLease) {
@@ -185,6 +187,7 @@ void test("a lease from before a sign-out authorizes nothing", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -273,6 +276,7 @@ void test("a stale 401 retries without a second refresh", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -339,6 +343,7 @@ void test("no GitHubResponse carries a token", async () => {
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => secretToken,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),

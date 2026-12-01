@@ -223,7 +223,7 @@ void test("rereads: account switch abandons parked reread and starts fresh gener
   await turn();
   const parked = rereadLastReview(s).catch(() => false);
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60000);
   await gh.account.lease();
   const g2 = rereadLastReview(s);
@@ -300,7 +300,7 @@ void test("rereads: reset settles parked reread before preceding remote complete
     },
   );
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60000);
   await gh.account.lease();
   await turn();
@@ -568,7 +568,7 @@ void test("rereads: new generation starts without waiting for hung old generatio
   await turn();
   assert.equal(calls, 1, "G1 started");
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60000);
   await gh.account.lease();
 
@@ -663,7 +663,7 @@ void test("rereads: releasing old generation drain does not disturb new queue or
   await turn();
   assert.deepEqual(order, ["g1-start"]);
 
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60000);
   await gh.account.lease();
 
@@ -1198,7 +1198,7 @@ void test("principal change keeps the shared review and drops the viewer review"
   dispatch.sharedReviews.put(key, { kind: "ok", value: shared });
   dispatch.viewerReviews.put(key, { kind: "ok", value: viewer });
 
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

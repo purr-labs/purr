@@ -40,6 +40,12 @@ import {
   conversationAriaLabel,
 } from "./ConversationPane.tsx";
 
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
+
 const renderPane = (
   review: ReviewPayload = emptyReview,
   session: SessionPayload = makeSession(),
@@ -1522,5 +1528,23 @@ describe("PR description editing", () => {
     const notice = screen.getByRole("alert");
     expect(notice).not.toBeNull();
     expect(notice.textContent).toContain("Couldn't load the timeline — GraphQL query failed");
+  });
+});
+
+describe("ConversationPane reply names the identity", () => {
+  beforeEach(() => resetUi({ conversationOpen: true }));
+  afterEach(() => {
+    acting.login = null;
+  });
+
+  it("captions the reply row 'as @jane'", () => {
+    acting.login = "jane";
+    renderPane(makeReview({ conversation: [] }));
+    expect(screen.getAllByText("as @jane")).toHaveLength(1);
+  });
+
+  it("has no caption while signed out", () => {
+    renderPane(makeReview({ conversation: [] }));
+    expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });

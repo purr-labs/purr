@@ -11,9 +11,11 @@ import { PURR_OAUTH_SCOPES, isAppAvailable } from "../src/account/oauthApp.ts";
 import { createAccount, type Lease, type Principal } from "../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { BadRequest } from "../src/scope.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { ghIdentity, identityHarness } from "./helpers/accountFakes.ts";
 
 function createInMemoryFingerprintStore(): FingerprintStore {
   const store = new Map<string, Principal>();
@@ -101,6 +103,7 @@ void test("oauthApp: exports purr's client ID, scopes, and isAppAvailable predic
 void test("deviceFlow: start POSTs client_id and scope to exactly https://github.com/login/device/code with no Authorization", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "user1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -311,8 +314,11 @@ void test("deviceFlow: polling authorization_pending, slow_down, and successful 
     throw new Error("unexpected URL: " + url);
   };
 
+  const settings = createInMemorySettingsStore({ mode: "auto" });
   const account = createAccount({
+    settings,
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_app_user", login: "app_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -362,7 +368,7 @@ void test("deviceFlow: polling authorization_pending, slow_down, and successful 
     source: "app",
     principal: { host: "github.com", userId: "U_app_user", login: "app_user" },
   });
-  assert.deepEqual(account.mode(), { source: "app" });
+  assert.deepEqual(settings.get().mode, { source: "app" });
 
   df.dispose();
 });
@@ -393,6 +399,7 @@ void test("deviceFlow: expired_token and access_denied end the flow", async () =
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -448,6 +455,7 @@ void test("deviceFlow: expires_in bounds the flow even if GitHub keeps saying au
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -515,6 +523,7 @@ void test("deviceFlow: a newer flow supersedes the older (older completion disca
   let flow1Activated = false;
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease: Lease) => {
       const auth = lease.authorize("https://api.github.com/graphql");
@@ -586,6 +595,7 @@ void test("deviceFlow: completion after signOut() is discarded and never calls a
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       activateCalled = true;
@@ -772,6 +782,7 @@ void test("deviceFlow: network errors retry at interval without ending flow unti
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_net", login: "net_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -839,6 +850,7 @@ void test("deviceFlow: if activate throws AccountChangedError, flow state is not
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       // While candidate viewer is being fetched, advance account generation
@@ -864,6 +876,8 @@ void test("deviceFlow: if activate throws AccountChangedError, flow state is not
 
   // Advance timer -> poll runs, gets token, calls activate -> activate throws AccountChangedError
   await timer.advance(5_000);
+  // The sign-out writes settings under the credential lock: let it settle.
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 
   // Flow state must NOT be "done", flow is discarded (snapshot is null)
   assert.notEqual(df.snapshot()?.state, "done");
@@ -965,6 +979,7 @@ void test("deviceFlow I1: interval clamped to [5, 60]s and invalid expires_in re
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1043,6 +1058,7 @@ void test("deviceFlow I2: verification_uri and user_code validation", async () =
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1166,6 +1182,7 @@ void test("deviceFlow M1: activate failure other than AccountChangedError marks 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_m1", login: "m1_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1202,6 +1219,7 @@ void test("deviceFlow M1: activate failure other than AccountChangedError marks 
 void test("deviceFlow M2: start response 3xx fails with 400 device-flow-failed", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1265,6 +1283,7 @@ void test("deviceFlow M2: poll 3xx, non-JSON, and 5xx keep polling until success
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_r", login: "r_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1345,6 +1364,7 @@ void test("deviceFlow M2: slow_down without returned interval adds 5s to current
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_sd", login: "sd_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1415,6 +1435,7 @@ void test("deviceFlow M2: useGh() during a pending flow discards completion", as
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => ghToken,
     fetchViewer: async (lease: Lease) => {
       const auth = lease.authorize("https://api.github.com/graphql");
@@ -1445,7 +1466,7 @@ void test("deviceFlow M2: useGh() during a pending flow discards completion", as
 
   // useGh() called while device flow is pending
   ghToken = "gh_token_new";
-  await account.useGh();
+  await account.useGh(null);
   const stNew = account.state();
   assert.equal(stNew.kind, "signed-in");
   assert.equal(stNew.principal.login, "gh_new");
@@ -1490,6 +1511,7 @@ void test("deviceFlow M2: dispose stops the poller with no further fetches", asy
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1548,6 +1570,7 @@ void test("deviceFlow M2: absent interval defaults to 5s, and request carries Ac
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1610,6 +1633,7 @@ void test("deviceFlow M4: done flow is cleared on later account change (signOut)
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_m4", login: "m4_user" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1668,6 +1692,7 @@ void test("deviceFlow M5: permanent errors end flow as failed", async () => {
 
     const account = createAccount({
       host: "github.com",
+      hasPriorState: () => true,
       readGhToken: async () => null,
       fetchViewer: async () => ({ id: "U_p", login: "p_user" }),
       fingerprints: createInMemoryFingerprintStore(),
@@ -1694,6 +1719,7 @@ void test("deviceFlow M5: permanent errors end flow as failed", async () => {
 void test("deviceFlow M6: non-JSON 2xx at start throws 400 device-flow-failed", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -1748,6 +1774,7 @@ void test("deviceFlow: generation change during a pending poll aborts it via onC
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       activateCalled = true;
@@ -1814,6 +1841,7 @@ void test("deviceFlow: gh token appearing while signed out discards pending devi
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => currentGhToken,
     fetchViewer: async (lease) => {
       const tok = lease.authorize("https://api.github.com/user");
@@ -1908,6 +1936,7 @@ void test("deviceFlow: cancel during viewer validation leaves account not signed
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => {
       enteredValidation.resolve();
@@ -1979,6 +2008,7 @@ void test("deviceFlow: start() superseding during validation causes old flow to 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       if (lease.authorize("https://api.github.com") === "token-flow-1") {
@@ -2061,6 +2091,7 @@ void test("deviceFlow: cancel during the device-code request ensures late respon
   const pendingDeviceRequests: { resolve: (res: Response) => void }[] = [];
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2104,6 +2135,7 @@ void test("deviceFlow: two overlapping starts whose responses arrive out of orde
   const pendingDeviceRequests: { resolve: (res: Response) => void }[] = [];
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2170,8 +2202,11 @@ void test("deviceFlow: cancel during secret persistence leaves account not signe
   const finish = Promise.withResolvers<void>();
   const secretsMap = new Map<string, string>([["github.com:U_cancelled", "old_credential"]]);
 
+  const settings = createInMemorySettingsStore({ mode: "auto" });
   const account = createAccount({
+    settings,
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_cancelled", login: "cancelled" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2230,7 +2265,7 @@ void test("deviceFlow: cancel during secret persistence leaves account not signe
   await new Promise((r) => setTimeout(r, 20));
 
   assert.equal(account.state().kind, "signed-out");
-  assert.equal(account.mode(), "auto");
+  assert.equal(settings.get().mode, "auto");
   assert.equal(secretsMap.get("github.com:U_cancelled"), "old_credential");
   assert.equal(df.snapshot(), null);
   df.dispose();
@@ -2243,6 +2278,7 @@ void test("deviceFlow: start() superseding during secret persistence leaves old 
 
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async (lease) => {
       const token = lease.authorize("https://api.github.com");
@@ -2328,6 +2364,7 @@ void test("deviceFlow: start() superseding during secret persistence leaves old 
 void test("deviceFlow: failed start with network error leaves no pending flow", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2351,6 +2388,7 @@ void test("deviceFlow: failed start with network error leaves no pending flow", 
 void test("deviceFlow: failed start with non-2xx leaves no pending flow", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2372,6 +2410,7 @@ void test("deviceFlow: failed start with non-2xx leaves no pending flow", async 
 void test("deviceFlow: failed start with invalid JSON leaves no pending flow", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2394,6 +2433,7 @@ void test("deviceFlow: failed start with invalid JSON leaves no pending flow", a
 void test("deviceFlow: failed start with validation failure leaves no pending flow", async () => {
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2425,6 +2465,7 @@ void test("deviceFlow: older start failing after newer start registered does not
   const pendingRequests: { resolve: (res: Response) => void; reject: (err: Error) => void }[] = [];
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U", login: "u" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2479,6 +2520,7 @@ void test("a hung poll times out and the flow keeps polling until it expires", a
   const timer = createFakeTimerController(1_000_000);
   const account = createAccount({
     host: "github.com",
+    hasPriorState: () => true,
     readGhToken: async () => null,
     fetchViewer: async () => ({ id: "U_1", login: "u1" }),
     fingerprints: createInMemoryFingerprintStore(),
@@ -2564,5 +2606,117 @@ void test("a hung poll times out and the flow keeps polling until it expires", a
   await timer.advance(5_000);
   assert.equal(df.snapshot()?.state, "expired");
 
+  df.dispose();
+});
+
+void test("a rotation does not abort a pending flow", async () => {
+  const timer = createFakeTimerController();
+  const h = identityHarness({
+    settings: {
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    },
+    ttlMs: 1_000,
+    seed: (f) => {
+      f.gh.set("octocat", "tok_gh_1");
+      f.know("tok_gh_1", "octocat");
+      f.viewers.set("tok_gh_2", { id: "U_octocat", login: "octocat" });
+      f.viewers.set("tok_app", { id: "U_bob", login: "bob" });
+    },
+  });
+  await h.account.ready;
+
+  const customFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = requestUrlOf(input);
+    if (url === GITHUB_DEVICE_CODE_URL) {
+      return new Response(
+        JSON.stringify({
+          device_code: "dev_code_rotation",
+          user_code: "ROTA-1234",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response(JSON.stringify({ access_token: "tok_app" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const df = createDeviceFlow({
+    account: h.account,
+    clientId: "cid",
+    fetch: customFetch,
+    now: timer.now,
+    sleep: timer.sleep,
+  });
+  const flow = await df.start();
+
+  // gh rotates octocat's token while the flow waits: same user, no new generation.
+  h.gh.set("octocat", "tok_gh_2");
+  h.advance(2_000);
+  const lease = await h.account.lease();
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "tok_gh_2");
+  assert.equal(h.account.generation(), 1);
+  assert.equal(df.snapshot()?.flowId, flow.flowId, "the pending flow survives the rotation");
+
+  // The flow completes and signs in as bob.
+  await timer.advance(5_000);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(df.snapshot()?.state, "done");
+  const state = h.account.state();
+  assert.equal(state.kind === "signed-in" && state.principal.login, "bob");
+});
+
+void test("a device sign-in for a user already signed in through another source says which source it replaced", async () => {
+  const timer = createFakeTimerController();
+  const h = identityHarness({
+    settings: {
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat")],
+    },
+    seed: (f) => {
+      f.gh.set("octocat", "tok_gh");
+      f.know("tok_gh", "octocat");
+      f.viewers.set("tok_app", { id: "U_octocat", login: "octocat" });
+    },
+  });
+  await h.account.ready;
+  const df = createDeviceFlow({
+    account: h.account,
+    clientId: "cid",
+    now: timer.now,
+    sleep: timer.sleep,
+    fetch: async (input) =>
+      new Response(
+        JSON.stringify(
+          requestUrlOf(input) === GITHUB_DEVICE_CODE_URL
+            ? {
+                device_code: "dev_code_replace",
+                user_code: "REPL-1234",
+                verification_uri: "https://github.com/login/device",
+                expires_in: 900,
+                interval: 5,
+              }
+            : { access_token: "tok_app" },
+        ),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  const flow = await df.start();
+  assert.equal(df.snapshot()?.replaced, undefined, "nothing replaced while pending");
+
+  await timer.advance(5_000);
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+
+  assert.deepEqual(df.snapshot(), {
+    flowId: flow.flowId,
+    state: "done",
+    replaced: { source: "gh" },
+  });
   df.dispose();
 });

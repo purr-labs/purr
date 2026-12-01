@@ -65,6 +65,10 @@ import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
 import { UsageNoticeDialog } from "./components/UsageNoticeDialog.tsx";
+import {
+  IdentityConfirmBanner,
+  IdentityConfirmDialog,
+} from "./components/IdentityConfirmNotice.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
@@ -1543,6 +1547,7 @@ export const App = (): ReactNode => {
   return (
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
       <Toolbar />
+      <IdentityConfirmBanner />
       <SessionTelemetry />
       {content}
       <Keybar />
@@ -1558,6 +1563,7 @@ export const App = (): ReactNode => {
       <Help />
       <SettingsModal />
       <UsageNoticeDialog />
+      <IdentityConfirmDialog />
       {selectorOpen && <PrSelector variant="dialog" />}
       <ImageLightbox />
     </LucideProvider>

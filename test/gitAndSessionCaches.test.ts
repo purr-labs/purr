@@ -149,7 +149,7 @@ void test("cacheClones: deduplicates concurrent clone calls; account generation 
   assert.equal(cloneCount, 1, "concurrent call joins existing flight");
 
   // Switch account to G2 while flight1 is running
-  account.switchTo("tok2", { id: "U_2", login: "bob" });
+  await account.switchUser("tok2", { id: "U_2", login: "bob" });
   account.advance(100_000);
   await account.lease(); // advances generation
 
@@ -211,7 +211,7 @@ void test("cacheCloneAt: new generation waits for in-progress clone and does not
   const flight1 = cacheCloneAt(dir, "owner/repo", deps1);
 
   // Switch account to advance generation
-  account.switchTo("tok2", { id: "U_2", login: "bob" });
+  await account.switchUser("tok2", { id: "U_2", login: "bob" });
   account.advance(100_000);
   await account.lease();
 

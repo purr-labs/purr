@@ -34,6 +34,8 @@ import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import { createCache, createDisposerScope, type DisposerScope } from "../src/cache.ts";
 import { createSessionManager, type SessionEntry, type PrRef } from "../src/sessions.ts";
 import { AccountChangedError, type Account } from "../src/account/account.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { createInMemorySecretStore, ghIdentity } from "./helpers/accountFakes.ts";
 import {
   ALL_SCOPE_PARAMS,
   ensureScopesForRequest,
@@ -1013,7 +1015,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
   }
 
   // Switch account / advance generation while publication is waiting behind the reader gate
-  account.switchTo("token_next", { id: "U_next", login: "next" });
+  await account.switchUser("token_next", { id: "U_next", login: "next" });
   account.advance(60_000);
   await account.lease();
 
@@ -1090,7 +1092,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
   await readStarted.promise;
 
   // Switch account while viewer read is waiting
-  account.switchTo("token_charlie", { id: "U_charlie", login: "charlie" });
+  await account.switchUser("token_charlie", { id: "U_charlie", login: "charlie" });
   account.advance(60_000);
   await account.lease();
 
@@ -1167,7 +1169,7 @@ void test("Viewed import: positive control imports eligible file; generation swi
     await readBlocked.promise;
 
     // Switch account to G2 before read completes
-    account.switchTo("token_g2", { id: "U_g2", login: "g2" });
+    await account.switchUser("token_g2", { id: "U_g2", login: "g2" });
     account.advance(60_000);
     await account.lease();
 
@@ -1314,7 +1316,7 @@ void test("the existing GET session viewer-refresh path no longer clears viewerS
   );
 
   // Start PR server with Bob
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   await gh.account.lease();
 
   // Hold viewerLastReview so refreshViewerState doesn't publish before we inspect GET session
@@ -1440,7 +1442,7 @@ void test("a description save (and every other writer) right after a mismatched 
   const rawBefore = readFileSync(aliceViewerFile, "utf8");
 
   // Start PR server with Bob
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   await gh.account.lease();
 
   // Block viewerLastReview so refreshViewerState does not publish
@@ -1666,9 +1668,8 @@ void test("a late old-generation response does not repopulate browse", async (_t
   assert.equal(remoteCalls, 1);
 
   // Account rotates to a new generation while request 1 is in flight
-  account.switchTo("token_gen2", { id: "U_user1", login: "user1" });
-  account.advance(60_000);
-  await account.lease();
+  // A new generation is a change of user (a same-user rotation keeps it, spec §6)
+  await account.switchUser("token_gen2", { id: "U_user2", login: "user2" });
   assert.ok(account.generation() > 1);
 
   // Late generation 1 response resolves
@@ -1719,9 +1720,8 @@ void test("a late old-generation response does not repopulate tab identities", a
   const p1 = identities(refs);
   assert.equal(remoteCalls, 1);
 
-  account.switchTo("token_gen2", { id: "U_user1", login: "user1" });
-  account.advance(60_000);
-  await account.lease();
+  // A new generation is a change of user (a same-user rotation keeps it, spec §6)
+  await account.switchUser("token_gen2", { id: "U_user2", login: "user2" });
   assert.ok(account.generation() > 1);
 
   resolveRemote({
@@ -1777,10 +1777,8 @@ void test("a late old-generation response does not populate viewerLogin memo", a
   await waitForCalls(1);
   assert.equal(viewerCalls, 1);
 
-  // Account rotates to generation 2 while viewer lookup is in flight
-  gh.account.switchTo("token_gen2", { id: "U_octocat", login: "octocat" });
-  gh.account.advance(60_000);
-  await gh.account.lease();
+  // The account changes user (generation 2) while viewer lookup is in flight
+  await gh.account.switchUser("token_gen2", { id: "U_other", login: "other" });
 
   // Generation 1 viewer lookup finishes
   resolveViewer("octocat");
@@ -1831,7 +1829,7 @@ void test("attachLastReview in flight across a different-user switch publishes n
   );
 
   // Switch user to bob while lookup is in flight
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1911,7 +1909,7 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
   await warmEntered;
 
   // Switch user while open is blocked in warmMergeCommits
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1981,7 +1979,7 @@ void test("M2: rebuild carry-over drops previous review state if principal chang
   entry1.session.reviewCommitsBefore = "cursor-1";
 
   // Switch user to bob
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -2127,7 +2125,7 @@ void test("M3: different-user switch through real server subscriber drops browse
   const countBeforeSwitch = searchReqsCount();
 
   // Switch user to bob through account transition
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   assert.equal(gh.account.state().kind, "signed-in");
@@ -2237,13 +2235,14 @@ void test("rotation keeps caches and session viewer state", async (t) => {
     .requests()
     .filter((r) => JSON.stringify(r.body ?? "").includes("search(query:")).length;
 
-  // Perform rotation (same userId U_octocat, new token)
+  // Perform rotation (same userId U_octocat, new token): the generation stays (spec §6)
   gh.account.switchTo("token_rotated", { id: "U_octocat", login: "octocat" });
   gh.account.advance(60_000);
   const lease = await gh.account.lease();
-  assert.ok(lease.generation > 1);
+  assert.equal(lease.generation, 1);
+  assert.equal(lease.authorize("https://api.github.com/graphql"), "token_rotated");
 
-  // Browse request under rotated token re-queries under new generation (spec §4.1: every account-bound cache invalidates on generation)
+  // Browse request under the rotated token is served from the same generation's caches
   const browseRes2 = await fetch(
     `http://127.0.0.1:${addr.port}/api/prs/browse?scope=repo:octo/smoke`,
   );
@@ -2258,8 +2257,8 @@ void test("rotation keeps caches and session viewer state", async (t) => {
     .filter((r) => JSON.stringify(r.body ?? "").includes("search(query:")).length;
   assert.equal(
     requestsAfterRotation,
-    requestsBeforeRotation + 2,
-    "browse and search yours invalidate on rotation",
+    requestsBeforeRotation,
+    "a rotation keeps browse and search yours caches (spec §6)",
   );
 
   // Session viewer state is preserved across rotation
@@ -2325,8 +2324,7 @@ void test("signed-out drops viewer state", async (t) => {
   assert.deepEqual(entryBefore.session.reviewCommits, [headOid]);
 
   // Switch to signed-out
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  gh.account.switchTo(null as unknown as string, { id: "", login: "" });
+  gh.account.ghLogout("octocat"); // gh auth logout
   gh.account.advance(60_000);
   await gh.account.lease().catch(() => {});
 
@@ -2473,7 +2471,7 @@ void test("after a different-user change the next payload's review commits come 
   );
 
   // Switch to user 2 (bob)
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   const bobState = gh.account.state();
@@ -2497,7 +2495,32 @@ void test("after a different-user change the next payload's review commits come 
 });
 
 void test("M3: unverified -> signed-in as someone else drops viewer state through lastKnownPrincipal", async (t) => {
-  const gh = fakeGitHub(t);
+  // octocat (gh, active) and bob (a saved token). Disconnecting octocat while GitHub is
+  // unreachable makes bob active unverified; bob's verification lands later.
+  const secrets = createInMemorySecretStore();
+  secrets.data.set("github.com:U_bob", "token_bob");
+  let bobViewerCalls = 0;
+  const bobAnswers = Promise.withResolvers<void>();
+  const gh = fakeGitHub(t, {
+    secrets,
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [
+        ghIdentity("octocat"),
+        { userId: "U_bob", login: "bob", source: "token", confirmed: true, addedAt: "1" },
+      ],
+    }),
+    fetchViewer: async (lease) => {
+      if (lease.authorize("https://api.github.com/graphql") !== "token_bob") {
+        return { id: "U_octocat", login: "octocat" };
+      }
+      bobViewerCalls++;
+      if (bobViewerCalls === 1) throw new GitHubNetworkError("network down");
+      await bobAnswers.promise;
+      return { id: "U_bob", login: "bob" };
+    },
+  });
   const repoDir = initRepo(t, "purr-m3-unver-");
   const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
   const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
@@ -2539,10 +2562,11 @@ void test("M3: unverified -> signed-in as someone else drops viewer state throug
   entry1.session.viewerLogin = "octocat";
   entry1.session.principal = { host: "github.com", userId: "U_octocat", login: "octocat" };
 
-  // Switch to unknown token with bob
-  gh.account.switchTo("token_unknown_bob", { id: "U_bob", login: "bob" });
-  gh.account.advance(60_000);
-  // Transition through unverified to signed-in as Bob
+  // Through unverified (onChange: octocat → null) …
+  await gh.account.removeIdentity("U_octocat");
+  assert.equal(gh.account.state().kind, "unverified");
+  // … to signed-in as bob (onChange: null → bob); only lastKnownPrincipal remembers octocat.
+  bobAnswers.resolve();
   await gh.account.lease();
   const state = gh.account.state();
   assert.equal(state.kind, "signed-in");
@@ -2631,7 +2655,7 @@ void test("after a principal change the review route serves no previous viewer f
   assert.equal(beforeBody.threads[0]!.viewerCanResolve, true, "control: the old viewer's facts");
   assert.ok(beforeBody.threads[0]!.comments.some((c) => c.pending));
 
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   gh.connectivity.reportGitHubFailure(new GitHubNetworkError("offline"));
@@ -2670,7 +2694,7 @@ void test("review caches: generation fence discards payload if account generatio
 
   // While getPendingReview is in flight, switch user to bob
   gh.github.getPendingReview = async () => {
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return null;
@@ -2780,7 +2804,7 @@ void test("review caches: a generation change keeps the shared part, clears the 
   assert.equal(offlineReviewPayload(session, reviews).conversation.length, 1);
 
   // Account switch / reset
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 
@@ -2864,7 +2888,7 @@ void test("updateReviewPayload: generation fence prevents adoption if account ge
 
   // While getPendingReview is in flight, switch user to bob
   gh.github.getPendingReview = async () => {
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return null;
@@ -2913,7 +2937,7 @@ void test("pageOlderReviews: generation fence discards older commits if account 
   // While olderReviewCommits is in flight, switch user to bob
   const origOlder = gh.github.olderReviewCommits.bind(gh.github);
   gh.github.olderReviewCommits = async (repo, number, before) => {
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return origOlder(repo, number, before);
@@ -3035,7 +3059,7 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
   // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
   const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
   gh.github.pullRequestFor = async (repo, number, opts) => {
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
     return origPullRequestFor(repo, number, opts);
@@ -3132,7 +3156,7 @@ void test("review: last-review publisher rechecks account after ledger gate", as
     { lookup: true, reviewDeps: { github: gh.github, connectivity: gh.connectivity } },
   );
   await waiting.promise;
-  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("tokenB", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   release.resolve();
@@ -3176,7 +3200,7 @@ void test("Refresh provenance: switch while merge warming is pending drops viewe
   building = true;
   const flight = manager.rebuild(ref);
   await entered.promise;
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   review.dropSessionViewerState(manager.peekEntry(ref)!.session);
@@ -3247,7 +3271,7 @@ void test("Refresh provenance: switch while swap waits at ledger gate drops view
 
   // While swap waits behind the reader gate, switch account to Bob
   const savesBeforeSwitch = saved.length;
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   review.dropSessionViewerState(manager.peekEntry(ref)!.session);
@@ -3342,7 +3366,7 @@ const crossingHarness = async (t: TestContext) => {
     return held;
   };
   const switchToBob = async () => {
-    gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     gh.account.advance(60_000);
     await gh.account.lease();
   };

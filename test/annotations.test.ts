@@ -1728,7 +1728,7 @@ void test("annotations survives an account change and a sign-out", async (t) => 
   await read();
   assert.equal(fetchCount, 1);
 
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
   await read();
@@ -1762,7 +1762,7 @@ void test("annotations: a signed-out answer is not served after sign-in", async 
     }),
   );
 
-  await account.useGh();
+  await account.useGh(null);
   await cache.getAnnotations({
     sessionKey: "s1",
     commit: "c1",
@@ -1810,7 +1810,7 @@ void test("annotations: an old-generation load settling after a reset is not sto
   });
 
   // Account reset to generation 2
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
 
@@ -1867,7 +1867,7 @@ void test("annotations: a drain that crosses a generation stores nothing, withou
   assert.equal(first.loading, true);
   await drainStarted.promise;
 
-  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   account.advance(60_000);
   await account.lease();
   drained.resolve(emptyPayload("A", ["lint", "more"]));
@@ -3001,7 +3001,7 @@ void test("Poller-driven retry: session drop or account generation change clears
       typeof data === "object" && data !== null && (data as { commit?: string }).commit === headOid,
   );
 
-  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

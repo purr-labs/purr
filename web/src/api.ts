@@ -157,6 +157,9 @@ const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
   "/api/auth/gh": "authMutation",
   "/api/auth/sign-out": "authMutation",
   "/api/auth/keychain-retry": "authMutation",
+  "/api/auth/identities/activate": "authMutation",
+  "/api/auth/identities/remove": "authMutation",
+  "/api/auth/confirm": "authMutation",
 };
 
 export const pathKindOf = (path: string): AdoptionKind => {
@@ -311,6 +314,24 @@ export const resyncAuth = async (): Promise<unknown> => {
   return inFlightAuth;
 };
 
+/**
+ * Asks the user to confirm the active identity's credential source (spec
+ * §13) and resolves true once Keep has confirmed it on the server, false
+ * for any other answer. Registered by the UI that can ask (the source
+ * confirmation dialog); writes refused while none is registered fail with
+ * the server's refusal.
+ */
+type UnconfirmedWriteHandler = () => Promise<boolean>;
+let unconfirmedWriteHandler: UnconfirmedWriteHandler | null = null;
+
+/** Registers who answers a write refused with 409 `account-unconfirmed`; returns the unregister. */
+export const setUnconfirmedWriteHandler = (handler: UnconfirmedWriteHandler): (() => void) => {
+  unconfirmedWriteHandler = handler;
+  return () => {
+    if (unconfirmedWriteHandler === handler) unconfirmedWriteHandler = null;
+  };
+};
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 interface ExecutedFetch {
@@ -318,9 +339,19 @@ interface ExecutedFetch {
   requestRevision: string | null;
   responseRevision: string | null;
   pathKind: AdoptionKind;
+  isNonGet: boolean;
 }
 
-const executeFetch = async (path: string, options?: RequestInit): Promise<ExecutedFetch> => {
+/**
+ * `retryRevision` is the revision a retried write first went out under: the
+ * retry carries THAT revision, never whatever is current when it dispatches,
+ * so the server refuses it if the account changed in between.
+ */
+const executeFetch = async (
+  path: string,
+  options?: RequestInit,
+  retryRevision?: string | null,
+): Promise<ExecutedFetch> => {
   const method = (options?.method ?? "GET").toUpperCase();
   const isNonGet = method !== "GET" && method !== "HEAD";
   const pathKind = pathKindOf(path);
@@ -330,7 +361,7 @@ const executeFetch = async (path: string, options?: RequestInit): Promise<Execut
     await inFlightAuth;
   }
 
-  const requestRevision = currentRevision;
+  const requestRevision = retryRevision !== undefined ? retryRevision : currentRevision;
 
   const headers: Record<string, string> = {};
   if (options?.headers) {
@@ -347,8 +378,8 @@ const executeFetch = async (path: string, options?: RequestInit): Promise<Execut
   if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
     headers["content-type"] = "application/json";
   }
-  if (isNonGet && currentRevision !== null) {
-    headers["X-Purr-Account"] = currentRevision;
+  if (isNonGet && requestRevision !== null) {
+    headers["X-Purr-Account"] = requestRevision;
   }
 
   let response: Response;
@@ -365,13 +396,22 @@ const executeFetch = async (path: string, options?: RequestInit): Promise<Execut
   }
 
   const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
-  return { response, requestRevision, responseRevision, pathKind };
+  return { response, requestRevision, responseRevision, pathKind, isNonGet };
 };
 
-export const api = async <T = unknown>(path: string, options?: RequestInit): Promise<T> => {
-  const { response, requestRevision, responseRevision, pathKind } = await executeFetch(
+export const api = <T = unknown>(path: string, options?: RequestInit): Promise<T> =>
+  request<T>(path, options);
+
+/** `api`, where `retryRevision` marks the one retry after a source confirmation. */
+const request = async <T>(
+  path: string,
+  options: RequestInit | undefined,
+  retryRevision?: string | null,
+): Promise<T> => {
+  const { response, requestRevision, responseRevision, pathKind, isNonGet } = await executeFetch(
     path,
     options,
+    retryRevision,
   );
 
   // A 204 carries nothing to parse — an acknowledgement, say.
@@ -399,11 +439,48 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
 
   if (!response.ok) {
     if (payload === undefined) throw new ApiError("request failed", response.status);
+    if (
+      response.status === 409 &&
+      payload.code === "account-unconfirmed" &&
+      isNonGet &&
+      pathKind === "normal" &&
+      retryRevision === undefined &&
+      unconfirmedWriteHandler !== null
+    ) {
+      return retryAfterConfirmation<T>(unconfirmedWriteHandler, path, options, requestRevision);
+    }
     throw failureOf(response.status, payload, path);
   }
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
   return rawPayload as T;
+};
+
+/**
+ * A write the server refused because the active identity's source is not
+ * confirmed yet (spec §13): asks once (the dialog every concurrent write
+ * shares), then retries the same request once, under its ORIGINAL revision.
+ * A write is never retried for another account (AGENTS.md §6.1): a write
+ * from an account that is no longer current is discarded without asking,
+ * and any answer but Keep, or an account change while asking, discards it.
+ */
+const retryAfterConfirmation = async <T>(
+  ask: UnconfirmedWriteHandler,
+  path: string,
+  options: RequestInit | undefined,
+  requestRevision: string | null,
+): Promise<T> => {
+  if (getAccountRevision() !== requestRevision) {
+    throw new DiscardedResponseError("Write discarded: account changed while it was in flight");
+  }
+  const confirmed = await ask();
+  if (!confirmed) {
+    throw new DiscardedResponseError("Write discarded: the GitHub account was not confirmed");
+  }
+  if (getAccountRevision() !== requestRevision) {
+    throw new DiscardedResponseError("Write discarded: account changed before it was confirmed");
+  }
+  return request<T>(path, options, requestRevision);
 };
 
 export const apiBytes = async (

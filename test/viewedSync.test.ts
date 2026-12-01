@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import {
@@ -12,7 +12,11 @@ import {
   syncStatus,
 } from "../src/viewedSync.ts";
 import type { ViewedPusher } from "../src/viewedSync.ts";
+import type { SyncStatusPayload } from "@purr/api-types";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 
 /** Records every call; a set of `path`s configured to reject simulates gh failures. */
 const recordingPusher = (
@@ -825,7 +829,7 @@ void test("stop() isolates active push count so in-flight releases do not drive 
   assert.equal(maxConcurrent, 3, "concurrency limit of 3 was strictly enforced after stop()");
 });
 
-void test("Viewed queue TTL switch discovered at dispatch does not mark as B", async (t) => {
+void test("Viewed queue: a gh token for another user discovered at dispatch does not mark as B", async (t) => {
   const gh = fakeGitHub(t);
   await gh.account.ready;
   const sync = createViewedSync({ github: gh.github });
@@ -835,11 +839,214 @@ void test("Viewed queue TTL switch discovered at dispatch does not mark as B", a
     "markFileAsViewed",
     JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
   );
+  // gh now has only B: the pinned read falls back to B's token, found at dispatch's lease.
   gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.ghLogout("octocat");
   gh.account.advance(60001);
   await sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const state = gh.account.state();
+  assert.equal(state.kind === "signed-out" && state.reason, "mismatch");
   const markRequests = gh
     .requests()
     .filter((r) => JSON.stringify(r.body).includes("markFileAsViewed"));
   assert.equal(markRequests.length, 0, "must not push Viewed changes under account B");
+});
+
+const unconfirmedWithB = (t: TestContext) => {
+  const gh = fakeGitHub(t, {
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat", { confirmed: false }), ghIdentity("B")],
+    }),
+  });
+  gh.account.switchTo("token_B", { id: "U_B", login: "B" });
+  gh.account.switchTo("token_octocat", { id: "U_octocat", login: "octocat" });
+  gh.respondAlways(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
+  );
+  return gh;
+};
+
+const markRequestsOf = (gh: ReturnType<typeof fakeGitHub>) =>
+  gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("markFileAsViewed"));
+
+void test("a Viewed push queued while unconfirmed waits as pending and is sent after confirm", async (t) => {
+  const gh = unconfirmedWithB(t);
+  await gh.account.ready;
+  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  t.after(() => sync.stop());
+
+  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(sync.syncStatus("o/r#1"), {
+    pending: ["a.ts"],
+    failed: [],
+    staleSkipped: false,
+    staleEpoch: 0,
+  });
+  assert.equal(markRequestsOf(gh).length, 0, "nothing posts on an unconfirmed source");
+
+  await gh.account.confirm("U_octocat");
+  await pushed;
+  assert.equal(markRequestsOf(gh).length, 1);
+  assert.deepEqual(sync.syncStatus("o/r#1").pending, []);
+  assert.deepEqual(sync.syncStatus("o/r#1").failed, []);
+});
+
+void test("pushes an identity change drops leave their PR owing a reconciliation, not an upstream-change notice", async (t) => {
+  const gh = unconfirmedWithB(t);
+  await gh.account.ready;
+  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  t.after(() => sync.stop());
+  // As the server does: a second stop from its onChange handler, after the scoped reset.
+  gh.account.onChange(() => sync.stop());
+
+  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(sync.needsReconcile("o/r#1"), false);
+
+  await gh.account.activateIdentity("U_B");
+  await pushed;
+  assert.equal(markRequestsOf(gh).length, 0, "the deferred push is not sent as anyone");
+  assert.equal(sync.needsReconcile("o/r#1"), true);
+  assert.equal(sync.syncStatus("o/r#1").staleSkipped, false);
+  assert.equal(sync.needsReconcile("o/r#2"), false, "a PR with nothing dropped owes nothing");
+
+  // A reconcile that found no writable lease sent nothing: the PR still owes it.
+  await sync.reconcileAfterRefresh("o/r#1", async () => ({ skipped: true }));
+  assert.equal(sync.needsReconcile("o/r#1"), true);
+
+  let ran = 0;
+  await sync.reconcileAfterRefresh("o/r#1", async () => {
+    ran += 1;
+  });
+  assert.equal(ran, 1);
+  assert.equal(sync.needsReconcile("o/r#1"), false);
+});
+
+void test("a sign-out drops deferred pushes without leaving anything owed", async (t) => {
+  const gh = fakeGitHub(t, {
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat", { confirmed: false })],
+    }),
+  });
+  gh.respondAlways(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
+  );
+  await gh.account.ready;
+  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  t.after(() => sync.stop());
+  gh.account.onChange(() => sync.stop());
+
+  const pushed = sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  await new Promise((r) => setTimeout(r, 20));
+  await gh.account.signOut();
+  await pushed;
+  assert.equal(gh.account.state().kind, "signed-out");
+  assert.equal(markRequestsOf(gh).length, 0);
+  assert.equal(
+    sync.needsReconcile("o/r#1"),
+    false,
+    "whoever signs in later gets no bulk push of reading progress",
+  );
+});
+
+void test("a stale skip owed under one identity is not carried to another", async (t) => {
+  const gh = unconfirmedWithB(t);
+  await gh.account.confirm("U_octocat");
+  const sync = createViewedSync({ github: gh.github, scope: gh.scope });
+  t.after(() => sync.stop());
+  await sync.queueViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }], {
+    sessionHeadOid: "old",
+    fetchHeadOid: async () => "new",
+    debounceMs: 0,
+  });
+  assert.equal(sync.needsReconcile("o/r#1"), true);
+  await gh.account.activateIdentity("U_B");
+  assert.equal(sync.needsReconcile("o/r#1"), false);
+});
+
+void test("pushes dropped by an identity change are pushed by the next refresh for the new identity", async (t) => {
+  const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = "10";
+  t.after(() => {
+    if (prevDebounce === undefined) delete process.env.PURR_VIEWED_DEBOUNCE_MS;
+    else process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
+  });
+  const gh = unconfirmedWithB(t);
+  gh.respondAlways(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "a.ts", viewerViewedState: "UNVIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const root = initRepo(t, "viewed-owed-");
+  const base = commitFile(root, "a.ts", "1\n", "base");
+  const head = commitFile(root, "a.ts", "2\n", "head");
+  const commits = [{ oid: head.oid, headline: "head" }];
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits,
+    gh,
+  });
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+
+  const checked = await fetch(`${s.pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "a.ts",
+      commit: "head",
+      reviewed: true,
+      expectedHead: head.oid,
+      mode: "shown",
+    }),
+  });
+  assert.equal(checked.status, 200, await checked.text());
+  const syncStatusNow = async () =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    (await (await fetch(`${s.pr}/sync-status`)).json()) as SyncStatusPayload;
+  for (let i = 0; i < 100 && (await syncStatusNow()).pending.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await syncStatusNow()).pending, ["a.ts"], "waiting, not failed");
+  assert.equal(markRequestsOf(gh).length, 0);
+
+  // Choose another: B becomes the identity; the deferred push is dropped.
+  const activated = await fetch(`${new URL(s.pr).origin}/api/auth/identities/activate`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
+    body: JSON.stringify({ userId: "U_B" }),
+  });
+  assert.equal(activated.status, 200, await activated.text());
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(markRequestsOf(gh).length, 0, "the dropped push is not sent by itself");
+  const generationB = gh.account.generation();
+
+  await s.refresh(head.oid, commits);
+  for (let i = 0; i < 200 && markRequestsOf(gh).length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const marks = markRequestsOf(gh);
+  assert.equal(marks.length, 1, "the refresh pushes the owed mark");
+  assert.equal(marks[0]?.generation, generationB, "pushed as B");
+  assert.equal(gh.account.generation(), generationB);
 });

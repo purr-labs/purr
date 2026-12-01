@@ -42,6 +42,11 @@ import { useUi } from "../store.ts";
 import * as actions from "../actions.ts";
 import { Toolbar } from "./Toolbar.tsx";
 import { iconText } from "../test/iconText.ts";
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
 
 /** Focus opens the shared tooltip primitive instantly (no hover-intent
  * delay), so this reads a trigger's tooltip content without needing fake
@@ -309,7 +314,6 @@ describe("Toolbar", () => {
       source: null,
       host: "github.com",
       login: null,
-      ghAvailable: true,
       credentialStorage: null,
       device: null,
       appAvailable: true,
@@ -1636,7 +1640,6 @@ describe("Sessions dropdown in Toolbar", () => {
         state: "signed-out",
         host: "github.com",
         appAvailable: true,
-        ghAvailable: false,
         legacyImportAvailable: false,
       });
       render(
@@ -1712,5 +1715,29 @@ describe("Toolbar style contracts (migrated from styles.test.ts)", () => {
     );
     expect(authorThreshold).toBeGreaterThan(repoThreshold);
     expect(repoThreshold).toBeGreaterThan(courtThreshold);
+  });
+});
+
+describe("Toolbar acting identity", () => {
+  beforeEach(() => {
+    resetUi();
+    acting.login = null;
+  });
+  afterEach(() => {
+    acting.login = null;
+  });
+
+  it("names the identity on the Review button, with the full login in a tooltip", () => {
+    acting.login = "jane";
+    renderWithData(<Toolbar />);
+    const button = screen.getByRole("button", { name: "Review as @jane" });
+    expect(tooltipTextOf(button)).toContain("Submit review as @jane");
+    expect(button.querySelector("[title]")).toBeNull();
+  });
+
+  it("is plain Review while signed out", () => {
+    renderWithData(<Toolbar />);
+    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+    expect(screen.queryByText(/as @/)).toBeNull();
   });
 });

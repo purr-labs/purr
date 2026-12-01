@@ -5,6 +5,42 @@ import type { AuthPayload } from "@purr/api-types";
 import { SignInOptions } from "./SignInOptions.tsx";
 import { authKey } from "../queries.ts";
 import { getAccountRevision, setAccountRevision } from "../api.ts";
+import { useUi } from "../store.ts";
+
+const jsonResponse = (body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "content-type": "application/json", "x-purr-account": "rev.1" },
+  });
+
+const stubFetch = (accounts: unknown, posts: { url: string; body: unknown }[] = []) => {
+  globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith("/api/auth/gh-accounts")) return Promise.resolve(jsonResponse(accounts));
+    if (url.endsWith("/api/auth/gh") && init?.method === "POST") {
+      posts.push({
+        url,
+        body: JSON.parse(typeof init.body === "string" ? init.body : "{}"),
+      });
+      return Promise.resolve(
+        jsonResponse({
+          revision: "rev.1",
+          state: "signed-in",
+          reason: null,
+          source: "gh",
+          host: "github.com",
+          login: "octocat",
+          credentialStorage: null,
+          device: null,
+          appAvailable: true,
+          identities: [],
+          confirmed: false,
+        }),
+      );
+    }
+    return Promise.resolve(new Response("not found", { status: 404 }));
+  });
+};
 
 describe("SignInOptions", () => {
   let queryClient: QueryClient;
@@ -30,10 +66,11 @@ describe("SignInOptions", () => {
       source: null,
       host: "github.com",
       login: null,
-      ghAvailable: true,
       credentialStorage: null,
       device: null,
       appAvailable: true,
+      identities: [],
+      confirmed: true,
       ...authData,
     };
     queryClient.setQueryData(authKey(), fullAuth);
@@ -63,10 +100,11 @@ describe("SignInOptions", () => {
           source: "app",
           host: "github.com",
           login: "alice",
-          ghAvailable: true,
           credentialStorage: "keychain",
           device: null,
           appAvailable: true,
+          identities: [],
+          confirmed: true,
         };
         return Promise.resolve(
           new Response(JSON.stringify(body), {
@@ -117,10 +155,11 @@ describe("SignInOptions", () => {
           source: null,
           host: "github.com",
           login: null,
-          ghAvailable: true,
           credentialStorage: null,
           device: null,
           appAvailable: true,
+          identities: [],
+          confirmed: true,
         };
         return Promise.resolve(
           new Response(JSON.stringify(body), {
@@ -150,5 +189,107 @@ describe("SignInOptions", () => {
 
     expect(screen.getByRole("alert").textContent).toBe(errorMsg);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("a device sign-in that took another source's place shows the replaced toast", async () => {
+    await setAccountRevision("rev.1");
+    useUi.setState({ toast: null });
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/auth/device") && init?.method === "POST") {
+        return Promise.resolve(
+          jsonResponse({
+            flowId: "flow_1",
+            userCode: "ABCD-1234",
+            verificationUri: "https://github.com/login/device",
+            expiresIn: 900,
+          }),
+        );
+      }
+      if (url.endsWith("/api/auth/gh-accounts")) {
+        return Promise.resolve(jsonResponse({ supported: true, installed: true, accounts: [] }));
+      }
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+    vi.spyOn(window, "open").mockImplementation(() => null);
+    renderOptions();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with GitHub" }));
+    await screen.findByText("ABCD-1234");
+
+    queryClient.setQueryData<AuthPayload>(authKey(), {
+      revision: "rev.1",
+      state: "signed-in",
+      reason: null,
+      source: "app",
+      host: "github.com",
+      login: "octocat",
+      credentialStorage: "keychain",
+      device: { flowId: "flow_1", state: "done", replaced: { source: "gh" } },
+      appAvailable: true,
+      identities: [],
+      confirmed: true,
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().toast?.message).toBe(
+        "@octocat was signed in via GitHub CLI; purr now uses purr's sign-in.",
+      );
+    });
+  });
+
+  describe("GitHub CLI accounts", () => {
+    it("lists gh's accounts and posts the chosen name", async () => {
+      await setAccountRevision("rev.1");
+      const posts: { url: string; body: unknown }[] = [];
+      stubFetch(
+        {
+          supported: true,
+          installed: true,
+          accounts: [
+            { name: "octocat", active: true },
+            { name: "work", active: false },
+          ],
+        },
+        posts,
+      );
+      renderOptions();
+      expect(
+        await screen.findByRole("button", { name: "Use GitHub CLI as @octocat" }),
+      ).toBeDefined();
+      fireEvent.click(screen.getByRole("button", { name: "Use GitHub CLI as @work" }));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]?.body).toEqual({ ghAccount: "work" });
+    });
+
+    it("falls back to one Use GitHub CLI button with no ghAccount when listing is unsupported", async () => {
+      await setAccountRevision("rev.1");
+      const posts: { url: string; body: unknown }[] = [];
+      stubFetch({ supported: false, installed: true, accounts: [] }, posts);
+      renderOptions();
+      fireEvent.click(await screen.findByRole("button", { name: "Use GitHub CLI" }));
+      await waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]?.body).toEqual({});
+    });
+
+    it("offers to install GitHub CLI when gh isn't installed", async () => {
+      await setAccountRevision("rev.1");
+      stubFetch({ supported: true, installed: false, accounts: [] });
+      renderOptions();
+      const link = await screen.findByRole("link", { name: "Install GitHub CLI" });
+      expect(link.getAttribute("href")).toBe("https://cli.github.com");
+      expect(screen.queryByText(/isn't signed in/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Use GitHub CLI/ })).toBeNull();
+    });
+
+    it("says gh isn't signed in when it has no accounts", async () => {
+      await setAccountRevision("rev.1");
+      stubFetch({ supported: true, installed: true, accounts: [] });
+      renderOptions({ host: "ghe.example.com" });
+      expect(
+        await screen.findByText("GitHub CLI isn't signed in for ghe.example.com."),
+      ).toBeDefined();
+      expect(screen.queryByRole("button", { name: /Use GitHub CLI/ })).toBeNull();
+    });
   });
 });

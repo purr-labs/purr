@@ -638,3 +638,35 @@ void test("a completed job reports `full` at once, even with a long read cache",
   // And the reported size is the post-download one, not the warmed read.
   assert.ok((await deepener.state(dir, repo)).bytes > 0);
 });
+
+void test("deepen runs while unconfirmed", async (t) => {
+  const deepenDir = tmpDir(t, "purr-deepen-unconfirmed-");
+  // A gh install from before identities: signed in, its source not yet confirmed.
+  const gh = fakeGitHub(t, { legacyAuto: true });
+  await gh.account.ready;
+  assert.equal(gh.account.state().kind, "signed-in");
+  assert.equal(gh.account.confirmed(), false);
+
+  let spawned = 0;
+  const spawn: DeepenSpawn = () => {
+    spawned++;
+    return { done: Promise.resolve({ status: 0, signal: null, stderr: "" }), kill: () => {} };
+  };
+  const deepener = createDeepener({
+    github: gh.github,
+    scope: createDisposerScope(),
+    spawn,
+    isShallow: () => true,
+    commitsLocal: () => 1,
+    shallowRoots: () => new Set(["root1"]),
+    scale: async () => ({ commits: 10, bytes: 1000 }),
+  });
+  t.after(() => deepener.stopAll());
+
+  void deepener.ensure(deepenDir, "octo/smoke");
+  for (let i = 0; i < 50; i++) {
+    if (spawned > 0) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(spawned > 0, "reading a clone deeper is a read: it does not wait for confirmation");
+});

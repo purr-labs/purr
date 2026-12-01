@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
@@ -88,6 +89,12 @@ import {
   openComposer,
   ScopeContextBanner,
 } from "./DiffPane.tsx";
+
+const acting = vi.hoisted(() => ({ login: null as string | null }));
+vi.mock("../queries/auth.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../queries/auth.ts")>()),
+  useActingLogin: () => acting.login,
+}));
 
 /** A recorded `fetch` call aimed at the review-comments route (edits, deletes,
  * posts) — as opposed to the tab layout's debounced persistence, which also
@@ -5461,5 +5468,58 @@ describe("a line blame lives as long as its row", () => {
       client.clear();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("DiffPane write rows name the identity", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    acting.login = "jane";
+  });
+  afterEach(() => {
+    acting.login = null;
+    vi.unstubAllGlobals();
+  });
+
+  it("the line composer says 'as @jane' once", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openComposer("RIGHT", 7));
+    expect(screen.getAllByText("as @jane")).toHaveLength(1);
+  });
+
+  it("the file composer says 'as @jane' once", () => {
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    act(() => openFileComposer("src/widget.ts"));
+    expect(screen.getAllByText("as @jane")).toHaveLength(1);
+  });
+
+  it("a thread's reply row and its open reply box each say 'as @jane' once", () => {
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ threads: [makeThread({ line: 8, originalLine: 8 })] }),
+    );
+    const actions = document.querySelector<HTMLElement>("[data-thread-actions]")!;
+    expect(within(actions).getAllByText("as @jane")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    const box = document.querySelector<HTMLElement>("[data-reply-box]")!;
+    expect(within(box).getAllByText("as @jane")).toHaveLength(1);
+  });
+
+  it("no composer or reply row has a caption while signed out", () => {
+    acting.login = null;
+    renderDiffPane(
+      DIFF_WITH_CONTEXT,
+      makeReview({ threads: [makeThread({ line: 8, originalLine: 8 })] }),
+    );
+    act(() => openComposer("RIGHT", 7));
+    act(() => openFileComposer("src/widget.ts"));
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    expect(screen.queryByText(/^as @/)).toBeNull();
   });
 });

@@ -3137,9 +3137,16 @@ export const commitDiffFor = async (
  * files whose remote state disagrees are touched, so a re-sync is nearly
  * free. Pushes sequentially — gentleness on gh's rate limit beats latency.
  */
+/**
+ * Pushes reading progress onto the identity's Viewed flags. An explicit call (TUI, `purr
+ * sync`) refuses at once while the identity is unconfirmed; the server's post-refresh
+ * reconciliation passes `waitForConfirmation` and waits instead. `skipped`: no writable
+ * lease ran (signed out, identity changed), so nothing was compared or sent.
+ */
 export const syncViewed = async (
   session: Session,
   deps?: ReviewDeps,
+  opts?: { waitForConfirmation?: boolean },
 ): Promise<SyncViewedResult> => {
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
@@ -3169,8 +3176,10 @@ export const syncViewed = async (
     const cur = account.state();
     const intentOwner =
       cur.kind === "signed-in" ? cur.principal : (account.lastKnownPrincipal() ?? null);
-    const res = await withWriteLease(account, gh, intentOwner, (client) => runWithClient(client));
-    return res ?? { pushed: 0, total: 0 };
+    const res = await withWriteLease(account, gh, intentOwner, (client) => runWithClient(client), {
+      confirmation: opts?.waitForConfirmation === true ? "wait" : "refuse",
+    });
+    return res ?? { pushed: 0, total: 0, skipped: true };
   }
   return await runWithClient(gh);
 };
@@ -3314,6 +3323,9 @@ export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): P
   if (!legacy) return;
 
   const account = deps?.account ? deps.account : session.account;
+  // An unconfirmed credential source posts nothing; the drafts stay local and
+  // migrate on the first open after confirmation, without holding this open.
+  if (account && !account.confirmed()) return;
 
   const runWithClient = async (pinnedGh: GitHub): Promise<void> => {
     try {

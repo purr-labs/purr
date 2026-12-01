@@ -1478,7 +1478,7 @@ void test("background review refresh does not publish an answer that stopped bei
     await gate.reached();
 
     // Account changes while background refresh is in flight
-    fakeGh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    await fakeGh.account.switchUser("token_bob", { id: "U_bob", login: "bob" });
     fakeGh.account.advance(60_000);
     await fakeGh.account.lease();
 

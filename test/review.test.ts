@@ -54,6 +54,9 @@ import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/vie
 import type { DiffFile, LineMapPayload } from "@purr/api-types";
 import { testLedger, testOwners, withLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { ghIdentity } from "./helpers/accountFakes.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { AccountUnconfirmedError } from "../src/githubTransport.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { pollerOf, sessionsOf } from "../src/server.ts";
 import { startPrServer } from "./helpers/prServer.ts";
@@ -2138,7 +2141,7 @@ void test("syncViewed: account switch between remote read and writes sends no wr
 
   const p = syncViewed(session);
   await gate.reached();
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
   gate.release();
@@ -2154,6 +2157,50 @@ void test("syncViewed: account switch between remote read and writes sends no wr
       (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
   );
   assert.equal(mutationReqs.length, 0, "must not push Viewed write under account B");
+});
+
+void test("an explicit syncViewed (TUI, purr sync) refuses at once while the identity is unconfirmed", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t, {
+    settings: createInMemorySettingsStore({
+      mode: { source: "gh" },
+      activeUserId: "U_octocat",
+      identities: [ghIdentity("octocat", { confirmed: false })],
+    }),
+  });
+  await gh.account.ready;
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const hung = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("syncViewed waited for confirmation")), 2000);
+  });
+  t.after(() => clearTimeout(timer));
+  await assert.rejects(Promise.race([syncViewed(session), hung]), (err: unknown) => {
+    assert.ok(err instanceof AccountUnconfirmedError, String(err));
+    assert.match(err.message, /Settings/);
+    return true;
+  });
+  assert.equal(
+    gh.requests().filter((r) => JSON.stringify(r.body ?? "").includes("viewerViewedState")).length,
+    0,
+  );
+});
+
+void test("syncViewed reports skipped when no writable lease ran", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  await gh.account.signOut();
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  assert.deepEqual(await syncViewed(session), { pushed: 0, total: 0, skipped: true });
 });
 
 void test("syncViewed in hidden mode ignores nothingToReview files: a whitespace-only file VIEWED on GitHub is left alone", async (t) => {
@@ -2398,7 +2445,7 @@ void test("migrateLocalDrafts: account switch during initial pending-review read
   const p = migrateLocalDrafts(session);
   await gate.reached();
 
-  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  await gh.account.switchUser("fake-B", { id: "U_B", login: "B" });
   gh.account.advance(60001);
   await gh.account.lease();
 
@@ -2707,7 +2754,7 @@ void test("commits background paging: an account switch mid-drain ends loading a
   assert.equal((await fetch(`${server.pr}/session`)).status, 200);
   await page2Gate.reached();
 
-  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   page2Gate.release();
@@ -2755,7 +2802,7 @@ void test("commits background paging: an account switch during the open hands th
   });
   const opened = fetch(`${server.pr}/session`);
   await reviewGate.reached();
-  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
   reviewGate.release();
@@ -2858,7 +2905,7 @@ void test("commits background paging: an account generation change mid-drain dro
   await page2Gate.reached();
 
   // Switch account generation while page2Gate is held.
-  gh.account.switchTo("token_B", { id: "U_B", login: "bob" });
+  await gh.account.switchUser("token_B", { id: "U_B", login: "bob" });
   gh.account.advance(60_000);
   await gh.account.lease();
 

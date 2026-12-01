@@ -7,9 +7,14 @@ import { basename } from "node:path";
 
 import { describeGitFailure, GitError, RepoMissingError } from "./git.ts";
 import { LocalCopyGoneError } from "./sessions.ts";
-import { AccountChangedError, AuthAccountChangedError, SignedOutError } from "./account/account.ts";
+import {
+  AccountChangedError,
+  AuthAccountChangedError,
+  IdentityMismatchError,
+  SignedOutError,
+} from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
-import { AccountNotWritableError } from "./githubTransport.ts";
+import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
 import {
   describeGitHubFailure,
   GitHubAbortError,
@@ -131,6 +136,13 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   }
   if (error instanceof AccountChangedError) {
     return { message: "account changed", code: "account-changed", status: 409 };
+  }
+  if (error instanceof IdentityMismatchError) {
+    // A source answered for another user than the identity asked for (spec §6); the copy names both.
+    return { message: error.message, error: error.message, code: "identity-mismatch", status: 400 };
+  }
+  if (error instanceof AccountUnconfirmedError) {
+    return { message: "account is not confirmed", code: "account-unconfirmed", status: 409 };
   }
   if (error instanceof AccountNotWritableError) {
     return { message: "account is unverified", code: "account-unverified", status: 409 };

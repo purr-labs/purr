@@ -102,7 +102,7 @@ void describe("poller merge ownership classification and lifecycle resolution", 
     t.mock.timers.tick(1000);
     for (let i = 0; i < 20; i++) await Promise.resolve();
     assert.equal(calls, 1);
-    gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+    await gh.account.switchUser("token_B", { id: "U_B", login: "userB" });
     gh.account.advance(60000);
     await gh.account.lease();
     assert.equal(p.queueTarget(ref), null);

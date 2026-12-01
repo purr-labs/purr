@@ -15,6 +15,7 @@ import {
   adoptionOf,
   pathKindOf,
   resyncAuth,
+  setUnconfirmedWriteHandler,
 } from "./api.ts";
 
 const respond = (
@@ -114,6 +115,82 @@ describe("api transport", () => {
     if (!(error instanceof ApiError)) throw new Error("expected an ApiError");
     expect(error.code).toBe("confirm_changed");
     expect(error.payload).toEqual(body);
+  });
+
+  describe("a write refused for an unconfirmed source", () => {
+    const refusal = (rev: string | null = null): Response =>
+      respond(
+        409,
+        JSON.stringify({ code: "account-unconfirmed" }),
+        rev === null ? {} : { "x-purr-account": rev },
+      );
+
+    let unregister: (() => void) | undefined;
+    afterEach(() => {
+      unregister?.();
+      unregister = undefined;
+    });
+
+    it("asks only for a non-GET, non-auth request", async () => {
+      // A read is never refused for an unconfirmed source, and an auth route's
+      // own refusal must not open the dialog that would post another one.
+      const ask = vi.fn(async () => false);
+      unregister = setUnconfirmedWriteHandler(ask);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => refusal()),
+      );
+      await expect(api("/api/x")).rejects.toBeInstanceOf(ApiError);
+      await expect(send("POST", "/api/auth/confirm", { userId: "1" })).rejects.toBeInstanceOf(
+        ApiError,
+      );
+      expect(ask).not.toHaveBeenCalled();
+
+      await expect(send("POST", "/api/x", {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      expect(ask).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails closed with the refusal when nothing can ask", async () => {
+      const fetchMock = vi.fn(async () => refusal());
+      vi.stubGlobal("fetch", fetchMock);
+      const error = await send("POST", "/api/x", {}).catch((caught: unknown) => caught);
+      if (!(error instanceof ApiError)) throw new Error("expected an ApiError");
+      expect(error.code).toBe("account-unconfirmed");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("discards a refusal for an older account at once, without asking", async () => {
+      // The write left under rev.1, the account changed while it was in
+      // flight, and the refusal carried no revision to discard it by.
+      await setAccountRevision("rev.1");
+      const ask = vi.fn(async () => true);
+      unregister = setUnconfirmedWriteHandler(ask);
+      const response = Promise.withResolvers<Response>();
+      const fetchMock = vi.fn(() => response.promise);
+      vi.stubGlobal("fetch", fetchMock);
+
+      const write = send("POST", "/api/x", {});
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      await setAccountRevision("rev.2");
+      response.resolve(refusal());
+
+      await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
+      expect(ask).not.toHaveBeenCalled();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("discards instead of retrying when the account changed before Keep answered", async () => {
+      await setAccountRevision("rev.1");
+      unregister = setUnconfirmedWriteHandler(async () => {
+        await setAccountRevision("rev.2");
+        return true;
+      });
+      const fetchMock = vi.fn(async () => refusal("rev.1"));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(send("POST", "/api/x", {})).rejects.toBeInstanceOf(DiscardedResponseError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("extracts SnapshotChangedError on 409 snapshot-changed", async () => {
@@ -425,6 +502,9 @@ describe("api transport", () => {
       expect(pathKindOf("/api/auth/token")).toBe("authMutation");
       expect(pathKindOf("/api/auth/gh")).toBe("authMutation");
       expect(pathKindOf("/api/auth/sign-out")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/identities/activate")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/identities/remove")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/confirm")).toBe("authMutation");
       expect(pathKindOf("/api/auth/keychain-retry")).toBe("authMutation");
       expect(pathKindOf("http://localhost/api/auth/keychain-retry")).toBe("authMutation");
       expect(pathKindOf("http://localhost/api/auth/token")).toBe("authMutation");

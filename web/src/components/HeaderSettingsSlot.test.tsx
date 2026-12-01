@@ -17,10 +17,11 @@ const signedOutAuth: AuthPayload = {
   source: null,
   host: "github.com",
   login: null,
-  ghAvailable: false,
   credentialStorage: null,
   device: null,
   appAvailable: false,
+  identities: [],
+  confirmed: true,
 };
 
 describe("HeaderSettingsSlot", () => {

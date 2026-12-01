@@ -95,6 +95,9 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
     "retries reading stored keychain credential; touches no PR state",
   ],
   ["POST /api/auth/sign-out", "signs out account; touches no PR state"],
+  ["POST /api/auth/identities/activate", "switches the active identity; touches no PR state"],
+  ["POST /api/auth/identities/remove", "removes a stored identity; touches no PR state"],
+  ["POST /api/auth/confirm", "confirms the active identity's source; touches no PR state"],
 ];
 
 interface Delegate {
