@@ -31,6 +31,7 @@ import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
 import { boxJson, STACK_ONE_BEHIND, stackBox, stackPin } from "./helpers/mergeRouteFixture.ts";
 import { createScopeResolver, resolverOf } from "../src/scopeResolver.ts";
+import { answerReviews, pullRequest } from "./helpers/multiAccountServer.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 
@@ -42,8 +43,6 @@ const queryOf = (request: FakeRecordedRequest): string => JSON.stringify(request
 /** The session build's PR read (not its status, reviews or commits pages). */
 const isPrRead = (request: FakeRecordedRequest): boolean =>
   /query PurrPullRequest\(/.test(queryOf(request));
-
-const emptyPage = { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] };
 
 /** The poller's status read of the PR at `headOid`, with no checks of its own. */
 const statusAnswer = (headOid: string): string =>
@@ -68,32 +67,6 @@ const statusAnswer = (headOid: string): string =>
     state: "OPEN",
     isDraft: false,
   });
-
-const pullRequest = (fields: Record<string, unknown>): string =>
-  JSON.stringify({ data: { repository: { pullRequest: fields } } });
-
-/** Answers every review read (as whoever asks), so `GET review` composes an empty review. */
-const answerReviews = (gh: FakeGitHub): void => {
-  gh.respondAlways(
-    "viewer{login}",
-    JSON.stringify({
-      data: {
-        viewer: { login: "author" },
-        repository: {
-          pullRequest: { baseRef: null, reviews: emptyPage, timelineItems: { nodes: [] } },
-        },
-      },
-    }),
-  );
-  gh.respondAlways("reviews(states:[PENDING]", pullRequest({ reviews: { nodes: [] } }));
-  gh.respondAlways("reviewThreads(first:50", pullRequest({ reviewThreads: emptyPage }));
-  gh.respondAlways("comments(first:100", pullRequest({ comments: emptyPage }));
-  gh.respondAlways("timelineItems(first:100", pullRequest({ timelineItems: emptyPage }));
-  gh.respondAlways(
-    "viewerViewedState",
-    pullRequest({ files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } }),
-  );
-};
 
 const start = async (t: TestContext, prefix: string, extra: { sessionCache?: boolean } = {}) => {
   const root = initRepo(t, prefix);

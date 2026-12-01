@@ -273,15 +273,28 @@ export const startPrServer = async (
     commits: { oid: string; headline: string }[],
     byRule = false,
   ): void => {
-    gh.respondWhen(
-      "viewer { id login }",
-      JSON.stringify({
-        data: {
-          viewer: { login: "author" },
-          repository: { pullRequest: { reviews: { nodes: [] } } },
-        },
-      }),
-    );
+    // With two or more stored identities each token's own user answers, every time (another
+    // login would be a rename); with one, "author" once, as the single-identity guards record.
+    const stored = gh.account.identities();
+    if (stored.length >= 2) {
+      for (const { userId, login } of stored) {
+        gh.respondAlways(
+          "viewer { id login }",
+          JSON.stringify({ data: { viewer: { id: userId, login } } }),
+          { as: login },
+        );
+      }
+    } else {
+      gh.respondWhen(
+        "viewer { id login }",
+        JSON.stringify({
+          data: {
+            viewer: { login: "author" },
+            repository: { pullRequest: { reviews: { nodes: [] } } },
+          },
+        }),
+      );
+    }
     const statusPayload = rawPrResponse({
       id: "PR_smoke1",
       number: 1,

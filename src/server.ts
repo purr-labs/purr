@@ -94,6 +94,7 @@ import {
   IdentityChangedError,
   IdentitySignedOutError,
   IdentityUnansweredError,
+  keychainRefused,
   type RememberOutcome,
   type SessionIdentity,
   type SignedInSet,
@@ -119,6 +120,7 @@ import {
   AuthAccountChangedError,
   SignedOutError,
   isSamePrincipal,
+  keychainRefusalWarning,
   type Account,
   type Lease,
   type Principal,
@@ -3764,6 +3766,7 @@ const stampAccountRevision = (res: ServerResponse, accountOf: () => Account): vo
 
 interface StoredIdentityStatus {
   userId: string;
+  login: string;
   canAct: boolean;
 }
 
@@ -3772,7 +3775,10 @@ const sameIdentityStatuses = (
   b: readonly StoredIdentityStatus[],
 ): boolean =>
   a.length === b.length &&
-  a.every((entry, i) => entry.userId === b[i]?.userId && entry.canAct === b[i]?.canAct);
+  a.every(
+    (entry, i) =>
+      entry.userId === b[i]?.userId && entry.login === b[i]?.login && entry.canAct === b[i]?.canAct,
+  );
 
 const identitiesPayload = (acct: Account): IdentityPayload[] =>
   acct.identities().map((identity) => ({
@@ -4133,6 +4139,9 @@ export const startServer = async ({
   const identityReach = (): IdentityReachStore => (openedIdentityReach ??= openIdentityReach());
   /** Two or more stored identities can act: the gate before any reach work (spec §12). */
   const multiIdentity = (): boolean => actingCandidates(identities).length >= 2;
+  /** The login `userId` is stored with; null when it is not stored. */
+  const storedLoginOf = (userId: string | null): string | null =>
+    account.identities().find((stored) => stored.userId === userId)?.login ?? null;
   // Built once the server is set up (below); null with `reachRefresh: false`.
   let reachController: ReachController | null = null;
   const router = createRouter({
@@ -7089,11 +7098,12 @@ export const startServer = async ({
   const stopAccountChanges = watchPrincipal(identities.default);
   eachPinnedContext(watchPrincipal);
   const storedIdentityStatuses = (): StoredIdentityStatus[] =>
-    account.identities().map(({ userId }) => ({
+    account.identities().map(({ userId, login }) => ({
       userId,
+      login,
       canAct: identities.canActNow(userId, "not-signed-out"),
     }));
-  // Kept as one last-seen `(userId, canAct)` list because `SettingsStore` has no change
+  // Kept as one last-seen `(userId, login, canAct)` list because `SettingsStore` has no change
   // listener and choices combine stored entries with live pinned accounts.
   let lastIdentityStatuses = storedIdentityStatuses();
   const publishIfIdentitiesChanged = (alreadyPublished?: readonly string[]): boolean => {
@@ -7116,9 +7126,33 @@ export const startServer = async ({
       publishIfIdentitiesChanged(alreadyPublished);
     }),
   );
+  // A stored identity's GitHub login was renamed: the account adopts it (no transition, so
+  // revision, sessions and viewer slices stay) and the status list's `login` tells every bound
+  // PR. Only with two or more identities that can act (spec §12): one identity writes nothing.
+  const followLoginRename = (ctx: IdentityContext): (() => void) => {
+    // Every review read observes the rename again while it is not adopted, so a write that
+    // keeps failing would log once per read: log the first failure until an adoption settles.
+    let failureLogged = false;
+    return ctx.account.onLoginObserved((observed) => {
+      if (!multiIdentity()) return;
+      void ctx.account
+        .adoptLogin(observed)
+        .then((changed) => {
+          failureLogged = false;
+          if (changed) publishIfIdentitiesChanged();
+        })
+        .catch((error: unknown) => {
+          if (failureLogged) return;
+          failureLogged = true;
+          console.error("purr: adopting a renamed GitHub login failed:", error);
+        });
+    });
+  };
+  serverDisposerScope.add(followLoginRename(identities.default));
+  eachPinnedContext(followLoginRename);
   // A pinned identity's account revision moves independently of the default's (keychain retry,
   // sign-in, generation bump); tell every PR tab currently served by it to re-read its acting
-  // answer, and every bound PR when the stored identities' `(userId, canAct)` list changed
+  // answer, and every bound PR when the stored identities' `(userId, login, canAct)` list changed
   // (including when its first load settles signed out). With one identity there are no pinned
   // contexts.
   eachPinnedContext((ctx) => {
@@ -9067,24 +9101,17 @@ export const startServer = async ({
   const authAnswerOfAccounts = (): AuthPayload => {
     const payload = authPayload(account, deviceFlow);
     if (payload.state !== "signed-in" || payload.keychainRetry) return payload;
-    const keychainRefused = identities
+    const refusedLogins = identities
       .live()
       .filter((ctx) => {
         if (ctx === identities.default) return false;
         const state = ctx.account.state();
         return "keychainRetry" in state && state.keychainRetry === true;
       })
-      .map((ctx) => {
-        const userId = ctx.account.storedUserId();
-        return account.identities().find((stored) => stored.userId === userId)?.login ?? null;
-      })
+      .map((ctx) => storedLoginOf(ctx.account.storedUserId()))
       .filter((login): login is string => login !== null);
-    if (keychainRefused.length === 0) return payload;
-    const logins = keychainRefused.map((login) => `@${login}`).join(", ");
-    const warning =
-      process.platform === "darwin"
-        ? `macOS didn't let purr open the saved GitHub sign-in for ${logins}. Choose Try again and pick Always Allow when your Mac asks.`
-        : `The system keychain didn't let purr open the saved GitHub sign-in for ${logins}. Unlock it and choose Try again.`;
+    if (refusedLogins.length === 0) return payload;
+    const warning = keychainRefusalWarning(refusedLogins);
     return {
       ...payload,
       warning: payload.warning ? `${payload.warning} ${warning}` : warning,
@@ -10665,6 +10692,7 @@ export const startServer = async ({
           return sendJson(res, 200, unbound);
         }
         stampAccount = acting.ctx.account;
+        const actingState = acting.ctx.account.state();
         const payload: PrActingPayload = {
           userId: acting.identity.userId,
           login: acting.login,
@@ -10681,6 +10709,15 @@ export const startServer = async ({
             : {}),
           ...(acting.needsAuthorising.length > 0
             ? { needsAuthorising: acting.needsAuthorising }
+            : {}),
+          // The tab's own copy, never the account's `error` (the sign-in screen's, which names
+          // no identity and points at options only that screen has).
+          ...(keychainRefused(acting.ctx)
+            ? {
+                keychainRefused: keychainRefusalWarning([acting.login], {
+                  again: actingState.kind === "signed-out" && actingState.refusedAgain === true,
+                }),
+              }
             : {}),
         };
         return sendJson(res, 200, payload);
@@ -10853,7 +10890,7 @@ export const startServer = async ({
         servedCtx.kind !== "default" &&
         servedCtx.kind.pinned !== identities.default.account.storedUserId() &&
         servedCtx.account.state().kind === "signed-out"
-          ? new IdentitySignedOutError()
+          ? new IdentitySignedOutError(storedLoginOf(servedCtx.kind.pinned))
           : caught;
       if (writeOpContext) {
         writeOpContext.ops.refuse(writeOpContext.id);

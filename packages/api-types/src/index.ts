@@ -2404,6 +2404,15 @@ export interface PrActingPayload {
    * identity or when empty.
    */
   needsAuthorising?: ActingNeedsAuthorisingPayload[];
+  /**
+   * The PR is served by a pinned context (never the default) that the system keychain refused
+   * (signed out, reason "keychain"): the server's tab copy naming the login
+   * (`keychainRefusalWarning`, its again variant after a refused retry), shown beside Try again
+   * (`POST /api/auth/keychain-retry`). Usually that identity is not the default's; it can be, when
+   * the default moved to it after the refusal (the PR's session routes then answer 401). Absent
+   * otherwise; never present with one stored identity.
+   */
+  keychainRefused?: string;
 }
 
 /**

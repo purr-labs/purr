@@ -56,6 +56,7 @@ const MONA = { login: "mona", userId: "U_mona" };
 // GitHub's longest possible login: 39 characters.
 const LONG = { login: "the-octocat-has-a-remarkably-long-login", userId: "U_long" };
 const PR = "octo/smoke#42";
+const PR_77 = "octo/smoke#77";
 // The chip hint already dismissed: the sheets of the scenarios about the chip
 // itself show it without the one-time tip (`tab-identity-hint` shows the tip).
 const NO_CHIP_HINT = ["tab-identity"];
@@ -81,6 +82,26 @@ const LONG_REPO_NAME = `${LONG_OWNER}/${LONG_REPO}`;
 const ACME_REPO = "acme/smoke";
 const ACME_PR = `${ACME_REPO}#42`;
 const NOTICE = "[data-tab-identity-notice]";
+// PR 4c-2a: a refused-again Try again says so in a toast.
+const KEYCHAIN_REFUSED_AGAIN_TOAST = `new Promise((resolve, reject) => {
+  const started = Date.now();
+  const poll = () => {
+    const text = document.querySelector('body > [role="status"]')?.textContent ?? "";
+    if (text.includes("refused again")) return resolve({ toast: text });
+    if (Date.now() - started > 15000) return reject(new Error("no toast: " + text));
+    setTimeout(poll, 50);
+  };
+  poll();
+})`;
+// ...and once the keychain allows it, the PR loads in place as hubot.
+const KEYCHAIN_LOADED_AS_HUBOT = `(() => {
+  if (window.__keychainNoReload !== true) throw new Error("the window reloaded");
+  const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
+  if (chip !== "hubot") throw new Error("the tab moved off hubot: " + chip);
+  if (document.querySelector("[data-open-as-keychain-refused], [data-tab-identity-keychain]"))
+    throw new Error("the refusal is still shown");
+  return { chip };
+})()`;
 const QUESTION = '[role="dialog"][aria-modal="true"]';
 const remember = (n) =>
   `${QUESTION} [role="group"][aria-label="Remember"] [role="radio"]:nth-of-type(${n})`;
@@ -762,6 +783,161 @@ export const scenarios = [
       dismissedHints: NO_CHIP_HINT,
     },
     steps: [["assertOpen", "[data-open-as]"], ["park"], ["shot", "not-found"]],
+  },
+  // PR 4c-2a: hubot signed in through purr's app (`appIdentity`), its
+  // credential refused by the keychain at launch (`keychain: "refuse"`,
+  // `.smoke/run.sh`). A tab that remembers hubot stays on it, open, and offers
+  // Try again: in the error view for a PR with nothing cached (#77, its
+  // session answers identity-signed-out), in the banner for the restored #42
+  // (its session comes from the disk cache). Try again while still refused
+  // says so in a toast and moves nothing; once the keychain allows it, Try
+  // again loads the PR in place, with no reload.
+  {
+    name: "tab-identity-keychain",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT],
+      appIdentity: HUBOT,
+      keychain: "refuse",
+      hiddenPr: 77,
+      restoredTabs: [42, 77],
+      tabActing: { [PR_77]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=octo%2Fsmoke%2F77"`],
+      ["assertOpen", "[data-open-as-keychain-refused]"],
+      [
+        "record",
+        "errorView",
+        `(() => {
+          const row = document.querySelector("[data-open-as]");
+          const actions = [...row.children].map((el) => ({
+            label: el.textContent.trim(),
+            variant: el.getAttribute("data-variant"),
+          }));
+          const expected = JSON.stringify([
+            { label: "Try again", variant: "primary" },
+            { label: "Open as @octocat", variant: "default" },
+          ]);
+          if (JSON.stringify(actions) !== expected) throw new Error("error view actions: " + JSON.stringify(actions));
+          const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
+          if (chip !== "hubot") throw new Error("the tab moved off hubot: " + chip);
+          if (document.querySelector("[data-tab-identity-keychain]")) throw new Error("the banner repeats the refusal");
+          const message = document.querySelector('main[role="alert"]')?.textContent ?? "";
+          if (!message.includes("@hubot is signed out of purr")) throw new Error("message: " + message);
+          return {
+            actions,
+            chip,
+            refusal: document.querySelector("[data-open-as-keychain-refused]").textContent,
+          };
+        })()`,
+      ],
+      ["park"],
+      ["shot", "error-view-refused"],
+      [
+        "eval",
+        `window.__keychainNoReload = true;
+        window.__keychainRetry = JSON.stringify(document.querySelector("[data-identity-keychain-retry]").getBoundingClientRect())`,
+      ],
+      ["clickNoSettle", "[data-identity-keychain-retry]"],
+      ["record", "refusedAgain", KEYCHAIN_REFUSED_AGAIN_TOAST],
+      [
+        "eval",
+        `(() => {
+          const now = JSON.stringify(document.querySelector("[data-identity-keychain-retry]").getBoundingClientRect());
+          if (now !== window.__keychainRetry) throw new Error("Try again moved: " + window.__keychainRetry + " -> " + now);
+        })()`,
+      ],
+      ["shotNoSettle", "refused-again-toast"],
+      ["wait", 3000],
+      ["fakeState", { keychain: "allow" }],
+      ["click", "[data-identity-keychain-retry]"],
+      ["assertOpen", "[data-layout]"],
+      ["record", "loaded", KEYCHAIN_LOADED_AS_HUBOT],
+      ["park"],
+      ["shot", "loaded-after-retry"],
+    ],
+  },
+  {
+    name: "tab-identity-keychain-banner",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT],
+      appIdentity: HUBOT,
+      keychain: "refuse",
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-tab-identity-keychain]"],
+      [
+        "record",
+        "banner",
+        `(() => {
+          const row = document.querySelector("[data-tab-identity-keychain]");
+          const chip = document.querySelector("[data-identity-login]")?.textContent ?? null;
+          if (chip !== "hubot") throw new Error("the tab moved off hubot: " + chip);
+          if (!document.querySelector("[data-layout]")) throw new Error("the PR is not open");
+          window.__keychainBanner = JSON.stringify(row.getBoundingClientRect());
+          return { text: row.textContent, chip };
+        })()`,
+      ],
+      ["park"],
+      ["shot", "banner-refused"],
+      ["eval", `window.__keychainNoReload = true`],
+      ["clickNoSettle", "[data-identity-keychain-retry]"],
+      ["record", "refusedAgain", KEYCHAIN_REFUSED_AGAIN_TOAST],
+      [
+        "eval",
+        `(() => {
+          const now = JSON.stringify(document.querySelector("[data-tab-identity-keychain]").getBoundingClientRect());
+          if (now !== window.__keychainBanner) throw new Error("the banner moved: " + window.__keychainBanner + " -> " + now);
+        })()`,
+      ],
+      ["shotNoSettle", "banner-refused-again-toast"],
+      ["wait", 3000],
+      ["fakeState", { keychain: "allow" }],
+      ["click", "[data-identity-keychain-retry]"],
+      ["assertClosed", "[data-tab-identity-keychain]"],
+      ["assertOpen", "[data-layout]"],
+      ["record", "loaded", KEYCHAIN_LOADED_AS_HUBOT],
+      ["park"],
+      ["shot", "banner-loaded-after-retry"],
+    ],
+  },
+  {
+    // The refusal naming the longest login (39 characters): the restored
+    // #42's banner, then #77's error view.
+    name: "tab-identity-keychain-long",
+    themes: ["github-light", "github-dark"],
+    variants: [
+      variant("purr-light", "light"),
+      variant("purr-dark", "dark"),
+      variant("purr-light", "light", { width: 960 }),
+      variant("purr-dark", "dark", { width: 960 }),
+    ],
+    fixture: {
+      identities: [OCTOCAT],
+      appIdentity: LONG,
+      keychain: "refuse",
+      hiddenPr: 77,
+      restoredTabs: [42, 77],
+      tabActing: { [PR]: LONG.userId, [PR_77]: LONG.userId },
+      dismissedHints: NO_CHIP_HINT,
+    },
+    steps: [
+      ["assertOpen", "[data-tab-identity-keychain]"],
+      ["park"],
+      ["shot", "banner-refused"],
+      ["eval", `location.hash = "#pr=octo%2Fsmoke%2F77"`],
+      ["assertOpen", "[data-open-as-keychain-refused]"],
+      ["park"],
+      ["shot", "error-view-refused"],
+    ],
   },
   // PR 4b (spec §8.1, §8.2): a new tab's guess for each reason, a re-routed
   // tab's notice for each reason, remembered choices and their Forget, and

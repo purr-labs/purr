@@ -61,7 +61,9 @@ const GRAPHQL_OPERATION_RULE = /^(?:(query|mutation)\s+)?([A-Za-z_][A-Za-z0-9_]*
 export type FakeAnswer =
   | string
   | { status: number; body?: string | object; headers?: Record<string, string> }
-  | { reject: "network" | "abort" | "timeout" };
+  | { reject: "network" | "abort" | "timeout" }
+  /** Computed per request: for an answer that depends on who asked (`request.login`). */
+  | ((request: FakeRecordedRequest) => FakeAnswer);
 
 export interface FakeRecordedRequest {
   method: string;
@@ -255,6 +257,8 @@ export type FakeAccount = Account & {
   advance(ms: number): void;
   /** The settings file the account reads and writes. */
   settings: SettingsStore;
+  /** The fingerprint store the account reads and writes (shared with pinned accounts). */
+  fingerprints: FingerprintStore;
   /** Every gh read this account object made, as the gh account it was pinned to (null: unpinned). */
   ghReads: (string | null)[];
   /**
@@ -416,6 +420,7 @@ export const fakeAccount = (opts?: FakeAccountOptions): FakeAccount => {
 
     return Object.assign(account, {
       settings,
+      fingerprints,
       ghReads,
       secretReads: (): Record<string, number> => Object.fromEntries(secretReadCounts),
       now: (): number => currentTime,
@@ -515,7 +520,7 @@ export const createFakeGitHubEngine = ({
           ? Object.fromEntries(Object.entries(request.query).map(([k, v]) => [k, String(v)]))
           : undefined;
 
-        recordedRequests.push({
+        const recorded: FakeRecordedRequest = {
           method: request.method,
           endpoint: request.endpoint,
           path: request.path,
@@ -528,7 +533,8 @@ export const createFakeGitHubEngine = ({
           accountKey: lease.accountKey,
           login,
           authFingerprint,
-        });
+        };
+        recordedRequests.push(recorded);
 
         if (rejectedFingerprints.has(authFingerprint)) {
           return {
@@ -714,6 +720,7 @@ export const createFakeGitHubEngine = ({
         }
 
         // 5. Payload forms
+        while (typeof next === "function") next = next(recorded);
         if (next === undefined) {
           return {
             status: 200,

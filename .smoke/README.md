@@ -7,7 +7,11 @@ Zero-dependency visual regression and behavior driver for purr.
 - `fakeGitHubFetch.ts`: In-process fake GitHub fetch answering GraphQL and REST calls for testing without external network access.
 - `run.sh`: Boots the purr server with a throwaway git repository and isolated state directory.
 - `shots.mjs`: Driver for headless Chrome over raw Chrome DevTools Protocol (CDP), capturing PNG screenshots, behavior logs, and running ImageMagick `compare`.
-- `scenarios.mjs`: Declarative scenarios specifying steps (nav, key, type, click, hover, park, tabTo, focus, wait, settle, shot, assertOpen, assertClosed, assertActive, record, eval, fakeState). `fakeState` merges an object into the fake GitHub's per-run state (`.smoke/run/state.json`, read on every request), so a scenario can change what GitHub answers mid-run.
+- `scenarios.mjs`: Declarative scenarios specifying steps (nav, key, type, click, hover, park, tabTo, focus, wait, settle, shot, assertOpen, assertClosed, assertActive, record, eval, fakeState). `fakeState` merges an object into the fake GitHub's per-run state (`.smoke/run/state.json`, read on every request), so a scenario can change what GitHub answers mid-run. Its `keychain: "refuse" | "allow"` instead creates or removes `.smoke/run/keychain-refused` (see below).
+
+## Multi-identity fixtures
+
+A fixture's `identities` become the stored identities gh holds tokens for (`signedIn: false`: none), `tabActing` the identity each restored tab remembers, and `restoredTabs` (PR numbers, default `[42]`) the restored tabs. A fixture's `appIdentity` (`{ userId, login }`, beside `identities`) is one more stored identity signed in through purr's app: `run.sh` stores it with `source: "app"` and writes `.smoke/run/app-identity.json`; `perf/serve.ts` then keeps its credential (`smoke_app_token_<login>`, an expiry far past any run) in an in-memory keychain, and the fake GitHub answers that token as the identity. While `.smoke/run/keychain-refused` exists (the fixture's `keychain: "refuse"`, or a `fakeState` step) the keychain refuses to read that credential, as a locked or denied system keychain does. Without `appIdentity` no keychain is passed and the server is built exactly as before, so `perf:check` is unaffected.
 
 ## Usage
 

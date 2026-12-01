@@ -288,7 +288,10 @@ export const useSessionErrorEscape = (): void => {
         session.error.code === "org-restricted" ||
         session.error.code === "not-found-or-inaccessible" ||
         session.error.code === "forbidden" ||
-        session.error.code === "local-copy-gone")) ||
+        session.error.code === "local-copy-gone" ||
+        // The tab's pinned identity is signed out (its keychain refused, say):
+        // the tab stays on it and offers Try again or another identity.
+        session.error.code === "identity-signed-out")) ||
     (typeof session.error === "object" &&
       session.error !== null &&
       (("code" in session.error &&

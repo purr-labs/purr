@@ -901,10 +901,21 @@ async function runCapture(options) {
               await session.evaluate(args[0]);
             } else if (op === "fakeState") {
               // Changes the fake GitHub's state mid-scenario (run.sh writes it
-              // per run; the fake reads it on every request).
-              const statePath = path.join(rootDir, ".smoke", "run", "state.json");
-              const current = JSON.parse(fs.readFileSync(statePath, "utf8"));
-              fs.writeFileSync(statePath, JSON.stringify({ ...current, ...args[0] }));
+              // per run; the fake reads it on every request). `keychain:
+              // "refuse" | "allow"` instead creates or removes the flag file
+              // the smoke keychain (perf/serve.ts) refuses an app identity's
+              // credential by.
+              const { keychain, ...rest } = args[0];
+              if (keychain !== undefined) {
+                const flag = path.join(rootDir, ".smoke", "run", "keychain-refused");
+                if (keychain === "refuse") fs.writeFileSync(flag, "");
+                else fs.rmSync(flag, { force: true });
+              }
+              if (Object.keys(rest).length > 0) {
+                const statePath = path.join(rootDir, ".smoke", "run", "state.json");
+                const current = JSON.parse(fs.readFileSync(statePath, "utf8"));
+                fs.writeFileSync(statePath, JSON.stringify({ ...current, ...rest }));
+              }
             } else if (op === "record") {
               const value = await session.evaluate(args[1]);
               extraRecord = { [args[0]]: value };

@@ -22,7 +22,12 @@ import { SignedOutError } from "../src/account/account.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { addEntry, loadOutbox } from "../src/outbox.ts";
 import { identitiesOf, outboxStoreFor, sessionIdentitiesOf, sessionsOf } from "../src/server.ts";
-import { answerBuildAs, eventually } from "./helpers/multiAccountServer.ts";
+import {
+  answerBuildAs,
+  answerReviews,
+  eventually,
+  pullRequest,
+} from "./helpers/multiAccountServer.ts";
 
 const hubot = { login: "hubot", userId: "U_hubot" };
 const asHubot = { userId: hubot.userId };
@@ -39,32 +44,6 @@ const isMutation = (request: FakeRecordedRequest): boolean =>
     : request.method !== "GET" && request.method !== "HEAD";
 
 const emptyPage = { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] };
-
-const pullRequest = (fields: Record<string, unknown>): string =>
-  JSON.stringify({ data: { repository: { pullRequest: fields } } });
-
-/** Answers every review read (as whoever asks), so `GET review` composes an empty review. */
-const answerReviews = (gh: FakeGitHub): void => {
-  gh.respondAlways(
-    "viewer{login}",
-    JSON.stringify({
-      data: {
-        viewer: { login: "author" },
-        repository: {
-          pullRequest: { baseRef: null, reviews: emptyPage, timelineItems: { nodes: [] } },
-        },
-      },
-    }),
-  );
-  gh.respondAlways("reviews(states:[PENDING]", pullRequest({ reviews: { nodes: [] } }));
-  gh.respondAlways("reviewThreads(first:50", pullRequest({ reviewThreads: emptyPage }));
-  gh.respondAlways("comments(first:100", pullRequest({ comments: emptyPage }));
-  gh.respondAlways("timelineItems(first:100", pullRequest({ timelineItems: emptyPage }));
-  gh.respondAlways(
-    "viewerViewedState",
-    pullRequest({ files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } }),
-  );
-};
 
 /** A FILE comment's mutations: the pending review it starts, then its thread. */
 const answerCommentMutations = (gh: FakeGitHub): void => {

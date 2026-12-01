@@ -41,18 +41,26 @@ const emptyPage = { pageInfo: { hasPreviousPage: false, startCursor: null }, nod
 export const pullRequest = (fields: Record<string, unknown>): string =>
   JSON.stringify({ data: { repository: { pullRequest: fields } } });
 
-/** Answers every review read (as whoever asks), so `GET review` composes an empty review. */
-export const answerReviews = (gh: FakeGitHub): void => {
-  gh.respondAlways(
-    "viewer{login}",
-    JSON.stringify({
-      data: {
-        viewer: { login: "author" },
-        repository: {
-          pullRequest: { baseRef: null, reviews: emptyPage, timelineItems: { nodes: [] } },
-        },
+/** A last-review read's answer with no reviews; GitHub says `login` is asking. */
+export const reviewReadAnswer = (login: string): string =>
+  JSON.stringify({
+    data: {
+      viewer: { login },
+      repository: {
+        pullRequest: { baseRef: null, reviews: emptyPage, timelineItems: { nodes: [] } },
       },
-    }),
+    },
+  });
+
+/**
+ * Answers every review read, so `GET review` composes an empty review. While two or more
+ * identities are stored, each read answers its asker's own login (another login would be a
+ * rename), including an identity signed in after this ran; with one, every read answers
+ * "author", as the single-identity guards record.
+ */
+export const answerReviews = (gh: FakeGitHub): void => {
+  gh.respondAlways("viewer{login}", ({ login }) =>
+    reviewReadAnswer(login !== null && gh.account.identities().length >= 2 ? login : "author"),
   );
   gh.respondAlways("reviews(states:[PENDING]", pullRequest({ reviews: { nodes: [] } }));
   gh.respondAlways("reviewThreads(first:50", pullRequest({ reviewThreads: emptyPage }));
@@ -277,7 +285,7 @@ export const answerBuildReadsAs = (
     "viewer { id login }",
     JSON.stringify({
       data: {
-        viewer: { login: "author" },
+        viewer: { login },
         repository: { pullRequest: { reviews: { nodes: [] } } },
       },
     }),

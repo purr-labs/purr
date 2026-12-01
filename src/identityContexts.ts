@@ -97,8 +97,9 @@ export class UnknownIdentityError extends Error {
 
 /** A PR bound to a stored identity that is not the active one, whose account is signed out. */
 export class IdentitySignedOutError extends Error {
-  constructor(message = "This identity is signed out of purr") {
-    super(message);
+  /** `login`: the stored login of the PR's identity, named in the message when known. */
+  constructor(login?: string | null) {
+    super(login ? `@${login} is signed out of purr` : "This identity is signed out of purr");
     this.name = "IdentitySignedOutError";
   }
 }
@@ -382,6 +383,17 @@ export const actingCandidates = (contexts: IdentityContexts): StoredIdentity[] =
     .identities()
     .filter((i) => contexts.canActNow(i.userId, "not-signed-out"));
 
+/**
+ * A live pinned context (never the default) signed out because the keychain refused it. Only
+ * the acting answer and the restore binding ask; Settings and the keychain Try again loop keep
+ * the account's broader `keychainRetry` (it also covers a rotation the keychain would not save).
+ */
+export const keychainRefused = (ctx: IdentityContext): boolean => {
+  if (ctx.kind === "default") return false;
+  const state = ctx.account.state();
+  return state.kind === "signed-out" && state.reason === "keychain";
+};
+
 /** What a PR's tab acts as: its binding, the context serving it, its notice, its choices. */
 export interface ActingAnswer {
   identity: SessionIdentity;
@@ -422,7 +434,8 @@ export interface SessionBindings {
   /**
    * Binds an unbound PR (to `prefer` when usable, else the default identity), re-routes a
    * PR whose user is no longer stored, or an unbound or provisional one meeting an unusable
-   * `prefer` (through routing, spec §7; else to the default identity), migrates a PR whose
+   * `prefer` (through routing, spec §7; else to the default identity; an unbound or `"fallback"`
+   * one naming a pinned identity the keychain refused binds to it instead), migrates a PR whose
    * recorded context no longer serves its user, records the serving context, and returns it.
    * Single-flight per PR.
    * Default identity unknown (storedUserId() null: user not known yet, or nothing stored):
@@ -755,6 +768,11 @@ export const createSessionBindings = (
     // nothing for routing to choose, a provisional binding stays where it is and an unbound
     // one goes to the default identity below. A "routed" binding is not routed again (once
     // per PR per process, spec §11): it stays, concrete, its notice giving routing's reason.
+    // The restore binding: an unbound or "fallback" PR whose preference is a pinned identity the
+    // keychain refused binds to it as a usable one would, with no re-route and no notice. A
+    // refused keychain read is recoverable by Try again, and moving the tab would lose the
+    // identity it remembers (the same shape as routing's second dead winner, bound as is). The
+    // context is the one `usable` just built: no further credential read.
     if (prefer) {
       const before = bound.get(key);
       if (before?.userId === prefer.userId) {
@@ -762,7 +780,16 @@ export const createSessionBindings = (
       } else if (before === undefined || before.provisional) {
         const usable = await contexts.usable(prefer);
         const now = bound.get(key);
-        if (usable && (now === undefined || now.provisional) && now?.userId !== prefer.userId) {
+        const live = usable ? null : contexts.liveFor(prefer);
+        const restore =
+          live !== null &&
+          keychainRefused(live) &&
+          (now === undefined || now.provisional === "fallback");
+        if (
+          (usable || restore) &&
+          (now === undefined || now.provisional) &&
+          now?.userId !== prefer.userId
+        ) {
           if (now !== undefined) leaveRecord(ref);
           clearNotice(ref);
           setBinding(ref, prefer.userId, false);

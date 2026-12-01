@@ -449,6 +449,10 @@ export const actingNeedsAuthorisingOf = (
   ref: PrRefPayload | string,
 ): readonly ActingNeedsAuthorisingPayload[] => actingOf(ref)?.needsAuthorising ?? [];
 
+/** Non-reactive: the server's copy naming the keychain refusal of the PR's pinned identity, if any. */
+export const actingKeychainRefusedOf = (ref: PrRefPayload | string): string | undefined =>
+  actingOf(ref)?.keychainRefused;
+
 /** Non-reactive: the revision the PR was served under before its current one. */
 export const previousPrRevisionOf = (ref: PrRefPayload | string): string | null =>
   actingOf(ref)?.previousRevision ?? null;

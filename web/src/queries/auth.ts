@@ -147,6 +147,12 @@ export const useRefreshIdentityReach = (): {
   };
 };
 
+/**
+ * Keychain Try again (`POST /api/auth/keychain-retry`, the one explicit click
+ * that reads the keychain again). `retry` resolves whether the retry was
+ * answered; a refused-again keychain is an answer, which the auth and acting
+ * answers then name. A failure to post sets `error`.
+ */
 export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const mutation = useAuthMutation(
@@ -155,15 +161,17 @@ export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
   );
   const busy = useInflight(authKeychainRetryKey);
 
-  const retry = async (): Promise<void> => {
+  const retry = async (): Promise<boolean> => {
     setError(null);
     try {
       await runExclusive(authKeychainRetryKey, async () => {
         await mutation.mutateAsync();
         opts?.onSuccess?.();
       });
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to retry keychain access");
+      return false;
     }
   };
 

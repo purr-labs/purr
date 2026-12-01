@@ -63,6 +63,19 @@ const actionNames = (status: HTMLElement): string[] =>
     ),
   ).map((el) => el.getAttribute("aria-label") ?? el.getAttribute("title") ?? el.textContent);
 
+/** The error view's Open as row for `pr`, over a Reload button. */
+const errorView = (pr: typeof fixtureRef) => (
+  <QueryClientProvider client={queryClient}>
+    <OpenAsChoices pr={pr} offer={true}>
+      <button type="button">Reload</button>
+    </OpenAsChoices>
+  </QueryClientProvider>
+);
+
+/** The error view's keychain refusal caption. */
+const refusalCaption = (): string | null | undefined =>
+  document.querySelector("[data-open-as-keychain-refused]")?.textContent;
+
 let uninstall: (() => void) | undefined;
 
 beforeEach(() => {
@@ -638,6 +651,236 @@ describe("TabIdentityNotice and OpenAsChoices", () => {
       expect(useUi.getState().toast?.message).toContain("GitHub is down");
       expect(status.textContent).toBe(before);
       expect(within(status).queryByRole("alert")).toBeNull();
+    });
+  });
+
+  describe("a pinned identity the keychain refused (PR 4c-2a)", () => {
+    const REFUSED =
+      "The system keychain didn't let purr open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
+    const REFUSED_AGAIN =
+      "The system keychain refused again, so purr still can't open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
+    const refused: PrActingPayload = {
+      userId: "u-hubot",
+      login: "hubot",
+      revision: "rev-hubot-out",
+      notice: null,
+      choices: [{ userId: "u-octo", login: "octocat" }],
+      keychainRefused: REFUSED,
+    };
+    const ROW = "[data-tab-identity-keychain]";
+
+    /** Answers keychain-retry with `retry` and every acting GET with `answer`. */
+    const stubRetry = (
+      retry: () => Response,
+      answer: PrActingPayload,
+    ): Array<{ url: string; method: string }> => {
+      const calls: Array<{ url: string; method: string }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          const method = (init?.method ?? "GET").toUpperCase();
+          calls.push({ url, method });
+          if (url === "/api/auth/keychain-retry") return Promise.resolve(retry());
+          if (url === `${PR}/acting` && method === "GET") {
+            return Promise.resolve(json(200, answer, answer.revision));
+          }
+          return Promise.resolve(json(404, { error: "not found" }, null));
+        }),
+      );
+      return calls;
+    };
+    const signedIn = (): Response => json(200, { state: "signed-in", identities: [] }, null);
+
+    it("NoticeBanner shows the refusal with Try again in place of the chip hint", async () => {
+      seedActing(refused);
+      render(notice(false));
+
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(row.getAttribute("role")).toBe("status");
+      expect(row.firstElementChild?.textContent).toBe(REFUSED);
+      expect(within(row).getByRole("button", { name: "Try again" })).toBeTruthy();
+      // In place of the chip hint, which this mount then never shows.
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+      expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
+    });
+
+    it("the refusal row sits above the notice", async () => {
+      seedActing({ ...refused, notice: { reason: "default", from: null } });
+      render(notice(false));
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(row.nextElementSibling?.hasAttribute("data-tab-identity-notice")).toBe(true);
+    });
+
+    it("the error view offering Open as shows the refusal itself, so the banner holds it back", async () => {
+      seedActing(refused);
+      render(notice(true));
+      await act(async () => {
+        await import("./multiIdentityUi.tsx");
+      });
+      expect(document.querySelector(ROW)).toBeNull();
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    });
+
+    it("a refused-again retry makes an acting request and toasts the re-read keychainRefused text without changing the banner height", async () => {
+      useUi.setState({ toast: null });
+      const calls = stubRetry(signedIn, { ...refused, keychainRefused: REFUSED_AGAIN });
+      seedActing(refused);
+      render(notice(false));
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      const before = row.textContent;
+
+      fireEvent.click(within(row).getByRole("button", { name: "Try again" }));
+
+      await waitFor(() => expect(useUi.getState().toast?.message).toBe(REFUSED_AGAIN));
+      expect(calls.filter((call) => call.method === "POST").map((call) => call.url)).toEqual([
+        "/api/auth/keychain-retry",
+      ]);
+      expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
+      // The banner keeps its text (and so its height): the toast says it.
+      expect(document.querySelectorAll(ROW)).toHaveLength(1);
+      expect(row.textContent).toBe(before);
+      expect(within(row).queryByRole("alert")).toBeNull();
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "Try again" }).hasAttribute("disabled"),
+        ).toBe(false),
+      );
+    });
+
+    it("a successful retry does not toast", async () => {
+      useUi.setState({ toast: null });
+      const revived: PrActingPayload = {
+        ...refused,
+        revision: "rev-hubot-in",
+        keychainRefused: undefined,
+      };
+      const calls = stubRetry(signedIn, revived);
+      seedActing(refused);
+      render(notice(false));
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+
+      fireEvent.click(within(row).getByRole("button", { name: "Try again" }));
+
+      await waitFor(() => expect(document.querySelector(ROW)).toBeNull());
+      expect(calls.some((call) => call.url === `${PR}/acting` && call.method === "GET")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(useUi.getState().toast).toBeNull();
+      // Answering the refusal never swaps the banner for the chip hint.
+      expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    });
+
+    it("a retry that fails to post toasts the failure once and leaves the banner as it was", async () => {
+      useUi.setState({ toast: null });
+      const calls = stubRetry(
+        () => json(500, { error: "keychain service crashed" }, null),
+        refused,
+      );
+      seedActing(refused);
+      render(notice(false));
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(ROW);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      const before = row.textContent;
+
+      fireEvent.click(within(row).getByRole("button", { name: "Try again" }));
+
+      await waitFor(() =>
+        expect(useUi.getState().toast?.message).toContain("keychain service crashed"),
+      );
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "Try again" }).hasAttribute("disabled"),
+        ).toBe(false),
+      );
+      // Not also the cached refusal text: a retry that was not answered re-reads nothing.
+      const posted = calls.findIndex((call) => call.method === "POST");
+      expect(
+        calls.slice(posted).some((call) => call.url === `${PR}/acting` && call.method === "GET"),
+      ).toBe(false);
+      expect(useUi.getState().toast?.message).toContain("keychain service crashed");
+      expect(row.textContent).toBe(before);
+    });
+
+    it("the identity-signed-out error view with keychainRefused shows the warning, Try again first, then Open as @octocat", async () => {
+      seedActing(refused);
+      render(
+        <QueryClientProvider client={queryClient}>
+          <OpenAsChoices pr={fixtureRef} offer={true}>
+            <button type="button">Reload</button>
+          </OpenAsChoices>
+        </QueryClientProvider>,
+      );
+      const row = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>("[data-open-as]");
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      expect(document.querySelector("[data-open-as-keychain-refused]")?.textContent).toBe(REFUSED);
+      expect(
+        Array.from(row.children).map((el) => [
+          el.getAttribute("title") ?? el.textContent,
+          el.getAttribute("data-variant"),
+        ]),
+      ).toEqual([
+        ["Try again", "primary"],
+        ["Open as @octocat", "default"],
+      ]);
+    });
+
+    it("the error view of another PR names its own refused identity, not the copy the previous PR showed", async () => {
+      const REFUSED_MONA = REFUSED.replace("@hubot", "@mona");
+      const other = { ...fixtureRef, number: 8 };
+      seedActing(refused);
+      queryClient.setQueryData(actingKey(other), {
+        ...refused,
+        userId: "u-mona",
+        login: "mona",
+        keychainRefused: REFUSED_MONA,
+        previousRevision: null,
+      });
+      const { rerender } = render(errorView(fixtureRef));
+      await waitFor(() => expect(refusalCaption()).toBe(REFUSED));
+
+      rerender(errorView(other));
+
+      await waitFor(() => expect(refusalCaption()).toBe(REFUSED_MONA));
+    });
+
+    it("a refused-again retry in the error view toasts and keeps its caption (Try again stays put)", async () => {
+      useUi.setState({ toast: null });
+      stubRetry(signedIn, { ...refused, keychainRefused: REFUSED_AGAIN });
+      seedActing(refused);
+      render(
+        <QueryClientProvider client={queryClient}>
+          <OpenAsChoices pr={fixtureRef} offer={true}>
+            <button type="button">Reload</button>
+          </OpenAsChoices>
+        </QueryClientProvider>,
+      );
+      const tryAgain = await screen.findByRole("button", { name: "Try again" });
+
+      fireEvent.click(tryAgain);
+
+      await waitFor(() => expect(useUi.getState().toast?.message).toBe(REFUSED_AGAIN));
+      expect(document.querySelector("[data-open-as-keychain-refused]")?.textContent).toBe(REFUSED);
     });
   });
 

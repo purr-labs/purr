@@ -9,7 +9,7 @@ import { build } from "vite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthPayload, PrActingPayload } from "@purr/api-types";
 
-import { DiscardedResponseError, post, resetAccountRevisionForTests } from "./api.ts";
+import { ApiError, DiscardedResponseError, post, resetAccountRevisionForTests } from "./api.ts";
 import { IdentityChip } from "./components/IdentityChip.tsx";
 import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import {
@@ -18,7 +18,7 @@ import {
   setMultiIdentityImporterForTests,
 } from "./components/multiIdentityLazy.tsx";
 import { SettingsIdentities } from "./components/SettingsIdentities.tsx";
-import { OpenAsChoices, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
+import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { actingKey, adoptActing, installPrScope } from "./queries/acting.ts";
 import { authKey, prKey } from "./queries/keys.ts";
@@ -294,6 +294,58 @@ describe("multi-identity UI lazy chunk isolation", () => {
     expect(document.querySelector("[data-open-as-needs-authorising]")).toBeNull();
     expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("with one identity, a session error view mounts nothing from the chunk", async () => {
+    const importer = vi.fn(() => import("./components/multiIdentityUi.tsx"));
+    setMultiIdentityImporterForTests(importer);
+
+    // One identity: no choices and never `keychainRefused` (no pinned context exists).
+    queryClient.setQueryData(
+      actingKey(fixtureRef),
+      adoptActing(fixtureRef, {
+        userId: "u-octo",
+        login: "octocat",
+        revision: "rev-octo",
+        notice: null,
+        choices: [],
+      }),
+    );
+
+    for (const [status, code] of [
+      [409, "identity-signed-out"],
+      [401, "signed-out"],
+      [404, "not-found-or-inaccessible"],
+      [403, "sso-required"],
+    ] as const) {
+      const error = new ApiError("refused", status, code);
+      const view = render(
+        createElement(QueryClientProvider, {
+          client: queryClient,
+          children: [
+            createElement(TabIdentityNotice, { key: "notice", openAsShown: offersOpenAs(error) }),
+            createElement(OpenAsChoices, {
+              key: "open-as",
+              pr: fixtureRef,
+              offer: offersOpenAs(error),
+              children: createElement("button", { type: "button" }, "Try again"),
+            }),
+          ],
+        }),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(importer).toHaveBeenCalledTimes(0);
+      expect(document.querySelector("[data-open-as]")).toBeNull();
+      expect(document.querySelector("[data-open-as-keychain-refused]")).toBeNull();
+      expect(document.querySelector("[data-tab-identity-keychain]")).toBeNull();
+      expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      view.unmount();
+    }
   });
 
   it("prefetches multiIdentityUi.tsx once as soon as an acting answer first carries choices", async () => {

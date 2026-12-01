@@ -288,7 +288,7 @@ void test("any fresh PR read (session build, review read, poller status, routing
     "viewer { id login }",
     JSON.stringify({
       data: {
-        viewer: { login: "author" },
+        viewer: { id: octocat.userId, login: octocat.login },
         repository: { pullRequest: { reviews: { nodes: [] } } },
       },
     }),

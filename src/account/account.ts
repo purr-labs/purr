@@ -53,6 +53,8 @@ export type AccountState =
       reason: "none" | "user" | "rejected" | "keychain" | "mismatch";
       error?: string;
       keychainRetry?: true;
+      /** The last keychain retry was refused again (beside `keychainRetry`); never compared as copy. */
+      refusedAgain?: true;
     }
   | { kind: "unverified"; source: Source }
   | {
@@ -139,6 +141,13 @@ export interface AccountScoped {
   reset(generation: number): void;
 }
 
+/** A login GitHub answered for this account's user under a current lease (a rename). */
+export interface LoginObservation {
+  login: string;
+  userId: string;
+  generation: number;
+}
+
 export interface Account {
   ready: Promise<void>; // first credential load + (if needed) verification attempt done
   host(): HostProfile;
@@ -166,6 +175,25 @@ export interface Account {
     }) => void,
   ): () => void;
   registerScoped(entry: AccountScoped): () => void;
+  /**
+   * GitHub answered `viewer { login }` (and, where the query selects it, `id`) under `lease`.
+   * When the lease is current, the account is signed in, any answered id equals the principal's,
+   * and `login` differs from its principal's or its stored entry's, the listeners hear
+   * `{ login, userId, generation }`. A fresh verification of the token raises the same
+   * observation with GitHub's answer.
+   * A differing login under a current lease is the same user: the token is fixed for the
+   * generation and was verified for this `userId`. Changes nothing.
+   */
+  observeLogin(lease: Lease, viewer: { login: string; id?: string }): void;
+  /** Not `onChange`: a rename keeps the user and the generation; `onChange` runs the transition path. */
+  onLoginObserved(listener: (observed: LoginObservation) => void): () => void;
+  /**
+   * Adopts a renamed login in the step queue under the credential lock, only if the account is
+   * still signed in as `observed.userId` in `observed.generation`: the in-memory principal, the
+   * fingerprint entry of the current token, and the stored entry's `login` (never `ghAccount`).
+   * No generation move, no transition, no scoped reset. True when anything changed.
+   */
+  adoptLogin(observed: LoginObservation): Promise<boolean>;
   identities(): StoredIdentity[];
   /**
    * The user id of the stored identity this account serves: in active mode the stored
@@ -207,15 +235,48 @@ export interface Account {
   retryKeychain(): Promise<void>;
 }
 
-/** `again`: the user's own Try again was refused too. */
+/** A keychain refusal's wording on `platform`: what refused, and what the user does next. */
+const keychainRefusalParts = (
+  platform: NodeJS.Platform,
+  again: boolean,
+): { refused: string; next: string } =>
+  platform === "darwin"
+    ? {
+        refused: again
+          ? "macOS refused again, so purr still can't open"
+          : "macOS didn't let purr open",
+        next: "Choose Try again and pick Always Allow when your Mac asks",
+      }
+    : {
+        refused: again
+          ? "The system keychain refused again, so purr still can't open"
+          : "The system keychain didn't let purr open",
+        next: "Unlock it and choose Try again",
+      };
+
+/** The sign-in screen's copy. `again`: the user's own Try again was refused too. */
 export const keychainRefusalCopy = (
   platform: NodeJS.Platform = process.platform,
   opts?: { again?: boolean },
 ): string => {
-  const again = opts?.again === true;
-  return platform === "darwin"
-    ? `${again ? "macOS refused again, so purr still can't open" : "macOS didn't let purr open"} your saved GitHub sign-in. Choose Try again and pick Always Allow when your Mac asks, or use GitHub CLI below, which doesn't need the keychain.`
-    : `${again ? "The system keychain refused again, so purr still can't open" : "The system keychain didn't let purr open"} your saved GitHub sign-in. Unlock it and choose Try again, or use GitHub CLI below, which doesn't need the keychain.`;
+  const { refused, next } = keychainRefusalParts(platform, opts?.again === true);
+  return `${refused} your saved GitHub sign-in. ${next}, or use GitHub CLI below, which doesn't need the keychain.`;
+};
+
+/**
+ * The copy naming these stored identities' logins (Settings' warning and a tab's
+ * `keychainRefused`); `again`: the variant after a refused retry.
+ */
+export const keychainRefusalWarning = (
+  logins: readonly string[],
+  opts?: { again?: boolean; platform?: NodeJS.Platform },
+): string => {
+  const { refused, next } = keychainRefusalParts(
+    opts?.platform ?? process.platform,
+    opts?.again === true,
+  );
+  const named = logins.map((login) => `@${login}`).join(", ");
+  return `${refused} the saved GitHub sign-in for ${named}. ${next}.`;
 };
 
 function authorizeUrl(token: string, profile: HostProfile, url: string): string | null {
@@ -383,6 +444,8 @@ export const createAccount = (deps: {
   const listeners = new Set<
     (c: { previous: Principal | null; next: Principal | null; generation: number }) => void
   >();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: login rename listeners
+  const loginListeners = new Set<(observed: LoginObservation) => void>();
   let writableWaiters: { resolve: () => void; reject: (err: Error) => void }[] = [];
   let confirmWaiters: {
     principal: Principal | null;
@@ -935,7 +998,11 @@ export const createAccount = (deps: {
         return;
       }
       transition({ kind: "signed-in", source, principal }, token);
+      const signedIn = currentGeneration;
       await settleLegacy();
+      // GitHub's answer is the current login: a stored entry still naming the old one (renamed
+      // while purr was closed, or while the keychain refused it) is a rename, as on a read.
+      announceLogin({ login: principal.login, userId: principal.userId, generation: signedIn });
     } catch (err: unknown) {
       // C1 check after await
       if (currentToken !== token || currentGeneration !== gen) {
@@ -1921,6 +1988,75 @@ export const createAccount = (deps: {
     return principal;
   }
 
+  /**
+   * Still signed in as `observed.userId` in `observed.generation`, and the principal or the
+   * stored entry names another login. The stored entry alone differs after a fresh
+   * verification: the principal is built from GitHub's answer, the entry keeps the old login.
+   */
+  function renameApplies(observed: LoginObservation): boolean {
+    if (
+      state.kind !== "signed-in" ||
+      currentGeneration !== observed.generation ||
+      state.principal.userId !== observed.userId
+    ) {
+      return false;
+    }
+    if (state.principal.login !== observed.login) return true;
+    const entry = settingsStore.get().identities?.find((i) => i.userId === observed.userId);
+    return entry !== undefined && entry.login !== observed.login;
+  }
+
+  function observeLogin(lease: Lease, viewer: { login: string; id?: string }): void {
+    if (!isCurrent(lease) || state.kind !== "signed-in") return;
+    const { principal } = state;
+    if (lease.principal?.userId !== principal.userId) return;
+    if (viewer.id !== undefined && viewer.id !== principal.userId) return;
+    if (viewer.login === "") return;
+    announceLogin({ login: viewer.login, userId: principal.userId, generation: lease.generation });
+  }
+
+  /** Tells the login listeners about `observed` when it is a rename (`renameApplies`). */
+  function announceLogin(observed: LoginObservation): void {
+    if (!renameApplies(observed)) return;
+    // Called inside a GitHub read: a listener that throws must not fail that read.
+    for (const listener of loginListeners) {
+      try {
+        listener(observed);
+      } catch (error) {
+        console.error("purr: a login observation listener threw:", error);
+      }
+    }
+  }
+
+  async function adoptLogin(observed: LoginObservation): Promise<boolean> {
+    return await enqueueStep(async () => {
+      if (!renameApplies(observed)) return false;
+      let adopted = false;
+      await secretStore.exclusive(async () => {
+        // Checked again under the lock: a transition need not wait for the step queue.
+        if (!renameApplies(observed) || state.kind !== "signed-in") return;
+        const saved = settingsStore.get();
+        const entry = saved.identities?.find((i) => i.userId === observed.userId);
+        if (entry !== undefined && entry.login !== observed.login) {
+          settingsStore.set(upsertIdentity(saved, { ...entry, login: observed.login }).data);
+        }
+        const principal: Principal = { ...state.principal, login: observed.login };
+        if (currentToken !== null) {
+          try {
+            deps.fingerprints.set(fingerprint(currentToken), principal);
+          } catch {
+            // persistence failure is non-fatal; the next relaunch reads the old login
+          }
+        }
+        state = { ...state, principal };
+        lastPrincipal = principal;
+        lastKnown = principal;
+        adopted = true;
+      });
+      return adopted;
+    });
+  }
+
   /** Edits the settings file under the cross-process credential lock. */
   async function persistSettings(
     edit: (saved: AccountSettingsData) => AccountSettingsData,
@@ -2166,7 +2302,7 @@ export const createAccount = (deps: {
       if (state.kind === "signed-out" && state.reason === "keychain") {
         return {
           ...state,
-          ...(refusedAgain ? { error: refusedAgainCopy } : {}),
+          ...(refusedAgain ? { error: refusedAgainCopy, refusedAgain: true as const } : {}),
           keychainRetry: true,
         };
       }
@@ -2283,6 +2419,14 @@ export const createAccount = (deps: {
         listeners.delete(listener);
       };
     },
+    observeLogin,
+    onLoginObserved(listener: (observed: LoginObservation) => void): () => void {
+      loginListeners.add(listener);
+      return () => {
+        loginListeners.delete(listener);
+      };
+    },
+    adoptLogin,
     registerScoped(entry: AccountScoped): () => void {
       scopedEntries.add(entry);
       return () => {

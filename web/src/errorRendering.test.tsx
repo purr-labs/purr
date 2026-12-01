@@ -278,6 +278,102 @@ describe("Error rendering on web error surfaces", () => {
     }
   });
 
+  it("a session answering identity-signed-out is not escaped: the tab stays open", async () => {
+    renderAppWithError(409, {
+      code: "identity-signed-out",
+      message: "@hubot is signed out of purr",
+      error: "@hubot is signed out of purr",
+    });
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not open octo/sec#1");
+      expect(alert.textContent).toContain("@hubot is signed out of purr");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(useUi.getState().tabs).toEqual([prRef]);
+    expect(useUi.getState().pr).toEqual(prRef);
+  });
+
+  describe("a tab whose pinned identity the keychain refused (PR 4c-2a)", () => {
+    const REFUSED =
+      "The system keychain didn't let purr open the saved GitHub sign-in for @hubot. Unlock it and choose Try again.";
+    const refusedActing: PrActingPayload = {
+      userId: "u-hubot",
+      login: "hubot",
+      revision: "rev-hubot-out",
+      notice: null,
+      choices: [{ userId: "u-octo", login: "octocat" }],
+      keychainRefused: REFUSED,
+    };
+    const posts = (): string[] =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([, init]) => (init?.method ?? "GET").toUpperCase() === "POST")
+        .map(([input]) => toUrlString(input));
+
+    it("the identity-signed-out error view with keychainRefused shows the warning, Try again (posts /api/auth/keychain-retry) and Open as @octocat", async () => {
+      const uninstall = installPrScope();
+      try {
+        renderAppWithError(
+          409,
+          {
+            code: "identity-signed-out",
+            message: "@hubot is signed out of purr",
+            error: "@hubot is signed out of purr",
+          },
+          refusedActing,
+        );
+
+        const row = await waitFor(() => {
+          const found = document.querySelector<HTMLElement>("[data-open-as]");
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        expect(document.querySelector("[data-open-as-keychain-refused]")?.textContent).toBe(
+          REFUSED,
+        );
+        expect(within(row).getByRole("button", { name: "Open as @octocat" })).toBeDefined();
+        // One Try again: the keychain's (the session's own would only meet the refusal again).
+        const tryAgain = screen.getAllByRole("button", { name: "Try again" });
+        expect(tryAgain).toHaveLength(1);
+        expect(row.contains(tryAgain[0]!)).toBe(true);
+        // The error view says it; the banner does not repeat it.
+        expect(document.querySelector("[data-tab-identity-keychain]")).toBeNull();
+        expect(useUi.getState().tabs).toEqual([prRef]);
+
+        act(() => tryAgain[0]!.click());
+        await waitFor(() => expect(posts()).toContain("/api/auth/keychain-retry"));
+      } finally {
+        uninstall();
+      }
+    });
+
+    it("a 401 session error under a keychain-refused acting answer still offers the keychain's Try again (in the banner)", async () => {
+      const uninstall = installPrScope();
+      try {
+        renderAppWithError(
+          401,
+          { code: "signed-out", message: "Not signed in", error: "Not signed in" },
+          refusedActing,
+        );
+
+        const row = await waitFor(() => {
+          const found = document.querySelector<HTMLElement>("[data-tab-identity-keychain]");
+          expect(found).not.toBeNull();
+          return found!;
+        });
+        expect(row.textContent).toContain(REFUSED);
+        expect(useUi.getState().tabs).toEqual([prRef]);
+
+        act(() => within(row).getByRole("button", { name: "Try again" }).click());
+        await waitFor(() => expect(posts()).toContain("/api/auth/keychain-retry"));
+      } finally {
+        uninstall();
+      }
+    });
+  });
+
   it("PR open renders not-found-or-inaccessible copy without login when no login is known", async () => {
     renderAppWithError(404, {
       code: "not-found-or-inaccessible",

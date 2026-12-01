@@ -353,13 +353,19 @@ function buildMergeBox(
 
 /**
  * Who a bearer token belongs to: octocat's own token, or (multi-identity
- * scenarios) `smoke_token_<login>` of a fixture identity gh holds a token for.
+ * scenarios) `smoke_token_<login>` of a fixture identity gh holds a token for,
+ * or `smoke_app_token_<login>` of the fixture's `appIdentity` (the credential
+ * perf/serve.ts keeps in its smoke keychain).
  */
 const viewerOf = (
   st: Record<string, any>,
   auth: string | null,
 ): { id: string; login: string } | null => {
   if (auth === "Bearer smoke_token_octocat") return { id: "U_octocat", login: "octocat" };
+  const app: { userId: string; login: string } | undefined = st.appIdentity;
+  if (app && auth === `Bearer smoke_app_token_${app.login}`) {
+    return { id: app.userId, login: app.login };
+  }
   const identities: { login: string; userId: string; signedIn?: boolean }[] = Array.isArray(
     st.identities,
   )

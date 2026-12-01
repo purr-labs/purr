@@ -2391,6 +2391,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       try {
         const lease = await getLease();
         const viewer = await getViewer(lease);
+        // `getViewer` stands the login in for an unanswered id, which then matches no user.
+        account.observeLogin(lease, { login: viewer.login, id: viewer.id });
         return viewer.login;
       } catch {
         return null;
@@ -4575,6 +4577,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         number,
       });
       const login = page.data.viewer.login;
+      account.observeLogin(lease, { login });
       const nodes = page.data.repository.pullRequest.reviews.nodes;
       let review = newestViewerReview(nodes);
       if (!review && nodes.length >= VIEWER_REVIEWS_PAGE) {

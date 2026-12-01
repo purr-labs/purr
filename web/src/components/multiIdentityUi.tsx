@@ -36,6 +36,11 @@
 //   URL made here) with "Check again" (`useRefreshIdentityReach`). The PR
 //   error view offers "Authorize @x" before that candidate's "Open as @x",
 //   with no Check again: Open as @x is the check.
+// - Keychain refusal (PR 4c-2a): a tab whose pinned identity the keychain
+//   refused (`acting.keychainRefused`, the server's copy) gets
+//   `KeychainRefusedActions` ("Try again", `useKeychainRetry`): in a row of its
+//   own above the notice banner, in place of the chip hint, or in the PR
+//   error view before "Open as @x" when that view offers it.
 // - Failure reporting (`onFailure`) is injected by the thin wrappers in
 //   `App-*.js` rather than importing `../actions.ts` here, avoiding the
 //   `actions.ts` dependency edge and the ~446 kB shared chunk Rolldown would
@@ -86,12 +91,14 @@ import {
 import { DISCOVERY_HINTS, shouldShowTabIdentityHint } from "../lib/discovery.ts";
 import { useDismissible } from "../lib/dismissStack.ts";
 import { isMacDesktopShell } from "../lib/shell.ts";
-import { useRefreshIdentityReach } from "../queries/auth.ts";
+import { useKeychainRetry, useRefreshIdentityReach } from "../queries/auth.ts";
 import {
+  actingKeychainRefusedOf,
   actingNeedsAuthorisingOf,
   actingSwitchKey,
   hasIdentityChoices,
   pendingWritesFilter,
+  rereadActing,
   type ActingWithChoices,
   useActing,
   useForgetRemembered,
@@ -757,7 +764,8 @@ const NeedsAuthorisingActions = ({
               size="sm"
               variant="ghost"
               disabled={busyUserId !== null}
-              title={label}
+              // The full login where the label may truncate it; "Check again" says it all.
+              title={entries.length > 1 ? label : undefined}
               aria-label={busy ? undefined : label}
               data-identity-check-again=""
               onClick={() => void check(entry.userId)}
@@ -783,6 +791,76 @@ const NeedsAuthorisingActions = ({
         );
       })}
     </>
+  );
+};
+
+/**
+ * The keychain refusal's copy as first shown, kept while the keychain still
+ * refuses; null once it no longer does. A refused retry's answer words it
+ * again, longer, which could re-wrap the banner (moving the diff under the
+ * reader) or the error view (moving Try again under the pointer); the retry's
+ * toast says it instead.
+ */
+const useRefusalAsShown = (refusal: string | undefined): string | null => {
+  const [shown, setShown] = useState<string | null>(null);
+  const next = refusal === undefined ? null : (shown ?? refusal);
+  if (next !== shown) setShown(next);
+  return next;
+};
+
+/**
+ * "Try again" for the keychain refusal of the PR's pinned identity
+ * (`useKeychainRetry`; "Trying…"), beside the server's copy naming it
+ * (`acting.keychainRefused`): the banner's refusal row and the PR error view.
+ * Once the retry is answered it forces a re-read of the acting answers
+ * (`rereadActing`, `refetchType: "all"`; a `fetchQuery` would answer from the
+ * cache, whose `staleTime` is infinite), then asks the re-read answer itself
+ * (`actingKeychainRefusedOf`), not its props, which reach it a render later.
+ * Still refused says so in a toast with that answer's copy (its again
+ * variant), as a retry that could not be posted does with its error: a line
+ * in the banner would change its height and move the diff under the reader.
+ * A retry that lands needs nothing here: the pinned identity's revision
+ * moves, `pr-acting` re-reads acting, and `adoptActing` resets the PR.
+ */
+const KeychainRefusedActions = ({
+  pr,
+  size,
+  variant,
+}: {
+  pr: PrRefPayload;
+  size: ButtonSize;
+  variant: ButtonVariant;
+}): ReactNode => {
+  const { retry, busy, error } = useKeychainRetry();
+  // The retry and the re-read after it: one press, one busy span.
+  const [trying, setTrying] = useState(false);
+  useEffect(() => {
+    if (error !== null) toast(`Couldn't try again: ${error}`);
+  }, [error]);
+  const tryAgain = async (): Promise<void> => {
+    setTrying(true);
+    try {
+      if (!(await retry())) return;
+      await rereadActing();
+      const still = actingKeychainRefusedOf(pr);
+      if (still !== undefined) toast(still);
+    } finally {
+      setTrying(false);
+    }
+  };
+  // `busy` also covers a retry started elsewhere (Settings): one at a time.
+  const shown = trying || busy;
+  return (
+    <Button
+      size={size}
+      variant={variant}
+      disabled={shown}
+      aria-label={shown ? undefined : "Try again"}
+      data-identity-keychain-retry=""
+      onClick={() => void tryAgain()}
+    >
+      <ButtonProgress busy={shown} idleLabel="Try again" busyLabel="Trying…" />
+    </Button>
   );
 };
 
@@ -916,10 +994,14 @@ export const NoticeBanner = ({
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const withChoices = hasIdentityChoices(acting) ? acting : null;
+  const refusal = withChoices?.keychainRefused;
+  const shownRefusal = useRefusalAsShown(refusal);
   // Another identity offered in place (this notice, the error view's "Open
-  // as") holds the chip hint back for the rest of this mount: answering the
-  // offer must not swap its banner, or the error view, for the tip.
-  const offering = withChoices !== null && (withChoices.notice !== null || openAsShown);
+  // as", Try again for a refused keychain) holds the chip hint back for the
+  // rest of this mount: answering the offer must not swap its banner, or the
+  // error view, for the tip.
+  const offering =
+    withChoices !== null && (withChoices.notice !== null || openAsShown || refusal !== undefined);
   const [offered, setOffered] = useState(false);
   if (offering && !offered) setOffered(true);
   // Once on screen the hint stays until its own dismiss button or the next
@@ -961,7 +1043,19 @@ export const NoticeBanner = ({
       </div>
     );
   }
-  if (withChoices.notice === null) return null;
+  // An error view offering "Open as" names the refusal itself, beside its Try again.
+  const refusalRow =
+    shownRefusal === null || openAsShown ? null : (
+      <div role="status" data-tab-identity-keychain="" className={identityBannerClass}>
+        <Text as="span" size="caption">
+          {shownRefusal}
+        </Text>
+        <div className={identityBannerActionsClass}>
+          <KeychainRefusedActions pr={pr} size="sm" variant="default" />
+        </div>
+      </div>
+    );
+  if (withChoices.notice === null) return refusalRow;
 
   const { userId, login, notice, choices } = withChoices;
   // Candidates the server names as needing SAML authorising for the PR's owner.
@@ -975,56 +1069,59 @@ export const NoticeBanner = ({
   );
 
   return (
-    <div role="status" data-tab-identity-notice="" className={identityBannerClass}>
-      <Text as="span" size="caption">
-        <IdentityNoticeText pr={pr} acting={withChoices} notice={notice} />
-        <NeedsAuthorisingText entries={needsAuthorising} />
-      </Text>
-      <div className={identityBannerActionsClass}>
-        <Button
-          size="sm"
-          disabled={busyUserId !== null}
-          title={keepLabel}
-          aria-label={keepBusy ? undefined : keepLabel}
-          onClick={() => choose(userId)}
-        >
-          <ButtonProgress
-            busy={keepBusy}
-            idleLabel={
-              <span>
-                Keep{" "}
-                <span data-identity-label-login="" className={identityLabelLoginClass}>
-                  @{login}
-                </span>
-              </span>
-            }
-            busyLabel="Keeping…"
-          />
-        </Button>
-        {/* A candidate that needs authorizing takes Always use's place: the
-            row stays Keep, Switch to, Authorize, Check again. */}
-        {notice.reason !== "remembered" && scopes.length > 0 && needsAuthorising.length === 0 && (
-          <AlwaysUseAction
-            pr={pr}
-            scopes={scopes}
-            busy={keeping && choosing.remember !== undefined}
+    <>
+      {refusalRow}
+      <div role="status" data-tab-identity-notice="" className={identityBannerClass}>
+        <Text as="span" size="caption">
+          <IdentityNoticeText pr={pr} acting={withChoices} notice={notice} />
+          <NeedsAuthorisingText entries={needsAuthorising} />
+        </Text>
+        <div className={identityBannerActionsClass}>
+          <Button
+            size="sm"
             disabled={busyUserId !== null}
-            onChoose={(scope) => choose(userId, scope)}
+            title={keepLabel}
+            aria-label={keepBusy ? undefined : keepLabel}
+            onClick={() => choose(userId)}
+          >
+            <ButtonProgress
+              busy={keepBusy}
+              idleLabel={
+                <span>
+                  Keep{" "}
+                  <span data-identity-label-login="" className={identityLabelLoginClass}>
+                    @{login}
+                  </span>
+                </span>
+              }
+              busyLabel="Keeping…"
+            />
+          </Button>
+          {/* A candidate that needs authorizing takes Always use's place: the
+              row stays Keep, Switch to, Authorize, Check again. */}
+          {notice.reason !== "remembered" && scopes.length > 0 && needsAuthorising.length === 0 && (
+            <AlwaysUseAction
+              pr={pr}
+              scopes={scopes}
+              busy={keeping && choosing.remember !== undefined}
+              disabled={busyUserId !== null}
+              onChoose={(scope) => choose(userId, scope)}
+            />
+          )}
+          <SwitchIdentityAction
+            choices={choices}
+            busyUserId={keeping ? null : busyUserId}
+            disabled={keeping}
+            size="sm"
+            variant="ghost"
+            onChoose={(choice) => choose(choice)}
           />
-        )}
-        <SwitchIdentityAction
-          choices={choices}
-          busyUserId={keeping ? null : busyUserId}
-          disabled={keeping}
-          size="sm"
-          variant="ghost"
-          onChoose={(choice) => choose(choice)}
-        />
-        {needsAuthorising.length > 0 && (
-          <NeedsAuthorisingActions pr={pr} entries={needsAuthorising} />
-        )}
+          {needsAuthorising.length > 0 && (
+            <NeedsAuthorisingActions pr={pr} entries={needsAuthorising} />
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -1050,6 +1147,11 @@ export const OpenAsChoicesInner = ({
     "Couldn't open this PR as another identity",
     onFailure,
   );
+  // The tab's pinned identity is signed out because its keychain refused:
+  // Try again leads (the copy names it), and takes the place of the view's
+  // own Try again (`children`), which would only meet the refusal again.
+  const refusal = useRefusalAsShown(acting?.keychainRefused);
+  const refused = refusal !== null;
   const choices = acting?.choices ?? [];
   // The server lists `needsAuthorising` only beside choices.
   if (choices.length === 0) return children;
@@ -1087,7 +1189,10 @@ export const OpenAsChoicesInner = ({
   // (not primary: it opens only once the org is authorized).
   const actions = (
     <Flex align="center" justify="center" wrap="wrap" css={{ gap: "4" }} data-open-as="">
-      {choices.filter((choice) => !needing.has(choice.userId)).map((c) => openAs(c, "primary"))}
+      {refused && <KeychainRefusedActions pr={pr} size="md" variant="primary" />}
+      {choices
+        .filter((choice) => !needing.has(choice.userId))
+        .map((c) => openAs(c, refused ? "default" : "primary"))}
       {needsAuthorising.map((entry) => {
         const choice = choices.find((c) => c.userId === entry.userId);
         return (
@@ -1097,15 +1202,22 @@ export const OpenAsChoicesInner = ({
           </Fragment>
         );
       })}
-      {children}
+      {!refused && children}
     </Flex>
   );
-  if (needsAuthorising.length === 0) return actions;
+  if (needsAuthorising.length === 0 && !refused) return actions;
   return (
     <Stack gap="4" align="center">
-      <Text as="p" size="caption" tone="muted" data-open-as-needs-authorising="">
-        <NeedsAuthorisingText entries={needsAuthorising} />
-      </Text>
+      {refused && (
+        <Text as="p" size="caption" tone="muted" data-open-as-keychain-refused="">
+          {refusal}
+        </Text>
+      )}
+      {needsAuthorising.length > 0 && (
+        <Text as="p" size="caption" tone="muted" data-open-as-needs-authorising="">
+          <NeedsAuthorisingText entries={needsAuthorising} />
+        </Text>
+      )}
       {actions}
     </Stack>
   );

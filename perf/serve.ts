@@ -4,7 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { createFakeFetch } from "../.smoke/fakeGitHubFetch.ts";
+import { serializeCredential } from "../src/account/account.ts";
 import { fileFingerprintStore } from "../src/account/fingerprints.ts";
+import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { createGitHubContext } from "../src/github.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 
@@ -59,6 +61,56 @@ const smokeIdentities: { login: string; token: string | null }[] | null = fs.exi
   ? JSON.parse(fs.readFileSync(identitiesFile, "utf8"))
   : null;
 
+// Smoke scenarios with an `appIdentity` only (`.smoke/run.sh` writes the
+// file): a stored identity signed in through purr's app, whose credential lives
+// in this in-memory keychain with an expiry far past any run (no refresh).
+// While `keychain-refused` exists beside it the keychain refuses to read that
+// credential, as a locked or denied system keychain does. Without the file no
+// keychain is passed, and the server is built exactly as before.
+const appIdentityFile = path.join(resolvedDir, "app-identity.json");
+const appIdentity: { userId: string; login: string } | null = fs.existsSync(appIdentityFile)
+  ? JSON.parse(fs.readFileSync(appIdentityFile, "utf8"))
+  : null;
+
+const smokeKeychain = (app: { userId: string; login: string }): SecretStore => {
+  const refusedFlag = path.join(resolvedDir, "keychain-refused");
+  const appKey = `github.com:${app.userId}`;
+  const data = new Map<string, string>([
+    [
+      appKey,
+      serializeCredential({
+        accessToken: `smoke_app_token_${app.login}`,
+        expiresAt: Date.UTC(2100, 0, 1),
+      }),
+    ],
+  ]);
+  let queue: Promise<void> = Promise.resolve();
+  return {
+    kind: "keychain",
+    async get(name) {
+      if (name === appKey && fs.existsSync(refusedFlag)) {
+        throw new SecretStoreError("The smoke keychain refused (keychain-refused)");
+      }
+      return data.get(name) ?? null;
+    },
+    async set(name, value) {
+      data.set(name, value);
+    },
+    async delete(name) {
+      data.delete(name);
+    },
+    exclusive(fn) {
+      const next = queue.then(fn, fn);
+      queue = next.then(
+        () => {},
+        () => {},
+      );
+      return next;
+    },
+    allowAgain() {},
+  };
+};
+
 const context = createGitHubContext({
   host: "github.com",
   readGhToken: smokeIdentities
@@ -80,6 +132,7 @@ const context = createGitHubContext({
     : {}),
   fetch: createFakeFetch(resolvedDir),
   ...(fingerprints ? { fingerprints } : {}),
+  ...(appIdentity ? { secrets: smokeKeychain(appIdentity) } : {}),
 });
 
 await context.account.ready;

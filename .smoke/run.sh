@@ -110,6 +110,11 @@ fs.writeFileSync(process.argv[1], JSON.stringify({
 # active one; `signedIn: false` is an identity gh holds no token for) become the
 # stored identities, their fingerprints and gh's tokens (identities.json, read by
 # perf/serve.ts); its `tabActing` is the identity each restored tab remembers.
+# A fixture's `appIdentity` ({ userId, login }, beside `identities`) is one more
+# stored identity signed in through purr's app (`source: "app"`): its credential
+# lives in the keychain perf/serve.ts fakes (app-identity.json), which refuses
+# to read it while `$SMOKE/keychain-refused` exists (`keychain: "refuse"` here,
+# or a `fakeState` step `{ keychain: "refuse" | "allow" }` mid-scenario).
 # Without them nothing here runs, and single-identity scenarios are unchanged.
 bun -e '
 const fs = require("node:fs");
@@ -120,30 +125,45 @@ const overrides = JSON.parse(raw || "{}");
 const identities = overrides.identities;
 if (!Array.isArray(identities) || identities.length === 0) process.exit(0);
 const tokenOf = (identity) => (identity.signedIn === false ? null : `smoke_token_${identity.login}`);
+const app = overrides.appIdentity ?? null;
 const state = path.join(smoke, "state");
 const fingerprints = {};
+const known = (token, identity) => {
+  const fp = crypto.createHash("sha256").update(token).digest("hex");
+  fingerprints[fp] = { host: "github.com", userId: identity.userId, login: identity.login };
+};
 for (const identity of identities) {
   const token = tokenOf(identity);
   if (token === null) continue;
-  const fp = crypto.createHash("sha256").update(token).digest("hex");
-  fingerprints[fp] = { host: "github.com", userId: identity.userId, login: identity.login };
+  known(token, identity);
 }
+if (app) known(`smoke_app_token_${app.login}`, app);
 fs.writeFileSync(path.join(state, "fingerprints.json"), JSON.stringify(fingerprints, null, 2) + "\n");
 fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({
   mode: { source: "gh" },
   activeUserId: identities[0].userId,
-  identities: identities.map((identity) => ({
-    userId: identity.userId,
-    login: identity.login,
-    ghAccount: identity.login,
-    source: "gh",
-    confirmed: true,
-    addedAt: "2026-09-01T00:00:00.000Z",
-  })),
+  identities: [
+    ...identities.map((identity) => ({
+      userId: identity.userId,
+      login: identity.login,
+      ghAccount: identity.login,
+      source: "gh",
+      confirmed: true,
+      addedAt: "2026-09-01T00:00:00.000Z",
+    })),
+    ...(app
+      ? [{ userId: app.userId, login: app.login, source: "app", confirmed: true, addedAt: "2026-09-01T00:00:00.000Z" }]
+      : []),
+  ],
 }, null, 2) + "\n");
 fs.writeFileSync(path.join(smoke, "identities.json"), JSON.stringify(
   identities.map((identity) => ({ login: identity.login, token: tokenOf(identity) })),
 ));
+if (app) {
+  fs.writeFileSync(path.join(smoke, "app-identity.json"), JSON.stringify({ userId: app.userId, login: app.login }));
+  // Beside identities.json, never under state/ (the server state dir, PURR_STATE_DIR).
+  if (overrides.keychain === "refuse") fs.writeFileSync(path.join(smoke, "keychain-refused"), "");
+}
 // `rememberedChoices`: identity choices remembered per repo or owner
 // (identity-choices.json: { repos: { "owner/repo": userId }, owners: { owner: userId } }).
 if (overrides.rememberedChoices) {
@@ -193,8 +213,9 @@ if (overrides.tabActing || overrides.dismissedHints) {
       ? {
           [clone]: {
             // No active tab: the server pre-opens #42, and the restored tab (and
-            // the identity it remembers) is what that open lands on.
-            tabs: [{ owner: repoOwner, repo: repoShort, number: 42 }],
+            // the identity it remembers) is what that open lands on. A
+            // fixture `restoredTabs` (PR numbers) restores more tabs beside it.
+            tabs: (overrides.restoredTabs ?? [42]).map((number) => ({ owner: repoOwner, repo: repoShort, number })),
             tabActing: overrides.tabActing,
           },
         }
