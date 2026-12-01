@@ -45,7 +45,7 @@ import {
   searchPrefix,
 } from "../queries.ts";
 import { sessionQuery } from "../queries/session.ts";
-import { staleActing } from "../queries/acting.ts";
+import { rereadUnansweredGuesses, staleActing } from "../queries/acting.ts";
 import { canonicalPrRef } from "@purr/github-refs";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 import { parsePrRefKey } from "./prRef.ts";
@@ -730,6 +730,10 @@ const parseMergeOperation = (data: string): MergeOperationView =>
   JSON.parse(data) as MergeOperationView;
 export const handleEventsOpen = (reconnect = true): void => {
   resetEventsCoalescingForTests();
+  // A restarted server lost its bindings: re-learn tabs with an unanswered
+  // notice (guess or re-route) sooner (an optimisation; their reads name no
+  // identity anyway, and a write on an unrouted PR routes first).
+  if (reconnect) void rereadUnansweredGuesses();
   // Events sent while the stream was down are gone; annotations are
   // event-driven, so re-ask all of them rather than keep what may be stale.
   // Not on the stream's FIRST open: nothing was missed, and the queries are

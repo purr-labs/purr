@@ -280,7 +280,7 @@ function buildRawPr(
     ...basePr,
     title,
     body: "Adds a **purring** mode to the widget, plus a regression test.",
-    url: `https://github.com/octo/smoke/pull/${prNumber}`,
+    url: `https://github.com/${st.repoName ?? "octo/smoke"}/pull/${prNumber}`,
     author: { login: "octocat", id: "U_octocat", name: "The Octocat" },
     headRefName: `widget-purr-${prNumber}`,
     additions: st.additions ?? 12,
@@ -470,6 +470,69 @@ export const createFakeFetch = (dir: string): typeof fetch => {
           ],
         });
       }
+      // Routing's reads (a hidden PR answered above: no such PR, so the default keeps it).
+      // Without a fixture `routing`, octocat is the requested reviewer and nobody may write,
+      // so every scenario keeps its default binding. A fixture `routing` shapes one decision
+      // (the 4b sheet): `involved` (the logins requested as reviewers; [] for nobody),
+      // `writers` (logins with write access), `hiddenRepoFrom` (logins the repository is
+      // NOT_FOUND for) and `failing` (logins whose read fails).
+      const routing: {
+        involved?: string[];
+        writers?: string[];
+        hiddenRepoFrom?: string[];
+        failing?: string[];
+      } = st.routing ?? {};
+      const permissionOf = (login: string): string =>
+        (routing.writers ?? []).includes(login) ? "WRITE" : "READ";
+      if (query.includes("PurrPullRequestRouting")) {
+        if ((routing.failing ?? []).includes(viewer.login)) {
+          return jsonResponse({
+            data: null,
+            errors: [
+              { type: "INTERNAL", message: "Something went wrong while executing your query." },
+            ],
+          });
+        }
+        if ((routing.hiddenRepoFrom ?? []).includes(viewer.login)) {
+          return jsonResponse({
+            data: { repository: null },
+            errors: [
+              {
+                type: "NOT_FOUND",
+                path: ["repository"],
+                message: `Could not resolve to a Repository with the name '${variables.owner}/${variables.repo}'.`,
+              },
+            ],
+          });
+        }
+        const involved = routing.involved ?? ["octocat"];
+        return jsonResponse({
+          data: {
+            repository: {
+              viewerPermission: permissionOf(viewer.login),
+              pullRequest: {
+                author: { login: st.routing ? "someone-else" : "octocat" },
+                body: "",
+                reviewRequests: {
+                  nodes: involved.map((login) => ({
+                    requestedReviewer: { __typename: "User", login },
+                  })),
+                },
+                assignees: { nodes: [] },
+                latestReviews: { nodes: [] },
+                participants: { nodes: involved.map((login) => ({ login })) },
+                comments: { nodes: [] },
+              },
+            },
+            rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-09-01T01:00:00Z" },
+          },
+        });
+      }
+      if (query.includes("PurrRepoPermission")) {
+        return jsonResponse({
+          data: { repository: { viewerPermission: permissionOf(viewer.login) } },
+        });
+      }
       if (query.includes("viewer{login") || query.includes("viewer { login }")) {
         const pendingReview = st.pendingReview;
         const nodes = pendingReview ? [pendingReview] : [];
@@ -648,7 +711,10 @@ export const createFakeFetch = (dir: string): typeof fetch => {
         query.includes("PurrCanonicalRepository") ||
         query.includes("query PurrCanonicalRepository")
       ) {
-        return jsonResponse({ data: { repository: { nameWithOwner: "octo/smoke" } } });
+        // A fixture's `repoName` (a long owner and repo, the 4b sheet); else octo/smoke.
+        return jsonResponse({
+          data: { repository: { nameWithOwner: st.repoName ?? "octo/smoke" } },
+        });
       }
       if (query.includes("PullRequestForBranch")) {
         return jsonResponse({
@@ -995,12 +1061,14 @@ export const createFakeFetch = (dir: string): typeof fetch => {
       }
     }
 
-    if (pathname === "/repos/octo/smoke" || pathname === "/repos/octo/smoke/") {
+    const repoName: string = st.repoName ?? "octo/smoke";
+    if (pathname === `/repos/${repoName}` || pathname === `/repos/${repoName}/`) {
+      const [repoOwner, repoShort] = repoName.split("/");
       return jsonResponse({
         id: 12345,
-        name: "smoke",
-        full_name: "octo/smoke",
-        owner: { login: "octo" },
+        name: repoShort,
+        full_name: repoName,
+        owner: { login: repoOwner },
         default_branch: "main",
       });
     }

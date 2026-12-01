@@ -1,8 +1,12 @@
-// "@hubot is no longer signed in to purr. This tab now acts as @octocat."
-// (spec §8.2). The server re-routes a tab whose identity was removed or
-// became unusable, and its acting answer carries the notice until the user
-// answers it: Keep (`PUT …/acting` with the bound id) clears it, Switch to …
-// moves the tab. Shown under the toolbar, with the source banner's anatomy
+// The tab's identity notice (spec §7, §8.2): "This tab acts as @octocat. None
+// of your identities is involved in this PR." for a guess routing made, or
+// "@hubot is no longer signed in to purr. This tab now acts as @octocat, …"
+// for a tab the server re-routed because its identity was removed or became
+// unusable. The server decides the reason (`notice.reason`); this file only
+// words it. The acting answer carries the notice until the user answers it:
+// Keep (`PUT …/acting` with the bound id) clears it, Always use … also
+// remembers the identity for the repo or its owner, Switch to … moves the
+// tab. Shown under the toolbar, with the source banner's anatomy
 // (`IdentityConfirmBanner`), and only when the tab has another identity to
 // switch to: with one identity nothing appears.
 //
@@ -11,7 +15,14 @@
 // `OpenAsChoices` offers the PR error view's "Open as @x" for a PR the tab's
 // identity cannot see.
 import { useState, type ReactNode } from "react";
-import type { ActingChoice, PrActingPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  ActingChoice,
+  PrActingPayload,
+  PrRefPayload,
+  RememberedPayload,
+  RememberScope,
+  TabNoticePayload,
+} from "@purr/api-types";
 import { ChevronDown, X } from "lucide-react";
 import { css } from "styled-system/css";
 
@@ -34,14 +45,19 @@ import { ApiError } from "../api.ts";
 import { DISCOVERY_HINTS, shouldShowTabIdentityHint } from "../lib/discovery.ts";
 import {
   hasIdentityChoices,
+  type ActingWithChoices,
   useActing,
   useIdentityChoicesSeen,
   useSwitchActing,
 } from "../queries/acting.ts";
 import { prKey } from "../queries/keys.ts";
-import { dismissDiscoveryHint, useUi } from "../store.ts";
+import { dismissDiscoveryHint, toast, useUi } from "../store.ts";
 import { GitHubMark } from "./icons/GitHubMark.tsx";
-import { identityBannerActionsClass, identityBannerClass } from "./identityNoticeStyles.ts";
+import {
+  identityBannerActionsClass,
+  identityBannerClass,
+  identityLabelLoginClass,
+} from "./identityNoticeStyles.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 
 const menuLayerClass = css({
@@ -61,6 +77,155 @@ const caretClass = css({
 const loginClass = css({
   overflowWrap: "anywhere",
 });
+
+/** A menu item's label naming a repo or owner: one line, the full name as its title. */
+const menuPlaceClass = css({
+  display: "block",
+  maxWidth: "[320px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
+/**
+ * How far a remembered choice reaches, as the notice, the question and the
+ * chip name it: "owner/repo", or "everything under owner". Presentation only:
+ * the server owns the keys and their precedence.
+ */
+export const rememberScopeLabel = (pr: PrRefPayload, scope: RememberScope): string =>
+  scope === "repo" ? `${pr.owner}/${pr.repo}` : `everything under ${pr.owner}`;
+
+/**
+ * Tells the user when a Keep or switch landed but the scope asked for was not
+ * remembered (`rememberRefused`: a newer or unreadable choices file).
+ */
+export const toastIfRememberRefused = (
+  pr: PrRefPayload,
+  answer: PrActingPayload,
+  scope: RememberScope | undefined,
+): void => {
+  if (answer.rememberRefused !== true || scope === undefined || answer.login === null) return;
+  toast(
+    `Couldn't remember @${answer.login} for ${rememberScopeLabel(pr, scope)}. Only this tab acts as @${answer.login}.`,
+  );
+};
+
+/** Why the tab acts as its identity, after "This tab acts as @L" or "This tab now acts as @L". */
+const reasonTail = (
+  pr: PrRefPayload,
+  reason: TabNoticePayload["reason"],
+  remembered: RememberedPayload | null,
+): ReactNode => {
+  switch (reason) {
+    case "write-access":
+      return (
+        <>
+          , which can write to <span className={loginClass}>{rememberScopeLabel(pr, "repo")}</span>.
+        </>
+      );
+    case "remembered":
+      return (
+        <>
+          , remembered for{" "}
+          <span className={loginClass}>{rememberScopeLabel(pr, remembered?.scope ?? "repo")}</span>.
+        </>
+      );
+    case "involved":
+      return ", which is involved in this PR.";
+    case "reach":
+      return ", the only identity purr could confirm can see this PR.";
+    case "tied":
+      return ". Another of your identities is just as involved in this PR.";
+    case "unchecked":
+      return ". purr couldn't check which identity fits this PR.";
+    case "default":
+    default:
+      return ". None of your signed-in identities is involved in this PR.";
+  }
+};
+
+/**
+ * The notice's sentence, shared by the banner and the first-write question:
+ * who the tab acts as, the identity it was moved from (a re-route), and why.
+ */
+export const IdentityNoticeText = ({
+  pr,
+  acting,
+  notice,
+}: {
+  pr: PrRefPayload;
+  acting: ActingWithChoices;
+  notice: TabNoticePayload;
+}): ReactNode => (
+  <>
+    {notice.from === null ? (
+      <>
+        This tab acts as <span className={loginClass}>@{acting.login}</span>
+      </>
+    ) : (
+      <>
+        <span className={loginClass}>
+          {notice.from.login === null ? "This tab's identity" : `@${notice.from.login}`}
+        </span>{" "}
+        is no longer signed in to purr. This tab now acts as{" "}
+        <span className={loginClass}>@{acting.login}</span>
+      </>
+    )}
+    {reasonTail(pr, notice.reason, acting.remembered ?? null)}
+  </>
+);
+
+/**
+ * "Always use" (with a chevron), opening "for repo" and "for everything under
+ * owner": Keep, remembered at that scope. A scope that already remembers @L
+ * (`remembered`) is not offered again.
+ */
+const AlwaysUseAction = ({
+  pr,
+  scopes,
+  busy,
+  disabled,
+  onChoose,
+}: {
+  pr: PrRefPayload;
+  scopes: readonly RememberScope[];
+  busy: boolean;
+  disabled: boolean;
+  onChoose: (scope: RememberScope) => void;
+}): ReactNode => (
+  <MenuRoot>
+    <MenuTrigger
+      render={<Button size="sm" variant="ghost" disabled={disabled} />}
+      data-identity-always=""
+    >
+      <ButtonProgress busy={busy} idleLabel="Always use" busyLabel="Remembering…" />
+      <span className={caretClass}>
+        <ChevronDown size={12} aria-hidden="true" />
+      </span>
+    </MenuTrigger>
+    <MenuPortal>
+      <MenuPositioner side="bottom" align="end" sideOffset={4} className={menuLayerClass}>
+        <MenuPopup tone="pop" className={menuPopupClass} data-identity-always-menu="">
+          {scopes.map((scope) => {
+            const text = scope === "repo" ? `for ${pr.repo}` : `for everything under ${pr.owner}`;
+            const title = scope === "repo" ? `${pr.owner}/${pr.repo}` : text;
+            return (
+              <MenuItem
+                key={scope}
+                label={
+                  <span className={menuPlaceClass} title={title}>
+                    {text}
+                  </span>
+                }
+                onClick={() => onChoose(scope)}
+              />
+            );
+          })}
+        </MenuPopup>
+      </MenuPositioner>
+    </MenuPortal>
+  </MenuRoot>
+);
 
 interface SwitchIdentityActionProps {
   choices: readonly ActingChoice[];
@@ -84,16 +249,27 @@ export const SwitchIdentityAction = ({
   const [only] = choices;
   if (only === undefined) return null;
   if (choices.length === 1) {
+    const busy = busyUserId === only.userId;
+    const label = `Switch to @${only.login}`;
     return (
       <Button
         size={size}
         variant={variant}
         disabled={disabled || busyUserId !== null}
+        title={label}
+        aria-label={busy ? undefined : label}
         onClick={() => onChoose(only.userId)}
       >
         <ButtonProgress
-          busy={busyUserId === only.userId}
-          idleLabel={`Switch to @${only.login}`}
+          busy={busy}
+          idleLabel={
+            <span>
+              Switch to{" "}
+              <span data-identity-label-login="" className={identityLabelLoginClass}>
+                @{only.login}
+              </span>
+            </span>
+          }
           busyLabel="Switching…"
         />
       </Button>
@@ -129,18 +305,25 @@ export const SwitchIdentityAction = ({
   );
 };
 
-/** Runs the PR's switch to `userId`, naming the target while it runs. */
+/** What runs: a switch to (or Keep of) `userId`, remembered at `remember` when set. */
+interface Choosing {
+  userId: string;
+  remember: RememberScope | undefined;
+}
+
+/** Runs the PR's switch to `userId`, naming the target (and its scope) while it runs. */
 const useChoose = (pr: PrRefPayload, failure: string) => {
   const switchActing = useSwitchActing(pr);
-  const [busyUserId, setBusyUserId] = useState<string | null>(null);
-  const choose = (userId: string): void => {
-    setBusyUserId(userId);
+  const [choosing, setChoosing] = useState<Choosing | null>(null);
+  const choose = (userId: string, remember?: RememberScope): void => {
+    setChoosing({ userId, remember });
     switchActing
-      .mutateAsync(userId)
+      .mutateAsync({ userId, remember })
+      .then((answer) => toastIfRememberRefused(pr, answer, remember))
       .catch((error: unknown) => failureToast(failure, error))
-      .finally(() => setBusyUserId(null));
+      .finally(() => setChoosing(null));
   };
-  return { busyUserId, choose };
+  return { busyUserId: choosing?.userId ?? null, choosing, choose };
 };
 
 const NoticeBanner = ({
@@ -152,7 +335,7 @@ const NoticeBanner = ({
   acting: PrActingPayload | undefined;
   openAsShown: boolean;
 }): ReactNode => {
-  const { busyUserId, choose } = useChoose(pr, "Couldn't change this tab's identity");
+  const { busyUserId, choosing, choose } = useChoose(pr, "Couldn't change this tab's identity");
   const showDiscoveryHints = useUi((state) => state.showDiscoveryHints);
   const dismissedHints = useUi((state) => state.dismissedHints);
   const withChoices = hasIdentityChoices(acting) ? acting : null;
@@ -204,30 +387,56 @@ const NoticeBanner = ({
   if (withChoices.notice === null) return null;
 
   const { userId, login, notice, choices } = withChoices;
-  const from = notice.from.login;
+  const keeping = choosing !== null && choosing.userId === userId;
+  const keepBusy = keeping && choosing.remember === undefined;
+  const keepLabel = `Keep @${login}`;
+  const remembered = withChoices.remembered ?? null;
+  const scopes = (["repo", "owner"] as const).filter(
+    (scope) => remembered === null || remembered.userId !== userId || remembered.scope !== scope,
+  );
 
   return (
     <div role="status" data-tab-identity-notice="" className={identityBannerClass}>
       <Text as="span" size="caption">
-        <span className={loginClass}>{from === null ? "This tab's identity" : `@${from}`}</span> is
-        no longer signed in to purr. This tab now acts as{" "}
-        <span className={loginClass}>@{login}</span>.
+        <IdentityNoticeText pr={pr} acting={withChoices} notice={notice} />
       </Text>
       <div className={identityBannerActionsClass}>
-        <Button size="sm" disabled={busyUserId !== null} onClick={() => choose(userId)}>
+        <Button
+          size="sm"
+          disabled={busyUserId !== null}
+          title={keepLabel}
+          aria-label={keepBusy ? undefined : keepLabel}
+          onClick={() => choose(userId)}
+        >
           <ButtonProgress
-            busy={busyUserId === userId}
-            idleLabel={`Keep @${login}`}
+            busy={keepBusy}
+            idleLabel={
+              <span>
+                Keep{" "}
+                <span data-identity-label-login="" className={identityLabelLoginClass}>
+                  @{login}
+                </span>
+              </span>
+            }
             busyLabel="Keeping…"
           />
         </Button>
+        {notice.reason !== "remembered" && scopes.length > 0 && (
+          <AlwaysUseAction
+            pr={pr}
+            scopes={scopes}
+            busy={keeping && choosing.remember !== undefined}
+            disabled={busyUserId !== null}
+            onChoose={(scope) => choose(userId, scope)}
+          />
+        )}
         <SwitchIdentityAction
           choices={choices}
-          busyUserId={busyUserId === userId ? null : busyUserId}
-          disabled={busyUserId === userId}
+          busyUserId={keeping ? null : busyUserId}
+          disabled={keeping}
           size="sm"
           variant="ghost"
-          onChoose={choose}
+          onChoose={(choice) => choose(choice)}
         />
       </div>
     </div>

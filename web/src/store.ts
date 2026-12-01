@@ -728,12 +728,12 @@ export interface UiState extends PrSnapshot {
    */
   pendingConfirmation: PendingConfirmation | null;
   /**
-   * The re-route question for one PR's writes (spec §8.2), or null: every
-   * write of that PR refused with 409 `identity-rerouted` awaits this ONE
+   * The identity question for one PR's writes (spec §8.2), or null: every
+   * write of that PR refused with 409 `identity-unanswered` awaits this ONE
    * promise, and the question that settles it renders while it is set. The
    * same mechanism as `pendingConfirmation`, for the same reason.
    */
-  pendingReroute: PendingReroute | null;
+  pendingIdentityQuestion: PendingIdentityQuestion | null;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
@@ -830,6 +830,13 @@ export interface UiState extends PrSnapshot {
    * the bottom of this file.
    */
   tabActing: Readonly<Record<string, string>>;
+  /**
+   * One-shot row identity (`BrowsePayload.as`) from the dashboard row that
+   * opened each PR's tab (spec §8.1 step 3), keyed by `prTabKey`. In memory
+   * only — never persisted — and cleared only when `adoptActing` adopts an
+   * answer or `closeTab` closes the tab, so `actingQuery` retries keep it.
+   */
+  tabRouteVia: Readonly<Record<string, string>>;
   rabbitHole: RabbitHoleSeed | null;
   rabbitHoleHistory: readonly RabbitHoleSeed[];
   rabbitHolePlacement: RabbitHolePlacement;
@@ -1141,7 +1148,7 @@ export const useUi = create<UiState>(() => ({
   identityMenuOpenFor: null,
   sinceNotice: null,
   pendingConfirmation: null,
-  pendingReroute: null,
+  pendingIdentityQuestion: null,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
@@ -1169,6 +1176,7 @@ export const useUi = create<UiState>(() => ({
   lastSeen: initialLastSeen(),
   identities: initialIdentities(),
   tabActing: initialTabActing(),
+  tabRouteVia: {},
   tabGroups: readSession().tabGroups ?? [],
   dismissedBranches: readSession().dismissedBranches ?? [],
   dismissedTitles: readSession().dismissedTitles ?? [],
@@ -1199,12 +1207,28 @@ const identityPatch = (
   state: UiState,
   ref: PrRefPayload,
   identity: PrIdentity | undefined,
-): Pick<UiState, "identities"> | Record<string, never> => {
+): Partial<Pick<UiState, "identities">> => {
   if (!identity) return {};
   const key = prTabKey(ref);
   const merged = mergeIdentity(state.identities[key], identity);
   if (merged === state.identities[key]) return {};
   return { identities: { ...state.identities, [key]: merged } };
+};
+
+const routeViaPatch = (
+  state: UiState,
+  ref: PrRefPayload,
+  via: string | null | undefined,
+): Partial<Pick<UiState, "tabRouteVia">> => {
+  const key = prTabKey(ref);
+  if (!via) {
+    if (state.tabs.some((tab) => sameKey(tab, ref)) || !(key in state.tabRouteVia)) return {};
+    const next = { ...state.tabRouteVia };
+    delete next[key];
+    return { tabRouteVia: next };
+  }
+  if (state.tabRouteVia[key] === via) return {};
+  return { tabRouteVia: { ...state.tabRouteVia, [key]: via } };
 };
 
 /** Stashes the active tab's state (if a PR is open) so it can be restored. */
@@ -1304,6 +1328,19 @@ export const setTabActing = (pr: string, userId: string | null): void => {
   });
 };
 
+/**
+ * Clears the one-shot dashboard row identity for `pr` once an acting answer is
+ * adopted (`adoptActing`). No-op when absent (same state, no render).
+ */
+export const clearTabRouteVia = (pr: string): void => {
+  useUi.setState((state) => {
+    if (!(pr in state.tabRouteVia)) return state;
+    const tabRouteVia = { ...state.tabRouteVia };
+    delete tabRouteVia[pr];
+    return { tabRouteVia };
+  });
+};
+
 type TabOpenListener = (pr: PrRefPayload) => void;
 const tabOpenListeners = new Set<TabOpenListener>();
 export const onTabOpen = (listener: TabOpenListener): (() => void) => {
@@ -1313,7 +1350,7 @@ export const onTabOpen = (listener: TabOpenListener): (() => void) => {
   };
 };
 
-export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
+export const openTab = (ref: PrRefPayload, identity?: PrIdentity, via?: string | null): void => {
   flushActiveDrafts();
   for (const listener of tabOpenListeners) {
     listener(ref);
@@ -1332,6 +1369,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
         modalOpenerFallback: null,
         lastReviewRef: ref,
         ...identityPatch(state, ref, identity),
+        ...routeViaPatch(state, ref, via),
       };
     }
     const stash = stashActive(state);
@@ -1365,6 +1403,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
       stash,
       lastReviewRef: ref,
       identities,
+      ...routeViaPatch(state, ref, via),
       // Opening a PR always closes whatever modal was open — the finder,
       // typically — WITHOUT trying to restore focus to its opener: the
       // whole surface is about to be replaced by the PR view, so there is
@@ -1390,12 +1429,19 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
  * to the strip if it isn't already open; never touches `pr` (the active
  * tab) or anyone's stash, unlike `openTab`, which always activates.
  */
-export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
+export const openTabBackground = (
+  ref: PrRefPayload,
+  identity?: PrIdentity,
+  via?: string | null,
+): void => {
   for (const listener of tabOpenListeners) {
     listener(ref);
   }
   useUi.setState((state) => {
-    const patch = identityPatch(state, ref, identity);
+    const patch = {
+      ...identityPatch(state, ref, identity),
+      ...routeViaPatch(state, ref, via),
+    };
     const identities = { ...state.identities, ...patch.identities };
     let tabs = state.tabs.some((tab) => sameKey(tab, ref)) ? state.tabs : [...state.tabs, ref];
     let tabGroups = state.tabGroups;
@@ -1415,7 +1461,12 @@ export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): voi
     if (state.tabs.some((tab) => sameKey(tab, ref)) && tabGroups === state.tabGroups) {
       return Object.keys(patch).length > 0 ? patch : state;
     }
-    return { tabs, tabGroups, identities };
+    return {
+      tabs,
+      tabGroups,
+      identities,
+      ...(patch.tabRouteVia ? { tabRouteVia: patch.tabRouteVia } : {}),
+    };
   });
 };
 
@@ -1448,12 +1499,18 @@ const closeTabsInternal = (
   const stash = { ...state.stash };
   const identities = { ...state.identities };
   const tabActing = { ...state.tabActing };
+  let nextRouteVia: Record<string, string> | null = null;
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];
     delete tabActing[key];
+    if (key in state.tabRouteVia) {
+      nextRouteVia ??= { ...state.tabRouteVia };
+      delete nextRouteVia[key];
+    }
     cleanPanelMemory(key);
   }
+  const tabRouteVia = nextRouteVia ?? state.tabRouteVia;
 
   const nextTabGroups: TabGroupRecord[] = [];
   for (const g of state.tabGroups) {
@@ -1475,6 +1532,7 @@ const closeTabsInternal = (
       stash,
       identities,
       tabActing,
+      tabRouteVia,
       tabGroups: nextTabGroups,
       lastReviewRef,
     };
@@ -1488,6 +1546,7 @@ const closeTabsInternal = (
       stash,
       identities,
       tabActing,
+      tabRouteVia,
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
@@ -1507,6 +1566,7 @@ const closeTabsInternal = (
     stash,
     identities,
     tabActing,
+    tabRouteVia,
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
@@ -3093,43 +3153,43 @@ export const settleIdentityConfirmation = (
 };
 
 /** The shared answer to "who posts this PR's writes?": true for Post as, false otherwise. */
-export interface PendingReroute {
+export interface PendingIdentityQuestion {
   readonly pr: PrRefPayload;
   readonly promise: Promise<boolean>;
   readonly settle: (post: boolean) => void;
 }
 
 /**
- * Opens the re-route question (spec §8.2) for `pr` and resolves with the
- * user's answer: true once Post as has kept the tab's new identity, false
+ * Opens the identity question (spec §8.2) for `pr` and resolves with the
+ * user's answer: true once Post as has kept the tab's identity, false
  * for Switch or Cancel. Concurrent writes of the same PR share the one
  * pending promise; another PR's question waits for the open one to settle.
- * Registered by the question as `api()`'s re-routed-write handler.
+ * Registered by the question as `api()`'s unanswered-write handler.
  */
-export const awaitRerouteAnswer = async (pr: PrRefPayload): Promise<boolean> => {
-  const pending = useUi.getState().pendingReroute;
+export const awaitIdentityAnswer = async (pr: PrRefPayload): Promise<boolean> => {
+  const pending = useUi.getState().pendingIdentityQuestion;
   if (pending !== null) {
     if (sameKey(pending.pr, pr)) return pending.promise;
     await pending.promise;
-    return awaitRerouteAnswer(pr);
+    return awaitIdentityAnswer(pr);
   }
   let settle!: (post: boolean) => void;
   const promise = new Promise<boolean>((resolve) => {
     settle = resolve;
   });
-  useUi.setState({ pendingReroute: { pr, promise, settle } });
+  useUi.setState({ pendingIdentityQuestion: { pr, promise, settle } });
   return promise;
 };
 
 /**
- * Answers the pending re-route question, if any, and closes it.
+ * Answers the pending identity question, if any, and closes it.
  * When `expected` is passed, settles only if that entry is still current so
  * a late resolution from a cancelled sheet cannot settle a later queued one.
  */
-export const settleRerouteAnswer = (post: boolean, expected?: PendingReroute): void => {
-  const pending = useUi.getState().pendingReroute;
+export const settleIdentityAnswer = (post: boolean, expected?: PendingIdentityQuestion): void => {
+  const pending = useUi.getState().pendingIdentityQuestion;
   if (pending === null || (expected !== undefined && pending !== expected)) return;
-  useUi.setState({ pendingReroute: null });
+  useUi.setState({ pendingIdentityQuestion: null });
   pending.settle(post);
 };
 

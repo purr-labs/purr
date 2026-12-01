@@ -279,6 +279,9 @@ void test("a write whose binding moves before its open is refused and posts noth
   const s = await start(t, "purr-fence-write-");
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   await s.gh.idle();
+  // A concrete binding, as a tab's named requests leave it: an unrouted PR's content write
+  // routes first and is held as a guess, which would stop it before the fence this checks.
+  s.hook.bind(s.ref, { userId: "U_octocat" });
   s.gh.respondAlways(
     "addPullRequestReview(",
     JSON.stringify({

@@ -4,11 +4,20 @@
  * a pinned context serves one stored identity and is built on first use. Spec §5, §11.
  */
 
-import type { PrRefPayload } from "@purr/api-types";
+import type {
+  PrRefPayload,
+  RememberedPayload,
+  RememberScope,
+  TabNoticePayload,
+  TabNoticeReason,
+} from "@purr/api-types";
 import type { Account } from "./account/account.ts";
+import type { StoredIdentity } from "./account/settings.ts";
 import { DisposedError, type DisposerScope } from "./cache.ts";
 import type { GitHub } from "./github.ts";
+import type { IdentityChoices, RememberedChoice } from "./identityChoices.ts";
 import { refKey } from "./processStamps.ts";
+import { redecide, type RouteOutcome, type Router, type RoutingStep } from "./routing.ts";
 
 /** A stored user a PR is bound to. */
 export type SessionIdentity = { userId: string };
@@ -38,10 +47,35 @@ export interface IdentityContext {
   readonly scope: DisposerScope;
 }
 
-/** Why a PR's tab is served by another identity than it named (spec §7, §8.1). */
-export type TabNotice = {
-  kind: "rerouted";
-  from: { userId: string; login: string | null };
+/** Why a PR's tab opened or was moved to its identity (spec §7, §8.1). */
+export type TabNotice = TabNoticePayload;
+
+/**
+ * Why routing picked the identity it did, as a re-routed tab's notice says it (spec §7): a guess
+ * says its own reason; else a remembered choice (step 2), involvement in the PR (step 4), the
+ * only identity that can see the repo (step 7), or the default.
+ */
+const routedReason = ({
+  guess,
+  step,
+}: {
+  guess: TabNoticeReason | null;
+  step: RoutingStep;
+}): TabNoticeReason => {
+  if (guess !== null) return guess;
+  if (step === 2) return "remembered";
+  if (step === 4) return "involved";
+  if (step === 7) return "reach";
+  return "default";
+};
+
+/** Whether `ref` is in the scope of a choice remembered for `of`'s repo, or for its owner. */
+const inScope = (ref: PrRefPayload, of: PrRefPayload, scope: RememberScope): boolean =>
+  ref.owner.toLowerCase() === of.owner.toLowerCase() &&
+  (scope === "owner" || ref.repo.toLowerCase() === of.repo.toLowerCase());
+
+const settleFailed = (error: unknown): void => {
+  console.error("purr: settling a PR after a remembered choice failed:", error);
 };
 
 /** A user id that is not stored (never was, or was removed). */
@@ -79,11 +113,22 @@ export class IdentityNotSignedInError extends Error {
   }
 }
 
-/** A content write on a re-routed tab whose notice is unanswered (spec §8.2): it asks first. */
-export class IdentityReroutedError extends Error {
-  constructor(message = "This tab was re-routed to another identity; confirm who posts first") {
+/** A content write on a tab whose notice is unanswered (spec §8.2): it asks first. */
+export class IdentityUnansweredError extends Error {
+  constructor(message = "Confirm which identity posts on this tab first") {
     super(message);
-    this.name = "IdentityReroutedError";
+    this.name = "IdentityUnansweredError";
+  }
+}
+
+/**
+ * A forget naming another choice than the one remembered now for the PR's repo (a stale tab:
+ * another window changed or forgot it). Nothing is removed.
+ */
+export class RememberedChangedError extends Error {
+  constructor(message = "The remembered identity changed; check it again") {
+    super(message);
+    this.name = "RememberedChangedError";
   }
 }
 
@@ -318,6 +363,16 @@ export const createIdentityContexts = (options: {
   };
 };
 
+/**
+ * Stored identities that can act now (`not-signed-out`), in stored order, without reading a
+ * credential. What routing (`gather`), the switch list (`choicesBesides`) and `browseAsOf`
+ * all start from.
+ */
+export const actingCandidates = (contexts: IdentityContexts): StoredIdentity[] =>
+  contexts.default.account
+    .identities()
+    .filter((i) => contexts.canActNow(i.userId, "not-signed-out"));
+
 /** What a PR's tab acts as: its binding, the context serving it, its notice, its choices. */
 export interface ActingAnswer {
   identity: SessionIdentity;
@@ -326,6 +381,24 @@ export interface ActingAnswer {
   notice: TabNotice | null;
   /** Other stored identities that could serve the tab now, in stored order (spec §8.2). */
   choices: { userId: string; login: string }[];
+  /**
+   * The choice remembered for the PR's repo (else its owner) when its identity is stored; null
+   * when none applies, and always null with no `choices` (no choices file is read then).
+   */
+  remembered: RememberedPayload | null;
+}
+
+/**
+ * What became of a `rebind`'s remember: written; refused (a newer or unreadable choices file,
+ * never overwritten); failed (the write threw); or skipped (none asked, or nothing to choose
+ * between). A refused or failed one fails nothing: the Keep or switch landed all the same.
+ */
+export type RememberOutcome = "written" | "refused" | "failed" | "skipped";
+
+/** What `rebind` did: the context serving the PR now, and what became of its remember. */
+export interface RebindAnswer {
+  ctx: IdentityContext;
+  remember: RememberOutcome;
 }
 
 /** Which identity serves each PR, and which context served it last. In memory per process; spec §5. */
@@ -333,19 +406,31 @@ export interface SessionBindings {
   identityOf(ref: PrRefPayload): SessionIdentity | undefined;
   /**
    * Binds an unbound PR (to `prefer` when usable, else the default identity), re-routes a
-   * PR whose user is no longer stored, migrates a PR whose recorded context no longer
-   * serves its user, records the serving context, and returns it. Single-flight per PR.
+   * PR whose user is no longer stored, or an unbound or provisional one meeting an unusable
+   * `prefer` (through routing, spec §7; else to the default identity), migrates a PR whose
+   * recorded context no longer serves its user, records the serving context, and returns it.
+   * Single-flight per PR.
    * Default identity unknown (storedUserId() null: user not known yet, or nothing stored):
    * leaves the PR unbound, records it on the default context and returns that context,
    * whose account answers 401 as today when signed out. A binding made without a
    * preference is provisional: a later call naming a usable identity moves it silently.
    * `exact`: a PR left bound to another user than `prefer` throws IdentityChangedError
    * (what every PR request naming an identity gets; `GET …/acting` learns the binding).
+   * `route`: on `GET …/acting` with no preference, routes an unbound or `"fallback"` PR.
+   * `write`: `"content"` (`CONTENT_ROUTES`) or `"other"`. A content write — named or not — or
+   * any named write on an unbound or `"fallback"` PR routes it first when routing has a choice,
+   * ignoring `prefer` (once per PR: it becomes `"routed"`). A tab binds through its acting read
+   * before it writes, so such a write comes from a tab whose binding is gone (a restart, a
+   * dropped guess), was taken by a header-less read, or had no acting answer yet; its identity
+   * is the server's to decide (spec §8.1), never the write's. With `exact` and `prefer`, routing
+   * to another identity throws IdentityChangedError (never re-routed, AGENTS.md §6); routing a
+   * guess sets the notice, so a content write is held as unanswered (spec §8.2). With nothing
+   * for routing to choose (one identity), 4a's path.
    */
   resolve(
     ref: PrRefPayload,
     prefer?: SessionIdentity,
-    options?: { exact?: boolean },
+    options?: { exact?: boolean; route?: { via?: string }; write?: "content" | "other" },
   ): Promise<IdentityContext>;
   /** The context recorded at the PR's last resolution; null when none. Builds nothing. */
   servedBy(ref: PrRefPayload): IdentityContext | null;
@@ -388,13 +473,27 @@ export interface SessionBindings {
    * The bound identity is Keep: the notice is cleared. Another identity must be usable, else
    * IdentityNotSignedInError and nothing moves; then the binding moves and the notice is
    * cleared. The PR leaves its recorded context (its full per-PR reset) only when the chosen
-   * identity is served by another context. Returns the context that serves it now.
+   * identity is served by another context.
+   * `remember` (spec §7): once the Keep or switch landed, the identity is remembered for the
+   * PR's repo or owner (only when another identity could serve: one identity writes no choices
+   * file). A refused or failed write fails nothing (`remember`). A written one settles the
+   * other bound PRs in scope in the background, each in its own flight (see `settleScope`).
    */
   rebind(
     ref: PrRefPayload,
     identity: SessionIdentity,
     from?: SessionIdentity,
-  ): Promise<IdentityContext>;
+    remember?: RememberScope,
+  ): Promise<RebindAnswer>;
+  /**
+   * Forgets the choice remembered for the PR's repo (the entry `lookup` answers), single-flight
+   * with `resolve`, when it is `expected` (the one the tab shows); else RememberedChangedError
+   * and nothing is removed. The PRs in that scope then settle in the background, as after a
+   * remember (`settleScope`). Nothing with one identity.
+   */
+  forget(ref: PrRefPayload, expected: RememberedChoice): Promise<void>;
+  /** Every bound PR. */
+  boundRefs(): PrRefPayload[];
   /**
    * The binding and its record alone, with no per-PR reset: what a resolution that raced
    * this caller leaves behind (tests reproduce races with it).
@@ -414,25 +513,43 @@ export interface SessionBindingsHooks {
    * notice. The server tells the tabs (`pr-acting`).
    */
   changed?(ref: PrRefPayload): void;
+  /**
+   * Whether some window shows a tab for the PR (the server: it leases the PR). Absent: every
+   * PR counts as shown, so a remembered choice never drops a binding.
+   */
+  shown?(ref: PrRefPayload): boolean;
 }
 
 interface Binding {
+  ref: PrRefPayload;
   userId: string;
-  /** Made without a preference: the first request naming a usable identity moves it. */
-  provisional: boolean;
+  /** false: named or chosen. "fallback": header-less default (4a). "routed": chosen by routing. */
+  provisional: false | "fallback" | "routed";
   /** The login settings named when it was bound: a removed user is no longer in them. */
   login: string | null;
+  /**
+   * Set when routing bound it: why routing picked it. A routed PR is not routed again in the
+   * process (spec §11), so a re-route away from an unusable preference reuses it.
+   */
+  routedReason?: TabNoticeReason;
 }
 
+/**
+ * `deps.router`: routes a new tab's PR (`resolve`'s `route`) and a re-route (spec §7); absent,
+ * every binding is 4a's default. `deps.choices`: the host's remembered choices, the same lazily
+ * opened store the router reads; read only to check a guess against a choice remembered while
+ * routing ran.
+ */
 export const createSessionBindings = (
   contexts: IdentityContexts,
   hooks: SessionBindingsHooks,
+  deps?: { router?: Router; choices?: () => IdentityChoices },
 ): SessionBindings => {
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: each PR's bound user, by ref key
   const bound = new Map<string, Binding>();
   // oxlint-disable-next-line purr/no-adhoc-state -- registry: the context each PR's last resolution recorded, by ref key
   const records = new Map<string, { ref: PrRefPayload; ctx: IdentityContext }>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- registry: unanswered re-route notices, by ref key
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: unanswered tab identity notices, by ref key
   const notices = new Map<string, TabNotice>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: each PR's resolution chain (single-flight)
   const flights = new Map<string, Promise<unknown>>();
@@ -441,11 +558,22 @@ export const createSessionBindings = (
   const loginOf = (userId: string): string | null =>
     storedIdentities().find((i) => i.userId === userId)?.login ?? null;
 
-  const setBinding = (ref: PrRefPayload, userId: string, provisional: boolean): void => {
+  const setBinding = (
+    ref: PrRefPayload,
+    userId: string,
+    provisional: Binding["provisional"],
+    reason?: TabNoticeReason,
+  ): void => {
     const key = refKey(ref);
     const previous = bound.get(key);
     const login = loginOf(userId) ?? (previous?.userId === userId ? previous.login : null);
-    bound.set(key, { userId, provisional, login });
+    bound.set(key, {
+      ref,
+      userId,
+      provisional,
+      login,
+      ...(reason ? { routedReason: reason } : {}),
+    });
     if (previous !== undefined && previous.userId !== userId) hooks.changed?.(ref);
   };
 
@@ -472,32 +600,124 @@ export const createSessionBindings = (
    * would read its keychain entry only to decide whether to show a notice.
    */
   const choicesBesides = (userId: string) =>
-    storedIdentities()
-      .filter((i) => i.userId !== userId && contexts.canActNow(i.userId, "not-signed-out"))
+    actingCandidates(contexts)
+      .filter((i) => i.userId !== userId)
       .map((i) => ({ userId: i.userId, login: i.login }));
 
   /** A notice only when there is a choice: another usable identity than the one served. */
-  const noticeIfChoice = (ref: PrRefPayload, from: Binding | SessionIdentity, to: string): void => {
+  const noticeIfChoice = (
+    ref: PrRefPayload,
+    from: Binding | SessionIdentity,
+    to: string,
+    reason: TabNoticeReason = "default",
+  ): void => {
     if (from.userId === to) return;
-    if (choicesBesides(to).length === 0) return;
+    if (choicesBesides(to).length === 0) {
+      clearNotice(ref);
+      return;
+    }
     const login = "login" in from ? from.login : null;
     notices.set(refKey(ref), {
-      kind: "rerouted",
+      reason,
       from: { userId: from.userId, login: loginOf(from.userId) ?? login },
     });
     hooks.changed?.(ref);
   };
 
+  /**
+   * Routes `ref` (spec §8.1); null when the router has nothing to choose. A winner with no live
+   * context whose credential turns out dead is re-decided once with no new reads (a second dead
+   * winner is bound as is, and meets 4a's identity-signed-out).
+   */
+  const routeOf = async (
+    ref: PrRefPayload,
+    input: { via?: string; exclude?: string },
+  ): Promise<RouteOutcome | null> => {
+    const routed = (await deps?.router?.route(ref, input)) ?? null;
+    if (routed === null) return null;
+    const { outcome } = routed;
+    const winner = routed.input.candidates.find((c) => c.userId === outcome.userId);
+    if (winner && !winner.live && !(await contexts.usable({ userId: outcome.userId }))) {
+      return redecide(routed.input, outcome.userId);
+    }
+    return outcome;
+  };
+
+  /**
+   * A re-route (spec §7): the PR moves off `from` (removed, or named but not usable) to the
+   * identity routing picks among the others, concrete, with the notice when there is a choice.
+   * False when routing had nothing to choose: the caller keeps 4a's re-route to the default.
+   * A binding that moved while routing ran is left as it is (true). Runs inside whichever
+   * request met the re-route, a write included.
+   */
+  const reroute = async (
+    ref: PrRefPayload,
+    from: Binding | SessionIdentity,
+    before: Binding | undefined,
+  ): Promise<boolean> => {
+    const outcome = await routeOf(ref, { exclude: from.userId });
+    if (outcome === null) return false;
+    if (bound.get(refKey(ref)) !== before) return true;
+    setBinding(ref, outcome.userId, false);
+    noticeIfChoice(ref, from, outcome.userId, routedReason(outcome));
+    return true;
+  };
+
+  /**
+   * Routes an unbound or "fallback" PR once (spec §8.1) and binds it "routed", with the guess
+   * notice when there is a choice and no remembered choice landed meanwhile. False when routing
+   * had nothing to choose; a binding that moved while routing ran is left as it is.
+   */
+  const routeUnrouted = async (ref: PrRefPayload, input: { via?: string }): Promise<boolean> => {
+    const key = refKey(ref);
+    const outcome = await routeOf(ref, input);
+    if (outcome === null) return false;
+    const current = bound.get(key);
+    if (current !== undefined && current.provisional !== "fallback") return true;
+    if (current !== undefined && current.userId !== outcome.userId) leaveRecord(ref);
+    setBinding(ref, outcome.userId, "routed", routedReason(outcome));
+    if (outcome.guess !== null && choicesBesides(outcome.userId).length > 0) {
+      const remembered = deps?.choices?.().lookup(ref.owner, ref.repo)?.userId ?? null;
+      if (remembered !== outcome.userId) {
+        notices.set(key, { reason: outcome.guess, from: null });
+        // A new binding's acting response carries the guess. A "fallback" binding may
+        // already be shown elsewhere (another window, the boot pre-open's tab): tell them.
+        if (current !== undefined) hooks.changed?.(ref);
+      }
+    }
+    return true;
+  };
+
   const resolveNow = async (
     ref: PrRefPayload,
-    prefer: SessionIdentity | undefined,
+    named: SessionIdentity | undefined,
+    route?: { via?: string },
+    write?: "content" | "other",
   ): Promise<IdentityContext> => {
     const key = refKey(ref);
+    let prefer = named;
 
-    // A preference binds an unbound PR, moves a provisional one silently, and makes a
-    // provisional one naming the same user concrete. It never moves a concrete binding.
-    // A provisional binding meeting a preference that is not usable is re-routed like an
-    // unbound PR: it becomes concrete, with a notice when there is a choice.
+    // A content write (named or not) or any named write on an unrouted PR routes first when
+    // routing has a choice, ignoring any named identity (see `resolve`'s `write`); `exact` then
+    // refuses another identity, and a guess notice holds a content write. With nothing for
+    // routing to choose, 4a's path runs below.
+    if (deps?.router && (write === "content" || (write === "other" && prefer))) {
+      const before = bound.get(key);
+      if (
+        (before === undefined || before.provisional === "fallback") &&
+        (await routeUnrouted(ref, {}))
+      )
+        prefer = undefined;
+    }
+
+    // A preference binds an unbound PR, moves a provisional ("fallback" or "routed") one
+    // silently and clears its notice, and makes a provisional one naming the same user
+    // concrete while keeping its notice. It never moves a concrete binding.
+    // An unbound or "fallback" PR meeting a preference that is not usable is re-routed away
+    // from it (spec §7): it becomes concrete, with a notice when there is a choice. With
+    // nothing for routing to choose, a provisional binding stays where it is and an unbound
+    // one goes to the default identity below. A "routed" binding is not routed again (once
+    // per PR per process, spec §11): it stays, concrete, its notice giving routing's reason.
     if (prefer) {
       const before = bound.get(key);
       if (before?.userId === prefer.userId) {
@@ -507,27 +727,46 @@ export const createSessionBindings = (
         const now = bound.get(key);
         if (usable && (now === undefined || now.provisional) && now?.userId !== prefer.userId) {
           if (now !== undefined) leaveRecord(ref);
+          clearNotice(ref);
           setBinding(ref, prefer.userId, false);
-        } else if (!usable && now?.provisional && now.userId !== prefer.userId) {
-          bound.set(key, { ...now, provisional: false });
-          noticeIfChoice(ref, prefer, now.userId);
+        } else if (
+          !usable &&
+          (now === undefined || now.provisional) &&
+          now?.userId !== prefer.userId
+        ) {
+          const moved = now?.provisional === "routed" ? false : await reroute(ref, prefer, now);
+          if (!moved && now !== undefined && bound.get(key) === now) {
+            bound.set(key, { ...now, provisional: false });
+            noticeIfChoice(ref, prefer, now.userId, now.routedReason);
+          }
         }
       }
     }
 
     let binding = bound.get(key);
+    if (
+      route &&
+      deps?.router &&
+      !prefer &&
+      (binding === undefined || binding.provisional === "fallback")
+    ) {
+      await routeUnrouted(ref, route.via === undefined ? {} : { via: route.via });
+      binding = bound.get(key);
+    }
+
     if (binding === undefined) {
       const fallback = contexts.defaultIdentity();
       if (fallback === null) return record(ref, contexts.default);
-      setBinding(ref, fallback.userId, prefer === undefined);
-      // A preference that is not usable is re-routed to the default identity.
+      setBinding(ref, fallback.userId, prefer === undefined ? "fallback" : false);
+      // A preference that is not usable, with nothing for routing to choose: the default.
       if (prefer) noticeIfChoice(ref, prefer, fallback.userId);
       binding = bound.get(key)!;
     }
 
-    // Its user is no longer stored: re-routed to the default identity. Recorded on the
-    // default, it is rebound in place (record and session stay; the default's own account
-    // change reset it); recorded elsewhere, its record moves below.
+    // Its user is no longer stored: re-routed (spec §7) to the identity routing picks among
+    // the others, else to the default identity. Rebound to the user its record's context
+    // serves (the default), it stays in place (record and session stay; the default's own
+    // account change reset it); otherwise its record moves below.
     if (
       contexts.default.account.storedUserId() !== binding.userId &&
       !storedIdentities().some((i) => i.userId === binding!.userId)
@@ -535,12 +774,15 @@ export const createSessionBindings = (
       const fallback = contexts.defaultIdentity();
       if (fallback === null) {
         bound.delete(key);
+        clearNotice(ref);
         const recorded = records.get(key)?.ctx;
         if (recorded !== undefined && recorded !== contexts.default) leaveRecord(ref);
         return record(ref, contexts.default);
       }
-      noticeIfChoice(ref, binding, fallback.userId);
-      setBinding(ref, fallback.userId, false);
+      if (!(await reroute(ref, binding, binding))) {
+        noticeIfChoice(ref, binding, fallback.userId);
+        setBinding(ref, fallback.userId, false);
+      }
       binding = bound.get(key)!;
     }
 
@@ -599,6 +841,87 @@ export const createSessionBindings = (
     return record(ref, ctx);
   };
 
+  /** An unanswered guess: a new tab's notice (`from: null`), not a re-route's. */
+  const guessed = (key: string): boolean => notices.get(key)?.from === null;
+
+  /**
+   * Remembers `userId` for `ref`'s repo or owner. Skipped when there is nothing to choose
+   * between (no other identity could serve: no choices file is touched, spec §12).
+   */
+  const rememberChoice = (
+    ref: PrRefPayload,
+    userId: string,
+    scope: RememberScope,
+  ): RememberOutcome => {
+    if (!deps?.choices || choicesBesides(userId).length === 0) return "skipped";
+    try {
+      return deps.choices().remember(ref.owner, ref.repo, scope, userId) ? "written" : "refused";
+    } catch (error) {
+      console.error("purr: could not write the remembered identity choice:", error);
+      return "failed";
+    }
+  };
+
+  /** The choice remembered for `ref`'s repo or owner, when its identity is stored. */
+  const rememberedFor = (ref: PrRefPayload): RememberedPayload | null => {
+    const found = deps?.choices?.().lookup(ref.owner, ref.repo) ?? null;
+    if (found === null) return null;
+    const login = loginOf(found.userId);
+    return login === null ? null : { scope: found.scope, userId: found.userId, login };
+  };
+
+  /**
+   * The PR is forgotten: no binding, no notice, its record left (its full per-PR reset) when
+   * it has one. Its next acting read routes it again. Clients holding its answer re-read it,
+   * record or not.
+   */
+  const drop = (ref: PrRefPayload): void => {
+    const key = refKey(ref);
+    bound.delete(key);
+    notices.delete(key);
+    const recorded = records.get(key);
+    if (recorded !== undefined) {
+      hooks.leave(ref, recorded.ctx);
+      records.delete(key);
+    }
+    hooks.changed?.(ref);
+  };
+
+  /**
+   * A choice remembered for `scope` around `of` was written or forgotten (spec §7). Every bound
+   * PR in scope re-reads (its answer's `remembered` changed); open tabs never move. Each other
+   * PR, in its own flight, by the choice that applies to it now (its repo's, else its owner's:
+   * an owner choice under a repo entry for someone else answers nothing):
+   * - bound to that choice's identity with an unanswered guess: the choice answers it;
+   * - otherwise with an unanswered guess and shown by no window: dropped, so reopening it
+   *   routes by the choice that applies now.
+   * `of` itself is the asking tab's PR, settled by its own answer: it only re-reads.
+   * Each flight is queued before the first await, so a caller need not wait for them.
+   */
+  const settleScope = async (of: PrRefPayload, scope: RememberScope): Promise<void> => {
+    const ofKey = refKey(of);
+    const settling: Promise<void>[] = [];
+    for (const [key, { ref }] of bound) {
+      if (!inScope(ref, of, scope)) continue;
+      if (key === ofKey) {
+        hooks.changed?.(ref);
+        continue;
+      }
+      settling.push(
+        inFlight(ref, async () => {
+          const binding = bound.get(key);
+          if (binding === undefined) return;
+          if (guessed(key) && binding.userId === rememberedFor(ref)?.userId) clearNotice(ref);
+          else if (guessed(key) && !(hooks.shown?.(ref) ?? true)) drop(ref);
+          else hooks.changed?.(ref);
+        }),
+      );
+    }
+    for (const result of await Promise.allSettled(settling)) {
+      if (result.status === "rejected") settleFailed(result.reason);
+    }
+  };
+
   /** Runs `step` after every earlier resolution of the PR: one at a time per PR. */
   const inFlight = <T>(ref: PrRefPayload, step: () => Promise<T>): Promise<T> => {
     const key = refKey(ref);
@@ -621,7 +944,7 @@ export const createSessionBindings = (
     },
     resolve(ref, prefer, options) {
       return inFlight(ref, async () => {
-        const ctx = await resolveNow(ref, prefer);
+        const ctx = await resolveNow(ref, prefer, options?.route, options?.write);
         if (options?.exact && prefer) requireBound(ref, prefer, ctx);
         return ctx;
       });
@@ -679,16 +1002,49 @@ export const createSessionBindings = (
       const binding = bound.get(key);
       if (binding === undefined) return null;
       const identity = { userId: binding.userId };
+      const choices = choicesBesides(binding.userId);
       return {
         identity,
         login: loginOf(binding.userId) ?? binding.login ?? "",
         ctx: records.get(key)?.ctx ?? contexts.contextFor(identity),
         notice: notices.get(key) ?? null,
-        choices: choicesBesides(binding.userId),
+        choices,
+        // One memoized stat of the choices file, and none with nothing to choose between.
+        remembered: choices.length > 0 ? rememberedFor(ref) : null,
       };
     },
-    rebind(ref, identity, from) {
-      return inFlight(ref, () => rebindNow(ref, identity, from));
+    async rebind(ref, identity, from, remember) {
+      const answer = await inFlight(ref, async () => ({
+        ctx: await rebindNow(ref, identity, from),
+        remember:
+          remember === undefined
+            ? ("skipped" as const)
+            : rememberChoice(ref, identity.userId, remember),
+      }));
+      // Outside the PR's own flight (settling takes each other PR's), and not awaited: the
+      // answer does not wait on another PR's routing.
+      if (answer.remember === "written" && remember !== undefined) {
+        void settleScope(ref, remember).catch(settleFailed);
+      }
+      return answer;
+    },
+    async forget(ref, expected) {
+      const found = await inFlight(ref, async () => {
+        const binding = bound.get(refKey(ref));
+        if (!deps?.choices || binding === undefined) return null;
+        if (choicesBesides(binding.userId).length === 0) return null;
+        const choices = deps.choices();
+        const current = choices.lookup(ref.owner, ref.repo);
+        if (current?.scope !== expected.scope || current.userId !== expected.userId) {
+          throw new RememberedChangedError();
+        }
+        // The same synchronous turn as the check: what is removed is what was checked.
+        return choices.forget(ref.owner, ref.repo);
+      });
+      if (found !== null) void settleScope(ref, found.scope).catch(settleFailed);
+    },
+    boundRefs() {
+      return [...bound.values()].map((binding) => binding.ref);
     },
     bind(ref, identity) {
       const ctx = contexts.contextFor(identity);

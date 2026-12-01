@@ -69,7 +69,7 @@ import {
   type RefinementId,
   type StaleDays,
 } from "./prFilters.ts";
-import { isPrInvolvement } from "@purr/api-types";
+import { isHeaderSafeId, isPrInvolvement } from "@purr/api-types";
 import { normalizeGitHubLogins } from "@purr/github-refs";
 import { parsePrRefKey, prRefKey } from "./prRef.ts";
 import { asPrIdentity } from "./tabIdentity.ts";
@@ -266,6 +266,8 @@ export interface SessionUiState {
    * the store's session subscription, pruned to `tabs` on every write. A
    * file without it (before tabs had identities) restores every tab with no
    * remembered identity: each binds to the default identity, as before.
+   * A tab whose identity has an unanswered notice (guess or re-route) has no
+   * entry, so a relaunch routes it again and its first write still asks.
    * Unrelated to `tabIdentities`, which is the PR's display snapshot.
    */
   tabActing: Readonly<Record<string, string>>;
@@ -439,16 +441,6 @@ const asTabIdentities = (
 };
 
 /**
- * A remembered identity id that can go out as an `X-Purr-Identity` header:
- * visible ASCII, no spaces (the server trims the header), bounded. The server
- * defines no id format of its own (GitHub node ids such as `U_kgDOA…` fit).
- * A corrupted value with CR/LF or a character past U+00FF would make `fetch`
- * throw on the header, which reads as purr not answering: the acting read
- * would be retried forever and the tab never served.
- */
-const HEADER_SAFE_ID = /^[\x21-\x7e]{1,256}$/;
-
-/**
  * The open tabs' remembered identity ids: a header-safe string per VALIDATED
  * tab, anything else dropped (an invalid entry restores that tab with no
  * remembered identity). Absent when the value is not a map.
@@ -461,7 +453,7 @@ const asTabActing = (
   const open = new Set((tabs ?? []).map(prRefKey));
   const out: Record<string, string> = {};
   for (const [key, userId] of Object.entries(value)) {
-    if (open.has(key) && typeof userId === "string" && HEADER_SAFE_ID.test(userId)) {
+    if (open.has(key) && isHeaderSafeId(userId)) {
       out[key] = userId;
     }
   }

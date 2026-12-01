@@ -1,11 +1,12 @@
 import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   BootPayload,
   NotesPayload,
   MergeBoxPayload,
+  PrActingPayload,
   PrIdentity,
   PrRefPayload,
   ReviewPayload,
@@ -27,7 +28,9 @@ import {
   unchangedStatus,
 } from "./test/fixtures.tsx";
 
-import { restoreUiStateTransport } from "./lib/uiState.ts";
+import { readSession, restoreUiStateTransport } from "./lib/uiState.ts";
+import { DiscardedResponseError, post } from "./api.ts";
+import { actingKey, installPrScope } from "./queries/acting.ts";
 import { resetMergeOperationsForTests, settleMergeOperation } from "./lib/mergeOperations.ts";
 import {
   bootKey,
@@ -40,7 +43,7 @@ import {
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
-import { closeTab, showLanding, useUi } from "./store.ts";
+import { closeTab, settleIdentityAnswer, showLanding, useUi } from "./store.ts";
 import { openComposer } from "./components/DiffPane.tsx";
 import { App } from "./App.tsx";
 
@@ -1096,6 +1099,111 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     await waitFor(() => {
       expect(screen.queryByText("Couldn't confirm whether #7 merged — check on GitHub")).toBeNull();
     });
+  });
+});
+
+/* ============================================ an unanswered guess across a relaunch
+ *
+ * Routing guessed the tab's identity (spec §8.1) and nobody answered: the tab
+ * does not save the guess as its identity (`tabActing`), so a relaunch names
+ * none on its first acting read, the server routes again, and the first write
+ * still asks who posts.
+ */
+const GUESSED_PR = "/api/pr/octo/purr/7";
+
+const guessedActing: PrActingPayload = {
+  userId: "u-octo",
+  login: "octocat",
+  revision: "rev-octo",
+  notice: { reason: "default", from: null },
+  choices: [{ userId: "u-hubot", login: "hubot" }],
+  remembered: null,
+};
+
+/** A JSON answer stamped with the guessed identity's revision. */
+const revOctoReply = (body: unknown, status = 200): Promise<Response> =>
+  Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json", "x-purr-account": "rev-octo" },
+    }),
+  );
+
+/** Boots the app on the shared client, as a launch with nothing cached would. */
+const launchOnSharedClient = (): void => {
+  queryClient.setQueryData(bootKey(), {
+    initialPr: null,
+    currentRepo: null,
+    viewer: null,
+    historyPolicy: "eager",
+  } satisfies BootPayload);
+  queryClient.setQueryData(recentPrsKey(), { prs: [] });
+  queryClient.setQueryData(connectivityKey, onlineConnectivity);
+  render(
+    <QueryClientProvider client={queryClient}>
+      <App />
+    </QueryClientProvider>,
+  );
+};
+
+describe("a guessed tab across a relaunch", () => {
+  let uninstall: (() => void) | undefined;
+  afterEach(() => {
+    settleIdentityAnswer(false);
+    uninstall?.();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("a guessed tab relaunched still asks before its first write", async () => {
+    const actingReads: (string | null)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (path === `${GUESSED_PR}/acting` && method === "GET") {
+          actingReads.push(new Headers(init?.headers).get("x-purr-identity"));
+          return revOctoReply(guessedActing);
+        }
+        if (path === `${GUESSED_PR}/review/comments` && method === "POST")
+          return revOctoReply({ error: "Who posts this?", code: "identity-unanswered" }, 409);
+        if (method === "PUT") return Promise.resolve(new Response("{}"));
+        return Promise.resolve(offlineResponse());
+      }),
+    );
+    uninstall = installPrScope();
+
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: true });
+    launchOnSharedClient();
+    await waitFor(() => expect(actingReads).toHaveLength(1));
+    await waitFor(() =>
+      expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.notice).toEqual(
+        guessedActing.notice,
+      ),
+    );
+    expect(useUi.getState().tabActing).toEqual({});
+    expect(readSession().tabActing ?? {}).toEqual({});
+
+    // Relaunch: the store restores what was saved.
+    cleanup();
+    settleIdentityAnswer(false);
+    queryClient.clear();
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef],
+      booted: true,
+      tabActing: readSession().tabActing ?? {},
+    });
+    launchOnSharedClient();
+    await waitFor(() => expect(actingReads).toHaveLength(2));
+    expect(actingReads).toEqual([null, null]);
+
+    const write = post(`${GUESSED_PR}/review/comments`, { body: "hi" });
+    const sheet = await screen.findByRole("dialog", { name: "Post as @octocat?" });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Cancel" }));
+    await expect(write).rejects.toBeInstanceOf(DiscardedResponseError);
   });
 });
 

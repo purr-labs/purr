@@ -8,6 +8,7 @@ import { createCache, createDisposerScope, type DisposerScope } from "./cache.ts
 import {
   createAccount,
   AccountChangedError,
+  SignedOutError,
   type Account,
   type AccountServe,
   type Lease,
@@ -36,11 +37,20 @@ import {
   GitHubApiError,
   GitHubNetworkError,
   GitHubTimeoutError,
+  isNotFoundOrInaccessible,
+  RateLimitedError,
   RepositoryMovedError,
+  ssoUrl,
   SubjectNotFoundError,
   toRateLimitedError,
   type RateLimitClass,
 } from "./githubErrors.ts";
+import {
+  ROUTING_READ_TIMEOUT_MS,
+  type RepoPermission,
+  type RoutingFacts,
+  type RoutingRead,
+} from "./routing.ts";
 
 export {
   GitHubTimeoutError,
@@ -70,6 +80,8 @@ import {
   PR_STATUS_QUERY,
   CANONICAL_REPO_QUERY,
   PR_LIST_QUERY,
+  PR_ROUTING_QUERY,
+  REPO_PERMISSION_QUERY,
   commitsFollowUpQuery,
   drainFollowUpPages,
   mapGhPullRequestFromNode,
@@ -750,6 +762,92 @@ const splitRepo = (repo: string): { owner: string; name: string } => {
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`not an owner/repo name: ${repo}`);
   return { owner, name };
+};
+
+/** `viewerPermission` as routing reads it: absent or unrecognized is `unknown`. */
+const repoPermissionOf = (value: unknown): RepoPermission => {
+  switch (value) {
+    case "ADMIN":
+    case "MAINTAIN":
+    case "WRITE":
+      return "write";
+    case "TRIAGE":
+    case "READ":
+      return "read";
+    default:
+      return "unknown";
+  }
+};
+
+interface WireLogin {
+  login?: unknown;
+}
+interface WireNodes<T> {
+  nodes?: (T | null)[] | null;
+}
+interface WireRoutingRepository {
+  viewerPermission?: unknown;
+  pullRequest?: {
+    author?: WireLogin | null;
+    body?: unknown;
+    reviewRequests?: WireNodes<{
+      requestedReviewer?: WireLogin | null;
+    }> | null;
+    assignees?: WireNodes<WireLogin> | null;
+    latestReviews?: WireNodes<{ author?: WireLogin | null }> | null;
+    participants?: WireNodes<WireLogin> | null;
+    comments?: WireNodes<{ body?: unknown }> | null;
+  } | null;
+}
+
+const nonEmptyStrings = (values: readonly unknown[]): string[] =>
+  values.filter((value): value is string => typeof value === "string" && value !== "");
+
+/** Each login once, compared case-insensitively, in first-seen order. */
+const uniqueLogins = (logins: readonly string[]): string[] =>
+  logins.filter(
+    (login, at) => logins.findIndex((other) => other.toLowerCase() === login.toLowerCase()) === at,
+  );
+
+const nodesOf = <T>(connection: WireNodes<T> | null | undefined): T[] =>
+  (connection?.nodes ?? []).filter((node): node is T => node !== null);
+
+const routingFactsOf = (pr: NonNullable<WireRoutingRepository["pullRequest"]>): RoutingFacts => {
+  const author = pr.author?.login;
+  return {
+    author: typeof author === "string" && author !== "" ? author : null,
+    // Only a User reviewer carries a login in the selection: team requests (and any other
+    // reviewer kind) wait for reach (4c).
+    requestedReviewers: nonEmptyStrings(
+      nodesOf(pr.reviewRequests).map((node) => node.requestedReviewer?.login),
+    ),
+    assignees: nonEmptyStrings(nodesOf(pr.assignees).map((node) => node.login)),
+    participants: uniqueLogins(
+      nonEmptyStrings([
+        ...nodesOf(pr.participants).map((node) => node.login),
+        ...nodesOf(pr.latestReviews).map((node) => node.author?.login),
+      ]),
+    ),
+    texts: nonEmptyStrings([pr.body, ...nodesOf(pr.comments).map((node) => node.body)]),
+  };
+};
+
+/** A NOT_FOUND on the PR itself: the repository answered, the number names nothing in it. */
+const isPrNotFound = (error: GitHubApiError["errors"][number]): boolean =>
+  error.type === "NOT_FOUND" && error.path?.at(-1) === "pullRequest";
+
+/**
+ * GitHub refusing this credential the repository itself: an org's SAML enforcement (200,
+ * a null repository, `X-GitHub-SSO: partial-results`) or its OAuth App restrictions.
+ */
+const isRepoForbidden = (error: GitHubApiError["errors"][number]): boolean =>
+  error.type === "FORBIDDEN" && error.path?.at(-1) === "repository";
+
+/** The repository's `viewerPermission` inside a GraphQL error body, when it answered one. */
+const permissionInBody = (body: unknown): RepoPermission => {
+  const data = isRecord(body) ? body.data : null;
+  const repository = isRecord(data) ? data.repository : null;
+  return repoPermissionOf(isRecord(repository) ? repository.viewerPermission : undefined);
 };
 
 const flattenViewedStates = (
@@ -2213,6 +2311,94 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         return viewer.login;
       } catch {
         return null;
+      }
+    };
+
+    /**
+     * Who is involved in `repo#number`, as this identity sees it (spec §8.1): one small
+     * read, gated by this identity's budget and bounded by `ROUTING_READ_TIMEOUT_MS`.
+     * Classified, never thrown: a null `pullRequest` in a repository that answered is
+     * `no-such-pr` (with that repository's permission), so the router tries no other
+     * identity for a typo; a repository this identity cannot see (NOT_FOUND on it, OAuth
+     * App restrictions, SAML) is `not-visible`; a refused budget or a signed-out account
+     * (the lease refuses) sends nothing and is `skipped`, as is GitHub's own rate limit;
+     * anything else is `failed`. `signal`: the caller gave up (its deadline passed); once
+     * aborted, a lease that clears late sends nothing (`failed`).
+     */
+    const routingRead = async (
+      repo: string,
+      number: number,
+      options: { signal?: AbortSignal } = {},
+    ): Promise<RoutingRead> => {
+      if (!budget.reserveFor("graphql", 1).ok) return { kind: "skipped" };
+      try {
+        const { owner, name } = splitRepo(repo);
+        const lease = await getLease();
+        if (options.signal?.aborted) return { kind: "failed", error: options.signal.reason };
+        const { data } = await graphql<{ repository?: WireRoutingRepository | null }>(
+          lease,
+          PR_ROUTING_QUERY,
+          { owner, repo: name, number },
+          {
+            // A repository that answered, with its PR or with nothing but "no such PR".
+            usable: (envelope) => {
+              const repository = envelope.data?.repository;
+              if (!isRecord(repository)) return false;
+              return (
+                isRecord(repository.pullRequest) || (envelope.errors ?? []).every(isPrNotFound)
+              );
+            },
+            timeoutMs: ROUTING_READ_TIMEOUT_MS,
+            signal: options.signal,
+          },
+        );
+        const repository = data.repository;
+        const permission = repoPermissionOf(repository?.viewerPermission);
+        const pr = repository?.pullRequest;
+        if (!pr) return { kind: "no-such-pr", permission };
+        return { kind: "found", facts: routingFactsOf(pr), permission };
+      } catch (error) {
+        // GitHub's own rate limit is this account's alone, like a budget refusal: another
+        // identity may still read.
+        if (error instanceof SignedOutError || error instanceof RateLimitedError) {
+          return { kind: "skipped" };
+        }
+        if (error instanceof GitHubApiError) {
+          if (error.errors.some(isRepoForbidden) || ssoUrl(error, account.host().host)) {
+            return { kind: "not-visible" };
+          }
+          if (error.errors.some(isPrNotFound)) {
+            return { kind: "no-such-pr", permission: permissionInBody(error.body) };
+          }
+          if (isNotFoundOrInaccessible(error)) return { kind: "not-visible" };
+        }
+        return { kind: "failed", error };
+      }
+    };
+
+    /**
+     * This identity's permission on `repo`, for routing's write-access tie-break. Gated and
+     * bounded like `routingRead`; `unknown` whenever it cannot tell (refused, signed out,
+     * failed, not visible, or aborted, as `routingRead`). Never throws.
+     */
+    const repoPermission = async (
+      repo: string,
+      options: { signal?: AbortSignal } = {},
+    ): Promise<RepoPermission> => {
+      if (!budget.reserveFor("graphql", 1).ok) return "unknown";
+      try {
+        const { owner, name } = splitRepo(repo);
+        const lease = await getLease();
+        if (options.signal?.aborted) return "unknown";
+        const { data } = await graphql<{ repository?: { viewerPermission?: unknown } | null }>(
+          lease,
+          REPO_PERMISSION_QUERY,
+          { owner, repo: name },
+          { timeoutMs: ROUTING_READ_TIMEOUT_MS, signal: options.signal },
+        );
+        return repoPermissionOf(data?.repository?.viewerPermission);
+      } catch {
+        return "unknown";
       }
     };
 
@@ -5977,6 +6163,8 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       currentRepo,
       currentRepoOrNull,
       getViewerLogin,
+      routingRead,
+      repoPermission,
       pullRequest,
       pullRequestFor,
       drainPullRequestCommits,

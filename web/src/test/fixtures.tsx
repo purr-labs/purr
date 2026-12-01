@@ -835,6 +835,7 @@ const initialUi = (): Partial<UiState> => ({
   // it seeds a session.
   identities: {},
   tabActing: {},
+  tabRouteVia: {},
   tabGroups: [],
   dismissedBranches: [],
   collapsedStackKeys: [],

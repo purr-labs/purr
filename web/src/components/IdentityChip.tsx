@@ -12,6 +12,10 @@
 //
 // While the PR has a write in flight the chip is disabled: a switch resets
 // the PR's mutations, and a write still posting must not be forgotten.
+//
+// When the server reports a choice remembered for the PR's repo or owner
+// (`acting.remembered`), the menu ends with "Forget @x for …", which forgets
+// exactly the choice shown (`useForgetRemembered`).
 import { useEffect, type ReactNode } from "react";
 import { useIsMutating } from "@tanstack/react-query";
 import type { PrActingPayload, PrRefPayload } from "@purr/api-types";
@@ -21,12 +25,14 @@ import {
   Chip,
   MenuGroup,
   MenuGroupLabel,
+  MenuItem,
   MenuPopup,
   MenuPortal,
   MenuPositioner,
   MenuRadioGroup,
   MenuRadioItem,
   MenuRoot,
+  MenuSeparator,
   MenuTrigger,
   Tooltip,
 } from "@/ui";
@@ -38,6 +44,7 @@ import {
   hasIdentityChoices,
   pendingWritesFilter,
   useActing,
+  useForgetRemembered,
   useIdentityChoicesSeen,
   useSwitchActing,
 } from "../queries/acting.ts";
@@ -133,6 +140,15 @@ const menuLoginClass = css({
   whiteSpace: "nowrap",
 });
 
+/** "Forget @x for owner/repo": one line, at most the popup's width; the full text as its title. */
+const forgetLabelClass = css({
+  display: "block",
+  maxWidth: "[320px]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+});
+
 /** Whether the PR has a write still pending (its switch aside). */
 const usePendingWrites = (pr: PrRefPayload): boolean => useIsMutating(pendingWritesFilter(pr)) > 0;
 
@@ -146,6 +162,7 @@ const IdentityChipMenu = ({
 }): ReactNode => {
   const key = prKey(pr);
   const switchActing = useSwitchActing(pr);
+  const forgetRemembered = useForgetRemembered(pr);
   const switching = useIsMutating({ mutationKey: actingSwitchKey(pr) }) > 0;
   const writing = usePendingWrites(pr);
   const disabled = writing || switching;
@@ -181,6 +198,19 @@ const IdentityChipMenu = ({
   if (!hasIdentityChoices(acting)) return null;
   const { userId, login } = acting;
   const identities = [{ userId, login }, ...acting.choices];
+  const remembered = acting.remembered ?? null;
+  const forgetLabel =
+    remembered === null
+      ? null
+      : remembered.scope === "repo"
+        ? `Forget @${remembered.login} for ${pr.repo}`
+        : `Forget @${remembered.login} for everything under ${pr.owner}`;
+  const forgetTitle =
+    remembered === null
+      ? undefined
+      : remembered.scope === "repo"
+        ? `${pr.owner}/${pr.repo}`
+        : (forgetLabel ?? undefined);
   const macNoDrag = isMacDesktopShell() ? { "data-tauri-drag-region": "false" } : {};
 
   return (
@@ -230,22 +260,47 @@ const IdentityChipMenu = ({
                   value={userId}
                   onValueChange={(value: unknown) => {
                     if (typeof value !== "string" || value === userId) return;
-                    switchActing.mutate(value, {
-                      onError: (error: unknown) =>
-                        failureToast("Couldn't switch this tab's identity", error),
-                    });
+                    switchActing.mutate(
+                      { userId: value },
+                      {
+                        onError: (error: unknown) =>
+                          failureToast("Couldn't switch this tab's identity", error),
+                      },
+                    );
                   }}
                 >
                   {identities.map((identity) => (
                     <MenuRadioItem
                       key={identity.userId}
                       value={identity.userId}
+                      disabled={disabled}
                       icon={<GitHubMark size={12} />}
                       label={<span className={menuLoginClass}>@{identity.login}</span>}
                     />
                   ))}
                 </MenuRadioGroup>
               </MenuGroup>
+              {remembered !== null && forgetLabel !== null && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem
+                    data-identity-forget=""
+                    disabled={disabled}
+                    label={
+                      <span className={forgetLabelClass} title={forgetTitle}>
+                        {forgetLabel}
+                      </span>
+                    }
+                    // The choice as shown, captured now: never one adopted later.
+                    onClick={() =>
+                      forgetRemembered.mutate(remembered, {
+                        onError: (error: unknown) =>
+                          failureToast("Couldn't forget the remembered identity", error),
+                      })
+                    }
+                  />
+                </>
+              )}
             </MenuPopup>
           </MenuPositioner>
         </MenuPortal>

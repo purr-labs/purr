@@ -89,13 +89,16 @@ const startWithDeadHubot = async (t: TestContext, prefix: string) => {
   return s;
 };
 
-/** PR 1 re-routed from the unusable hubot to octocat, with its notice unanswered. */
-const startRerouted = async (t: TestContext, prefix: string) => {
+/**
+ * PR 1 re-routed from the unusable hubot to octocat, with its notice unanswered. The re-route
+ * runs routing (4b), whose default answer names octocat the requested reviewer: `involved`.
+ */
+const startWithNotice = async (t: TestContext, prefix: string) => {
   const s = await startWithDeadHubot(t, prefix);
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
   assert.equal(acting.userId, octocat.userId);
   assert.deepEqual(acting.notice, {
-    kind: "rerouted",
+    reason: "involved",
     from: { userId: hubot.userId, login: hubot.login },
   });
   return s;
@@ -142,7 +145,7 @@ void test("GET acting leaves a bound PR on its identity", async (t) => {
 });
 
 void test("GET acting with a remembered identity that is not usable re-routes with a notice", async (t) => {
-  const s = await startRerouted(t, "purr-acting-unusable-");
+  const s = await startWithNotice(t, "purr-acting-unusable-");
   assert.deepEqual(s.hook.identityOf(s.ref), { userId: octocat.userId });
   assert.deepEqual(s.hook.notice(s.ref)?.from, { userId: hubot.userId, login: hubot.login });
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
@@ -159,7 +162,9 @@ void test("GET acting opens no session", async (t) => {
   await bodyOf<PrActingPayload>(await getActing(s.pr));
   await bodyOf<PrActingPayload>(await getActing(s.pr, octocat.userId));
   assert.equal(s.sessions.peekEntry(s.ref), undefined);
-  assert.equal(s.gh.requests().length, before, "no GitHub request");
+  const sent = s.gh.requests().slice(before);
+  assert.equal(sent.length, 1, "only the one routing read");
+  assert.ok(queryOf(sent[0]!).includes("PurrPullRequestRouting"));
 });
 
 void test("a server restart rebinds a PR to the identity its tab names", async (t) => {
@@ -251,14 +256,15 @@ void test("a provisional binding meeting a dead remembered identity is re-routed
   await s.gh.idle();
   const acting = await bodyOf<PrActingPayload>(await getActing(s.pr, hubot.userId));
   assert.equal(acting.userId, octocat.userId);
+  // Routed away from hubot (4b): octocat is the requested reviewer.
   assert.deepEqual(acting.notice, {
-    kind: "rerouted",
+    reason: "involved",
     from: { userId: hubot.userId, login: hubot.login },
   });
   s.gh.respondAlways("addComment(", addCommentAnswer);
   const res = await postComment(s.pr, octocat.userId, s.gh.account.revision());
   assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "identity-rerouted");
+  assert.equal(await codeOf(res), "identity-unanswered");
   assert.deepEqual(addCommentsOf(s.gh), []);
 });
 
@@ -388,7 +394,7 @@ void test("two concurrent switches leave one binding and one session", async (t)
 });
 
 void test("PUT acting to the bound identity clears the notice", async (t) => {
-  const s = await startRerouted(t, "purr-acting-keep-");
+  const s = await startWithNotice(t, "purr-acting-keep-");
   assert.equal((await fetch(`${s.pr}/session`, named(octocat.userId))).status, 200);
   await s.gh.idle();
   const entry = s.sessions.peekEntry(s.ref);
@@ -518,12 +524,12 @@ void test("a write admitted before a switch posts as the identity it named", asy
   assert.deepEqual(s.hook.identityOf(s.ref), asHubot);
 });
 
-void test("while a re-route is unanswered a comment answers identity-rerouted and nothing posts", async (t) => {
-  const s = await startRerouted(t, "purr-acting-question-");
+void test("while a re-route is unanswered a comment answers identity-unanswered and nothing posts", async (t) => {
+  const s = await startWithNotice(t, "purr-acting-question-");
   s.gh.respondAlways("addComment(", addCommentAnswer);
   const res = await postComment(s.pr, octocat.userId, s.gh.account.revision());
   assert.equal(res.status, 409, await res.clone().text());
-  assert.equal(await codeOf(res), "identity-rerouted");
+  assert.equal(await codeOf(res), "identity-unanswered");
   await s.gh.idle();
   assert.deepEqual(addCommentsOf(s.gh), [], "nothing posts");
   assert.equal(s.sessions.peekEntry(s.ref), undefined, "refused before leasing or opening");
@@ -536,7 +542,7 @@ void test("a Viewed push is not held by an unanswered re-route", async (t) => {
     if (prevDebounce === undefined) delete process.env.PURR_VIEWED_DEBOUNCE_MS;
     else process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
   });
-  const s = await startRerouted(t, "purr-acting-question-viewed-");
+  const s = await startWithNotice(t, "purr-acting-question-viewed-");
   s.gh.respondAlways(
     "markFileAsViewed",
     JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
@@ -570,7 +576,7 @@ void test("a Viewed push is not held by an unanswered re-route", async (t) => {
 });
 
 void test("Keep lets the refused comment post as the new identity", async (t) => {
-  const s = await startRerouted(t, "purr-acting-question-keep-");
+  const s = await startWithNotice(t, "purr-acting-question-keep-");
   s.gh.respondAlways("addComment(", addCommentAnswer);
   const refused = await postComment(s.pr, octocat.userId, s.gh.account.revision());
   assert.equal(refused.status, 409);

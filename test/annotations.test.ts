@@ -2061,12 +2061,11 @@ void test("Route GET annotations: answers first page at once with loading:true, 
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,
@@ -2252,12 +2251,11 @@ void test("Route GET annotations: failed follow-up logs once, keeps first-page d
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const errors: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => {
@@ -2459,12 +2457,11 @@ void test("Route GET annotations: session refresh mid-drain completes the drain 
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,
@@ -2600,12 +2597,11 @@ void test("Route GET annotations: drain abandoned when session is dropped delete
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,
@@ -2792,12 +2788,11 @@ void test("Poller-driven retry: failed drain retries on next poller tick without
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const errors: string[] = [];
   t.mock.method(console, "error", (...args: unknown[]) => {
@@ -2976,12 +2971,11 @@ void test("Poller-driven retry: session drop or account generation change clears
 
   const gh = fakeGitHub(t);
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
-  gh.respondAlways(
-    "PurrPullRequest",
-    prJsonWithCheckRuns(headOid, [
-      { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
-    ]),
-  );
+  const prPayload = prJsonWithCheckRuns(headOid, [
+    { name: "job-1", status: "COMPLETED", completedAt: "2026-09-01T00:00:30Z" },
+  ]);
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,

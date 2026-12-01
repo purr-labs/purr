@@ -18,8 +18,9 @@ import { DisposedError } from "./cache.ts";
 import {
   IdentityChangedError,
   IdentityNotSignedInError,
-  IdentityReroutedError,
   IdentitySignedOutError,
+  IdentityUnansweredError,
+  RememberedChangedError,
   UnknownIdentityError,
 } from "./identityContexts.ts";
 import { AccountNotWritableError, AccountUnconfirmedError } from "./githubTransport.ts";
@@ -152,9 +153,13 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   if (error instanceof IdentityNotSignedInError) {
     return { message: error.message, code: "identity-not-signed-in", status: 400 };
   }
-  // A content write on a re-routed tab: the client asks who posts (spec §8.2).
-  if (error instanceof IdentityReroutedError) {
-    return { message: error.message, code: "identity-rerouted", status: 409 };
+  // A content write on a tab with an unanswered notice: the client asks who posts (spec §8.2).
+  if (error instanceof IdentityUnansweredError) {
+    return { message: error.message, code: "identity-unanswered", status: 409 };
+  }
+  // A forget from a tab showing another remembered choice than the one stored now.
+  if (error instanceof RememberedChangedError) {
+    return { message: error.message, code: "remembered-changed", status: 409 };
   }
   if (error instanceof AuthAccountChangedError) {
     return { message: error.message, error: error.message, code: "account-changed", status: 409 };

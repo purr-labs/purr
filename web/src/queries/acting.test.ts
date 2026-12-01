@@ -8,14 +8,16 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import type { PrActingPayload } from "@purr/api-types";
 import {
   api,
+  apiBytes,
   onAccountRevisionChange,
+  post,
   resetAccountRevisionForTests,
   setAccountRevision,
 } from "../api.ts";
 import { queryClient } from "../queryClient.ts";
 import { handleAccountRevisionChange } from "../queries.ts";
 import { fixtureRef, makeReview, makeSession, makeStatus, resetUi } from "../test/fixtures.tsx";
-import { discardOutbox } from "../actions.ts";
+import { discardOutbox, openPr, openPrBackground } from "../actions.ts";
 import { TabCard } from "../components/TabCard.tsx";
 import {
   ACTING_RECOVERY_MS,
@@ -26,9 +28,11 @@ import {
   installPrScope,
   prRevisionOf,
   usePrRevision,
+  useForgetRemembered,
   useKeepOpenTabsActing,
   useSwitchActing,
 } from "./acting.ts";
+import { handleEventsOpen } from "../lib/events.ts";
 import { getClientEpoch } from "./clientEpoch.ts";
 import { highlightBulkQuery } from "./highlight.ts";
 import { highlightKey } from "./keys.ts";
@@ -37,7 +41,7 @@ import { enqueue, type WriteOutcome } from "../lib/reviewQueue.ts";
 import { reviewQuery, useReview } from "./review.ts";
 import { useConsumerSession, useSession, useSnapshotId } from "./session.ts";
 import { useStatus } from "./status.ts";
-import { useUi } from "../store.ts";
+import { closeTab, useUi } from "../store.ts";
 import { readSession } from "../lib/uiState.ts";
 import { PrRevisionProvider } from "../components/PrRevisionProvider.tsx";
 
@@ -577,7 +581,7 @@ describe("a tab's remembered identity", () => {
     );
     await ensureActing(fixtureRef);
     const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync("u-home"));
+    await act(() => result.current.mutateAsync({ userId: "u-home" }));
     expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-home" });
   });
 
@@ -646,6 +650,359 @@ describe("a tab's remembered identity", () => {
   });
 });
 
+/** A routed tab's unanswered guess (spec §8.1): no identity it was moved from. */
+const guessed = (over: Partial<PrActingPayload> = {}): PrActingPayload =>
+  acting({
+    notice: { reason: "default", from: null },
+    choices: [{ userId: "u-home", login: "home" }],
+    remembered: null,
+    ...over,
+  });
+
+/** Records every request's method, path, body and named identity; `route` answers it. */
+const callServer = (route: (method: string, path: string) => Response) => {
+  const calls: { method: string; path: string; body: unknown; identity: string | null }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = urlOf(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({
+        method,
+        path,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        identity: new Headers(init?.headers).get("x-purr-identity"),
+      });
+      return Promise.resolve(route(method, path));
+    }),
+  );
+  return calls;
+};
+
+describe("unanswered guesses and remembered choices", () => {
+  it("an unanswered notice is not saved as the tab's identity", async () => {
+    let answer = guessed();
+    server((path) => (path === `${PR}/acting` ? json(answer, answer.revision) : json({})));
+    await ensureActing(fixtureRef);
+    expect(useUi.getState().tabActing).toEqual({});
+    expect(readSession().tabActing ?? {}).toEqual({});
+
+    // Keep answers it: the notice is gone, and the tab records its identity.
+    answer = guessed({ notice: null });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(readSession().tabActing).toEqual({ "octo/purr#7": "u-work" });
+
+    // An unanswered re-route notice (`from` set) also forgets it until answered.
+    answer = guessed({ notice: { reason: "default", from: { userId: "u-gone", login: "gone" } } });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(useUi.getState().tabActing).toEqual({});
+    expect(readSession().tabActing ?? {}).toEqual({});
+
+    // Answered again: recorded; a guess again forgets it; Keep records it.
+    answer = guessed({ notice: null });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
+
+    answer = guessed();
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(useUi.getState().tabActing).toEqual({});
+
+    answer = guessed({ notice: null });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(useUi.getState().tabActing).toEqual({ "octo/purr#7": "u-work" });
+    expect(readSession().tabActing).toEqual({ "octo/purr#7": "u-work" });
+  });
+
+  it("a relaunched tab with an unanswered re-route notice sends no identity on its first acting GET", async () => {
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef],
+      routeSettled: true,
+      tabActing: { "octo/purr#7": "u-gone" },
+    });
+    const calls = callServer(() =>
+      json(
+        guessed({ notice: { reason: "default", from: { userId: "u-gone", login: "gone" } } }),
+        "rev-work",
+      ),
+    );
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, "u-gone"]]);
+    expect(useUi.getState().tabActing).toEqual({});
+    expect(readSession().tabActing ?? {}).toEqual({});
+
+    // Relaunch: restore persisted session state with a fresh query cache.
+    queryClient.removeQueries({ queryKey: actingKey(fixtureRef), exact: true });
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef],
+      routeSettled: true,
+      tabActing: readSession().tabActing ?? {},
+    });
+    calls.length = 0;
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+  });
+
+  it("a switch with a scope sends remember, and one without sends none", async () => {
+    const calls = callServer((method) =>
+      method === "PUT"
+        ? json(
+            guessed({
+              notice: null,
+              remembered: { scope: "owner", userId: "u-work", login: "work" },
+            }),
+            "rev-work",
+          )
+        : json(guessed(), "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    await act(() => result.current.mutateAsync({ userId: "u-work", remember: "owner" }));
+    await act(() => result.current.mutateAsync({ userId: "u-work" }));
+    expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+      { userId: "u-work", remember: "owner" },
+      { userId: "u-work" },
+    ]);
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toEqual({
+      scope: "owner",
+      userId: "u-work",
+      login: "work",
+    });
+  });
+
+  it("forget adopts the answer without a remembered choice", async () => {
+    const remembered = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const calls = callServer((method, path) =>
+      method === "DELETE" && path === `${PR}/acting/remembered`
+        ? json(guessed({ notice: null, remembered: null }), "rev-work")
+        : json(guessed({ notice: null, remembered }), "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    const { result } = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    await act(() => result.current.mutateAsync(remembered));
+    // The choice the tab shows: forgotten only while it is still the one remembered.
+    expect(calls.filter((call) => call.method === "DELETE")).toEqual([
+      {
+        method: "DELETE",
+        path: `${PR}/acting/remembered`,
+        body: { scope: "repo", userId: "u-work" },
+        identity: "u-work",
+      },
+    ]);
+    expect(queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered).toBeNull();
+    expect(
+      queryClient.getMutationCache().find({ mutationKey: actingSwitchKey(fixtureRef) }),
+    ).toBeDefined();
+  });
+
+  it("forget sends the choice shown when the user acted, not one adopted while it waited", async () => {
+    const shown = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const other = { scope: "owner" as const, userId: "u-home", login: "home" };
+    const { promise: putHeld, resolve: releasePut } = Promise.withResolvers<void>();
+    const calls: { method: string; body: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push({
+          method,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        if (method === "PUT") {
+          await putHeld;
+          // Another window remembered someone else meanwhile: this answer shows it.
+          return json(guessed({ notice: null, remembered: other }), "rev-work");
+        }
+        if (method === "DELETE")
+          return json(guessed({ notice: null, remembered: null }), "rev-work");
+        void urlOf(input);
+        return json(guessed({ notice: null, remembered: shown }), "rev-work");
+      }),
+    );
+    await ensureActing(fixtureRef);
+    const keep = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    const forget = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    // A Keep is in flight; Forget, clicked meanwhile, waits behind it (one scope per PR).
+    let kept: Promise<unknown> = Promise.resolve();
+    let forgot: Promise<unknown> = Promise.resolve();
+    act(() => {
+      kept = keep.result.current.mutateAsync({ userId: "u-work" });
+      forgot = forget.result.current.mutateAsync(shown);
+    });
+    releasePut();
+    await act(async () => {
+      await kept;
+      await forgot;
+    });
+    // The DELETE names what the user saw (repo → work), never the owner choice adopted later,
+    // so the server can refuse it as changed instead of forgetting a choice nobody was shown.
+    expect(calls.filter((call) => call.method === "DELETE").map((call) => call.body)).toEqual([
+      { scope: "repo", userId: "u-work" },
+    ]);
+  });
+
+  it("a forget refused because the remembered choice changed re-reads the answer", async () => {
+    const shown = { scope: "repo" as const, userId: "u-work", login: "work" };
+    let remembered = shown;
+    const calls = callServer((method) =>
+      method === "DELETE"
+        ? new Response(
+            JSON.stringify({ error: "the remembered choice changed", code: "remembered-changed" }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          )
+        : json(guessed({ notice: null, remembered }), "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    // Another window remembered someone else meanwhile.
+    remembered = { scope: "repo", userId: "u-home", login: "home" };
+    const { result } = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    await act(() => expect(result.current.mutateAsync(shown)).rejects.toThrow());
+    await vi.waitFor(() =>
+      expect(
+        queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered?.userId,
+      ).toBe("u-home"),
+    );
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(2);
+  });
+
+  it("the acting re-read after a server restart names no identity while the guess is unanswered", async () => {
+    let answer = guessed();
+    const calls = callServer((_method, path) =>
+      path === `${PR}/acting` ? json(answer, answer.revision) : json(makeStatus(), "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    calls.length = 0;
+
+    // The stream reconnects (a restarted server lost the binding): the guess is read again,
+    // naming no identity, so the server routes the PR again and the guess still asks.
+    handleEventsOpen(true);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await flush();
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+
+    // Answered (another window kept it): the answer is re-read, then names its identity.
+    answer = guessed({ notice: null });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    calls.length = 0;
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    await api(`${PR}/status`);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([
+      [`${PR}/acting`, "u-work"],
+      [`${PR}/status`, "u-work"],
+    ]);
+    // A reconnect re-reads no answered tab.
+    calls.length = 0;
+    handleEventsOpen(true);
+    await flush();
+    expect(calls.filter((call) => call.path === `${PR}/acting`)).toEqual([]);
+  });
+});
+
+describe("a guessed tab's requests", () => {
+  it("its reads name no identity, and its writes, switch and forget name it", async () => {
+    const remembered = { scope: "repo" as const, userId: "u-work", login: "work" };
+    const calls = callServer((method, path) =>
+      path === `${PR}/acting` || path === `${PR}/acting/remembered`
+        ? json(guessed({ remembered, ...(method === "GET" ? {} : { notice: null }) }), "rev-work")
+        : json({}, "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    calls.length = 0;
+
+    // Sent before any reconnect re-read: a server that lost the binding must not bind the
+    // guessed id from a read.
+    await api(`${PR}/status`);
+    await apiBytes(`${PR}/blob/abc`);
+    // A write names it: the server refuses a named write on a PR it has not bound.
+    await post(`${PR}/review/conversation`, { body: "hi" });
+    expect(calls.map((call) => [call.method, call.path, call.identity])).toEqual([
+      ["GET", `${PR}/status`, null],
+      ["GET", `${PR}/blob/abc`, null],
+      ["POST", `${PR}/review/conversation`, "u-work"],
+    ]);
+
+    // Forget and Keep name it too: the server checks them against the tab's binding.
+    calls.length = 0;
+    const forget = renderHook(() => useForgetRemembered(fixtureRef), { wrapper });
+    await act(() =>
+      forget.result.current.mutateAsync({ scope: "repo", userId: "u-work", login: "work" }),
+    );
+    const keep = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
+    await act(() => keep.result.current.mutateAsync({ userId: "u-work" }));
+    expect(calls.map((call) => [call.method, call.path, call.identity])).toEqual([
+      ["DELETE", `${PR}/acting/remembered`, "u-work"],
+      ["PUT", `${PR}/acting`, "u-work"],
+    ]);
+  });
+
+  it("a re-routed tab's reads name no identity while its notice is unanswered", async () => {
+    const answer = guessed({
+      notice: { reason: "default", from: { userId: "u-gone", login: "gone" } },
+    });
+    const calls = callServer((_method, path) =>
+      path === `${PR}/acting` ? json(answer, answer.revision) : json({}, "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    calls.length = 0;
+    await api(`${PR}/status`);
+    await post(`${PR}/review/conversation`, { body: "hi" });
+    expect(calls.map((call) => [call.method, call.path, call.identity])).toEqual([
+      ["GET", `${PR}/status`, null],
+      ["POST", `${PR}/review/conversation`, "u-work"],
+    ]);
+
+    // A stream reconnect re-reads unanswered re-route notices too, naming no identity.
+    calls.length = 0;
+    handleEventsOpen(true);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await flush();
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+  });
+
+  it("a read queued behind a re-read that answers the guess names the identity", async () => {
+    const reread = Promise.withResolvers<Response>();
+    const calls = callServer((_method, path) =>
+      path === `${PR}/acting` ? json(guessed(), "rev-work") : json({}, "rev-work"),
+    );
+    await ensureActing(fixtureRef);
+    // Hold the re-read so the read below waits on it.
+    vi.mocked(fetch).mockImplementationOnce((input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        method: "GET",
+        path: urlOf(input),
+        body: undefined,
+        identity: new Headers(init?.headers).get("x-purr-identity"),
+      });
+      return reread.promise;
+    });
+    void queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" });
+    const read = api(`${PR}/status`);
+    await flush();
+    reread.resolve(json(guessed({ notice: null }), "rev-work"));
+    await read;
+    expect(calls.slice(1).map((call) => [call.path, call.identity])).toEqual([
+      [`${PR}/acting`, null],
+      [`${PR}/status`, "u-work"],
+    ]);
+  });
+});
+
 describe("a PR's own account reset", () => {
   it("switching sets the PR's new revision and identity", async () => {
     const bodies: unknown[] = [];
@@ -664,7 +1021,7 @@ describe("a PR's own account reset", () => {
     );
     await ensureActing(fixtureRef);
     const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
-    await act(() => result.current.mutateAsync("u-home"));
+    await act(() => result.current.mutateAsync({ userId: "u-home" }));
     expect(bodies).toEqual([{ userId: "u-home" }]);
     const answer = queryClient.getQueryData<PrActingPayload & { previousRevision: string | null }>(
       actingKey(fixtureRef),
@@ -760,7 +1117,7 @@ describe("a PR's own account reset", () => {
     const { result } = renderHook(() => useSwitchActing(fixtureRef), { wrapper });
     let switched: PrActingPayload | undefined;
     const done = act(async () => {
-      switched = await result.current.mutateAsync("u-home");
+      switched = await result.current.mutateAsync({ userId: "u-home" });
     });
     await vi.waitFor(() =>
       expect(
@@ -806,5 +1163,131 @@ describe("PR-scoped answers across a global change", () => {
     expect(queryClient.getQueryData(highlightKey(otherRef, "b1", "head", "a.ts"))).toMatchObject({
       language: "ts",
     });
+  });
+});
+
+describe("the browse-row input (?via=, spec §8.1 step 3)", () => {
+  it("a restored tab's remembered identity wins over via", async () => {
+    resetUi({
+      pr: fixtureRef,
+      tabs: [fixtureRef],
+      routeSettled: true,
+      tabActing: { "octo/purr#7": "u-home" },
+    });
+    openPr(fixtureRef, undefined, "u-work");
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+
+    const calls = callServer(() =>
+      json(acting({ userId: "u-home", login: "home", revision: "rev-home" }), "rev-home"),
+    );
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, "u-home"]]);
+    expect(useUi.getState().tabRouteVia).toEqual({});
+  });
+
+  it("via is sent only until the first acting answer", async () => {
+    resetUi({ pr: null, tabs: [], routeSettled: true });
+    openPr(fixtureRef, undefined, "u-work+1=");
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work+1=" });
+    expect("tabRouteVia" in readSession()).toBe(false);
+
+    let answer = guessed();
+    const calls = callServer((_method, path) =>
+      path.startsWith(`${PR}/acting`) ? json(answer, answer.revision) : json({}),
+    );
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([
+      [`${PR}/acting?via=u-work%2B1%3D`, null],
+    ]);
+    // Cleared on adoption: neither an invalidation nor a fresh fetch after cache eviction resends via.
+    expect(useUi.getState().tabRouteVia).toEqual({});
+
+    calls.length = 0;
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+
+    calls.length = 0;
+    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+
+    // Re-opening a tab that already has an acting answer cached (even an unanswered guess, where
+    // `tabActing` is empty) skips setting `tabRouteVia`, so neither a re-read nor a fetch after
+    // cache eviction sends `?via=`.
+    openPr(fixtureRef, undefined, "u-work");
+    openPrBackground(fixtureRef, undefined, "u-work");
+    expect(useUi.getState().tabRouteVia).toEqual({});
+    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
+    calls.length = 0;
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+    openPr(fixtureRef, undefined, "u-work");
+    expect(useUi.getState().tabRouteVia).toEqual({});
+    calls.length = 0;
+    answer = guessed({ notice: null });
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: actingKey(fixtureRef), refetchType: "all" }),
+    );
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+
+    // `closeTab` also clears `tabRouteVia` when a tab closes before any acting answer is adopted.
+    queryClient.removeQueries({ queryKey: actingKey(fixtureRef) });
+    resetUi({ pr: null, tabs: [], routeSettled: true });
+    openPr(fixtureRef, undefined, "u-work");
+    expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+    closeTab(fixtureRef);
+    expect(useUi.getState().tabRouteVia).toEqual({});
+    openPr(fixtureRef);
+    calls.length = 0;
+    await ensureActing(fixtureRef);
+    expect(calls.map((call) => [call.path, call.identity])).toEqual([[`${PR}/acting`, null]]);
+  });
+
+  it("via survives a retried acting read", async () => {
+    vi.useFakeTimers();
+    try {
+      resetUi({ pr: null, tabs: [], routeSettled: true });
+      openPr(fixtureRef, undefined, "u-work");
+
+      let reachable = false;
+      let discardedOnce = false;
+      const paths: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) => {
+          paths.push(urlOf(input));
+          if (!reachable) return Promise.reject(new TypeError("Failed to fetch"));
+          if (!discardedOnce) {
+            discardedOnce = true;
+            // Header/payload revision mismatch throws `DiscardedResponseError`, making TanStack
+            // re-run `actingQuery.queryFn` itself before any answer is adopted.
+            return Promise.resolve(json(acting({ revision: "rev-work" }), "rev-other"));
+          }
+          return Promise.resolve(json(acting({ revision: "rev-work" }), "rev-work"));
+        }),
+      );
+
+      const { result } = renderHook(() => usePrRevision(fixtureRef), { wrapper });
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      expect(result.current).toBeUndefined();
+      expect(paths.length).toBeGreaterThan(0);
+      expect(paths.every((p) => p === `${PR}/acting?via=u-work`)).toBe(true);
+      expect(useUi.getState().tabRouteVia).toEqual({ "octo/purr#7": "u-work" });
+
+      const callsDuringOutage = paths.length;
+      reachable = true;
+      await act(() => vi.advanceTimersByTimeAsync(ACTING_RECOVERY_MS + 1_000));
+      expect(result.current).toBe("rev-work");
+      // Recovery ran `queryFn` twice more (discarded once, then adopted), both carrying `?via=`.
+      expect(paths.slice(callsDuringOutage)).toEqual([
+        `${PR}/acting?via=u-work`,
+        `${PR}/acting?via=u-work`,
+      ]);
+      expect(useUi.getState().tabRouteVia).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

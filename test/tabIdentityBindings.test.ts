@@ -642,7 +642,7 @@ void test("a pinned context keeps serving after the default serves its user agai
   assert.equal(s.sessions.peekEntry(s.ref1), entry, "its session stays");
 });
 
-void test("a PR bound to a removed identity re-routes to the default identity", async (t) => {
+void test("a PR bound to a removed identity is routed among the others, here to the default", async (t) => {
   const s = await startWith(t, "purr-tab-reroute-notice-", { others: [hubot, carol] });
   assert.equal((await fetch(`${s.pr}/session`)).status, 200);
   readyPr2(s.root, s.head.oid);
@@ -656,8 +656,9 @@ void test("a PR bound to a removed identity re-routes to the default identity", 
   assert.equal(res.status, 409, await res.clone().text());
   assert.equal(await codeOf(res), "identity-changed");
   assert.deepEqual(s.hook.identityOf(ref2), asOctocat);
+  // Routed among octocat and carol (4b): octocat is the requested reviewer.
   assert.deepEqual(s.hook.notice(ref2), {
-    kind: "rerouted",
+    reason: "involved",
     from: { userId: hubot.userId, login: hubot.login },
   });
   assert.equal(s.hook.servedBy(ref2), s.identities.default);

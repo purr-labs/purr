@@ -1,6 +1,6 @@
 // The identity notices' shared chrome: the banner under the toolbar
 // (`IdentityConfirmBanner`, `TabIdentityNotice`) and the question sheets
-// (`IdentityConfirmDialog`, `RerouteWriteQuestion`). Plain class strings, so
+// (`IdentityConfirmDialog`, `IdentityWriteQuestion`). Plain class strings, so
 // each surface composes the same anatomy without a cross-file recipe
 // (AGENTS.md §2.8).
 import { css } from "styled-system/css";
@@ -45,4 +45,13 @@ export const identitySheetHeadClass = css({
 export const identitySheetTitleClass = css({
   fontSize: "body",
   fontWeight: "semibold",
+});
+
+export const identityLabelLoginClass = css({
+  display: "inline-block",
+  maxWidth: "[16ch]",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+  verticalAlign: "bottom",
 });

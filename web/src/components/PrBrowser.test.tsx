@@ -2344,3 +2344,266 @@ describe("PrBrowser session-ledger parity (badges, group rollups/collapse, live 
     );
   });
 });
+
+describe("PrBrowser row identity routing (spec §8.1 step 3)", () => {
+  beforeEach(() => {
+    persistGlobal({
+      browseFilter: "involves",
+      browseGroupByRepo: false,
+      browseRefinements: [],
+      browseReview: "any",
+    });
+    resetUi({ pr: null, tabs: [], tabGroups: [] });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a tab opened from a row asks with via and binds to it without a notice", async () => {
+    const { ensureActing, installPrScope } = await import("../queries/acting.ts");
+    const { queryClient } = await import("../queryClient.ts");
+    const { openPr, openPrFromText } = await import("../actions.ts");
+    const { readSession } = await import("../lib/uiState.ts");
+    const uninstall = installPrScope();
+    const actingCalls: string[] = [];
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string) => {
+          const url = new URL(path, "http://localhost");
+          if (url.pathname === "/api/prs/browse") {
+            const filter = url.searchParams.get("filter") ?? "involves";
+            const payload = {
+              ...okPayload([
+                row({ number: 1, title: "Row one" }),
+                row({ number: 2, title: "Row two" }),
+              ]),
+              as: filter === "all" ? null : "u-work",
+            };
+            return Promise.resolve(new Response(JSON.stringify(payload)));
+          }
+          if (url.pathname.endsWith("/acting")) {
+            actingCalls.push(url.pathname + url.search);
+            const via = url.searchParams.get("via");
+            const payload = {
+              userId: via ?? "u-work",
+              login: "work",
+              revision: "rev-work",
+              notice: via ? null : { reason: "default", from: null },
+              choices: [{ userId: "u-home", login: "home" }],
+              remembered: null,
+            };
+            return Promise.resolve(
+              new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: {
+                  "content-type": "application/json",
+                  "x-purr-account": "rev-work",
+                },
+              }),
+            );
+          }
+          if (url.pathname === "/api/pr/open") {
+            return Promise.resolve(
+              new Response(JSON.stringify({ ref: { owner: "octo", repo: "purr", number: 9 } }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          return Promise.resolve(new Response("{}"));
+        }),
+      );
+
+      setLandingScope({ kind: "repo", owner: "octo", repo: "purr" });
+      renderBrowser();
+      await waitFor(() => expect(screen.getByText("Row one")).toBeDefined());
+
+      // ⌘-click opens in background and records `via` in memory (never persisted); plain click opens #1.
+      fireEvent.click(screen.getByText("Row two").closest("tr")!, { metaKey: true });
+      fireEvent.click(screen.getByText("Row one").closest("tr")!);
+
+      expect(useUi.getState().tabRouteVia).toEqual({
+        "octo/purr#1": "u-work",
+        "octo/purr#2": "u-work",
+      });
+      expect("tabRouteVia" in readSession()).toBe(false);
+
+      const answer1 = await ensureActing({ owner: "octo", repo: "purr", number: 1 });
+      expect(actingCalls).toEqual(["/api/pr/octo/purr/1/acting?via=u-work"]);
+      expect(answer1?.userId).toBe("u-work");
+      expect(answer1?.notice).toBeNull();
+
+      // Activating background tab #2 without passing `via` still consumes its row `via`.
+      openPr({ owner: "octo", repo: "purr", number: 2 });
+      const answer2 = await ensureActing({ owner: "octo", repo: "purr", number: 2 });
+      expect(actingCalls).toEqual([
+        "/api/pr/octo/purr/1/acting?via=u-work",
+        "/api/pr/octo/purr/2/acting?via=u-work",
+      ]);
+      expect(answer2?.notice).toBeNull();
+
+      // All page (`as: null`), finder hits (`openPr`), and typed URLs (`openPrFromText`) send no `via`.
+      queryClient.clear();
+      resetUi({ pr: null, tabs: [] });
+      fireEvent.click(screen.getByRole("button", { name: "All" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "All" }).getAttribute("aria-pressed")).toBe(
+          "true",
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          vi
+            .mocked(fetch)
+            .mock.calls.some(([p]) => typeof p === "string" && p.includes("filter=all")),
+        ).toBe(true),
+      );
+      await act(async () => {});
+      fireEvent.click(screen.getByText("Row one").closest("tr")!);
+      openPr({ owner: "octo", repo: "purr", number: 8 });
+      await openPrFromText("octo/purr#9");
+
+      actingCalls.length = 0;
+      await ensureActing({ owner: "octo", repo: "purr", number: 1 });
+      await ensureActing({ owner: "octo", repo: "purr", number: 8 });
+      await ensureActing({ owner: "octo", repo: "purr", number: 9 });
+      expect(actingCalls).toEqual([
+        "/api/pr/octo/purr/1/acting",
+        "/api/pr/octo/purr/8/acting",
+        "/api/pr/octo/purr/9/acting",
+      ]);
+    } finally {
+      queryClient.clear();
+      uninstall();
+    }
+  });
+
+  it("a row that carries two identities across merged pages passes no via", async () => {
+    let pageAs = "u-work";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        const after = url.searchParams.get("after");
+        const payload =
+          after === "CURSOR2"
+            ? {
+                rows: [
+                  row({ number: 1, title: "Shared row" }),
+                  row({ number: 2, title: "Second-only row" }),
+                ],
+                total: 2,
+                viewer: "octo",
+                remote: { status: "ok" as const },
+                as: "u-home",
+              }
+            : {
+                rows: [row({ number: 1, title: "Shared row" })],
+                total: 2,
+                cursor: "CURSOR2",
+                viewer: "octo",
+                remote: { status: "ok" as const },
+                as: pageAs,
+              };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Shared row")).toBeDefined());
+    pageAs = "u-home";
+    fireEvent.click(screen.getByRole("button", { name: "load more" }));
+    await waitFor(() => expect(screen.getByText("Second-only row")).toBeDefined());
+
+    fireEvent.click(screen.getByText("Shared row").closest("tr")!, { metaKey: true });
+    fireEvent.click(screen.getByText("Second-only row").closest("tr")!, { metaKey: true });
+
+    expect(useUi.getState().tabRouteVia).toEqual({
+      "octo/purr#2": "u-home",
+    });
+  });
+
+  it("keyboard open, multi-select, group open, row menu open and remote search all forward via", async () => {
+    resetUi({
+      pr: null,
+      tabs: [{ owner: "octo", repo: "purr", number: 99 }],
+      tabGroups: [{ id: "g1", name: "Existing", color: "teal", keys: ["octo/purr#99"] }],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        const q = url.searchParams.get("q");
+        const payload = q
+          ? {
+              rows: [row({ number: 5, title: "Remote hit", searchRank: 0 })],
+              total: 1,
+              viewer: "octo",
+              remote: { status: "ok" as const },
+              as: "u-work",
+            }
+          : {
+              rows: [
+                row({
+                  number: 1,
+                  title: "First row",
+                  updatedAt: "2026-09-04T00:00:00Z",
+                  stack: { number: 9, size: 2, position: 2, baseRefName: "main" },
+                }),
+                row({
+                  number: 2,
+                  title: "Second row",
+                  updatedAt: "2026-09-03T00:00:00Z",
+                  stack: { number: 9, size: 2, position: 1, baseRefName: "main" },
+                }),
+                row({ number: 3, title: "Third row", updatedAt: "2026-09-02T00:00:00Z" }),
+                row({ number: 4, title: "Fourth row", updatedAt: "2026-09-01T00:00:00Z" }),
+              ],
+              total: 50,
+              viewer: "octo",
+              remote: { status: "ok" as const },
+              as: "u-work",
+            };
+        return Promise.resolve(new Response(JSON.stringify(payload)));
+      }),
+    );
+
+    setLandingScope({ kind: "owner", owner: "octo" });
+    const { container } = renderBrowser();
+    await waitFor(() => expect(screen.getByText("First row")).toBeDefined());
+
+    // 1. Stack header "Open all as group" forwards `via` for #1 and #2.
+    const stackOpenBtn = container.querySelector<HTMLButtonElement>(
+      '[data-browse-part="open-all-group-btn"]',
+    )!;
+    fireEvent.click(stackOpenBtn);
+    expect(useUi.getState().tabRouteVia).toEqual({
+      "octo/purr#1": "u-work",
+      "octo/purr#2": "u-work",
+    });
+
+    // 2. Multi-select (#3) + "Open in background" forwards `via`.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select octo/purr#3" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in background" }));
+    expect(useUi.getState().tabRouteVia["octo/purr#3"]).toBe("u-work");
+
+    // 3. Row ⋯ menu ("Add to group" → Existing) on unopened #4 calls `onEnsureOpen` with `via`.
+    fireEvent.click(screen.getByRole("button", { name: "Actions for octo/purr#4" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Existing" }));
+    expect(useUi.getState().tabRouteVia["octo/purr#4"]).toBe("u-work");
+
+    // 4. Remote search hit (#5) opened via keyboard `⇧Enter` and `Enter` forwards `via`.
+    fireEvent.change(screen.getByLabelText("Filter visible pull requests"), {
+      target: { value: "Remote hit" },
+    });
+    await waitFor(() => expect(screen.getByText("Remote hit")).toBeDefined());
+    const browserRoot = container.querySelector('[tabindex="-1"]')!;
+    fireEvent.keyDown(browserRoot, { key: "Enter", shiftKey: true });
+    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBe("u-work");
+
+    resetUi({ pr: null, tabs: [] });
+    fireEvent.keyDown(browserRoot, { key: "Enter" });
+    expect(useUi.getState().tabRouteVia["octo/purr#5"]).toBe("u-work");
+  });
+});

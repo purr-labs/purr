@@ -86,18 +86,27 @@ import {
   type AddReviewThreadInput,
 } from "./github.ts";
 import {
+  actingCandidates,
   createIdentityContexts,
   createSessionBindings,
   type IdentityContext,
   type IdentityContexts,
   IdentityChangedError,
-  IdentityReroutedError,
   IdentitySignedOutError,
+  IdentityUnansweredError,
+  type RememberOutcome,
   type SessionIdentity,
   type SignedInSet,
   type TabNotice,
   UnknownIdentityError,
 } from "./identityContexts.ts";
+import {
+  fileIdentityChoices,
+  IDENTITY_CHOICES_FILE,
+  type IdentityChoices,
+} from "./identityChoices.ts";
+import type { JsonFileSystem } from "./jsonFileStore.ts";
+import { createRouter } from "./routing.ts";
 import {
   AccountChangedError,
   AuthAccountChangedError,
@@ -319,6 +328,7 @@ import type {
   PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
+  PrInvolvement,
   PrChecksPayload,
   PrInfo,
   PrStatusPayload,
@@ -367,6 +377,7 @@ import type {
   RabbitHoleReturnContext,
   PrActingBody,
   PrActingPayload,
+  PrForgetRememberedBody,
 } from "@purr/api-types";
 import { dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -394,6 +405,7 @@ import {
   SNAPSHOT_BOUND_ROUTES,
   SNAPSHOT_SPECIAL_ROUTES,
   commentModes,
+  isHeaderSafeId,
   isThemePref,
   parsePrApiPath,
   type ThemePref,
@@ -2523,6 +2535,20 @@ export interface StartServerOptions {
   identities?: IdentityContexts;
   /** Injected device flow manager */
   deviceFlow?: DeviceFlowManager;
+  /**
+   * The host's remembered identity choices; defaults to `fileIdentityChoices` at
+   * `IDENTITY_CHOICES_FILE` in the host's state directory. Every read and write of them goes
+   * through this factory, opened lazily once when routing or an acting answer with choices
+   * first runs (spec §12: never with one identity). Tests pass a spy.
+   */
+  identityChoices?: () => IdentityChoices;
+  /**
+   * Test hook: the file system the default `fileIdentityChoices` store uses. The single-identity
+   * guard (test/routingSingleIdentity.test.ts) watches choices-file access only through it, so
+   * every choices store the server builds must take it; one that reads the file through
+   * `node:fs` directly would go unseen.
+   */
+  jsonFs?: JsonFileSystem;
 }
 
 /**
@@ -2632,10 +2658,27 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
   return { window, seq, prs };
 };
 
-/** `PUT …/acting`'s body: the identity the tab chose. */
+/** `PUT …/acting`'s body: the identity the tab chose, and how far to remember it. */
 const asActingBody = (body: unknown): PrActingBody => {
-  if (!isRecord(body)) throw new BadRequest("expected { userId }");
-  return { userId: requireString(body.userId, "userId") };
+  if (!isRecord(body)) throw new BadRequest("expected { userId, remember? }");
+  const userId = requireString(body.userId, "userId");
+  const { remember } = body;
+  if (remember === undefined) return { userId };
+  if (remember !== "repo" && remember !== "owner") {
+    throw new BadRequest('remember must be "repo" or "owner"');
+  }
+  return { userId, remember };
+};
+
+/** `DELETE …/acting/remembered`'s body: the remembered choice the tab shows. */
+const asForgetRememberedBody = (body: unknown): PrForgetRememberedBody => {
+  if (!isRecord(body)) throw new BadRequest("expected { scope, userId }");
+  const userId = requireString(body.userId, "userId");
+  const { scope } = body;
+  if (scope !== "repo" && scope !== "owner") {
+    throw new BadRequest('scope must be "repo" or "owner"');
+  }
+  return { scope, userId };
 };
 
 const asOpenBody = (body: unknown): OpenBody => {
@@ -3608,6 +3651,12 @@ const namedIdentityOf = (req: IncomingMessage): SessionIdentity | undefined => {
   return userId ? { userId } : undefined;
 };
 
+/** The row identity on `GET …/acting?via=…`, when header-safe; ignored otherwise. */
+const routeViaOf = (url: URL): string | undefined => {
+  const raw = url.searchParams.get("via");
+  return raw !== null && isHeaderSafeId(raw) ? raw : undefined;
+};
+
 /** The user an account serves while not signed out; null while it is signed out. */
 const servingOf = (acct: Account): string | null =>
   acct.state().kind === "signed-out" ? null : acct.storedUserId();
@@ -3687,6 +3736,18 @@ const stampAccountRevision = (res: ServerResponse, accountOf: () => Account): vo
     return Reflect.apply(origWriteHead, this, args);
   } as typeof res.writeHead;
 };
+
+interface StoredIdentityStatus {
+  userId: string;
+  canAct: boolean;
+}
+
+const sameIdentityStatuses = (
+  a: readonly StoredIdentityStatus[],
+  b: readonly StoredIdentityStatus[],
+): boolean =>
+  a.length === b.length &&
+  a.every((entry, i) => entry.userId === b[i]?.userId && entry.canAct === b[i]?.canAct);
 
 const identitiesPayload = (acct: Account): IdentityPayload[] =>
   acct.identities().map((identity) => ({
@@ -4008,6 +4069,8 @@ export const startServer = async ({
   account: explicitAccount,
   identities: explicitIdentities,
   deviceFlow: explicitDeviceFlow,
+  identityChoices: explicitIdentityChoices,
+  jsonFs,
 }: StartServerOptions): Promise<PurrServer> => {
   const account = explicitAccount ?? unadmittedRootGithub.account;
   if (explicitIdentities && explicitIdentities.default.account !== account) {
@@ -4022,13 +4085,34 @@ export const startServer = async ({
     createIdentityContexts({
       default: { account, github: unadmittedRootGithub, scope: serverDisposerScope },
     });
+  const openIdentityChoices =
+    explicitIdentityChoices ??
+    (() =>
+      fileIdentityChoices(
+        join(storageRoot("state", account.host().host), IDENTITY_CHOICES_FILE),
+        jsonFs ? { fs: jsonFs } : undefined,
+      ));
+  let openedIdentityChoices: IdentityChoices | undefined;
+  const identityChoices = (): IdentityChoices => (openedIdentityChoices ??= openIdentityChoices());
+  const router = createRouter({ contexts: identities, choices: identityChoices });
+  let migratingPublished: string[] | null = null;
+  let defaultMigration: { generation: number; keys: readonly string[] } | null = null;
   // Both hooks run only once a request or an account change reaches the bindings, after the
   // server below has defined what they call.
-  const bindings = createSessionBindings(identities, {
-    leave: (ref, from) => leavePr(ref, from),
-    changed: (ref) =>
-      eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number }),
-  });
+  const publishPrActing = (ref: { owner: string; repo: string; number: number }): void => {
+    migratingPublished?.push(refKey(ref));
+    eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
+  };
+  const bindings = createSessionBindings(
+    identities,
+    {
+      leave: (ref, from) => leavePr(ref, from),
+      changed: publishPrActing,
+      // A window shows a tab for the PR: it leases it (`PUT /api/presence`).
+      shown: (ref) => owners.leased(refKey(ref)),
+    },
+    { router, choices: identityChoices },
+  );
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
@@ -5470,10 +5554,17 @@ export const startServer = async ({
   let defaultServing = servingOf(account);
   registerAccountScoped(account, serverDisposerScope, {
     name: "default-migration",
-    reset(): void {
+    reset(generation): void {
       const wasServing = defaultServing;
       defaultServing = servingOf(account);
-      bindings.migrateDefault(wasServing);
+      const published: string[] = [];
+      migratingPublished = published;
+      try {
+        bindings.migrateDefault(wasServing);
+      } finally {
+        migratingPublished = null;
+      }
+      defaultMigration = { generation, keys: published };
     },
   });
   const poller = createPoller({
@@ -6863,19 +6954,58 @@ export const startServer = async ({
   };
   const stopAccountChanges = watchPrincipal(identities.default);
   eachPinnedContext(watchPrincipal);
+  const storedIdentityStatuses = (): StoredIdentityStatus[] =>
+    account.identities().map(({ userId }) => ({
+      userId,
+      canAct: identities.canActNow(userId, "not-signed-out"),
+    }));
+  // Kept as one last-seen `(userId, canAct)` list because `SettingsStore` has no change
+  // listener and choices combine stored entries with live pinned accounts.
+  let lastIdentityStatuses = storedIdentityStatuses();
+  const publishIfIdentitiesChanged = (alreadyPublished?: readonly string[]): boolean => {
+    const previous = lastIdentityStatuses;
+    const next = storedIdentityStatuses();
+    if (sameIdentityStatuses(previous, next)) return false;
+    lastIdentityStatuses = next;
+    // With at most one stored identity before and after, every tab's choices stay empty.
+    if (previous.length <= 1 && next.length <= 1) return false;
+    for (const ref of bindings.boundRefs()) {
+      if (!alreadyPublished?.includes(refKey(ref))) publishPrActing(ref);
+    }
+    return true;
+  };
+  serverDisposerScope.add(
+    account.onChange(({ generation }) => {
+      const alreadyPublished =
+        defaultMigration?.generation === generation ? defaultMigration.keys : undefined;
+      defaultMigration = null;
+      publishIfIdentitiesChanged(alreadyPublished);
+    }),
+  );
   // A pinned identity's account revision moves independently of the default's (keychain retry,
   // sign-in, generation bump); tell every PR tab currently served by it to re-read its acting
-  // answer. With one identity there are no pinned contexts.
+  // answer, and every bound PR when the stored identities' `(userId, canAct)` list changed
+  // (including when its first load settles signed out). With one identity there are no pinned
+  // contexts.
   eachPinnedContext((ctx) => {
+    let stopped = false;
     let lastRevision = ctx.account.revision();
-    return ctx.account.onChange(() => {
+    const onSettled = (): void => {
+      if (!stopped && identities.isLive(ctx)) publishIfIdentitiesChanged();
+    };
+    void ctx.account.ready.then(onSettled, onSettled);
+    const off = ctx.account.onChange(() => {
+      const publishedAll = publishIfIdentitiesChanged();
       const nextRevision = ctx.account.revision();
       if (nextRevision === lastRevision) return;
       lastRevision = nextRevision;
-      for (const ref of bindings.servedRefs(ctx)) {
-        eventBroker.publishPrActing({ owner: ref.owner, repo: ref.repo, number: ref.number });
-      }
+      if (publishedAll) return;
+      for (const ref of bindings.servedRefs(ctx)) publishPrActing(ref);
     });
+    return () => {
+      stopped = true;
+      off();
+    };
   });
 
   // A removed user's context retires: its sessions lose their viewer slices and leave memory,
@@ -8828,6 +8958,25 @@ export const startServer = async ({
     };
   };
 
+  /**
+   * What identity a browse page's rows belong to (spec §8.1 step 3): the default's `userId`
+   * when `filter !== "all"` and another stored identity can act now; `null` on the All page
+   * when another can act; `undefined` (omitted on the wire, like `PrActingPayload.remembered`)
+   * when fewer than two identities can act, so single-identity responses stay unchanged.
+   */
+  const browseAsOf = (filter: PrInvolvement): string | null | undefined => {
+    const candidates = actingCandidates(identities);
+    const defaultUserId = identities.defaultIdentity()?.userId ?? null;
+    if (
+      defaultUserId === null ||
+      !candidates.some((i) => i.userId === defaultUserId) ||
+      !candidates.some((i) => i.userId !== defaultUserId)
+    ) {
+      return undefined;
+    }
+    return filter === "all" ? null : defaultUserId;
+  };
+
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
       const p = startPendingResolution();
@@ -9193,7 +9342,16 @@ export const startServer = async ({
         recentlyClosed: url.searchParams.get("recentlyClosed") === "1",
         unresolvedThreads: filter === "author" && url.searchParams.get("unresolved") === "1",
       });
-      return { rows, total, cursor, viewer: await viewerLogin(), remote };
+      const viewer = await viewerLogin();
+      const browseAs = browseAsOf(filter);
+      return {
+        rows,
+        total,
+        cursor,
+        viewer,
+        remote,
+        ...(browseAs === undefined ? {} : { as: browseAs }),
+      };
     },
 
     /**
@@ -9364,6 +9522,7 @@ export const startServer = async ({
       if (!res.writableEnded) abandoned.abort();
     });
     const scoped = parsePrPath(url.pathname);
+    const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
     // The identity a PR route is served as, resolved once, and recorded as serving the PR.
     // A resolution that fails leaves none: the route answers its error, stamped as the default.
     let servedCtx: IdentityContext | undefined;
@@ -9371,9 +9530,18 @@ export const startServer = async ({
     if (scoped) {
       try {
         // A request naming another identity than its PR's binding is refused here, before
-        // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3).
-        servedCtx = await bindings.resolve(scoped.ref, namedIdentityOf(req), {
-          exact: !(req.method === "GET" && scoped.tail === "acting"),
+        // leasing or opening; `GET …/acting` is how a tab learns its binding (spec §8.3), and
+        // when it names no identity it routes an unbound or fallback PR once (spec §8.1).
+        const named = namedIdentityOf(req);
+        const isGetActing = req.method === "GET" && scoped.tail === "acting";
+        const isWrite = req.method !== "GET" && req.method !== "HEAD";
+        const via = isGetActing && !named ? routeViaOf(url) : undefined;
+        servedCtx = await bindings.resolve(scoped.ref, named, {
+          exact: !isGetActing,
+          // A content write (named or not) or any named write on a PR not routed yet routes it
+          // first; see `resolve`.
+          write: !isWrite ? undefined : CONTENT_ROUTES.has(routeKey) ? "content" : "other",
+          ...(isGetActing && !named ? { route: via === undefined ? {} : { via } } : {}),
         });
         stampAccount = servedCtx.account;
       } catch (error) {
@@ -9494,9 +9662,14 @@ export const startServer = async ({
       }
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
-        const result = await route(url, body, abandoned.signal, req, res);
-        if (res.headersSent || res.writableEnded) return;
-        return sendJson(res, 200, result ?? { ok: true });
+        const isAuthRoute = url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/");
+        try {
+          const result = await route(url, body, abandoned.signal, req, res);
+          if (res.headersSent || res.writableEnded) return;
+          return sendJson(res, 200, result ?? { ok: true });
+        } finally {
+          if (isAuthRoute) publishIfIdentitiesChanged();
+        }
       }
       if (url.pathname.startsWith("/legal/")) {
         if (req.method !== "GET" && req.method !== "HEAD") {
@@ -10248,11 +10421,27 @@ export const startServer = async ({
         }
       }
       // The tab's identity: no session, no clone, no GitHub request beyond loading a newly
-      // pinned account's credential (spec §8.2).
-      if (scoped && scoped.tail === "acting" && (req.method === "GET" || req.method === "PUT")) {
+      // pinned account's credential (spec §8.2). `PUT` answers (and may remember the answer
+      // for the repo or owner, spec §7); `DELETE …/acting/remembered` forgets the remembered
+      // choice. Neither is a PR write: nothing posts to GitHub.
+      const isActing =
+        scoped &&
+        ((scoped.tail === "acting" && (req.method === "GET" || req.method === "PUT")) ||
+          (scoped.tail === "acting/remembered" && req.method === "DELETE"));
+      if (scoped && isActing) {
+        let remembered: RememberOutcome = "skipped";
         if (req.method === "PUT") {
-          const { userId } = asActingBody(body);
-          await bindings.rebind(scoped.ref, { userId }, namedIdentityOf(req));
+          const { userId, remember } = asActingBody(body);
+          const answer = await bindings.rebind(
+            scoped.ref,
+            { userId },
+            namedIdentityOf(req),
+            remember,
+          );
+          remembered = answer.remember;
+        } else if (req.method === "DELETE") {
+          // A stale tab naming another identity was refused at the entry (identity-changed).
+          await bindings.forget(scoped.ref, asForgetRememberedBody(body));
         }
         const acting = bindings.acting(scoped.ref);
         if (acting === null) {
@@ -10278,6 +10467,14 @@ export const startServer = async ({
           revision: acting.ctx.account.revision(),
           notice: acting.notice,
           choices: acting.choices,
+          // With nothing to choose between, the answer is as it was before choices existed.
+          // A refused write (a newer or unreadable file) reads as no choice.
+          ...(acting.choices.length > 0
+            ? { remembered: remembered === "refused" ? null : acting.remembered }
+            : {}),
+          ...(remembered === "refused" || remembered === "failed"
+            ? { rememberRefused: true as const }
+            : {}),
         };
         return sendJson(res, 200, payload);
       }
@@ -10329,7 +10526,6 @@ export const startServer = async ({
         if (res.headersSent || res.writableEnded) return;
         return sendJson(res, 200, payload);
       }
-      const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
         // A write is admitted only as the PR's bound identity: its account, revision and
@@ -10338,9 +10534,9 @@ export const startServer = async ({
         if (MUTATION_ROUTES.has(routeKey)) {
           // Fails closed: a write with no identity to serve it is never admitted.
           if (!servedCtx) throw new AccountChangedError("account changed");
-          // A re-routed tab asks once who posts before its first content write (spec §8.2).
+          // A tab with an unanswered notice asks once who posts before its first content write (spec §8.2).
           if (CONTENT_ROUTES.has(routeKey) && bindings.notice(scoped.ref) !== null) {
-            throw new IdentityReroutedError();
+            throw new IdentityUnansweredError();
           }
           writeCtx = servedCtx;
         }

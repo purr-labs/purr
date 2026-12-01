@@ -186,7 +186,7 @@ import { queryClient } from "./queryClient.ts";
 import { fetchLineBefore, type LineBeforeAsk } from "./queries/lineBefore.ts";
 import { LINE_BEFORE_NONE_TEXT, retryText } from "./lib/lineHistory.ts";
 import { sessionQuery } from "./queries/session.ts";
-import { ensureActing, needsActing, runPrWrite } from "./queries/acting.ts";
+import { ensureActing, hasActingAnswer, needsActing, runPrWrite } from "./queries/acting.ts";
 import { runDescriptionMutation, runSessionRefresh } from "./queries/sessionMutations.ts";
 import { reviewQuery } from "./queries/review.ts";
 import { projectReview, runReviewMutation } from "./queries/reviewMutations.ts";
@@ -686,8 +686,8 @@ const currentCommit = (): string => useUi.getState().scope;
  * batch. Merged newest-wins, so passing a thin one can never regress a
  * richer snapshot.
  */
-export const openPr = (ref: PrRefPayload, identity?: PrIdentity): void => {
-  openTab(ref, identity);
+export const openPr = (ref: PrRefPayload, identity?: PrIdentity, via?: string | null): void => {
+  openTab(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };
 
 /**
@@ -696,8 +696,12 @@ export const openPr = (ref: PrRefPayload, identity?: PrIdentity): void => {
  * background tab, stay on the dashboard"). This is the case `identity` matters
  * most for: a background tab has no session and may never get one.
  */
-export const openPrBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
-  openTabBackground(ref, identity);
+export const openPrBackground = (
+  ref: PrRefPayload,
+  identity?: PrIdentity,
+  via?: string | null,
+): void => {
+  openTabBackground(ref, identity, hasActingAnswer(ref) ? undefined : via);
 };
 
 /**

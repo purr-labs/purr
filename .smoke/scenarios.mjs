@@ -69,6 +69,55 @@ const COMMENT_ON_LINE_2 = [
   ["key", "Ctrl+Enter"],
 ];
 
+// PR 4b's routing fixtures (`.smoke/fakeGitHubFetch.ts` `routing`): nobody
+// involved, so a tie the write access, reach or the default settles.
+const NOBODY = { involved: [] };
+// GitHub's longest owner (39) and repository name (100).
+const LONG_OWNER = "the-octo-organisation-with-a-long-name1";
+const LONG_REPO =
+  "a-repository-whose-name-runs-on-and-on-to-reach-the-one-hundred-character-limit-github-allows-xxxxxx";
+const LONG_REPO_NAME = `${LONG_OWNER}/${LONG_REPO}`;
+const NOTICE = "[data-tab-identity-notice]";
+const QUESTION = '[role="dialog"][aria-modal="true"]';
+const remember = (n) =>
+  `${QUESTION} [role="group"][aria-label="Remember"] [role="radio"]:nth-of-type(${n})`;
+// The notice, then its Always use menu.
+const NOTICE_AND_ALWAYS = [
+  ["assertOpen", NOTICE],
+  ["park"],
+  ["shot", "notice"],
+  ["click", "[data-identity-always]"],
+  ["assertOpen", "[data-identity-always-menu]"],
+  ["shot", "always-use-menu"],
+  ["key", "Escape"],
+  ["assertClosed", "[data-identity-always-menu]"],
+];
+// The first write's question at each Remember scope. Not settled once open:
+// the waiting write keeps the composer busy.
+const QUESTION_SCOPES = [
+  ...COMMENT_ON_LINE_2,
+  ["assertOpen", QUESTION],
+  ["park"],
+  ["shot", "question-this-tab", { settle: false }],
+  ["clickNoSettle", remember(2)],
+  ["wait", 300],
+  ["shotNoSettle", "question-repo"],
+  ["clickNoSettle", remember(3)],
+  ["wait", 300],
+  ["shotNoSettle", "question-owner"],
+  ["key", "Escape"],
+  ["assertClosed", QUESTION],
+];
+// The chip menu with its Forget item.
+const CHIP_FORGET = [
+  ["assertOpen", "[data-identity-chip]"],
+  ["park"],
+  ["shot", "chip-closed"],
+  ["click", "[data-identity-chip]"],
+  ["assertOpen", "[data-identity-forget]"],
+  ["shot", "chip-forget"],
+];
+
 export const scenarios = [
   {
     name: "help",
@@ -697,6 +746,169 @@ export const scenarios = [
       ["shot", "opened-as-hubot"],
     ],
   },
+  // PR 4b (spec §8.1, §8.2): a new tab's guess for each reason, a re-routed
+  // tab's notice for each reason, remembered choices and their Forget, and
+  // the longest login, owner and repo.
+  {
+    name: "tab-identity-guess",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_VARIANTS,
+    fixture: { identities: [OCTOCAT, HUBOT], routing: NOBODY },
+    steps: [...NOTICE_AND_ALWAYS, ...QUESTION_SCOPES],
+  },
+  {
+    name: "tab-identity-guess-tied",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: { identities: [OCTOCAT, HUBOT], routing: { involved: ["octocat", "hubot"] } },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"]],
+  },
+  {
+    name: "tab-identity-guess-write-access",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: { identities: [OCTOCAT, HUBOT], routing: { ...NOBODY, writers: ["octocat"] } },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"]],
+  },
+  {
+    name: "tab-identity-guess-unchecked",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: { identities: [OCTOCAT, HUBOT], routing: { failing: ["octocat"] } },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"]],
+  },
+  {
+    // #42 restored as hubot (a live context), then #77: octocat cannot see the
+    // repo, hubot can and nobody is involved; mona was never read.
+    name: "tab-identity-guess-reach",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { ...NOBODY, hiddenRepoFrom: ["octocat"] },
+      hiddenPr: 77,
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["eval", `location.hash = "#pr=octo%2Fsmoke%2F77"`],
+      ["wait", 1500],
+      ["assertOpen", NOTICE],
+      ["park"],
+      ["shot", "notice"],
+    ],
+  },
+  {
+    name: "tab-identity-moved-default",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: NOBODY,
+    },
+    steps: [...NOTICE_AND_ALWAYS, ...QUESTION_SCOPES],
+  },
+  {
+    name: "tab-identity-moved-write-access",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { ...NOBODY, writers: ["octocat"] },
+    },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"]],
+  },
+  {
+    name: "tab-identity-moved-unchecked",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      routing: { failing: ["octocat"] },
+    },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"]],
+  },
+  {
+    name: "tab-identity-moved-remembered",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, { ...HUBOT, signedIn: false }, MONA],
+      tabActing: { [PR]: HUBOT.userId },
+      dismissedHints: NO_CHIP_HINT,
+      rememberedChoices: { repos: { "octo/smoke": MONA.userId } },
+    },
+    steps: [["assertOpen", NOTICE], ["park"], ["shot", "notice"], ...CHIP_FORGET.slice(2)],
+  },
+  {
+    // A remembered choice opens the tab with no notice; the chip offers Forget.
+    name: "tab-identity-remembered",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      dismissedHints: NO_CHIP_HINT,
+      rememberedChoices: { repos: { "octo/smoke": HUBOT.userId } },
+    },
+    steps: [
+      ...CHIP_FORGET,
+      ["click", "[data-identity-forget]"],
+      ["wait", 800],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-menu]"],
+      ["assertClosed", "[data-identity-forget]"],
+      ["shot", "chip-after-forget"],
+      ["key", "Escape"],
+    ],
+  },
+  {
+    name: "tab-identity-remembered-owner",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      dismissedHints: NO_CHIP_HINT,
+      rememberedChoices: { owners: { octo: HUBOT.userId } },
+    },
+    steps: [...CHIP_FORGET, ["key", "Escape"]],
+  },
+  {
+    name: "tab-identity-guess-long-login",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: { identities: [LONG, OCTOCAT], routing: NOBODY },
+    steps: [...NOTICE_AND_ALWAYS, ...QUESTION_SCOPES],
+  },
+  {
+    name: "tab-identity-long-repo",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      repoName: LONG_REPO_NAME,
+      identities: [OCTOCAT, HUBOT],
+      routing: { ...NOBODY, writers: ["octocat"] },
+    },
+    steps: [...NOTICE_AND_ALWAYS, ...QUESTION_SCOPES],
+  },
+  {
+    name: "tab-identity-long-repo-remembered",
+    themes: ["github-light", "github-dark"],
+    variants: IDENTITY_STATE_VARIANTS,
+    fixture: {
+      repoName: LONG_REPO_NAME,
+      identities: [OCTOCAT, HUBOT],
+      dismissedHints: NO_CHIP_HINT,
+      rememberedChoices: { repos: { [LONG_REPO_NAME]: HUBOT.userId } },
+    },
+    steps: [...CHIP_FORGET, ["key", "Escape"]],
+  },
   {
     // The one-time chip hint: shown under the toolbar, still there with the
     // chip menu open and after it closes (taking it away would move the diff
@@ -875,11 +1087,243 @@ export const scenarios = [
           if (result.screenDriftPx !== 0 || result.maxScreenDriftDuringSwitchPx !== 0) fail("content moved on screen across the switch");
           if (!after.hint || result.hintGoneDuringSwitch) fail("the chip hint left (and moved the diff) during the switch");
           if (result.emptyObservedDuringSwitch || result.minDiffRowsDuringSwitch === 0) fail("diff pane rendered empty during switch");
+          if (result.samples < 10) fail("place sampler took too few samples");
           return result;
         })()`,
       ],
       ["park"],
       ["shot", "after-switch"],
+    ],
+  },
+  {
+    // Two-identity routing & place proof (PR 4b, spec §7, §8.1, §8.2):
+    // 1. A routed tab (#42) shows the guess notice.
+    // 2. Answering the notice via Always use → for smoke clears the notice while
+    //    keeping the reader's first visible row and its offset in the scroller
+    //    at 0 px continuously across every frame and mutation.
+    // 3. Opening a new tab of the same repo (#77) opens with no notice, under
+    //    the remembered repo choice (chip menu offers Forget).
+    name: "tab-identity-always-use-place",
+    themes: ["github-light", "github-dark"],
+    variants: [variant("purr-light", "light"), variant("purr-dark", "dark")],
+    fixture: {
+      identities: [OCTOCAT, HUBOT],
+      dismissedHints: NO_CHIP_HINT,
+      routing: NOBODY,
+      // Seeds refs/pull/77/head on the origin (run.sh); visible to both without hiddenFrom.
+      hiddenPr: 77,
+      tallFileLines: 200,
+      files: [
+        { path: "widget.txt", additions: 2, deletions: 1 },
+        { path: "z-scroll-target", additions: 200, deletions: 200 },
+      ],
+    },
+    steps: [
+      ["assertOpen", "[data-identity-chip]"],
+      ["assertOpen", NOTICE],
+      ["click", "[data-file-name]:text(z-scroll-target)"],
+      ["settle"],
+      [
+        "eval",
+        `(() => {
+          const scroller = document.querySelector("[data-diff-root]");
+          if (!scroller) throw new Error("missing [data-diff-root]");
+          if (scroller.scrollHeight <= scroller.clientHeight + 400) {
+            throw new Error("diff is not tall enough to scroll: " + scroller.scrollHeight + " vs " + scroller.clientHeight);
+          }
+          scroller.scrollTop = 1200;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "before-always-use"],
+      [
+        "eval",
+        `(() => {
+          const ROWS = "tr[data-right-key], tr[data-left-key]";
+          const keyOf = (row) => (row.getAttribute("data-left-key") ?? "") + "|" + (row.getAttribute("data-right-key") ?? "");
+          const place = () => {
+            const scroller = document.querySelector("[data-diff-root]");
+            if (!scroller) return null;
+            const top = scroller.getBoundingClientRect().top;
+            const first = [...scroller.querySelectorAll(ROWS)].find((row) => row.getBoundingClientRect().bottom > top + 0.5);
+            if (!first) return null;
+            const rowTop = first.getBoundingClientRect().top;
+            const noticeEl = document.querySelector("[data-tab-identity-notice]");
+            return {
+              scrollTop: scroller.scrollTop,
+              firstRowKey: keyOf(first),
+              firstRowOffsetPx: rowTop - top,
+              scrollerTopPx: top,
+              noticeOpen: noticeEl !== null,
+              noticeText: noticeEl?.firstElementChild?.textContent?.trim() ?? null,
+            };
+          };
+          const before = place();
+          if (!before) throw new Error("no visible diff row before answering the notice");
+          if (!before.noticeOpen) throw new Error("the guess notice is not showing before Always use");
+          const expectedNotice = "This tab acts as @octocat. None of your signed-in identities is involved in this PR.";
+          if (before.noticeText !== expectedNotice) {
+            throw new Error("unexpected guess notice text: " + before.noticeText);
+          }
+          const scroller = document.querySelector("[data-diff-root]");
+          const rows = scroller.querySelectorAll(ROWS).length;
+          const fileBefore = document.querySelector('[data-file-row][data-selected="true"] [data-file-name]')?.textContent?.trim() ?? null;
+          const identityBefore = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          const state = {
+            fileBefore,
+            identityBefore,
+            before,
+            minRows: rows,
+            emptyObserved: false,
+            rowKeyChangedDuring: false,
+            maxOffsetDriftPx: 0,
+            maxScrollDriftPx: 0,
+            hintShownDuring: false,
+            samples: 0,
+            active: true,
+          };
+          const sample = () => {
+            const root = document.querySelector("[data-diff-root]");
+            const n = root ? root.querySelectorAll(ROWS).length : 0;
+            state.samples++;
+            if (n < state.minRows) state.minRows = n;
+            if (!root || n === 0) state.emptyObserved = true;
+            if (document.querySelector('[data-discovery-hint="tab-identity"]')) state.hintShownDuring = true;
+            const cur = place();
+            if (!cur) {
+              state.rowKeyChangedDuring = true;
+              state.maxOffsetDriftPx = Infinity;
+              return;
+            }
+            if (cur.firstRowKey !== before.firstRowKey) state.rowKeyChangedDuring = true;
+            const offsetDrift = Math.abs(cur.firstRowOffsetPx - before.firstRowOffsetPx);
+            if (offsetDrift > state.maxOffsetDriftPx) state.maxOffsetDriftPx = offsetDrift;
+            const scrollDrift = Math.abs(cur.scrollTop - before.scrollTop);
+            if (scrollDrift > state.maxScrollDriftPx) state.maxScrollDriftPx = scrollDrift;
+          };
+          const observer = new MutationObserver(sample);
+          observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+          const tick = () => {
+            if (!state.active) return;
+            sample();
+            requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
+          window.__answerNoticePlace = { state, place, stop: () => { state.active = false; observer.disconnect(); } };
+        })()`,
+      ],
+      ["click", "[data-identity-always]"],
+      ["assertOpen", "[data-identity-always-menu]"],
+      ["click", '[role="menuitem"]:text(for smoke)'],
+      ["assertClosed", NOTICE],
+      ["settle"],
+      [
+        "record",
+        "answerNoticePlace",
+        `(() => {
+          const tracker = window.__answerNoticePlace;
+          tracker.stop();
+          const before = tracker.state.before;
+          const after = tracker.place();
+          const fileAfter = document.querySelector('[data-file-row][data-selected="true"] [data-file-name]')?.textContent?.trim() ?? null;
+          const identityAfter = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          const result = {
+            identityBefore: tracker.state.identityBefore,
+            identityAfter,
+            fileBefore: tracker.state.fileBefore,
+            fileAfter,
+            sameFile: tracker.state.fileBefore === "z-scroll-target" && fileAfter === tracker.state.fileBefore,
+            before,
+            after,
+            sameFirstRow: Boolean(after && after.firstRowKey === before.firstRowKey),
+            rowKeyChangedDuringAnswer: tracker.state.rowKeyChangedDuring,
+            scrollDeltaPx: after ? Math.abs(after.scrollTop - before.scrollTop) : null,
+            maxScrollDriftDuringAnswerPx: tracker.state.maxScrollDriftPx,
+            firstRowOffsetDeltaPx: after ? Math.abs(after.firstRowOffsetPx - before.firstRowOffsetPx) : null,
+            maxOffsetDriftDuringAnswerPx: tracker.state.maxOffsetDriftPx,
+            hintShownDuringAnswer: tracker.state.hintShownDuring,
+            minDiffRowsDuringAnswer: tracker.state.minRows,
+            emptyObservedDuringAnswer: tracker.state.emptyObserved,
+            samples: tracker.state.samples,
+          };
+          const fail = (why) => {
+            throw new Error(why + ": " + JSON.stringify(result));
+          };
+          if (result.identityBefore !== "octocat" || result.identityAfter !== "octocat") fail("acting identity changed unexpectedly");
+          if (!result.sameFile) fail("active file changed on answering notice");
+          if (!after) fail("no visible diff row after answering notice");
+          if (after.noticeOpen) fail("notice remained open after Always use");
+          if (!result.sameFirstRow || result.rowKeyChangedDuringAnswer) fail("first visible row changed on answering notice");
+          if (result.scrollDeltaPx !== 0 || result.maxScrollDriftDuringAnswerPx !== 0) fail("scroll position drifted on answering notice");
+          if (result.firstRowOffsetDeltaPx !== 0 || result.maxOffsetDriftDuringAnswerPx !== 0) fail("first visible row offset moved on answering notice");
+          if (result.hintShownDuringAnswer) fail("chip hint swapped in when answering notice");
+          if (result.emptyObservedDuringAnswer || result.minDiffRowsDuringAnswer === 0) fail("diff pane rendered empty while answering notice");
+          if (result.samples < 10) fail("place sampler took too few samples");
+          return result;
+        })()`,
+      ],
+      ["park"],
+      ["shot", "after-always-use"],
+      [
+        "eval",
+        `(() => {
+          const watch = { noticeEverOpened: false, samples: 0 };
+          const hasNotice = (node) =>
+            node.nodeType === 1 &&
+            (node.matches("[data-tab-identity-notice]") ||
+              node.querySelector("[data-tab-identity-notice]") !== null);
+          const check = (records) => {
+            watch.samples++;
+            if (document.querySelector("[data-tab-identity-notice]")) watch.noticeEverOpened = true;
+            for (const record of records) {
+              for (const node of record.addedNodes) {
+                if (hasNotice(node)) watch.noticeEverOpened = true;
+              }
+            }
+          };
+          const observer = new MutationObserver(check);
+          observer.observe(document.getElementById("root"), { childList: true, subtree: true });
+          window.__newTabWatch = { watch, stop: () => observer.disconnect() };
+          location.hash = "#pr=octo%2Fsmoke%2F77";
+        })()`,
+      ],
+      ["assertOpen", "[data-pr-number]:text(#77)"],
+      ["settle"],
+      ["assertOpen", "[data-identity-chip]"],
+      ["assertClosed", NOTICE],
+      ["click", "[data-identity-chip]"],
+      ["assertOpen", "[data-identity-forget]"],
+      [
+        "record",
+        "newTabSameRepo",
+        `(() => {
+          const tracker = window.__newTabWatch;
+          tracker.stop();
+          const prNumber = document.querySelector("[data-pr-number]")?.textContent?.trim() ?? null;
+          const actingLogin = document.querySelector("[data-identity-chip] [data-identity-login]")?.textContent?.trim() ?? null;
+          const noticeOpen = document.querySelector("[data-tab-identity-notice]") !== null;
+          const forgetText = document.querySelector("[data-identity-forget]")?.textContent?.trim() ?? null;
+          const result = {
+            prNumber,
+            actingLogin,
+            noticeOpen,
+            noticeEverOpened: tracker.watch.noticeEverOpened,
+            forgetText,
+            samples: tracker.watch.samples,
+          };
+          const fail = (why) => {
+            throw new Error(why + ": " + JSON.stringify(result));
+          };
+          if (prNumber !== "#77") fail("did not open new tab #77");
+          if (actingLogin !== "octocat") fail("new tab did not act as remembered identity");
+          if (noticeOpen || result.noticeEverOpened) fail("new tab of remembered repo showed a notice");
+          if (forgetText !== "Forget @octocat for smoke") fail("new tab chip did not offer Forget for remembered repo");
+          return result;
+        })()`,
+      ],
+      ["shot", "new-tab-remembered"],
+      ["key", "Escape"],
+      ["assertClosed", "[data-identity-menu]"],
     ],
   },
   {

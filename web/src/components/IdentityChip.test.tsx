@@ -18,6 +18,8 @@ import { queryClient } from "../queryClient.ts";
 import { setIdentityMenuOpenFor, useUi } from "../store.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { IdentityChip } from "./IdentityChip.tsx";
+import { IdentityWriteQuestion } from "./IdentityWriteQuestion.tsx";
+import { OpenAsChoices, TabIdentityNotice } from "./TabIdentityNotice.tsx";
 
 const PR = "/api/pr/octo/purr/7";
 
@@ -357,5 +359,233 @@ describe("IdentityChip", () => {
     await waitFor(() => {
       expect(useUi.getState().toast?.message).toContain("Couldn't switch this tab's identity");
     });
+  });
+
+  it("Forget for a repo choice shows only the repo name with owner/repo as title", async () => {
+    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const deletes: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const forgotten: PrActingPayload = { ...twoIdentities, remembered: null };
+        if (url === `${PR}/acting/remembered` && method === "DELETE") {
+          deletes.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          return Promise.resolve(json(200, forgotten, forgotten.revision));
+        }
+        return Promise.resolve(json(200, forgotten, forgotten.revision));
+      }),
+    );
+    seedActing({ ...twoIdentities, remembered });
+    renderChip();
+
+    fireEvent.click(chip());
+    const menu = await screen.findByRole("menu");
+    const forget = within(menu).getByRole("menuitem", { name: "Forget @hubot for purr" });
+    expect(forget.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
+    fireEvent.click(forget);
+
+    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", userId: "u-hubot" }]));
+  });
+
+  it("Forget forgets an owner-scoped remembered choice", async () => {
+    const remembered = { scope: "owner" as const, userId: "u-hubot", login: "hubot" };
+    const deletes: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const forgotten: PrActingPayload = { ...twoIdentities, remembered: null };
+        if (url === `${PR}/acting/remembered` && method === "DELETE") {
+          deletes.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          return Promise.resolve(json(200, forgotten, forgotten.revision));
+        }
+        return Promise.resolve(json(200, forgotten, forgotten.revision));
+      }),
+    );
+    seedActing({ ...twoIdentities, remembered });
+    renderChip();
+
+    fireEvent.click(chip());
+    const menu = await screen.findByRole("menu");
+    const forget = within(menu).getByRole("menuitem", {
+      name: "Forget @hubot for everything under octo",
+    });
+    expect(forget.querySelector("[title]")?.getAttribute("title")).toBe(
+      "Forget @hubot for everything under octo",
+    );
+    fireEvent.click(forget);
+
+    await waitFor(() => expect(deletes).toEqual([{ scope: "owner", userId: "u-hubot" }]));
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<PrActingPayload>(actingKey(fixtureRef))?.remembered,
+      ).toBeNull(),
+    );
+  });
+
+  it("disables Forget alongside the radio items when a write starts while the menu is still mounted", async () => {
+    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const deletes: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (
+          url === `${PR}/acting/remembered` &&
+          (init?.method ?? "GET").toUpperCase() === "DELETE"
+        ) {
+          deletes.push(init?.body);
+        }
+        return Promise.resolve(json(200, twoIdentities, twoIdentities.revision));
+      }),
+    );
+    seedActing({ ...twoIdentities, remembered });
+    renderChip();
+
+    fireEvent.click(chip());
+    const menu = await screen.findByRole("menu");
+    // Keep Base UI's popup mounted in its close-transition window when `open` flips false.
+    let finishAnim!: () => void;
+    const animDone = new Promise<undefined>((resolve) => {
+      finishAnim = () => resolve(undefined);
+    });
+    Reflect.set(menu, "getAnimations", () => [{ finished: animDone }]);
+
+    let finishWrite!: () => void;
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: ["pr", prKey(fixtureRef), "comment"],
+      mutationFn: () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        }),
+    });
+    const run = pendingMutation.execute(undefined);
+
+    await waitFor(() => {
+      const forget = document.querySelector("[data-identity-forget]");
+      expect(forget).not.toBeNull();
+      expect(forget?.getAttribute("aria-disabled")).toBe("true");
+      for (const radio of document.querySelectorAll('[role="menuitemradio"]')) {
+        expect(radio.getAttribute("aria-disabled")).toBe("true");
+      }
+    });
+    fireEvent.click(document.querySelector("[data-identity-forget]")!);
+    expect(deletes).toEqual([]);
+
+    await act(async () => {
+      finishAnim();
+      finishWrite();
+      await run;
+    });
+  });
+
+  it("with nothing remembered the chip menu offers no Forget", async () => {
+    seedActing({ ...twoIdentities, remembered: null });
+    renderChip();
+    fireEvent.click(chip());
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /^Forget/ })).toBeNull();
+  });
+
+  it("the chip offers Forget only when a choice is remembered", async () => {
+    const remembered = { scope: "repo" as const, userId: "u-hubot", login: "hubot" };
+    const deletes: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const forgotten: PrActingPayload = { ...twoIdentities, remembered: null };
+        if (url === `${PR}/acting/remembered` && method === "DELETE") {
+          deletes.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          return Promise.resolve(json(200, forgotten, forgotten.revision));
+        }
+        return Promise.resolve(json(200, forgotten, forgotten.revision));
+      }),
+    );
+
+    seedActing({ ...twoIdentities, remembered: null });
+    renderChip();
+
+    fireEvent.click(chip());
+    let menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitemradio", { name: "@hubot" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitemradio", { name: "@octocat" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: /^Forget/ })).toBeNull();
+    expect(menu.querySelector("[data-identity-forget]")).toBeNull();
+    expect(menu.querySelector('[role="separator"]')).toBeNull();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    act(() => {
+      seedActing({ ...twoIdentities, remembered });
+    });
+    fireEvent.click(chip());
+    menu = await screen.findByRole("menu");
+    expect(menu.querySelector('[role="separator"]')).not.toBeNull();
+    const forget = within(menu).getByRole("menuitem", { name: "Forget @hubot for purr" });
+    expect(forget.hasAttribute("data-identity-forget")).toBe(true);
+    expect(forget.querySelector("[title]")?.getAttribute("title")).toBe("octo/purr");
+
+    fireEvent.click(forget);
+    await waitFor(() => expect(deletes).toEqual([{ scope: "repo", userId: "u-hubot" }]));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    fireEvent.click(chip());
+    menu = await screen.findByRole("menu");
+    expect(within(menu).queryByRole("menuitem", { name: /^Forget/ })).toBeNull();
+    expect(menu.querySelector("[data-identity-forget]")).toBeNull();
+    expect(menu.querySelector('[role="separator"]')).toBeNull();
+  });
+
+  it("with one identity none of the routing UI renders", () => {
+    const singleIdentity: PrActingPayload = {
+      userId: "u-octo",
+      login: "octocat",
+      revision: "rev-octo",
+      notice: null,
+      choices: [],
+    };
+    const surface = (
+      <QueryClientProvider client={queryClient}>
+        <IdentityChip pr={fixtureRef} />
+        <TabIdentityNotice openAsShown={false} />
+        <OpenAsChoices pr={fixtureRef} offer={true}>
+          <button type="button">Try again</button>
+        </OpenAsChoices>
+        <IdentityWriteQuestion />
+      </QueryClientProvider>
+    );
+
+    seedActing(singleIdentity);
+    const { container, rerender } = render(surface);
+
+    expect(container.querySelector("[data-identity-chip]")).toBeNull();
+    expect(container.querySelector("[data-identity-sep]")).toBeNull();
+    expect(document.querySelector("[data-identity-menu]")).toBeNull();
+    expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
+    expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(container.querySelector("[data-open-as]")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Open as/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Even if a single-identity payload carried notice/remembered fields, empty choices keep everything unmounted.
+    seedActing({
+      ...singleIdentity,
+      notice: { reason: "default", from: null },
+      remembered: { scope: "repo", userId: "u-octo", login: "octocat" },
+    });
+    rerender(surface);
+    act(() => setIdentityMenuOpenFor(prKey(fixtureRef)));
+
+    expect(container.querySelector("[data-identity-chip]")).toBeNull();
+    expect(container.querySelector("[data-identity-sep]")).toBeNull();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.querySelector("[data-tab-identity-notice]")).toBeNull();
+    expect(document.querySelector('[data-discovery-hint="tab-identity"]')).toBeNull();
+    expect(container.querySelector("[data-open-as]")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

@@ -17,8 +17,12 @@ else
 fi
 mkdir -p "$SMOKE/state" "$SMOKE/cache"
 
-# A scratch origin + clone, so the diff and the commit rail are real git.
-ORIGIN="$SMOKE/github.com/octo/smoke.git"
+# A scratch origin + clone, so the diff and the commit rail are real git. A
+# fixture's `repoName` (a long owner and repo) replaces octo/smoke.
+REPO_NAME="$(bun -e 'console.log(JSON.parse(process.argv[1]).repoName ?? "octo/smoke")' "$OVERRIDES")"
+REPO_OWNER="${REPO_NAME%%/*}"
+REPO_SHORT="${REPO_NAME#*/}"
+ORIGIN="$SMOKE/github.com/$REPO_NAME.git"
 mkdir -p "$ORIGIN"
 git init -q --bare "$ORIGIN"
 CLONE="$SMOKE/clone"
@@ -90,7 +94,7 @@ const session = {
   repoPath: clone,
 };
 fs.writeFileSync(process.argv[3], JSON.stringify(session));
-' "$CLONE" "$OVERRIDES" "$SMOKE/state/octo__smoke__42.json"
+' "$CLONE" "$OVERRIDES" "$SMOKE/state/${REPO_OWNER}__${REPO_SHORT}__42.json"
 
 bun -e '
 const fs = require("node:fs");
@@ -111,7 +115,7 @@ bun -e '
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const [smoke, clone, raw] = process.argv.slice(1);
+const [smoke, clone, raw, repoOwner, repoShort] = process.argv.slice(1);
 const overrides = JSON.parse(raw || "{}");
 const identities = overrides.identities;
 if (!Array.isArray(identities) || identities.length === 0) process.exit(0);
@@ -140,6 +144,15 @@ fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify({
 fs.writeFileSync(path.join(smoke, "identities.json"), JSON.stringify(
   identities.map((identity) => ({ login: identity.login, token: tokenOf(identity) })),
 ));
+// `rememberedChoices`: identity choices remembered per repo or owner
+// (identity-choices.json: { repos: { "owner/repo": userId }, owners: { owner: userId } }).
+if (overrides.rememberedChoices) {
+  fs.writeFileSync(path.join(state, "identity-choices.json"), JSON.stringify({
+    version: 1,
+    repos: overrides.rememberedChoices.repos ?? {},
+    owners: overrides.rememberedChoices.owners ?? {},
+  }, null, 2) + "\n");
+}
 // `dismissedHints`: discovery hints already dismissed (the chip hint, for the
 // scenarios whose sheets show the chip without it).
 if (overrides.tabActing || overrides.dismissedHints) {
@@ -153,7 +166,7 @@ if (overrides.tabActing || overrides.dismissedHints) {
           [clone]: {
             // No active tab: the server pre-opens #42, and the restored tab (and
             // the identity it remembers) is what that open lands on.
-            tabs: [{ owner: "octo", repo: "smoke", number: 42 }],
+            tabs: [{ owner: repoOwner, repo: repoShort, number: 42 }],
             tabActing: overrides.tabActing,
           },
         }
@@ -162,12 +175,14 @@ if (overrides.tabActing || overrides.dismissedHints) {
     sessionTouched: overrides.tabActing ? { [clone]: 1 } : {},
   }));
 }
-' "$SMOKE" "$CLONE" "$OVERRIDES"
+' "$SMOKE" "$CLONE" "$OVERRIDES" "$REPO_OWNER" "$REPO_SHORT"
 
 echo "smoke dir: $SMOKE"
 echo "head oid:  $HEAD_OID"
 cd "$CLONE"
+INITIAL=()
+if [ "$REPO_NAME" != "octo/smoke" ]; then INITIAL=(--initial "$REPO_NAME#42"); fi
 PURR_STATE_DIR="$SMOKE/state" \
 PURR_CACHE_DIR="$SMOKE/cache" \
-GH_REPO="octo/smoke" \
-  exec bun --use-system-ca "$ROOT/perf/serve.ts" --dir "$SMOKE" --port "$PORT"
+GH_REPO="$REPO_NAME" \
+  exec bun --use-system-ca "$ROOT/perf/serve.ts" --dir "$SMOKE" --port "$PORT" "${INITIAL[@]}"

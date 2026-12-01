@@ -1372,11 +1372,39 @@ const refOf = ({
 const onRowClick = (
   pr: BrowsePrRow,
   at: number,
+  via: string | undefined,
   event: { metaKey: boolean; ctrlKey: boolean },
 ): void => {
   const identity = identityFromBrowseRow(pr, at);
-  if (event.metaKey || event.ctrlKey) openPrBackground(refOf(pr), identity);
-  else openPr(refOf(pr), identity);
+  if (event.metaKey || event.ctrlKey) openPrBackground(refOf(pr), identity, via);
+  else openPr(refOf(pr), identity, via);
+};
+
+const EMPTY_BROWSE_ROWS: readonly BrowsePrRow[] = [];
+
+/**
+ * Each row's identity (`BrowsePayload.as`, spec §8.1 step 3) across the pages
+ * contributing to the table. A page with `as: null` contributes none; a row
+ * carrying two distinct identities does not decide (`undefined`, pass none).
+ */
+const buildRowViaMap = (
+  pages: readonly { rows: readonly BrowsePrRow[]; as: string | null }[],
+): ReadonlyMap<string, string | undefined> => {
+  const seen = new Map<string, string | null>();
+  for (const page of pages) {
+    if (page.as === null) continue;
+    for (const pr of page.rows) {
+      const key = keyOf(pr);
+      const prev = seen.get(key);
+      if (prev === undefined) seen.set(key, page.as);
+      else if (prev !== null && prev !== page.as) seen.set(key, null);
+    }
+  }
+  const out = new Map<string, string | undefined>();
+  for (const [key, value] of seen) {
+    if (value !== null) out.set(key, value);
+  }
+  return out;
 };
 
 /**
@@ -1597,12 +1625,14 @@ const openRowsAsNamedGroup = (
   groupName: string,
   color: TabGroupColor,
   rowsAt: number,
+  rowViaByKey: ReadonlyMap<string, string | undefined>,
 ): void => {
   const keys: string[] = [];
   for (const pr of groupRows) {
     const ref = refOf(pr);
-    keys.push(prRefKey(ref));
-    openPrBackground(ref, identityFromBrowseRow(pr, rowsAt));
+    const key = prRefKey(ref);
+    keys.push(key);
+    openPrBackground(ref, identityFromBrowseRow(pr, rowsAt), rowViaByKey.get(key));
   }
   if (keys.length === 0) return;
   const existing = useUi.getState().tabGroups.find((g) => g.name === groupName);
@@ -1956,6 +1986,7 @@ const Row = ({
   fullFidelityVerdict,
   member,
   rowsAt,
+  via,
   onSelect,
   onToggleSelect,
 }: {
@@ -1986,6 +2017,8 @@ const Row = ({
   /** When the page these rows came from was fetched — the `asOf` any identity
    * snapshot taken from this row is stamped with. */
   rowsAt: number;
+  /** The row's routing identity (`BrowsePayload.as`, spec §8.1 step 3), if unambiguous. */
+  via: string | undefined;
   /** The header's own full-fidelity verdict, when this row is ALSO an open
    * tab with a session+review payload already cached (item 6, final-batch
    * review) — `undefined` otherwise, in which case `deriveCourtForRow`'s
@@ -2257,7 +2290,7 @@ const Row = ({
                     isInCustomGroup={isInCustomGroup}
                     isOpenSession={isOpenTab}
                     onEnsureOpen={() =>
-                      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt))
+                      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt), via)
                     }
                     onClose={() => closeTab(refOf(pr))}
                   />
@@ -2287,7 +2320,7 @@ const Row = ({
       aria-selected={isActive}
       onClick={(event) => {
         onSelect(key);
-        onRowClick(pr, rowsAt, event);
+        onRowClick(pr, rowsAt, via, event);
       }}
     >
       {columns.map((column) => cells[column.id])}
@@ -2372,6 +2405,7 @@ export const PrBrowser = (): ReactNode => {
   const [searchText, setSearchText] = useState("");
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [lastGoodRows, setLastGoodRows] = useState<BrowsePrRow[]>([]);
+  const [lastGoodAs, setLastGoodAs] = useState<string | null>(null);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Set<string>>(() => new Set());
   const [groupingOpen, setGroupingOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -2585,7 +2619,10 @@ export const PrBrowser = (): ReactNode => {
     if (!browse.data) return;
     setLastRemoteStatus(browse.data.remote.status);
     setLastRemaining(browse.data.remote.remaining);
-    if (browse.data.remote.status === "ok") setLastGoodRows(browse.data.rows);
+    if (browse.data.remote.status === "ok") {
+      setLastGoodRows(browse.data.rows);
+      setLastGoodAs(browse.data.as ?? null);
+    }
   }, [browse.data]);
 
   // "Load more" (design §3.5/§7): an imperative fetch per page, kept OUTSIDE
@@ -2594,11 +2631,11 @@ export const PrBrowser = (): ReactNode => {
   // FETCH KEY itself changes — a filter/scope/state/sort switch starts over
   // at page 1, but a same-key background refresh does not disturb pages
   // already loaded.
-  const [extraRows, setExtraRows] = useState<BrowsePrRow[]>([]);
+  const [extraPages, setExtraPages] = useState<{ rows: BrowsePrRow[]; as: string | null }[]>([]);
   const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   useEffect(() => {
-    setExtraRows([]);
+    setExtraPages([]);
     setNextCursor(undefined);
     // F5: `lastGoodRows` degrade-fallback was NOT keyed by the fetch — a
     // filter/scope/state/sort switch that then degrades before its first
@@ -2607,6 +2644,7 @@ export const PrBrowser = (): ReactNode => {
     // the same effect that already resets "load more" for a key change
     // keeps both invariants next to each other instead of drifting apart.
     setLastGoodRows([]);
+    setLastGoodAs(null);
   }, [
     browseParams.scope,
     browseParams.filter,
@@ -2622,7 +2660,7 @@ export const PrBrowser = (): ReactNode => {
     setLoadingMore(true);
     void api<BrowsePayload>(browseUrl(browseParams, cursor))
       .then((page) => {
-        setExtraRows((prev) => [...prev, ...page.rows]);
+        setExtraPages((prev) => [...prev, { rows: page.rows, as: page.as ?? null }]);
         setNextCursor(page.cursor);
       })
       .catch(() => toast("Could not load more"))
@@ -2630,6 +2668,9 @@ export const PrBrowser = (): ReactNode => {
   };
 
   const degraded = browse.data ? DEGRADED_REMOTE_STATUSES.has(browse.data.remote.status) : false;
+  const firstPageRows = degraded ? lastGoodRows : (browse.data?.rows ?? EMPTY_BROWSE_ROWS);
+  const firstPageAs = degraded ? lastGoodAs : (browse.data?.as ?? null);
+  const extraRows = useMemo(() => extraPages.flatMap((page) => page.rows), [extraPages]);
   // DEDUPED by `prRefKey`, defensively: `extraRows` comes from a SECOND fetch
   // ("load more", one cursor page later), and a PR updated between the two
   // moves in the sort order — so the same row can legitimately arrive in both
@@ -2637,10 +2678,7 @@ export const PrBrowser = (): ReactNode => {
   // `key`, which it resolves by reusing one's DOM for the other; a live
   // resize probe caught that desyncing 7 rows' cells for a frame. Keeping the
   // FIRST occurrence keeps the copy from the newer fetch.
-  const rows = dedupeByKey([
-    ...(degraded ? lastGoodRows : (browse.data?.rows ?? [])),
-    ...extraRows,
-  ]);
+  const rows = dedupeByKey([...firstPageRows, ...extraRows]);
   // When these rows were fetched — what an identity snapshot taken from one is
   // stamped with (never `Date.now()`, which would claim a stale row is fresh).
   const rowsAt = browse.dataUpdatedAt;
@@ -2657,6 +2695,17 @@ export const PrBrowser = (): ReactNode => {
   const remoteSearchEnabled =
     scopeIncomplete && isRemoteSearchable(trimmedSearch) && isRemoteSearchable(debouncedSearch);
   const remoteSearch = useBrowsePrsSearch(browseParams, debouncedSearch, remoteSearchEnabled);
+  const rowViaByKey = useMemo(
+    () =>
+      buildRowViaMap([
+        { rows: firstPageRows, as: firstPageAs },
+        ...extraPages,
+        ...(remoteSearchEnabled && remoteSearch.data?.rows.length
+          ? [{ rows: remoteSearch.data.rows, as: remoteSearch.data.as ?? null }]
+          : []),
+      ]),
+    [firstPageRows, firstPageAs, extraPages, remoteSearchEnabled, remoteSearch.data],
+  );
 
   const candidateRows = useMemo(() => {
     const merged =
@@ -2851,11 +2900,11 @@ export const PrBrowser = (): ReactNode => {
     for (const key of activeSelectedKeys) {
       const pr = rowByKey.get(key);
       if (!pr) continue;
-      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt));
+      openPrBackground(refOf(pr), identityFromBrowseRow(pr, rowsAt), rowViaByKey.get(key));
       keys.push(key);
     }
     return keys;
-  }, [activeSelectedKeys, rowByKey, rowsAt]);
+  }, [activeSelectedKeys, rowByKey, rowsAt, rowViaByKey]);
   // F17: a refetch that drops the previously active row (merged out of an
   // "open" filter, say) used to clamp the missing index to 0 — snapping
   // the keyboard cursor to the TOP row as if the user had pressed Home, not
@@ -2999,13 +3048,21 @@ export const PrBrowser = (): ReactNode => {
     if (matchesShortcut(event, "browse.openRowBackground")) {
       if (!activeRow) return;
       event.preventDefault();
-      openPrBackground(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt));
+      openPrBackground(
+        refOf(activeRow),
+        identityFromBrowseRow(activeRow, rowsAt),
+        rowViaByKey.get(keyOf(activeRow)),
+      );
       return;
     }
     if (matchesShortcut(event, "browse.openRow")) {
       if (!activeRow) return;
       event.preventDefault();
-      openPr(refOf(activeRow), identityFromBrowseRow(activeRow, rowsAt));
+      openPr(
+        refOf(activeRow),
+        identityFromBrowseRow(activeRow, rowsAt),
+        rowViaByKey.get(keyOf(activeRow)),
+      );
       return;
     }
     if (!typingInSearch && matchesShortcut(event, "browse.copyLink") && activeRow) {
@@ -3067,6 +3124,7 @@ export const PrBrowser = (): ReactNode => {
         mark={lastSeen[key]}
         fullFidelityVerdict={fullFidelityVerdicts.get(key)}
         rowsAt={rowsAt}
+        via={rowViaByKey.get(key)}
         onSelect={setActiveKey}
         onToggleSelect={toggleSelect}
       />
@@ -3121,6 +3179,7 @@ export const PrBrowser = (): ReactNode => {
                         bucket.repoKey ?? "Repo PRs",
                         "blue",
                         rowsAt,
+                        rowViaByKey,
                       )
                     }
                   >
@@ -3200,6 +3259,7 @@ export const PrBrowser = (): ReactNode => {
                                 `Stack #${group.stack?.number}`,
                                 "purple",
                                 rowsAt,
+                                rowViaByKey,
                               )
                             }
                           >

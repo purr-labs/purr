@@ -340,6 +340,7 @@ void test("offline review payload is unchanged by the split", async (t) => {
 
   const gh = fakeGitHub(t);
   gh.respondAlways("PurrPullRequest", prJson(headOid));
+  gh.respondAlways("PurrPullRequestStatus", prJson(headOid));
   gh.respondAlways(
     "reviews(states:[PENDING]",
     JSON.stringify({

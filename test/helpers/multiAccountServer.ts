@@ -21,6 +21,7 @@ import { GITHUB_ACCESS_TOKEN_URL, GITHUB_DEVICE_CODE_URL } from "@purr/constants
 import { createInMemorySecretStore } from "./accountFakes.ts";
 import type { PrRef } from "../../src/sessions.ts";
 import type { Deepener } from "../../src/deepen.ts";
+import type { IdentityChoices } from "../../src/identityChoices.ts";
 import {
   identitiesOf,
   serverControllersOf,
@@ -61,6 +62,121 @@ export const answerReviews = (gh: FakeGitHub): void => {
     "viewerViewedState",
     pullRequest({ files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } }),
   );
+};
+
+/** GitHub's `RepositoryPermission` values, as `viewerPermission` answers them. */
+export type ViewerPermission = "ADMIN" | "MAINTAIN" | "WRITE" | "TRIAGE" | "READ";
+
+/** Who is involved in a PR, as one identity's `PurrPullRequestRouting` read sees it. */
+export interface RoutingFixture {
+  author?: string | null;
+  requestedReviewers?: readonly string[];
+  /** Team review requests, by name: routing ignores them. */
+  teamReviewers?: readonly string[];
+  assignees?: readonly string[];
+  participants?: readonly string[];
+  latestReviewers?: readonly string[];
+  body?: string;
+  comments?: readonly string[];
+  /** The repository's `viewerPermission`; null: absent. Default READ. */
+  permission?: ViewerPermission | null;
+}
+
+/** octocat requested, as every routing read answers unless a test says otherwise. */
+export const DEFAULT_ROUTING: RoutingFixture = {
+  author: "author",
+  requestedReviewers: ["octocat"],
+};
+
+const nodesOf = <T>(items: readonly T[] | undefined) => ({ nodes: [...(items ?? [])] });
+
+/**
+ * GitHub's answer to `PurrPullRequestRouting`: the fixture's PR, a repository this identity
+ * cannot see (`not-visible`), or a visible repository with no such PR (`no-such-pr`).
+ */
+export const routingAnswer = (answer: RoutingFixture | "not-visible" | "no-such-pr"): string => {
+  if (answer === "not-visible") {
+    return JSON.stringify({
+      data: { repository: null },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository"],
+          message: "Could not resolve to a Repository with the name 'octo/smoke'.",
+        },
+      ],
+    });
+  }
+  if (answer === "no-such-pr") {
+    return JSON.stringify({
+      data: { repository: { viewerPermission: "READ", pullRequest: null } },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["repository", "pullRequest"],
+          message: "Could not resolve to a PullRequest with the number of 2.",
+        },
+      ],
+    });
+  }
+  const permission = answer.permission === undefined ? "READ" : answer.permission;
+  return JSON.stringify({
+    data: {
+      repository: {
+        ...(permission === null ? {} : { viewerPermission: permission }),
+        pullRequest: {
+          author: answer.author == null ? null : { login: answer.author },
+          body: answer.body ?? "",
+          reviewRequests: nodesOf([
+            ...(answer.requestedReviewers ?? []).map((login) => ({
+              requestedReviewer: { __typename: "User", login },
+            })),
+            ...(answer.teamReviewers ?? []).map(() => ({
+              requestedReviewer: { __typename: "Team" },
+            })),
+          ]),
+          assignees: nodesOf(answer.assignees?.map((login) => ({ login }))),
+          latestReviews: nodesOf(answer.latestReviewers?.map((login) => ({ author: { login } }))),
+          participants: nodesOf(answer.participants?.map((login) => ({ login }))),
+          comments: nodesOf(answer.comments?.map((body) => ({ body }))),
+        },
+      },
+      rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-09-01T01:00:00Z" },
+    },
+  });
+};
+
+/** GitHub's answer to `PurrRepoPermission`; null: no `viewerPermission`. */
+export const permissionAnswer = (permission: ViewerPermission | null): string =>
+  JSON.stringify({
+    data: { repository: permission === null ? {} : { viewerPermission: permission } },
+  });
+
+/** Every routing read sent as `login` gets `answer` (later calls win). */
+export const answerRoutingAs = (
+  gh: Pick<FakeGitHub, "respondAlways">,
+  login: string,
+  answer: RoutingFixture | "not-visible" | "no-such-pr",
+): void => {
+  gh.respondAlways("PurrPullRequestRouting", routingAnswer(answer), { as: login });
+};
+
+/** Every write-access read sent as `login` gets `permission` (later calls win). */
+export const answerPermissionAs = (
+  gh: Pick<FakeGitHub, "respondAlways">,
+  login: string,
+  permission: ViewerPermission | null,
+): void => {
+  gh.respondAlways("PurrRepoPermission", permissionAnswer(permission), { as: login });
+};
+
+/**
+ * The default answers for every identity: octocat is the requested reviewer and nobody may
+ * write, so 4a's two-identity tests keep their default binding.
+ */
+export const answerRoutingByDefault = (gh: Pick<FakeGitHub, "respondAlways">): void => {
+  gh.respondAlways("PurrPullRequestRouting", routingAnswer(DEFAULT_ROUTING));
+  gh.respondAlways("PurrRepoPermission", permissionAnswer("READ"));
 };
 
 /** PR `number`'s status read at `headOid`, with no checks of its own. */
@@ -184,7 +300,10 @@ export const startWith = async (
   t: TestContext,
   prefix: string,
   options: FakeGitHubOptions,
-  server: { deepen?: (gh: FakeGitHub) => Deepener } = {},
+  server: {
+    deepen?: (gh: FakeGitHub) => Deepener;
+    wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
+  } = {},
 ) => {
   const root = initRepo(t, prefix);
   const base = commitFile(root, "file.txt", "line1\n", "base");
@@ -197,8 +316,10 @@ export const startWith = async (
     commits: [{ oid: head.oid, headline: "head" }],
     gh,
     ...(server.deepen ? { deepen: server.deepen(gh) } : {}),
+    ...(server.wrapChoices ? { wrapChoices: server.wrapChoices } : {}),
   });
   answerReviews(gh);
+  answerRoutingByDefault(gh);
   const pr2 = started.pr.replace(/\/1$/, "/2");
   return { ...started, ...hooksOf(started.server), root, base, head, pr2 };
 };
@@ -217,6 +338,7 @@ export const startTwoIdentities = async (t: TestContext, prefix: string) => {
     gh,
   });
   answerReviews(gh);
+  answerRoutingByDefault(gh);
   const hook = sessionIdentitiesOf(started.server);
   const identities = identitiesOf(started.server);
   const sessions = sessionsOf(started.server);
@@ -310,9 +432,14 @@ const tokenOf = (lease: Lease): string | null =>
  * A server with one identity: octocat signed in through purr's OAuth app (source "app"),
  * its credential in a fake keychain, PR 1 not opened yet. Sign-ins go through the real
  * device-flow route over a fake OAuth endpoint; GitHub's viewer check answers from a token
- * table. Records the OAuth calls and viewer checks it answers.
+ * table. Records the OAuth calls and viewer checks it answers. `launch`: the server is
+ * launched on PR 1, which it pre-opens.
  */
-export const startSingleIdentity = async (t: TestContext, prefix: string) => {
+export const startSingleIdentity = async (
+  t: TestContext,
+  prefix: string,
+  options: { launch?: boolean; defaultIdentityChoices?: boolean } = {},
+) => {
   const root = initRepo(t, prefix);
   const base = commitFile(root, "file.txt", "line1\n", "base");
   const head = commitFile(root, "file.txt", "line1\nline2\n", "head");
@@ -432,6 +559,8 @@ export const startSingleIdentity = async (t: TestContext, prefix: string) => {
     commits: [{ oid: head.oid, headline: "head" }],
     gh,
     deviceFlow,
+    ...(options.launch ? { launch: true } : {}),
+    ...(options.defaultIdentityChoices ? { defaultIdentityChoices: true } : {}),
   });
   answerReviews(gh);
   const identities = identitiesOf(started.server);

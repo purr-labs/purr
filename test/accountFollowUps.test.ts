@@ -22,7 +22,7 @@ import {
   startTwoIdentities,
   startWith,
 } from "./helpers/multiAccountServer.ts";
-import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
+import { openEvents } from "./helpers/sseClient.ts";
 
 const addCommentAnswer = JSON.stringify({
   data: { addComment: { commentEdge: { node: { id: "C1" } } } },
@@ -275,12 +275,10 @@ void test("keychain retry publishes pr-acting for PRs bound to a revived pinned 
   assert.notEqual(hubotCtx.account.revision(), hubotRevisionBefore);
   assert.equal(s.gh.account.revision(), defaultRevision);
 
-  const event = await waitForEvent(events.events, "pr-acting", 3_000);
-  assert.deepEqual(event.data, { owner: "octo", repo: "smoke", number: 2 });
   assert.deepEqual(
     prActingNumbers(await eventsBefore(s, events)),
-    [],
-    "no pr-acting event for PR 1 on the default context",
+    [1, 2],
+    "one pr-acting each for PR 1 (choices regained hubot) and PR 2 (revived)",
   );
 });
 

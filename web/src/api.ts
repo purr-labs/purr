@@ -314,6 +314,13 @@ export interface PrScopeResolver {
   previousRevisionOf(pr: string): string | null;
   /** The identity id the PR's tab is served as; null names none (an unbound PR). */
   identityOf(pr: string): string | null;
+  /**
+   * Whether the PR's answer carries an unanswered notice (a routing guess or a
+   * re-route, spec §8.1/§8.2): its reads name no identity, so a server that
+   * lost the binding routes the PR again and its first write still asks; its
+   * writes still name it.
+   */
+  isGuess(pr: string): boolean;
   /** Resolves once the PR's acting answer is current (fetched, or re-read). */
   ensure(pr: PrRefPayload): Promise<void>;
   /** Re-reads the PR's acting answer: the per-PR form of `resyncAuth`. */
@@ -419,20 +426,20 @@ export const setUnconfirmedWriteHandler = (handler: UnconfirmedWriteHandler): ((
 };
 
 /**
- * Asks who posts a PR write the server refused with 409 `identity-rerouted`
- * (spec §8.2: the tab was moved to another identity and its notice is
- * unanswered). Resolves true once Post as has kept the new identity (the
- * write is retried once, under its original revision), false for Switch
- * (the tab switches; the write is discarded, never re-routed) or Cancel.
+ * Asks who posts a PR write the server refused with 409 `identity-unanswered`
+ * (spec §8.2: the tab has an unanswered identity notice). Resolves true once
+ * Post as has kept the identity (the write is retried once, under its original
+ * revision), false for Switch (the tab switches; the write is discarded, never
+ * re-routed) or Cancel.
  */
-type ReroutedWriteHandler = (pr: PrRefPayload) => Promise<boolean>;
-let reroutedWriteHandler: ReroutedWriteHandler | null = null;
+type UnansweredWriteHandler = (pr: PrRefPayload) => Promise<boolean>;
+let unansweredWriteHandler: UnansweredWriteHandler | null = null;
 
-/** Registers who answers a write refused with 409 `identity-rerouted`; returns the unregister. */
-export const setReroutedWriteHandler = (handler: ReroutedWriteHandler): (() => void) => {
-  reroutedWriteHandler = handler;
+/** Registers who answers a write refused with 409 `identity-unanswered`; returns the unregister. */
+export const setUnansweredWriteHandler = (handler: UnansweredWriteHandler): (() => void) => {
+  unansweredWriteHandler = handler;
   return () => {
-    if (reroutedWriteHandler === handler) reroutedWriteHandler = null;
+    if (unansweredWriteHandler === handler) unansweredWriteHandler = null;
   };
 };
 
@@ -474,7 +481,8 @@ const scopedPrOf = (path: string): ScopedPr | null => {
  *
  * A PR path (while scoping is installed) waits for the PR's acting answer,
  * except `…/acting` itself, then names the PR's identity in `X-Purr-Identity`
- * and, on a write, the PR's revision in `X-Purr-Account`.
+ * (on a read, unless the PR's answer is an unanswered guess) and, on a write,
+ * the PR's revision in `X-Purr-Account`.
  */
 const executeFetch = async (
   path: string,
@@ -517,7 +525,16 @@ const executeFetch = async (
       : pr !== null
         ? pr.resolver.revisionOf(pr.key)
         : currentRevision;
-  const identity = pr !== null ? pr.resolver.identityOf(pr.key) : null;
+  // Read after the wait: a read queued behind an acting re-read that answered
+  // the notice names the identity. While a notice is unanswered (guess or
+  // re-route), reads name none: naming the id would bind it concretely on a
+  // server that lost the binding (a restart), unasked. Writes always name it
+  // (an unrouted PR routes first on a write, and `PUT …/acting` checks the
+  // tab's identity).
+  const identity =
+    pr !== null && (isNonGet || !pr.resolver.isGuess(pr.key))
+      ? pr.resolver.identityOf(pr.key)
+      : null;
   // A PR write with no acting answer (it could not be read) still names the
   // global revision, so the server answers as before (401 signed-out, 409
   // account-changed) rather than refusing a header-less write. Only the
@@ -724,13 +741,13 @@ const request = async <T>(
     }
     if (
       response.status === 409 &&
-      payload.code === "identity-rerouted" &&
+      payload.code === "identity-unanswered" &&
       isNonGet &&
       pr !== null &&
       retryRevision === undefined &&
-      reroutedWriteHandler !== null
+      unansweredWriteHandler !== null
     ) {
-      const ask = reroutedWriteHandler;
+      const ask = unansweredWriteHandler;
       return retryAfterConfirmation<T>(
         () => ask(pr.ref),
         path,

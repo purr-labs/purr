@@ -110,7 +110,7 @@ void test("the after-open deepen of a shallow open fetches as the session's iden
   await hook.rebind(ref, asHubot);
   const hubotCtx = gh.identities.contextFor(asHubot);
   await hubotCtx.account.ready;
-  gh.respondWhen("PurrPullRequest", prJson(fixture), { as: hubot.login });
+  gh.respondWhen("query PurrPullRequest(", prJson(fixture), { as: hubot.login });
   gh.respondWhen(
     "compare/",
     JSON.stringify({ merge_base_commit: { sha: fixture.mergeBase }, files: [] }),

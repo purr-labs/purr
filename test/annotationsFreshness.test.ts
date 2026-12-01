@@ -755,7 +755,9 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
 
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
   gh.respondWhen("commits(first:100,after:$endCursor)", initialCommitChecks);
-  gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
+  const prPayload = rawPrResponse(prJson(headOid, commit1Oid, []));
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,
@@ -904,7 +906,9 @@ void test("a stale hook abandoned by a newer flight does not write session.commi
 
   gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
   gh.respondWhen("commits(first:100,after:$endCursor)", initialCommitChecks);
-  gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
+  const prPayload = rawPrResponse(prJson(headOid, commit1Oid, []));
+  gh.respondAlways("PurrPullRequest", prPayload);
+  gh.respondAlways("PurrPullRequestStatus", prPayload);
 
   const server: Server = await startServer({
     initial: null,

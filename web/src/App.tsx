@@ -70,7 +70,7 @@ import {
   IdentityConfirmBanner,
   IdentityConfirmDialog,
 } from "./components/IdentityConfirmNotice.tsx";
-import { RerouteWriteQuestion } from "./components/RerouteWriteQuestion.tsx";
+import { IdentityWriteQuestion } from "./components/IdentityWriteQuestion.tsx";
 import { OpenAsChoices, offersOpenAs, TabIdentityNotice } from "./components/TabIdentityNotice.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
@@ -1585,7 +1585,7 @@ const AppView = (): ReactNode => {
       <SettingsModal />
       <UsageNoticeDialog />
       <IdentityConfirmDialog />
-      <RerouteWriteQuestion />
+      <IdentityWriteQuestion />
       {selectorOpen && <PrSelector variant="dialog" />}
       <ImageLightbox />
     </LucideProvider>

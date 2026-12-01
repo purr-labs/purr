@@ -260,6 +260,53 @@ for (const { name, setup } of HARNESSES) {
     }).done;
     assert.equal(res3.ok, true);
     assert.equal(res3.stdout, "rest-by-argv");
+
+    // GraphQL operation rules match only when the operation name is followed by `(` or whitespace:
+    // "PurrPullRequest" matches neither PurrPullRequestRouting, PurrPullRequestStatus, nor an
+    // unspaced `query PurrPullRequest{`, and "MergeBox" does not match MergeBoxQueue.
+    engine.respondWhen("PurrPullRequest", "pr-build");
+    engine.respondAlways("PurrPullRequestRouting", "pr-routing");
+    engine.respondAlways("PurrPullRequestStatus", "pr-status");
+    const routingRes = await run({
+      endpoint: "graphql",
+      body: { query: "query PurrPullRequestRouting($owner: String!) { viewer { login } }" },
+    }).done;
+    assert.equal(routingRes.stdout, "pr-routing");
+    const statusRes = await run({
+      endpoint: "graphql",
+      body: { query: "query PurrPullRequestStatus($owner: String!) { viewer { login } }" },
+    }).done;
+    assert.equal(statusRes.stdout, "pr-status");
+    const unspacedRes = await run({
+      endpoint: "graphql",
+      body: { query: "query PurrPullRequest{ viewer { login } }" },
+    }).done;
+    assert.equal(unspacedRes.stdout, "{}");
+    const buildRes = await run({
+      endpoint: "graphql",
+      body: { query: "query PurrPullRequest($owner: String!) { viewer { login } }" },
+    }).done;
+    assert.equal(buildRes.stdout, "pr-build");
+
+    engine.respondWhen("PurrPullRequest", "pr-whitespace");
+    const spacedRes = await run({
+      endpoint: "graphql",
+      body: { query: "query PurrPullRequest { viewer { login } }" },
+    }).done;
+    assert.equal(spacedRes.stdout, "pr-whitespace");
+
+    engine.respondWhen("MergeBox", "merge-box");
+    engine.respondAlways("MergeBoxQueue", "merge-box-queue");
+    const queueRes = await run({
+      endpoint: "graphql",
+      body: { query: "query MergeBoxQueue($owner: String!) { viewer { login } }" },
+    }).done;
+    assert.equal(queueRes.stdout, "merge-box-queue");
+    const boxRes = await run({
+      endpoint: "graphql",
+      body: { query: "query MergeBox($owner: String!) { viewer { login } }" },
+    }).done;
+    assert.equal(boxRes.stdout, "merge-box");
   });
 
   void test(`indexing: an unmatched call answers queue[index] with rule-answered calls counted (${name})`, async (t) => {

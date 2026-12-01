@@ -55,6 +55,9 @@ const isGraphqlQueryBody = (body: unknown): body is { query: string } => {
   return "query" in body && typeof body.query === "string";
 };
 
+const GRAPHQL_OPERATION = /^\s*(query|mutation)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+const GRAPHQL_OPERATION_RULE = /^(?:(query|mutation)\s+)?([A-Za-z_][A-Za-z0-9_]*)$/;
+
 export type FakeAnswer =
   | string
   | { status: number; body?: string | object; headers?: Record<string, string> }
@@ -538,9 +541,32 @@ export const createFakeGitHubEngine = ({
         }
 
         // Match target: GraphQL query text (same for argv and HTTP calls), else "<METHOD> <path> <json body>"
-        let matchTarget: string;
+        let matchTarget = "";
+        let graphqlBodyTarget = "";
+        let graphqlFullTarget = "";
+        let graphqlOp: { keyword: string; name: string; bounded: boolean } | null = null;
         if (request.endpoint === "graphql") {
-          matchTarget = queryText !== undefined ? `${queryText}\n${bodyText}` : bodyText;
+          if (queryText !== undefined && isGraphqlQueryBody(parsedBody)) {
+            const { query: _ignoredQuery, ...graphqlRest } = parsedBody as Record<string, unknown>;
+            const restText = Object.keys(graphqlRest).length > 0 ? JSON.stringify(graphqlRest) : "";
+            const opMatch = GRAPHQL_OPERATION.exec(queryText);
+            if (opMatch) {
+              const afterOp = queryText[opMatch[0].length] ?? "";
+              graphqlOp = {
+                keyword: opMatch[1]!,
+                name: opMatch[2]!,
+                bounded: afterOp === "(" || /\s/.test(afterOp),
+              };
+            }
+            const withoutOpName = opMatch
+              ? `${opMatch[1]!}${queryText.slice(opMatch[0].length)}`
+              : queryText;
+            graphqlBodyTarget = restText ? `${withoutOpName}\n${restText}` : withoutOpName;
+            graphqlFullTarget = restText ? `${queryText}\n${restText}` : queryText;
+          } else {
+            graphqlBodyTarget = bodyText;
+            graphqlFullTarget = bodyText;
+          }
         } else {
           matchTarget = [request.method, request.path, bodyText].filter(Boolean).join(" ");
         }
@@ -554,6 +580,23 @@ export const createFakeGitHubEngine = ({
 
         const matchesRule = ({ match: ruleMatch, as }: RuleEntry): boolean => {
           if (as !== undefined && as !== login) return false;
+          if (request.endpoint === "graphql") {
+            const opRule = GRAPHQL_OPERATION_RULE.exec(ruleMatch);
+            if (
+              opRule !== null &&
+              (opRule[1] !== undefined || (ruleMatch !== "query" && ruleMatch !== "mutation"))
+            ) {
+              if (
+                graphqlOp?.bounded &&
+                graphqlOp.name === opRule[2] &&
+                (opRule[1] === undefined || opRule[1] === graphqlOp.keyword)
+              ) {
+                return true;
+              }
+              return opRule[1] === undefined && graphqlBodyTarget.includes(ruleMatch);
+            }
+            return graphqlFullTarget.includes(ruleMatch);
+          }
           const stripped = ruleMatch.replace(/^--method\s+/, "");
           return (
             matchTarget.includes(ruleMatch) ||

@@ -7,12 +7,18 @@
 import type { TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpDir } from "./tmp.ts";
 import { fakeGitHub, githubFor, type FakeGitHub } from "./fakeGitHub.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { storageRoot } from "../../src/hostStorage.ts";
+import {
+  fileIdentityChoices,
+  IDENTITY_CHOICES_FILE,
+  type IdentityChoices,
+} from "../../src/identityChoices.ts";
+import type { JsonFileSystem } from "../../src/jsonFileStore.ts";
 import type { Server } from "node:http";
 import { sessionIdentitiesOf, startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
@@ -30,6 +36,10 @@ import { createScopeDeps } from "../../src/scopeResolver.ts";
 import { createDisposerScope } from "../../src/cache.ts";
 import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
+
+/** Whether a file-system call names the remembered-choices file (the `choicesFsCalls` spy). */
+const namesChoices = (...paths: unknown[]): boolean =>
+  paths.some((p) => String(p).includes(IDENTITY_CHOICES_FILE));
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -174,6 +184,12 @@ export const startPrServer = async (
     deviceFlow?: DeviceFlowManager;
     /** The server's history downloads (none by default: every clone is eager). */
     deepen?: Deepener;
+    /** Launch the server on PR 1 (`startServer({ initial })`): it pre-opens before listening. */
+    launch?: boolean;
+    /** Omit `options.identityChoices` so `startServer`'s own default `fileIdentityChoices` runs. */
+    defaultIdentityChoices?: boolean;
+    /** Wraps the remembered choices the server gets, inside the spy (e.g. a failing write). */
+    wrapChoices?: (choices: IdentityChoices) => IdentityChoices;
   },
 ): Promise<{
   pr: string;
@@ -185,6 +201,10 @@ export const startPrServer = async (
   server: PurrServer;
   ref: PrRef;
   gh: FakeGitHub;
+  /** Every use of the remembered identity choices, in order: `open`, `lookup`, `remember`, `forget`. */
+  choicesCalls: string[];
+  /** Every fs call naming `IDENTITY_CHOICES_FILE` through the injected `JsonFileSystem`. */
+  choicesFsCalls: string[];
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -202,6 +222,7 @@ export const startPrServer = async (
   process.env.PURR_CACHE_DIR = cacheDirectory;
   resetConnectivity();
   resetViewedSync();
+  const host = opts.account ? opts.account.host().host : "github.com";
   if (!opts.stateDirectory) {
     // A caller's state.repoPath overrides repoDir.
     const stateExtra: Record<string, unknown> = {
@@ -211,7 +232,6 @@ export const startPrServer = async (
       repoPath: opts.repoDir,
       ...opts.state,
     };
-    const host = opts.account ? opts.account.host().host : "github.com";
     writeStateFile(storageRoot("state", host), "octo/smoke", 1, stateExtra);
   }
   let server: PurrServer;
@@ -228,24 +248,6 @@ export const startPrServer = async (
     else process.env.PURR_CACHE_DIR = prevCache;
   });
   const gh = opts.gh ?? fakeGitHub(t);
-  server = await startServer({
-    initial: null,
-    port: 0,
-    open: false,
-    github:
-      opts.account && opts.account !== gh.github.account ? githubFor(gh, opts.account) : gh.github,
-    connectivity: gh.connectivity,
-    ...(opts.account ? { account: opts.account } : {}),
-    ...(!opts.account || opts.account === gh.account ? { identities: gh.identities } : {}),
-    ...(opts.owners ? { owners: opts.owners } : {}),
-    ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
-    ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),
-    ...(opts.sessionCache !== undefined ? { sessionCache: opts.sessionCache } : {}),
-    ...(opts.deviceFlow ? { deviceFlow: opts.deviceFlow } : {}),
-    ...(opts.deepen ? { deepen: opts.deepen } : {}),
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("no server address");
   /** Answers one session build's gh calls for a PR at `headOid`. */
   const answerBuild = (
     headOid: string,
@@ -338,7 +340,79 @@ export const startPrServer = async (
       }),
     );
   };
-  answerBuild(opts.headOid, opts.commits);
+  // The server's remembered choices: the real file, at the path the server would use,
+  // through both a factory spy (`choicesCalls`) and a wiring-independent fs spy (`choicesFsCalls`).
+  const choicesCalls: string[] = [];
+  const choicesFsCalls: string[] = [];
+  const choicesFile = join(storageRoot("state", host), IDENTITY_CHOICES_FILE);
+  const jsonFs: JsonFileSystem = {
+    statSync: (path, options) => {
+      if (namesChoices(path)) choicesFsCalls.push("stat");
+      return statSync(path, options);
+    },
+    readFileSync: (path, encoding) => {
+      if (namesChoices(path)) choicesFsCalls.push("read");
+      return readFileSync(path, encoding);
+    },
+    mkdirSync: (path, options) => {
+      if (namesChoices(path)) choicesFsCalls.push("mkdir");
+      return mkdirSync(path, options);
+    },
+    writeFileSync: (path, data, options) => {
+      if (namesChoices(path)) choicesFsCalls.push("write");
+      writeFileSync(path, data, options);
+    },
+    renameSync: (oldPath, newPath) => {
+      if (namesChoices(oldPath, newPath)) choicesFsCalls.push("rename");
+      renameSync(oldPath, newPath);
+    },
+    rmSync: (path, options) => {
+      if (namesChoices(path)) choicesFsCalls.push("rm");
+      rmSync(path, options);
+    },
+  };
+  const identityChoices = (): IdentityChoices => {
+    choicesCalls.push("open");
+    const onDisk = fileIdentityChoices(choicesFile, { fs: jsonFs });
+    const choices = opts.wrapChoices ? opts.wrapChoices(onDisk) : onDisk;
+    return {
+      lookup: (...args) => {
+        choicesCalls.push("lookup");
+        return choices.lookup(...args);
+      },
+      remember: (...args) => {
+        choicesCalls.push("remember");
+        return choices.remember(...args);
+      },
+      forget: (...args) => {
+        choicesCalls.push("forget");
+        return choices.forget(...args);
+      },
+    };
+  };
+  // A launch pre-opens PR 1 before the server listens, so its build is answered first.
+  if (opts.launch) answerBuild(opts.headOid, opts.commits);
+  server = await startServer({
+    initial: opts.launch ? { owner: "octo", repo: "smoke", number: 1 } : null,
+    port: 0,
+    open: false,
+    github:
+      opts.account && opts.account !== gh.github.account ? githubFor(gh, opts.account) : gh.github,
+    connectivity: gh.connectivity,
+    ...(opts.account ? { account: opts.account } : {}),
+    ...(!opts.account || opts.account === gh.account ? { identities: gh.identities } : {}),
+    ...(opts.owners ? { owners: opts.owners } : {}),
+    ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
+    ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),
+    ...(opts.sessionCache !== undefined ? { sessionCache: opts.sessionCache } : {}),
+    ...(opts.deviceFlow ? { deviceFlow: opts.deviceFlow } : {}),
+    ...(opts.deepen ? { deepen: opts.deepen } : {}),
+    ...(opts.defaultIdentityChoices ? {} : { identityChoices }),
+    jsonFs,
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no server address");
+  if (!opts.launch) answerBuild(opts.headOid, opts.commits);
   lastPrServerAccount = gh.account;
   t.after(() => {
     lastPrServerAccount = null;
@@ -371,6 +445,8 @@ export const startPrServer = async (
     cacheDirectory,
     ref: { owner: "octo", repo: "smoke", number: 1 },
     gh,
+    choicesCalls,
+    choicesFsCalls,
   };
 };
 

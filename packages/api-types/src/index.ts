@@ -2289,11 +2289,42 @@ export interface IdentityPayload {
   confirmed: boolean;
 }
 
-/** Why a tab is served by another identity than it named (spec §7, §8.1): its own was removed or unusable. */
+/**
+ * Why a tab opened as its identity (spec §8.1). The first five name a guess: the only identity
+ * with write access, the only one that can see the repo, one of several equally involved
+ * identities, the default when none is involved, or the default because nothing could be checked.
+ * `remembered` and `involved` are never guesses: they are what a re-route's notice says when a
+ * remembered choice or involvement in the PR picked the new one.
+ */
+export type TabNoticeReason =
+  | "write-access"
+  | "reach"
+  | "tied"
+  | "default"
+  | "unchecked"
+  | "remembered"
+  | "involved";
+
+/** Why a tab opened or was moved to its identity (spec §7, §8.1). */
 export interface TabNoticePayload {
-  kind: "rerouted";
-  from: { userId: string; login: string | null };
+  reason: TabNoticeReason;
+  /** The identity the tab was moved off (removed or not usable, spec §7); null for a new tab's guess. */
+  from: { userId: string; login: string | null } | null;
 }
+
+/** How far a remembered identity choice reaches: one repo, or every repo under its owner. */
+export type RememberScope = "repo" | "owner";
+
+/**
+ * An identity id that can travel in `X-Purr-Identity` (and `?via=`): visible
+ * ASCII, no spaces (the server trims the header), bounded. The server defines
+ * no id format of its own (GitHub node ids such as `U_kgDOA…` fit). A value
+ * with CR/LF or a character past U+00FF would make `fetch` throw on the header.
+ */
+const HEADER_SAFE_ID = /^[\x21-\x7e]{1,256}$/;
+
+export const isHeaderSafeId = (value: unknown): value is string =>
+  typeof value === "string" && HEADER_SAFE_ID.test(value);
 
 /** A stored identity a tab may switch to. */
 export interface ActingChoice {
@@ -2301,9 +2332,17 @@ export interface ActingChoice {
   login: string;
 }
 
+/** The identity remembered for a PR's repo or owner (spec §7), as the acting answer shows it. */
+export interface RememberedPayload {
+  scope: RememberScope;
+  userId: string;
+  login: string;
+}
+
 /**
- * `GET /api/pr/:owner/:repo/:n/acting` (`X-Purr-Identity`: the tab's remembered id, optional)
- * and `PUT …/acting` (`{ userId }`; the bound id is Keep): the identity a PR's tab acts as.
+ * `GET /api/pr/:owner/:repo/:n/acting` (`X-Purr-Identity`: the tab's remembered id, optional),
+ * `PUT …/acting` (`PrActingBody`; the bound id is Keep) and `DELETE …/acting/remembered`
+ * (forgets the choice remembered for the PR's repo): the identity a PR's tab acts as.
  */
 export interface PrActingPayload {
   /**
@@ -2317,11 +2356,36 @@ export interface PrActingPayload {
   notice: TabNoticePayload | null;
   /** Other stored identities this tab may switch to (not needs-sign-in); empty with one identity. */
   choices: ActingChoice[];
+  /**
+   * The identity remembered for the PR's repo (else its owner), when it is stored; null when
+   * none applies. Absent while `choices` is empty (one identity): that answer is as it was
+   * before choices existed, and reads no choices file (spec §12).
+   */
+  remembered?: RememberedPayload | null;
+  /**
+   * Only on the PUT answer: the scope asked for could not be written. A newer or unreadable
+   * choices file (never overwritten) answers `remembered: null`; a write that failed answers the
+   * choice remembered before. The Keep or switch landed all the same; a later answer may try
+   * again.
+   */
+  rememberRefused?: true;
+}
+
+/**
+ * `DELETE /api/pr/:owner/:repo/:n/acting/remembered`'s body: the remembered choice the tab
+ * shows (its `remembered`). Forgotten only while it is still the one remembered for the PR's
+ * repo; else 409 `remembered-changed` and nothing is removed.
+ */
+export interface PrForgetRememberedBody {
+  scope: RememberScope;
+  userId: string;
 }
 
 /** `PUT /api/pr/:owner/:repo/:n/acting`'s body. */
 export interface PrActingBody {
   userId: string;
+  /** Also remember `userId` for the PR's repo or owner (spec §7). */
+  remember?: RememberScope;
 }
 
 /**
@@ -2401,6 +2465,14 @@ export interface BrowsePayload {
   cursor?: string;
   viewer: string | null;
   remote: RemoteSearchState;
+  /**
+   * The identity whose involvement this page searched (`userId` of the
+   * default), when `filter !== "all"` and another stored identity can act now
+   * (spec §8.1 step 3); `null` on the All page when another identity can act;
+   * absent when only one identity can act (so single-identity responses stay
+   * as they were, spec §12).
+   */
+  as?: string | null;
 }
 
 /**

@@ -4,8 +4,15 @@
 // Git environment scrubbing and network/secret guards are intentionally absent
 // for now and will be introduced in subsequent tasks.
 
-import { join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { processTmpDir } from "./tmp.ts";
+
+// bunfig.toml's preload (noRealGitHub.ts) runs before this one and puts a `gh` shim that
+// refuses every call at the head of PATH. Live tests mean the real gh, so that entry goes.
+process.env.PATH = (process.env.PATH ?? "")
+  .split(delimiter)
+  .filter((entry) => !basename(entry).startsWith("purr-no-real-gh-"))
+  .join(delimiter);
 
 const scratchHome = processTmpDir("purr-test-dirs-");
 process.env.PURR_STATE_DIR = join(scratchHome, "state");

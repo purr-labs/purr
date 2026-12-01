@@ -19,10 +19,14 @@ import {
   type ActingChoice,
   type PrActingBody,
   type PrActingPayload,
+  type PrForgetRememberedBody,
   type PrRefPayload,
+  type RememberedPayload,
+  type RememberScope,
 } from "@purr/api-types";
 import {
   api,
+  ApiError,
   DiscardedResponseError,
   isPrScoped,
   isTransientError,
@@ -32,7 +36,7 @@ import {
 import { advanceReviewDemandOnAccountChange } from "../lib/reviewDemand.ts";
 import { dropQueuedIntents } from "../lib/reviewQueue.ts";
 import { queryClient } from "../queryClient.ts";
-import { setTabActing, useUi } from "../store.ts";
+import { clearTabRouteVia, setTabActing, useUi } from "../store.ts";
 import { useAccountRevision } from "./account.ts";
 import { bumpClientEpoch, getClientEpoch } from "./clientEpoch.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
@@ -95,13 +99,25 @@ const actingOf = (ref: PrRefPayload | string): ActingAnswer | undefined =>
   queryClient.getQueryData<ActingAnswer>(actingKey(ref));
 
 /**
+ * Whether the answer carries an unanswered notice (a routing guess with
+ * `from: null` or a re-route with `from` set): nobody has kept, switched or
+ * remembered it yet, so its first content write must still ask (spec §8.2).
+ */
+const hasUnansweredNotice = (answer: PrActingPayload | undefined): boolean =>
+  answer?.notice != null;
+
+/**
  * The single write point for a PR's acting answer (the per-PR
  * `setAccountRevision`): called by the acting query's `queryFn`, whose result
  * TanStack stores. An answer identical to the cached one keeps its
  * `previousRevision`, so structural sharing keeps the cached object and
  * nothing re-renders. It also records the identity the tab is served as
  * (`tabActing`, the persisted preference a restored tab names on its first
- * acting request); an unchanged identity writes nothing.
+ * acting request); an unchanged identity writes nothing. An unanswered notice
+ * (guess or re-route) is not recorded (and forgets an earlier entry): a
+ * relaunched tab names no identity, so the server routes it again and its
+ * first write still asks. Keep, a switch or a remember clears the notice, and
+ * that answer records it.
  */
 export const adoptActing = (ref: PrRefPayload | string, payload: PrActingPayload): ActingAnswer => {
   const previous = actingOf(ref);
@@ -115,8 +131,10 @@ export const adoptActing = (ref: PrRefPayload | string, payload: PrActingPayload
   // discarded by adoption meanwhile, and its synchronous part (the epoch,
   // mutations, intents) runs before the new answer is stored, so the PR's
   // views re-key only after it.
-  if (moved) void resetPr(prKey(ref), payload.revision);
-  setTabActing(prKey(ref), payload.userId);
+  const key = prKey(ref);
+  if (moved) void resetPr(key, payload.revision);
+  setTabActing(key, hasUnansweredNotice(payload) ? null : payload.userId);
+  clearTabRouteVia(key);
   return { ...payload, previousRevision };
 };
 
@@ -203,28 +221,43 @@ export const actingQuery = (
     retry: (failures: number, error: unknown) =>
       error instanceof DiscardedResponseError && failures < 5,
     retryDelay: (failures: number) => 250 * 2 ** failures,
-    queryFn: async ({ signal }) =>
-      adoptActing(
+    queryFn: async ({ signal }) => {
+      const request = initialActingRequest(ref);
+      return adoptActing(
         ref,
-        await api<PrActingPayload>(`${prApiPath(ref)}/acting`, {
+        await api<PrActingPayload>(request.path, {
           signal,
-          headers: rememberedIdentityHeader(ref),
+          headers: request.headers,
         }),
-      ),
+      );
+    },
   });
 
 /**
- * A tab with no acting answer yet (restored at launch) names the identity it
- * was last served as, as its preference: `GET …/acting` is the one PR request
- * that goes out before the answer exists. Once there is an answer, the api
- * layer names the answer's identity instead (`identityOf`), and every other
- * PR request waits for the answer; when it could not be read they name none,
- * as before tabs had identities.
+ * A tab with no acting answer yet names the identity it was last served as
+ * (`tabActing`, restored at launch) in `X-Purr-Identity`; `GET …/acting` is
+ * the one PR request that goes out before the answer exists. When there is no
+ * `tabActing` entry either, a tab opened from a dashboard involvement row
+ * appends `?via=` (`tabRouteVia`, spec §8.1 step 3). Once an answer is cached,
+ * neither is added here: the api layer names the answer's identity (unless it
+ * carries an unanswered notice), and `adoptActing` has cleared `tabRouteVia`.
  */
-const rememberedIdentityHeader = (ref: PrRefPayload): Record<string, string> | undefined => {
-  if (actingOf(ref) !== undefined) return undefined;
-  const remembered = useUi.getState().tabActing[prKey(ref)];
-  return remembered === undefined ? undefined : { "X-Purr-Identity": remembered };
+const initialActingRequest = (
+  ref: PrRefPayload,
+): { path: string; headers: Record<string, string> | undefined } => {
+  const base = `${prApiPath(ref)}/acting`;
+  if (actingOf(ref) !== undefined) return { path: base, headers: undefined };
+  const key = prKey(ref);
+  const { tabActing, tabRouteVia } = useUi.getState();
+  const remembered = tabActing[key];
+  if (remembered !== undefined) {
+    return { path: base, headers: { "X-Purr-Identity": remembered } };
+  }
+  const via = tabRouteVia[key];
+  return {
+    path: via === undefined ? base : `${base}?via=${encodeURIComponent(via)}`,
+    headers: undefined,
+  };
 };
 
 /**
@@ -239,24 +272,82 @@ export const rereadActing = (): Promise<void> =>
   );
 
 /**
+ * Re-reads the acting answers that carry an unanswered notice (a routing guess
+ * or a re-route), as the event stream reconnects: the server may have
+ * restarted and lost their bindings, and a `pr-acting` sent meanwhile is gone.
+ * An optimisation, not the guarantee: such a tab's reads name no identity
+ * anyway (`isGuess`), and a write on an unrouted PR routes first, so its first
+ * write still asks; this only re-learns it sooner. Answered tabs are not read:
+ * with one identity there is never a notice, so nothing is asked.
+ */
+export const rereadUnansweredGuesses = (): Promise<void> =>
+  queryClient.invalidateQueries(
+    {
+      predicate: (query) =>
+        keyArea(query.queryKey) === "acting" &&
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the acting key holds the acting answer
+        hasUnansweredNotice(query.state.data as ActingAnswer | undefined),
+      refetchType: "all",
+    },
+    { cancelRefetch: false },
+  );
+
+/** A switch of a PR's tab: the identity to act as, and how far to remember it (spec §7). */
+export interface SwitchActingVariables {
+  userId: string;
+  /** Also remember `userId` for the PR's repo or owner; absent: this tab only. */
+  remember?: RememberScope;
+}
+
+/** The PR's switch and forget answers land here, as the acting query's do. */
+const adoptAnswer = (ref: PrRefPayload, payload: PrActingPayload): void => {
+  queryClient.setQueryData(actingKey(ref), adoptActing(ref, payload));
+};
+
+/**
  * Switches a PR's tab to another identity (`PUT …/acting`; the bound id is
- * Keep), then adopts the answer, which starts the PR's reset when the
- * revision moved. One switch per PR at a time (`actingSwitchKey`); the chip
- * that starts it is disabled while the PR has pending mutations, so a write
- * still posting is never forgotten by the reset.
+ * Keep), optionally remembering it for the PR's repo or owner, then adopts
+ * the answer, which starts the PR's reset when the revision moved. One
+ * switch per PR at a time (`actingSwitchKey`); the chip that starts it is
+ * disabled while the PR has pending mutations, so a write still posting is
+ * never forgotten by the reset.
  */
 export const useSwitchActing = (
   ref: PrRefPayload,
-): UseMutationResult<PrActingPayload, Error, string> =>
+): UseMutationResult<PrActingPayload, Error, SwitchActingVariables> =>
   useMutation({
     mutationKey: actingSwitchKey(ref),
     scope: { id: `acting-switch:${prKey(ref)}` },
-    mutationFn: (userId: string) =>
+    mutationFn: ({ userId, remember }: SwitchActingVariables) =>
       send<PrActingPayload>("PUT", `${prApiPath(ref)}/acting`, {
         userId,
+        remember,
       } satisfies PrActingBody),
-    onSuccess: (payload) => {
-      queryClient.setQueryData(actingKey(ref), adoptActing(ref, payload));
+    onSuccess: (payload) => adoptAnswer(ref, payload),
+  });
+
+/**
+ * Forgets the identity remembered for the PR's repo or owner (`DELETE
+ * …/acting/remembered`), then adopts the answer. The variable is the choice
+ * the control showed (`remembered` as rendered, captured when the user acted),
+ * so a choice another window changed meanwhile is never forgotten: the server
+ * refuses it (409 `remembered-changed`), and the answer is re-read to show the
+ * current one. Queued behind the PR's switch (`actingSwitchKey`'s scope).
+ */
+export const useForgetRemembered = (
+  ref: PrRefPayload,
+): UseMutationResult<PrActingPayload, Error, RememberedPayload> =>
+  useMutation({
+    mutationKey: actingSwitchKey(ref),
+    scope: { id: `acting-switch:${prKey(ref)}` },
+    mutationFn: ({ scope, userId }: RememberedPayload) =>
+      send<PrActingPayload>("DELETE", `${prApiPath(ref)}/acting/remembered`, {
+        scope,
+        userId,
+      } satisfies PrForgetRememberedBody),
+    onSuccess: (payload) => adoptAnswer(ref, payload),
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "remembered-changed") staleActing(prKey(ref));
     },
   });
 
@@ -377,6 +468,9 @@ export const ensureActing = async (ref: PrRefPayload): Promise<ActingAnswer | nu
 export const needsActing = (ref: PrRefPayload): boolean =>
   isPrScoped() && actingOf(ref) === undefined;
 
+/** Whether `ref` already has a cached acting answer (guess or answered). */
+export const hasActingAnswer = (ref: PrRefPayload): boolean => actingOf(ref) !== undefined;
+
 /**
  * Re-reads the PR's acting answer, observed or not; nothing when the PR has
  * none cached. A re-read already in flight is joined, never cancelled:
@@ -396,6 +490,7 @@ export const installPrScope = (): (() => void) =>
     revisionOf: prRevisionOf,
     previousRevisionOf: previousPrRevisionOf,
     identityOf,
+    isGuess: (pr) => hasUnansweredNotice(actingOf(pr)),
     ensure: async (ref) => {
       await ensureActing(ref);
     },

@@ -86,6 +86,39 @@ void test("live preload permits gh execution with a stub gh on PATH", (t) => {
   assert.equal(existsSync(marker), true, "stub marker should exist");
 });
 
+void test("bun test with the live preload reaches gh past bunfig's shim", (t) => {
+  // bunfig.toml's preload (noRealGitHub.ts) runs under `bun test` before the CLI preload and
+  // puts a refusing gh first on PATH; `bun -e` above never loads it, `bun test` does.
+  const dir = tmpDir(t, "purr-stub-gh-live-test-");
+  const marker = join(dir, "stub-executed");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\ntouch "${marker}"\necho "STUB_GH_RAN"\nexit 0\n`, {
+    mode: 0o755,
+  });
+  chmodSync(join(dir, "gh"), 0o755);
+  const probe = join(dir, "probe.test.ts");
+  writeFileSync(
+    probe,
+    `import { test } from "node:test";
+     import assert from "node:assert/strict";
+     import { execFileSync } from "node:child_process";
+     void test("gh runs", () => {
+       assert.match(execFileSync("gh", ["--version"], { encoding: "utf8" }), /STUB_GH_RAN/);
+     });`,
+  );
+
+  const res = spawnSync(
+    process.execPath,
+    ["test", "--preload", "./test/helpers/liveGitHub.ts", probe],
+    {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+    },
+  );
+
+  assert.equal(res.status, 0, `bun test should pass: ${res.stdout}${res.stderr}`);
+  assert.equal(existsSync(marker), true, "stub gh should have executed");
+});
+
 void test("both normal and live preloads redirect state and cache directories away from user home", () => {
   for (const preload of ["./test/helpers/noRealGitHub.ts", "./test/helpers/liveGitHub.ts"]) {
     const out = execFileSync(

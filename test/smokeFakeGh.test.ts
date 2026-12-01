@@ -7,6 +7,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createFakeFetch } from "../.smoke/fakeGitHubFetch.ts";
+import { PR_ROUTING_QUERY, REPO_PERMISSION_QUERY } from "../src/prQueries.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const isRecord = (val: unknown): val is Record<string, unknown> =>
@@ -193,4 +194,41 @@ void test("smoke fake fetch: rejects non-GitHub destination and unauthorized tok
     body: "{}",
   });
   assert.equal(badToken.status, 599);
+});
+
+void test("smoke fake fetch: routing reads answer octocat requested and READ; a hidden PR is no such PR", async (t) => {
+  const dir = tmpDir(t, "smoke-fake-fetch-");
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ hiddenFrom: ["octocat"], hiddenPr: 77 }));
+  const fakeFetch = createFakeFetch(dir);
+  const ask = async (query: string, variables: Record<string, unknown>): Promise<unknown> => {
+    const res = await fakeFetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers: { authorization: "Bearer smoke_token_octocat" },
+      body: JSON.stringify({ query, variables }),
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+
+  const routing = await ask(PR_ROUTING_QUERY, { owner: "octo", repo: "smoke", number: 42 });
+  assert.ok(isRecord(routing) && isRecord(routing["data"]));
+  const repo = routing["data"]["repository"];
+  assert.ok(isRecord(repo) && isRecord(repo["pullRequest"]));
+  assert.equal(repo["viewerPermission"], "READ");
+  assert.deepEqual(repo["pullRequest"]["reviewRequests"], {
+    nodes: [{ requestedReviewer: { __typename: "User", login: "octocat" } }],
+  });
+
+  assert.deepEqual(await ask(REPO_PERMISSION_QUERY, { owner: "octo", repo: "smoke" }), {
+    data: { repository: { viewerPermission: "READ" } },
+  });
+
+  const hidden = await ask(PR_ROUTING_QUERY, { owner: "octo", repo: "smoke", number: 77 });
+  assert.ok(isRecord(hidden) && isRecord(hidden["data"]));
+  assert.deepEqual(hidden["data"]["repository"], { pullRequest: null });
+  assert.ok(Array.isArray(hidden["errors"]));
+  assert.deepEqual(
+    hidden["errors"].map((e: unknown) => isRecord(e) && e["path"]),
+    [["repository", "pullRequest"]],
+  );
 });
