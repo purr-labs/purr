@@ -1,7 +1,7 @@
 // `loadWellKnownBots` (src/wellKnownBots.ts): the always-offered
 // `@copilot`/`@claude`/… candidates, plus the user-extensible state-dir file
 // that adds to (never replaces) the built-in list — see that module's own
-// doc comment, and README's "Extra mentionable bots".
+// doc comment, and "Extra mentionable bots" in docs/guide.md.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";

@@ -24,10 +24,9 @@ too; see section 6 of the CLA.
 
 ## Development setup
 
-See [Running from a fresh clone](./README.md#running-from-a-fresh-clone) in
-the README. A fresh clone needs `bun run build:grammars` once (Docker, or
-`PURR_GRAMMARS_DIR` set to an existing build) before `bun run test`. Before
-pushing:
+See [docs/development.md](./docs/development.md). A fresh clone needs
+`bun run build:grammars` once (Docker, or `PURR_GRAMMARS_DIR` set to an
+existing build) before `bun run test`. Before pushing:
 
 ```bash
 bun run test       # server + web test suites

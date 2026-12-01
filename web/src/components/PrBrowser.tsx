@@ -1544,7 +1544,7 @@ const ChecksGlyph = ({ checks }: { checks: BrowsePrRow["checks"] }): ReactNode =
   }
   return (
     // The repo convention is the rich `Tooltip`, not a native `title` —
-    // see the README's "no browser titles".
+    // see "no browser titles" in docs/guide.md.
     <Tooltip content={entry.label}>
       <span className={checksToneRecipe({ tone: entry.tone })} aria-label={entry.label} role="img">
         {entry.icon}

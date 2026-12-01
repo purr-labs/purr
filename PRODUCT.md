@@ -59,7 +59,7 @@ Two claims carry equal weight:
 
 ## Evidence on Hand
 
-- README feature list and the reviewed-state rule (`README.md`), `PRIVACY.md`, `docs/moved-code.md`.
+- README feature list (`README.md`), the reviewed-state rule (`docs/guide.md`), `PRIVACY.md`, `docs/moved-code.md`.
 - No customers, testimonials, benchmarks for public claims, or pricing exist. The product is not in production and has no users yet. Do not fabricate any of these.
 
 ## Product Principles

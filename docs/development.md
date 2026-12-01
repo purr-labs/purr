@@ -1,0 +1,179 @@
+# Developing purr
+
+Building, running and releasing purr from source. Before opening a pull
+request, read [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Running from a fresh clone
+
+Prerequisites: Git, Bun >= 1.4.3 (`curl -fsSL https://bun.sh/install | bash`),
+and Docker (used once to build the offline reproducible WASM syntax grammars
+via `bun run build:grammars`, unless pointing `PURR_GRAMMARS_DIR` at an
+existing build). An authenticated `gh` CLI is optional; without it, sign in
+inside purr. Node is not needed: Bun installs, runs, builds and tests
+everything.
+
+```
+git clone https://github.com/purr-labs/purr && cd purr
+bun install
+bun run build:grammars
+bun run start
+ln -s "$(pwd)/bin/purr.ts" ~/.local/bin/purr   # optional: puts `purr` on your PATH
+```
+
+`bun install` runs `prepare`, which wires up the pre-commit hooks and builds the
+browser UI (a React + Vite app; `vite build` emits the static bundle into
+`web/dist/`, which the local server serves). There is no separate build or
+transpile step for the CLI — Bun runs the TypeScript directly.
+`bun run build:grammars` compiles the pinned tree-sitter grammars into
+`grammars/dist` inside an offline Docker container (on Apple Silicon it runs the
+x86-64 toolchain under emulation, so allow several minutes). Tests, symbol
+outlines/peek/moves, syntax highlighting, and desktop builds all use
+`grammars/dist` (or `PURR_GRAMMARS_DIR` pointing at an existing grammars build
+directory).
+
+After the initial clone, `git pull` triggers a web rebuild automatically via
+the post-merge hook; if hooks aren't set up yet (the hook path is wired up by
+`prepare`), just run `bun run build:web` (or `bun install`) after pulling.
+
+For hacking on the web UI, `bun run dev` starts the Vite dev server with hot
+reload; it proxies `/api` to a running purr server — start one on a fixed port
+(`purr <pr> --port 7777 --no-open`), or set `PURR_API` to its printed URL.
+
+Then, from inside a clone of whatever repo you're reviewing:
+
+```
+purr 1358               # with the symlink, or:
+/path/to/purr/bin/purr.ts 1358
+```
+
+`bun run test` runs the suite (not `bun test`, which is Bun's bare test runner
+without the suite's preload); `bun run typecheck`, `bun run lint`, and
+`bun run fmt:check` are the same gates the pre-commit hook enforces.
+
+`.smoke/run.sh <port>` boots purr against a throwaway git repo and a fake `gh`,
+for driving the merge box in a real browser without a real pull request anywhere.
+The PATH it hands the server contains only that fake plus `bun` and `git`, so the
+real `gh` is not reachable — which is how a browser click can exercise the merge
+path at all. Every automated test uses the default-deny fake `gh` in
+`test/helpers/fakeGh.ts` instead.
+
+## Desktop app
+
+The browser UI also ships as a native app: a [Tauri v2](https://v2.tauri.app/)
+window (the system webview: WKWebView, WebView2, WebKitGTK) over purr's own
+server, which runs on a bundled [Bun](https://bun.sh/) as a sidecar process on
+a free loopback port. The UI talks HTTP to it exactly as it does in a browser.
+The installed `purr` command runs the CLI bundle (`server/cli.mjs`) on the
+app's own Bun.
+
+```
+bun run build:desktop          # quick local build: .app (macOS), .deb (Linux), NSIS (Windows)
+bun run build:desktop:release  # what ships: full LTO, adds .dmg (macOS) / AppImage (Linux)
+bun run dev:desktop            # a debug build, run in place
+```
+
+Bundles land in `desktop/target/release/bundle/` (`desktop/target/dist/bundle/`
+for a release build). Prerequisites on the build
+machine: everything above, plus a Rust toolchain (`rustup`, stable) and the
+[Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) (Xcode
+command-line tools on macOS; `libwebkit2gtk-4.1-dev` and friends on Linux).
+Release builds also need cargo-about, which lists the Rust crates in the
+third-party notices: the release workflow and the Linux Docker image install
+it, and `bun run release:macos` needs it on the Mac
+(`cargo install --locked --features cli cargo-about@0.9.3`). Other builds work
+without it; their notices leave out the Rust crates.
+The build bundles the server with `Bun.build` into `dist/desktop/server/` and
+downloads the official Bun binary (checked against the release's
+`SHASUMS256.txt`) into `dist/desktop/sidecar/`
+(`scripts/build-desktop-sidecar.ts`). The app ships the Bun that
+`packageManager` in `package.json` names, the same one CI installs; to move
+to a new Bun, change that line (and `@types/bun` with
+`bun add -d @types/bun@<version>`). The deps workflow, run by hand, opens
+that PR when a newer Bun is out.
+`cargo clippy` and `cargo test` in `desktop/` need that sidecar binary and
+the generated third-party notices to exist (tauri-build validates
+`externalBin` and the bundled resources), so on a fresh clone run
+`bun run build:web && bun run build:desktop:server` once first.
+
+On the machine that RUNS it: Git on `PATH`. To reuse a GitHub CLI login,
+make `gh` available there too; otherwise sign in inside the app.
+
+The app is ad-hoc signed, so a copy downloaded in a browser needs right-click →
+Open on first launch; the install script avoids that (see [Install](../README.md#install)). It opens
+on the landing page (saved sessions and the PR finder) — there are no
+command-line arguments — and shares the CLI's state and cache
+(`~/.cache/purr`, `PURR_STATE_DIR`), so a desktop purr and a terminal purr are
+the same cross-process case described under [Storage lifecycle](guide.md#storage-lifecycle). GitHub links
+open in your default browser. Closing the window stops any background history
+download, exactly as `Ctrl-C` does for `purr`; if the app itself dies, the
+server notices its closed stdin and stops too.
+
+The version lives in `package.json` only; the app reads it from there. The window
+itself takes no command-line arguments; the terminal commands
+ship beside it as the CLI bundle the install script's `purr` runs. On linux-x64 the
+bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
+the native shell, 3.9 MB the server bundle and the built UI.
+
+## Cutting a release
+
+Releases are built across any mix of local machines, Docker (`desktop/Dockerfile.linux`),
+and selective per-platform GitHub Actions runs (`release.yml`), signed locally
+with `~/.purr-keys/`, and published to Cloudflare R2 (`https://releases.purr-labs.com`)
+via `bun run release:publish`. See [docs/releasing.md](releasing.md) for
+one-time R2/key setup and the exact commands.
+
+## Layout
+
+| Path                                      | What                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `src/state.ts`                            | blob-keyed store, see [State](guide.md#state)                                                                 |
+| `src/uiState.ts`                          | durable UI-state store + its routes, see [Durable UI state](guide.md#durable-ui-state)                        |
+| `src/git.ts`                              | git plumbing and the unified-diff parser                                                                      |
+| `src/github.ts`                           | `gh` wrappers: PR data, viewed state, reviews, replies                                                        |
+| `src/review.ts`                           | the shared model both UIs drive                                                                               |
+| `src/sessions.ts`                         | per-PR session manager and the bare auto-clone cache                                                          |
+| `src/deepen.ts`                           | the background history download, see [Large repos](guide.md#large-repos)                                      |
+| `src/fetchQueue.ts`                       | one mutex per clone, so a session fetch and a deepen step never collide                                       |
+| `src/server.ts`                           | local HTTP API + static files                                                                                 |
+| `src/viewedSync.ts`                       | implicit GitHub Viewed pushes (per-path ordering, retry)                                                      |
+| `src/connectivity.ts`                     | GitHub-reachability tracking (network vs API gh failures)                                                     |
+| `src/outbox.ts`                           | offline comment outbox: persistence, payload merge, replay                                                    |
+| `src/poller.ts`                           | upstream-change poller behind the refresh indicator                                                           |
+| `src/generated.ts`                        | generated-file detection for the churn breakdown                                                              |
+| `src/checks.ts`                           | CI-checks rollup for the header and the commit rail                                                           |
+| `src/reviewState.ts`                      | derived review state (who approved / requested changes / is awaited), lifecycle                               |
+| `src/search.ts`, `src/browse.ts`          | the PR finder's scope-aware searcher and the dashboard's data source (one GraphQL call each)                  |
+| `src/prIdentity.ts`                       | the tab strip's boot batch behind `GET /api/prs/identity` — one budgeted call for every open tab              |
+| `src/ghBudget.ts`                         | the shared rate-budget meter both of those spend against                                                      |
+| `src/attachments.ts`                      | comment image uploads (decoded-size cap, name sanitizing)                                                     |
+| `src/mentions.ts`                         | @-mention candidate merge/cache behind `GET .../mentionable`                                                  |
+| `src/wellKnownBots.ts`                    | the always-offered `@copilot`/`@claude`/… list, see [Extra mentionable bots](guide.md#extra-mentionable-bots) |
+| `src/storage.ts`                          | cache inventory, eviction plan/apply, `purr gc`'s report, see [Storage lifecycle](guide.md#storage-lifecycle) |
+| `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck                  |
+| `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                                    |
+| `web/`                                    | the browser UI (React + Vite; `bun install` or `bun run build:web` builds it into `web/dist/`)                |
+| `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)             |
+| `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                          |
+| `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                               |
+| `web/src/lib/tabIdentity.ts`              | a tab's identity snapshot: the adapters per source, and the newest-wins field merge                           |
+| `web/src/lib/tabReorder.ts`               | tab drag-to-reorder geometry: drop target, drag threshold, edge autoscroll, and the scrolled-rect shift       |
+| `web/src/lib/tabGroups.ts`                | the tab strip's stack grouping — a pure VIEW over `tabs[]`, never a second copy of its order                  |
+| `web/src/lib/stackLayers.ts`              | pure helpers over a `PrStack`: a layer's ref/seeded identity, which layers are worth opening, the chip        |
+| `web/src/lib/useCachedQuery.ts`           | reads react-query's cache WITHOUT observing it — the only safe cache-only read (see its header)               |
+| `web/src/lib/threadPlacement.ts`          | thread-to-row placement by content, and the context-expansion splice                                          |
+| `web/src/components/MergeBox.tsx`         | the Conversation pane's sticky merge-box footer                                                               |
+| `web/src/components/PrTabs.tsx`           | the repo-level tab strip: roving tablist, activity dots, hover cards, and drag/keyboard reordering            |
+| `web/src/components/TabCard.tsx`          | the PR tab's at-a-glance hover card                                                                           |
+| `web/src/components/StackMap.tsx`         | the PR details popover's stack map: every layer, click to open                                                |
+| `web/src/components/ScopeMenu.tsx`        | the shared repo/owner/global scope-chip menu (finder and dashboard)                                           |
+| `web/src/components/PersonPicker.tsx`     | the reviewer/assignee popover's add-candidate picker                                                          |
+| `web/src/components/SettingsStorage.tsx`  | Settings → Storage section                                                                                    |
+| `web/src/components/HistoryIndicator.tsx` | the header's clone-history chip, and the one hook every view of a download's progress shares                  |
+| `web/src/components/Spinner.tsx`          | shared `Spinner`/`LoadingLine`/`ButtonProgress` loading primitives                                            |
+| `web/src/components/Avatar.tsx`           | the shared avatar-by-login component                                                                          |
+| `packages/api-types`                      | shared wire types between `src/server.ts` and `web/src/` (types only, `import type` only)                     |
+| `web/src/lib/browseColumns.ts`            | the dashboard table's one column list, the label chip width bounds, and the whole-chips-only fit              |
+| `web/src/lib/useMediaQuery.ts`            | a CSS breakpoint read from JS, for the two decisions that must change MARKUP and not just styling             |
+
+`bun run test` runs the suite, including an end-to-end check of the reviewed-state
+rule against a throwaway git repo.

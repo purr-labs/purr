@@ -83,8 +83,8 @@ gc options (report-only unless applied):
                     the size cap, and the 24h grace floor entirely. purr gc has
                     no SessionManager of its own even without --all, so a clone
                     open in a currently-running purr server is never specially
-                    protected either way — see the README's "Storage lifecycle"
-                    section for that accepted gap
+                    protected either way — see "Storage lifecycle" in
+                    docs/guide.md for that accepted gap
 
 "pr" is a number, URL, or owner/repo#N. Omit it while on a PR branch.`;
 
